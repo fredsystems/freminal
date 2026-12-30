@@ -2734,7 +2734,7 @@ impl FreminalGui {
             false
         } else {
             let menu_response = Panel::top("menu_bar").show(&mut chrome_root_ui, |ui| {
-                self.show_menu_bar(ui, &mut win, window_id)
+                self.show_menu_bar(ui, &mut win, window_id, menu_bar_lock)
             });
             head_rects.push(menu_response.response.rect);
             let (menu_action, menu_open) = menu_response.inner;
@@ -2790,7 +2790,7 @@ impl FreminalGui {
                     .panel_frame(&chrome_root_ui.ctx().global_style()),
             );
             let tab_response = panel.show(&mut chrome_root_ui, |ui| {
-                self.show_tab_bar(&mut win, ui, &status_look)
+                self.show_tab_bar(&mut win, ui, &status_look, chrome_snapshot)
             });
             head_rects.push(tab_response.response.rect);
             let tab_bar = tab_response.inner;
@@ -8692,6 +8692,14 @@ mod pane_title_bar_damage_tests {
         scale: f32,
         left: PaneId,
         right: PaneId,
+        tab_bar: TabBarDraw,
+    }
+
+    /// Whether a rig's frame draws the tab bar, where `update()` does.
+    #[derive(Clone, Copy)]
+    enum TabBarDraw {
+        Drawn,
+        Skipped,
     }
 
     const WINDOW: u64 = 1;
@@ -8722,6 +8730,7 @@ mod pane_title_bar_damage_tests {
                 scale,
                 left,
                 right,
+                tab_bar: TabBarDraw::Skipped,
             };
             rig.frame();
             rig.frame();
@@ -8806,6 +8815,15 @@ mod pane_title_bar_damage_tests {
                 visibility,
                 menu_bar_lock,
             );
+            if matches!(self.tab_bar, TabBarDraw::Drawn) {
+                self.ctx
+                    .run_ui(egui::RawInput::default(), |ui| {
+                        egui::Panel::top("tab_bar").show(ui, |ui| {
+                            self.gui.show_tab_bar(&mut win, ui, &look, start);
+                        });
+                    })
+                    .drop_without_applying_deltas();
+            }
             drain(&mut win);
             let check = if win.chrome_tab_bar_sample(start).still_shows(
                 &win.tabs,
@@ -9056,6 +9074,24 @@ mod pane_title_bar_damage_tests {
             assert_full(&changed, "the lock changed");
             assert_eq!(changed.check, Check::Quiet);
             assert_none(&rig.frame(), "the frame after");
+        }
+    }
+
+    /// The tab bar borrows the sample's badges to draw from them. They are the
+    /// next frame's record of what was shown.
+    #[test]
+    fn a_steady_frame_after_the_tab_bar_drew_presents_nothing() {
+        let mut rig = Rig::new(&Config::default(), Tabs::Two, 1.0);
+        rig.tab_bar = TabBarDraw::Drawn;
+        for echo_off in [false, true] {
+            rig.set_echo_off(echo_off);
+            rig.frame();
+            for draw in [TabBarDraw::Drawn, TabBarDraw::Skipped, TabBarDraw::Drawn] {
+                rig.tab_bar = draw;
+                let steady = rig.frame();
+                assert_eq!(steady.check, Check::Quiet, "echo off: {echo_off}");
+                assert_none(&steady, &format!("echo off: {echo_off}"));
+            }
         }
     }
 

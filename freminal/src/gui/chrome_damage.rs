@@ -406,8 +406,8 @@ impl PasswordIndicator {
 pub struct TabBarSample {
     /// Whether the bar was drawn.
     pub(super) visibility: TabBarVisibility,
-    /// The password lock the **menu** bar drew for the active pane, as read
-    /// before it drew. A menu-bar value lives in the tab bar's sample because
+    /// The password lock the **menu** bar drew for the active pane: read
+    /// before it drew, and the value it was handed to draw. A menu-bar value lives in the tab bar's sample because
     /// the menu bar draws the same lock a tab does ([`Self::lock_of`]) and
     /// this sample is its only damage signal.
     ///
@@ -586,9 +586,9 @@ impl TabBarSample {
                 .eq(tabs.iter().map(Tab::group))
     }
 
-    /// The password lock the bar draws for `tab`. This is the single
-    /// definition: the tab bar draws from it and the sample diffs it, so a
-    /// lock appearing or disappearing is reported exactly when it is drawn.
+    /// The password lock of `tab`. This is the single definition: the sample
+    /// records it and both bars draw the recorded value, so a lock appearing
+    /// or disappearing is reported exactly when it is drawn.
     /// With the indicator disabled the lock is never drawn, so the pane's
     /// echo state is not observed at all.
     #[must_use]

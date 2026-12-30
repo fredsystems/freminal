@@ -4248,7 +4248,9 @@ Nobody has seen any of this on screen. Completed in 96.7.
   updated after each burst of a program's output, so this needs two bursts within one frame. _Impact:_ as
   `96.C3`, far less likely. _Scope:_ hand both bars the recorded value instead of letting them read it.
   _Verify:_ change the state between recording and drawing and expect the recorded lock to be drawn.
-  **Home: 96.7** (`R96.18`).
+  **Fixed in 96.7**
+  (`R96.18`): both bars draw the recorded lock. Three tests that change the state between recording and drawing
+  failed before the fix, for the menu bar, the tab strip and a strip being dragged.
 - **`96.C6` — A new chrome font can leave old text on screen** (`apply_config_changes_no_ctx` and
   `flush_egui_fonts_if_dirty`, `terminal/widget.rs`; `ChromeSignals`, `chrome_damage.rs`). Found reviewing
   96.6; from reading, not reproduced. When the font family changes, the panes present their own content and
@@ -4263,7 +4265,10 @@ Nobody has seen any of this on screen. Completed in 96.7.
   (`title_bar_press`, `hover_focus.rs`). Found reviewing 96.6; from reading. The press is judged where it was
   made, but whether a divider has it is judged by where the pointer is now. _Impact:_ one click that does not
   focus. _Scope:_ judge both at the press. _Verify:_ press on the bar and move onto the divider in one frame,
-  and the reverse. **Home: 96.7.**
+  and the reverse. **Fixed in 96.7:** a divider has a press made within egui's
+  own reach of its sensor. Both directions failed before the fix. **Accepted:** egui itself judges by where the
+  pointer ends the frame, so a press on a bar that reaches the divider in the same frame focuses the pane and
+  also starts a resize.
 
 ---
 

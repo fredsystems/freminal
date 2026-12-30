@@ -1103,6 +1103,18 @@ impl PerWindowState {
         }
     }
 
+    /// [`Self::chrome_tab_bar_sample`] to write to: the tab bar borrows its
+    /// badges while it draws.
+    pub(super) const fn chrome_tab_bar_sample_mut(
+        &mut self,
+        start: ChromeSnapshotStart,
+    ) -> &mut super::chrome_damage::TabBarSample {
+        match start {
+            ChromeSnapshotStart::TabBarUnchanged => &mut self.prev_chrome_tab_snapshot.tab_bar,
+            ChromeSnapshotStart::TabBarSampledIntoSpare => &mut self.chrome_snapshot_spare.tab_bar,
+        }
+    }
+
     /// Take the spare snapshot whose buffers this frame fills in.
     ///
     /// Its contents are stale; the caller overwrites every field before the

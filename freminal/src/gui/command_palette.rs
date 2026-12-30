@@ -242,6 +242,9 @@ mod tests {
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
     use freminal_windowing::WindowId;
 
+    use crate::gui::chrome_damage::{PasswordIndicator, TabBarSample};
+    use crate::gui::tab_bar_bench::sample_tab_bar;
+
     use super::*;
     use crate::gui::app_impl::TabBarVisibility;
     use crate::gui::chrome_damage::TabBarDragState;
@@ -518,7 +521,12 @@ mod tests {
         let (mut menu, mut popup) = forced;
         if gui.menu_bar_visibility() != MenuBarVisibility::Hidden {
             let (action, menu_open) = egui::Panel::top("menu_bar")
-                .show(ui, |ui| gui.show_menu_bar(ui, win, window_id()))
+                .show(ui, |ui| {
+                    let indicator =
+                        PasswordIndicator::from_config(gui.config.security.password_indicator);
+                    let lock = TabBarSample::lock_of(win.tabs.active_tab(), indicator);
+                    gui.show_menu_bar(ui, win, window_id(), lock)
+                })
                 .inner;
             gui.dispatch_tab_bar_action(action, win);
             if menu_open {
@@ -534,7 +542,10 @@ mod tests {
             let frame = gui.tab_geometry().panel_frame(&ui.ctx().global_style());
             let bar = egui::Panel::top("tab_bar")
                 .frame(frame)
-                .show(ui, |ui| gui.show_tab_bar(win, ui, status_look))
+                .show(ui, |ui| {
+                    let sampled = sample_tab_bar(gui, win, status_look);
+                    gui.show_tab_bar(win, ui, status_look, sampled)
+                })
                 .inner;
             if bar.popup == TabBarPopup::Open {
                 popup = TabBarPopup::Open;

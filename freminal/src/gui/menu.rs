@@ -17,8 +17,8 @@ use conv2::ConvUtil;
 
 use super::action_applicability::{ActionApplicability, ClosePaneMenuEntry};
 use super::chrome_damage::{
-    PasswordIndicator, RecordingDot, TabActivity, TabBarDragState, TabBarPopup, TabBarSample,
-    TabBarTooltip, TabBellDot,
+    ChromeSnapshotStart, RecordingDot, TabActivity, TabBadges, TabBarDragState, TabBarPopup,
+    TabBarSample, TabBarTooltip, TabBellDot,
 };
 use super::chrome_paint::badge::{BadgeInk, count_badge};
 use super::chrome_paint::close_button::{CloseInk, Reveal, close_button};
@@ -291,6 +291,8 @@ struct ShownRun<'a> {
     entries: &'a StripEntries,
     /// The indices of the entries that are shown: a contiguous run.
     visible: &'a std::ops::Range<usize>,
+    /// The recorded badges of every tab, by tab index.
+    badges: &'a [TabBadges],
 }
 
 /// The lifted entries, each at the place it has in the block that floats with
@@ -322,8 +324,8 @@ struct DragFrame<'a> {
     row_id: egui::Id,
     /// The widths of the frame.
     plan: &'a TabStripPlan,
-    /// Every entry of the strip.
-    entries: &'a StripEntries,
+    /// The strip's entries, the run of them shown, and the recorded badges.
+    shown: ShownRun<'a>,
 }
 
 /// Where a tab sits in its window.
@@ -475,6 +477,7 @@ impl super::FreminalGui {
         ui: &mut egui::Ui,
         win: &mut PerWindowState,
         window_id: super::WindowId,
+        lock: EchoState,
     ) -> (TabBarAction, bool) {
         let mut menu_action = TabBarAction::None;
         let mut any_menu_open = false;
@@ -491,7 +494,14 @@ impl super::FreminalGui {
             style.spacing.button_padding = egui::vec2(8.0, 6.0);
         };
         egui::MenuBar::new().style(bar_style).ui(ui, |ui| {
-            self.show_menu_bar_contents(ui, win, window_id, &mut menu_action, &mut any_menu_open);
+            self.show_menu_bar_contents(
+                ui,
+                win,
+                window_id,
+                lock,
+                &mut menu_action,
+                &mut any_menu_open,
+            );
         });
         (menu_action, any_menu_open)
     }
@@ -504,6 +514,7 @@ impl super::FreminalGui {
         ui: &mut egui::Ui,
         win: &mut PerWindowState,
         window_id: super::WindowId,
+        lock: EchoState,
         menu_action: &mut TabBarAction,
         any_menu_open: &mut bool,
     ) {
@@ -568,12 +579,9 @@ impl super::FreminalGui {
         // (which is always visible) so it works regardless of tab bar
         // visibility. The REC indicator shares the same right-aligned
         // layout.
-        let show_lock = self.config.security.password_indicator
-            && win
-                .tabs
-                .active_tab()
-                .active_pane()
-                .is_some_and(|p| p.echo_off.load(std::sync::atomic::Ordering::Relaxed));
+        // `lock` is the value the frame recorded for damage, not a read of the
+        // pane's echo state: what is drawn is then what the record says.
+        let show_lock = lock == EchoState::EchoOff;
         let show_rec = self.recording_dot() == RecordingDot::Shown;
 
         if show_lock || show_rec {
@@ -1119,6 +1127,26 @@ impl super::FreminalGui {
         win: &mut PerWindowState,
         ui: &mut egui::Ui,
         status_look: &ProgramStatusLook,
+        sampled: ChromeSnapshotStart,
+    ) -> TabBarOutput {
+        // The strip draws each tab's lock as the frame's sample recorded it, so
+        // it cannot show one the record does not hold. Drawing needs the whole
+        // window mutably, so the badges are moved out for it. They are put back
+        // here, whatever the drawing does, because the next frame compares
+        // against them.
+        let badges = std::mem::take(&mut win.chrome_tab_bar_sample_mut(sampled).tab_badges);
+        let output = self.draw_tab_bar(win, ui, status_look, &badges);
+        win.chrome_tab_bar_sample_mut(sampled).tab_badges = badges;
+        output
+    }
+
+    /// [`Self::show_tab_bar`] with the recorded `badges` in hand, one per tab.
+    fn draw_tab_bar(
+        &self,
+        win: &mut PerWindowState,
+        ui: &mut egui::Ui,
+        status_look: &ProgramStatusLook,
+        badges: &[TabBadges],
     ) -> TabBarOutput {
         // What the strip draws, which entries of it are shown, and how wide
         // the tabs are. When entries overflow, the room of the overflow button
@@ -1138,6 +1166,7 @@ impl super::FreminalGui {
         let shown = ShownRun {
             entries: &entries,
             visible: &visible,
+            badges,
         };
 
         let mut line = Vec::new();
@@ -1148,7 +1177,7 @@ impl super::FreminalGui {
                     let frame = DragFrame {
                         row_id,
                         plan: &plan,
-                        entries: &entries,
+                        shown,
                     };
                     self.show_dragged_strip(ui, win, frame, drag, status_look)
                 }
@@ -1335,7 +1364,11 @@ impl super::FreminalGui {
         shown: ShownRun<'_>,
         status_look: &ProgramStatusLook,
     ) -> StripOutcome {
-        let ShownRun { entries, visible } = shown;
+        let ShownRun {
+            entries,
+            visible,
+            badges,
+        } = shown;
         let count = win.tabs.tab_count();
         let active = win.tabs.active_index();
         let renaming = win.renaming_tab;
@@ -1366,7 +1399,7 @@ impl super::FreminalGui {
                         active,
                         count,
                     };
-                    let mut facts = self.tab_facts(tab, position, status_look);
+                    let mut facts = Self::tab_facts(tab, position, status_look, badges);
                     facts.menu = TabMenuFacts {
                         groups: win.tabs.groups(),
                         palette: menu_palette.as_deref(),
@@ -1438,7 +1471,10 @@ impl super::FreminalGui {
         drag: &mut TabDrag,
         status_look: &ProgramStatusLook,
     ) -> StripOutcome {
-        let (row_id, plan, entries) = (frame.row_id, frame.plan, frame.entries);
+        let (row_id, plan) = (frame.row_id, frame.plan);
+        let ShownRun {
+            entries, badges, ..
+        } = frame.shown;
         let count = win.tabs.tab_count();
         let active = win.tabs.active_index();
         let renaming = win.renaming_tab;
@@ -1478,7 +1514,7 @@ impl super::FreminalGui {
                         active,
                         count,
                     };
-                    let facts = self.tab_facts(tab, position, status_look);
+                    let facts = Self::tab_facts(tab, position, status_look, badges);
                     let mut edit = TabEditState {
                         renaming,
                         rename_buffer: &mut win.rename_buffer,
@@ -1544,7 +1580,7 @@ impl super::FreminalGui {
         let mut placements: Vec<(StripEntry, f32)> = Vec::with_capacity(run_len);
         let mut lifted = Vec::new();
         for run_pos in 0..run_len {
-            let Some(entry) = frame.entries.entry(drag.run.start + run_pos) else {
+            let Some(entry) = frame.shown.entries.entry(drag.run.start + run_pos) else {
                 continue;
             };
             let slide = match entry {
@@ -1707,7 +1743,9 @@ impl super::FreminalGui {
         lift: Lift,
         rect: egui::Rect,
     ) -> Option<TabDrag> {
-        let ShownRun { entries, visible } = shown;
+        let ShownRun {
+            entries, visible, ..
+        } = shown;
         let (geometry, from) = match lift {
             Lift::Tab(from) => (DragGeometry::freeze(entries, visible, from, tabs)?, from),
             Lift::Group(group) => (
@@ -1781,10 +1819,10 @@ impl super::FreminalGui {
     /// The state tab `index` of `count` is drawn in, `active` being the
     /// window's active tab.
     fn tab_facts<'a>(
-        &self,
         tab: &Tab,
         position: TabPosition,
         status_look: &'a ProgramStatusLook,
+        badges: &[TabBadges],
     ) -> TabFacts<'a> {
         let TabPosition {
             index,
@@ -1796,12 +1834,13 @@ impl super::FreminalGui {
         } else {
             TabActivity::Background
         };
-        let indicator = PasswordIndicator::from_config(self.config.security.password_indicator);
         TabFacts {
             index,
             count,
             activity,
-            echo: TabBarSample::lock_of(tab, indicator),
+            echo: badges
+                .get(index)
+                .map_or(EchoState::Normal, |badge| badge.lock),
             program_status: TabBarSample::program_status_of(tab, status_look),
             status_look,
             menu: TabMenuFacts::NONE,
@@ -3556,6 +3595,8 @@ mod tests {
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::icons::ChromeIcon;
     use crate::gui::program_status_badge::ProgramStatusBadge;
+    use crate::gui::program_status_watch::ProgramStatusLook;
+    use crate::gui::tab_bar_bench::sample_tab_bar;
     use crate::gui::tab_drag::{DragGeometry, Slots, TabDrag};
     use crate::gui::tab_geometry::TabGeometry;
     use crate::gui::tab_strip_entries::{ChipAttention, CollapsedSummary, GroupInk, chip_width};
@@ -3921,6 +3962,17 @@ mod tests {
         bar_frame_timed(side, ctx, (gui, win), screen, (events, None))
     }
 
+    /// Load the tabs' records and sample the chrome, as every frame of the
+    /// real window does before the bar is drawn.
+    fn load_and_sample(
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+    ) -> (ProgramStatusLook, ChromeSnapshotStart) {
+        let look = crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
+        let sampled = sample_tab_bar(gui, win, &look);
+        (look, sampled)
+    }
+
     /// [`bar_frame_at`] with the frame's time, in seconds, given: egui's
     /// tooltip delay reads it.
     fn bar_frame_timed(
@@ -3938,12 +3990,10 @@ mod tests {
         };
         let mut frame = None;
         let mut band = egui::Rangef::EVERYTHING;
-        // Every frame of the real window loads the records before the bar is
-        // drawn.
-        let status_look = crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
+        let (status_look, sampled) = load_and_sample(gui, win);
         let output = ctx.run_ui(raw_input, |ui| {
             let mut draw = |ui: &mut egui::Ui| {
-                let output = gui.show_tab_bar(win, ui, &status_look);
+                let output = gui.show_tab_bar(win, ui, &status_look, sampled);
                 band = ui.min_rect().y_range();
                 frame = Some(BarFrame {
                     action: output.action,
@@ -8054,9 +8104,10 @@ mod tests {
             };
             let output = ctx.run_ui(raw, |ui| {
                 let frame = gui.tab_geometry().panel_frame(&ui.ctx().global_style());
-                let panel = egui::Panel::top("tab_bar")
-                    .frame(frame)
-                    .show(ui, |ui| gui.show_tab_bar(win, ui, &status_look));
+                let panel = egui::Panel::top("tab_bar").frame(frame).show(ui, |ui| {
+                    let sampled = sample_tab_bar(gui, win, &status_look);
+                    gui.show_tab_bar(win, ui, &status_look, sampled)
+                });
                 height = panel.response.rect.height();
             });
             output.drop_without_applying_deltas();
@@ -8366,7 +8417,10 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(raw, |ui| {
-                gui.show_tab_bar(&mut win, ui, &status_look);
+                {
+                    let sampled = sample_tab_bar(&gui, &mut win, &status_look);
+                    gui.show_tab_bar(&mut win, ui, &status_look, sampled)
+                };
             });
             let style = ctx.global_style();
             let belled = output
@@ -8562,7 +8616,10 @@ mod tests {
                     ..Default::default()
                 };
                 ctx.run_ui(raw, |ui| {
-                    gui.show_tab_bar(win, ui, &status_look);
+                    {
+                        let sampled = sample_tab_bar(&gui, win, &status_look);
+                        gui.show_tab_bar(win, ui, &status_look, sampled)
+                    };
                 })
             };
             let settled = draw(&ctx, &mut win, Vec::new());
@@ -8628,7 +8685,10 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(raw, |ui| {
-                gui.show_tab_bar(&mut win, ui, &status_look);
+                {
+                    let sampled = sample_tab_bar(&gui, &mut win, &status_look);
+                    gui.show_tab_bar(&mut win, ui, &status_look, sampled)
+                };
             });
             let style = ctx.global_style();
             let icon = output.shapes.iter().find_map(|clipped| {
@@ -8964,7 +9024,10 @@ mod tests {
         };
         let status_look = crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
         let output = ctx.run_ui(raw_input, |ui| {
-            gui.show_tab_bar(win, ui, &status_look);
+            {
+                let sampled = sample_tab_bar(gui, win, &status_look);
+                gui.show_tab_bar(win, ui, &status_look, sampled)
+            };
         });
         let update = output.platform_output.accesskit_update.clone();
         output.drop_without_applying_deltas();
@@ -10756,6 +10819,195 @@ mod tests {
         );
     }
 
+    // ---- the password lock both bars draw ----
+
+    use crate::gui::chrome_damage::{ChromeSnapshotStart, PasswordIndicator, TabBarSample};
+    use crate::gui::terminal::cursor_appearance::EchoState;
+
+    fn set_echo_off(win: &mut PerWindowState, echo: [EchoState; 2]) {
+        for (tab, echo) in win.tabs.iter_mut().zip(echo) {
+            tab.active_pane_mut().expect("a pane").echo_off.store(
+                echo == EchoState::EchoOff,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// Record the chrome sample as a frame does before it draws the bars, and
+    /// return the lock for the menu bar and where the sample is.
+    fn record_locks(
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+    ) -> (EchoState, ChromeSnapshotStart) {
+        let indicator = PasswordIndicator::from_config(gui.config.security.password_indicator);
+        let menu_bar_lock = TabBarSample::lock_of(win.tabs.active_tab(), indicator);
+        let look = crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
+        let start = win.begin_chrome_snapshot(
+            gui.config.tab_title.policy,
+            &gui.config.tab_title.separator,
+            indicator,
+            &look,
+            crate::gui::app_impl::TabBarVisibility::Shown,
+            menu_bar_lock,
+        );
+        (menu_bar_lock, start)
+    }
+
+    /// Draw the real tab bar for one frame from the sample at `sampled`, and
+    /// return every text painted with its place.
+    fn draw_recorded_bar(
+        ctx: &egui::Context,
+        gui: &FreminalGui,
+        win: &mut PerWindowState,
+        sampled: ChromeSnapshotStart,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, SCREEN_HEIGHT),
+            )),
+            ..Default::default()
+        };
+        let look = crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
+        let mut output = ctx.run_ui(raw, |ui| {
+            gui.show_tab_bar(win, ui, &look, sampled);
+        });
+        let (mut all, mut shown) = (Vec::new(), Vec::new());
+        for clipped in std::mem::take(&mut output.shapes) {
+            collect_text_rects(&clipped.shape, clipped.clip_rect, &mut all, &mut shown);
+        }
+        output.drop_without_applying_deltas();
+        shown
+    }
+
+    /// Where each glyph `lock` was painted, left to right.
+    fn glyphs(texts: &[(String, egui::Rect)], lock: char) -> Vec<f32> {
+        let mut at: Vec<f32> = texts
+            .iter()
+            .filter(|(text, _)| text.contains(lock))
+            .map(|(_, rect)| rect.center().x)
+            .collect();
+        at.sort_by(f32::total_cmp);
+        at
+    }
+
+    const MENU_LOCK: char = '\u{f023}';
+    const TAB_LOCK: char = '\u{f084}';
+
+    /// The states of the two tabs as recorded, as they are when the bars draw,
+    /// and how many tab locks the recording asks for.
+    const LOCK_CHANGES: [([EchoState; 2], [EchoState; 2], usize); 4] = {
+        use EchoState::{EchoOff, Normal};
+        [
+            ([EchoOff, EchoOff], [Normal, Normal], 2),
+            ([Normal, Normal], [EchoOff, EchoOff], 0),
+            ([Normal, EchoOff], [EchoOff, Normal], 1),
+            ([EchoOff, Normal], [Normal, EchoOff], 1),
+        ]
+    };
+
+    #[test]
+    fn the_menu_bar_draws_the_lock_recorded_before_it_drew() {
+        for (recorded, live, _) in LOCK_CHANGES {
+            let (mut gui, mut win) = numbered_window(2);
+            let ctx = egui::Context::default();
+            set_echo_off(&mut win, recorded);
+            menu_bar_after(&ctx, &mut gui, &mut win, Vec::new());
+            assert_eq!(
+                win.tabs.active_index(),
+                1,
+                "setup: the second tab is active"
+            );
+            let (lock, _) = record_locks(&gui, &mut win);
+            set_echo_off(&mut win, live);
+
+            let menu = menu_bar_frame_with(&ctx, &mut gui, &mut win, Vec::new(), lock);
+            let expected = usize::from(recorded[1] == EchoState::EchoOff);
+            assert_eq!(glyphs(&menu, MENU_LOCK).len(), expected, "{recorded:?}");
+        }
+    }
+
+    /// Where the tab locks must be: each on the tab that was recorded locked,
+    /// told apart by the titles either side of the boundary.
+    fn assert_tab_locks(texts: &[(String, egui::Rect)], recorded: [EchoState; 2], count: usize) {
+        let at = glyphs(texts, TAB_LOCK);
+        assert_eq!(at.len(), count, "{recorded:?}: {at:?}");
+        if count == 1 {
+            let titles = numbered_titles(2);
+            let first = texts
+                .iter()
+                .find_map(|(text, rect)| (*text == titles[0]).then_some(*rect))
+                .expect("the first title");
+            let second = recorded[1] == EchoState::EchoOff;
+            assert_eq!(at[0] > first.right(), second, "{recorded:?}: {at:?}");
+        }
+    }
+
+    #[test]
+    fn every_tab_draws_the_lock_recorded_before_the_bar_drew() {
+        for (recorded, live, count) in LOCK_CHANGES {
+            let (gui, mut win) = numbered_window(2);
+            let ctx = egui::Context::default();
+            set_echo_off(&mut win, recorded);
+            settle(&ctx, &gui, &mut win, 1400.0);
+            let (_, sampled) = record_locks(&gui, &mut win);
+            set_echo_off(&mut win, live);
+
+            let texts = draw_recorded_bar(&ctx, &gui, &mut win, sampled);
+            assert_tab_locks(&texts, recorded, count);
+        }
+    }
+
+    /// The bar borrows the sample's badges to draw from. What it leaves behind
+    /// is what the next frame is compared with.
+    #[test]
+    fn drawing_the_bar_leaves_the_sample_as_it_was() {
+        let (gui, mut win) = numbered_window(2);
+        let ctx = egui::Context::default();
+        set_echo_off(&mut win, [EchoState::Normal, EchoState::EchoOff]);
+        let (_, sampled) = record_locks(&gui, &mut win);
+        let before = win.chrome_tab_bar_sample(sampled).clone();
+        assert_eq!(before.tab_badges.len(), 2, "setup: a badge per tab");
+
+        draw_recorded_bar(&ctx, &gui, &mut win, sampled);
+        assert_eq!(*win.chrome_tab_bar_sample(sampled), before);
+    }
+
+    #[test]
+    fn a_dragged_strip_draws_the_recorded_locks_too() {
+        for (recorded, live, count) in LOCK_CHANGES {
+            let (gui, mut win) = numbered_window(2);
+            let ctx = egui::Context::default();
+            let titles = numbered_titles(2);
+            set_echo_off(&mut win, recorded);
+            let settled = settle(&ctx, &gui, &mut win, 1400.0);
+            let from = text_rect(&settled, &titles[0])
+                .expect("the first title")
+                .center();
+            let to = from + egui::vec2(6.0, 0.0);
+            let mut drag = |events| bar_frame(&ctx, &gui, &mut win, 1400.0, events);
+            drag(vec![egui::Event::PointerMoved(from)]);
+            drag(vec![egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            drag(vec![egui::Event::PointerMoved(to + egui::vec2(6.0, 0.0))]);
+            drag(vec![egui::Event::PointerMoved(to)]);
+            assert!(win.dragging_tab.is_some(), "setup: a tab is dragged");
+            let (_, sampled) = record_locks(&gui, &mut win);
+            set_echo_off(&mut win, live);
+
+            let texts = draw_recorded_bar(&ctx, &gui, &mut win, sampled);
+            assert!(
+                win.dragging_tab.is_some(),
+                "the strip drawn was the dragged one"
+            );
+            assert_eq!(glyphs(&texts, TAB_LOCK).len(), count, "{recorded:?}");
+        }
+    }
+
     // ---- the menu bar ----
 
     /// Draw the real menu bar for one frame and return every text painted, with
@@ -10766,6 +11018,24 @@ mod tests {
         win: &mut PerWindowState,
         events: Vec<egui::Event>,
     ) -> Vec<(String, egui::Rect)> {
+        let lock = live_menu_lock(gui, win);
+        menu_bar_frame_with(ctx, gui, win, events, lock)
+    }
+
+    /// The lock the frame would record for the menu bar as `win` is now.
+    fn live_menu_lock(gui: &FreminalGui, win: &PerWindowState) -> EchoState {
+        let indicator = PasswordIndicator::from_config(gui.config.security.password_indicator);
+        TabBarSample::lock_of(win.tabs.active_tab(), indicator)
+    }
+
+    /// [`menu_bar_frame`] with the lock the menu bar is given.
+    fn menu_bar_frame_with(
+        ctx: &egui::Context,
+        gui: &mut FreminalGui,
+        win: &mut PerWindowState,
+        events: Vec<egui::Event>,
+        lock: EchoState,
+    ) -> Vec<(String, egui::Rect)> {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -10775,7 +11045,8 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(raw, |ui| {
-            egui::Panel::top("menu_bar").show(ui, |ui| gui.show_menu_bar(ui, win, window_id()));
+            egui::Panel::top("menu_bar")
+                .show(ui, |ui| gui.show_menu_bar(ui, win, window_id(), lock));
         });
         let (mut all, mut shown) = (Vec::new(), Vec::new());
         for clipped in std::mem::take(&mut output.shapes) {
@@ -11087,7 +11358,10 @@ mod tests {
         let mut output = ctx.run_ui(raw, |ui| {
             let cover = gui.preset_picker_cover(win);
             let (_, menu_open) = egui::Panel::top("menu_bar")
-                .show(ui, |ui| gui.show_menu_bar(ui, win, window_id()))
+                .show(ui, |ui| {
+                    let lock = live_menu_lock(gui, win);
+                    gui.show_menu_bar(ui, win, window_id(), lock)
+                })
                 .inner;
             let menu = if menu_open {
                 MenuDropdown::Open

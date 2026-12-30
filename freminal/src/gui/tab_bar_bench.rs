@@ -37,9 +37,11 @@
 //! A mirror of this seam on a version whose tab bar differs (an older drag,
 //! no overflow) compiles from the same text if these hold on that version:
 //!
-//! * `FreminalGui::show_tab_bar(&self, &mut PerWindowState, &mut egui::Ui, &ProgramStatusLook)`
+//! * `FreminalGui::show_tab_bar(&self, &mut PerWindowState, &mut egui::Ui, &ProgramStatusLook, ChromeSnapshotStart)`
 //!   exists and is visible from `gui`. What it returns is dropped, so a
-//!   `TabBarAction` and a `TabBarOutput` both work.
+//!   `TabBarAction` and a `TabBarOutput` both work. A version whose tab bar
+//!   draws from the live panes takes no sample, and needs [`sample_tab_bar`]
+//!   and the last argument dropped.
 //! * `PerWindowState::dragging_tab` exists and has an `is_some` (an
 //!   `Option` of anything).
 //! * The construction calls: `FreminalGui::with_startup_state`,
@@ -79,7 +81,9 @@ use freminal_common::args::Args;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::Config;
 
+use super::app_impl::TabBarVisibility;
 use super::app_impl::window_bench::detached_pane;
+use super::chrome_damage::{ChromeSnapshotStart, PasswordIndicator, TabBarSample};
 use super::panes::PaneIdGenerator;
 use super::program_status_watch::{ProgramStatusLook, refresh_program_status};
 use super::renderer::WindowPostRenderer;
@@ -122,6 +126,25 @@ pub const fn pointer_released(x: f32, y: f32) -> egui::Event {
     }
 }
 
+/// Sample `win`'s chrome as a frame does before it draws the tab bar, which
+/// draws the locks the sample holds.
+pub(super) fn sample_tab_bar(
+    gui: &FreminalGui,
+    win: &mut PerWindowState,
+    status_look: &ProgramStatusLook,
+) -> ChromeSnapshotStart {
+    let indicator = PasswordIndicator::from_config(gui.config.security.password_indicator);
+    let menu_bar_lock = TabBarSample::lock_of(win.tabs.active_tab(), indicator);
+    win.begin_chrome_snapshot(
+        gui.config.tab_title.policy,
+        &gui.config.tab_title.separator,
+        indicator,
+        status_look,
+        TabBarVisibility::Shown,
+        menu_bar_lock,
+    )
+}
+
 /// One real window of tabs and the real tab bar drawn over it, built once and
 /// driven frame by frame.
 pub struct TabBarFixture {
@@ -136,6 +159,10 @@ pub struct TabBarFixture {
     /// The proof the bar draws its badges from: the window's records were
     /// loaded once at construction, and the fixture's tabs never publish.
     status_look: ProgramStatusLook,
+    /// Where the chrome sample the bar draws its locks from is, taken when the
+    /// tabs were last set up. Sampling is the frame's cost, not the bar's, so
+    /// it stays out of the timed frame.
+    sampled: ChromeSnapshotStart,
 }
 
 impl TabBarFixture {
@@ -197,6 +224,7 @@ impl TabBarFixture {
         // real window does that before it draws the bar, so the refresh is the
         // program-status watch's cost and stays out of the timed frame.
         let status_look = refresh_program_status(&mut win.tabs);
+        let sampled = sample_tab_bar(&gui, &mut win, &status_look);
 
         Some(Self {
             gui,
@@ -204,6 +232,7 @@ impl TabBarFixture {
             width,
             bar_middle: 0.0,
             status_look,
+            sampled,
         })
     }
 
@@ -235,6 +264,7 @@ impl TabBarFixture {
         if let Some(id) = collapse {
             self.win.tabs.toggle_group_collapse(id).ok()?;
         }
+        self.sampled = sample_tab_bar(&self.gui, &mut self.win, &self.status_look);
         Some(self)
     }
 
@@ -266,6 +296,7 @@ impl TabBarFixture {
         let gui = &self.gui;
         let win = &mut self.win;
         let status_look = &self.status_look;
+        let sampled = self.sampled;
         let mut bar_middle = self.bar_middle;
         let mut full = ctx.run_ui(raw_input, |root_ui| {
             let frame = gui
@@ -274,7 +305,7 @@ impl TabBarFixture {
             let bar = egui::Panel::top("tab_bar")
                 .frame(frame)
                 .show(root_ui, |ui| {
-                    std::hint::black_box(gui.show_tab_bar(win, ui, status_look));
+                    std::hint::black_box(gui.show_tab_bar(win, ui, status_look, sampled));
                 });
             bar_middle = bar.response.rect.center().y;
         });

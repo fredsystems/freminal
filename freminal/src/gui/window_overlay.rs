@@ -793,6 +793,7 @@ mod tests {
     };
     use crate::gui::consent::ConsentOutcome;
     use crate::gui::search::{SearchBarAction, show_search_bar};
+    use crate::gui::tab_bar_bench::sample_tab_bar;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::config::Config;
     use freminal_common::keybindings::KeyAction;
@@ -1212,7 +1213,8 @@ mod tests {
                 let palette_cover = gui.command_palette_cover(win);
                 let held = gui.overlay_ahead_of_panes(win);
                 let before_bar = TabDrag::before_bar(win);
-                let bar = gui.show_tab_bar(win, ui, &status_look);
+                let sampled = sample_tab_bar(gui, win, &status_look);
+                let bar = gui.show_tab_bar(win, ui, &status_look, sampled);
                 let drag = TabDrag {
                     before_bar,
                     drawn: bar.drag,
