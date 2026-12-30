@@ -1933,12 +1933,20 @@ if a test needs loosening, or if a paired preview and revert action appears.
 - **79.7 — Editor logic.** _Files:_ new `theme_editor.rs`; one `mod` line. Hex parsing, a colour
   conversion that keeps the hue of a grey, duplicate, rename, delete, and refusing to save invalid text
   (`R78.16`), and `79.C11`. No drawing. It shares a commit with 79.8 if the lints refuse uncalled code. _Tests:_ each
-  rule from both sides. _Stop:_ a rule has no ruling.
+  rule from both sides. _Stop:_ a rule has no ruling. **Done 2026-12-29,** in one commit with 79.8, because
+  the lints refuse uncalled code. Hue, saturation and value are kept beside each colour, so neither a grey
+  nor black loses them. Renaming follows each keystroke, as in the presets editor. Deleting a theme in use is
+  refused even where a built-in theme would take its place.
 - **79.8 — The editor panel.** _Files:_ `settings_theme.rs`, `theme_editor.rs`, `settings.rs`,
   `config_reference.rs`. Duplicate a built-in theme, edit it live and save it, with a sample that shows
   all 22 colours. _Tests:_ the whole flow by key events alone; every control has its own accessible
   name; an edit reaches the saved file; Cancel restores. _Stop:_ it needs a popup or an overlay.
-  **Second hands-on build.**
+  **Second hands-on build,** replaced by the one validation run of the version.
+  **Done 2026-12-29.** The drawing is in a new `theme_editor_panel.rs`. The 22 colours are a list of one Tab
+  stop with one set of controls for the chosen colour; a set for each would be about 150 stops. A copy is put
+  in use where it was taken from, so its edits show at once. `config_reference.rs` did not need changing.
+  `settings_dispatch.rs` gained an end-to-end test, and `79.C12` is fixed here. A number box given something
+  that is no number shows the old value again, which is egui's behaviour.
 - **79.9 — Documentation and branch review.** _Files:_ `docs/configuration.md`,
   `Documents/DESIGN_DECISIONS.md`, `changelog.d/`, a `config_toml` fuzz seed, this section. _Tests:_
   each changelog sentence checked against the diff; `fuzz-replay`; `lint-markdown`. _Stop:_ the review
@@ -2003,7 +2011,7 @@ comes to rely on it, it belongs in `EGUI_UPGRADE_ASSUMPTIONS.md`.
 ### Task 79 hands-on steps
 
 For the maintainer's one validation run of v0.14.0. **Nobody has seen any of this on screen yet**: it has
-been checked only by automated tests. The steps cover 79.1 to 79.5; the theme editor's are added with 79.8.
+been checked only by automated tests. The steps cover 79.1 to 79.8.
 
 _Setup._ Put this in a file, for example `/tmp/theme-test.toml`:
 
@@ -2072,6 +2080,29 @@ ansi = [
 4. **Do:** in the file, change `mine`'s background to `#0d0d3a`, save, and choose Reload Config from the menu.
    **Expect:** open terminals turn dark blue at once. **On `main`:** cannot be tried.
 
+_The theme editor (79.8)._ Carry on from there. It is at the bottom of the Theme tab, under "Your themes".
+None of this is on `main`, which has no custom themes, so every step fails there, except step 7.
+
+1. **Do:** press Tab until "Copy the dark theme" is highlighted, and press Enter. **Expect:** "mine copy" is
+   the dark theme, and its name is selected in the name box.
+2. **Do:** type `test`. **Expect:** the name changes in every list as you type.
+3. **Do:** using only the keyboard, choose Background in the list of colours, Tab to the hue slider and hold
+   Right. **Expect:** the terminal, the menus and the sample change colour as the slider moves.
+4. **Do:** drag Saturation to 0 and back with the mouse. **Expect:** the background turns grey, then returns
+   to the same hue.
+5. **Do:** choose Cursor, turn "Choose automatically" off and on. **Expect:** the cursor does not change
+   colour, and the controls below work only while it is off.
+6. **Do:** choose Red, type `red` in the hex box and press Apply. **Expect:** nothing is saved, a message says
+   what to fix, and the box has the focus.
+7. **Do:** type `#ff0000` there, Tab to Apply and press Enter twice. **Expect:** it saves both times, and Apply
+   stays highlighted. **On `main`:** the first press takes the highlight away (`79.C12`).
+8. **Do:** press Delete under the list of your themes. **Expect:** it is refused, and the message says the dark
+   theme uses it. Choose another dark theme and press Delete again: it is gone.
+9. **Do:** press Cancel, then Discard. **Expect:** the terminal shows `test` again, as last applied.
+
+_Questions only the maintainer can answer:_ is the editor easy enough to find below two lists of 27 themes, and
+does the sample say enough about a theme that is not in use?
+
 _A question only the maintainer can answer:_ does the 200 ms pause before a preview feel right? It is there
 so that crossing the list cannot flash the terminals (`79.C6`), and it bounds the changes pointing causes to
 five a second. A shorter pause weakens that bound.
@@ -2132,9 +2163,11 @@ From the review of 79.1 to 79.4 (2026-12-29):
   preference. So a theme drafted for the other one is not shown in the windows that would use it, and
   after an OS switch during a preview they keep the old preview. Also on `main`. _Fix:_ preview each
   window's own drafted theme. _Verified by_ `two_schemes` tests of both cases. _Fixed in 79.5._
+- **`79.C12` — The first Apply took the keyboard focus off the button** (`settings.rs`). The status line it
+  adds moved the bottom buttons to new ids. Also on `main`. _Fixed in 79.8:_ the row has an id of its own.
 - **`79.C11` — Two custom themes can differ only by spaces around their names** (`custom_theme.rs`), and
   look the same in a list. _Fix:_ the editor trims a new name and refuses one that then matches another;
-  a config that already holds both still loads. _Home:_ 79.7.
+  a config that already holds both still loads. _Fixed in 79.7._
 
 Accepted:
 

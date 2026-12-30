@@ -117,6 +117,8 @@ mod tab_strip_entries;
 mod tab_strip_layout;
 #[cfg(test)]
 mod test_support;
+mod theme_editor;
+mod theme_editor_panel;
 mod toast;
 #[doc(hidden)]
 pub mod toast_layout_bench;

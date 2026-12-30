@@ -1,8 +1,11 @@
 kind = "added"
 area = "themes"
-summary = "Colour themes of your own can be written in `config.toml` and used wherever a built-in theme can."
+summary = "Make colour themes of your own, in the Settings window or in `config.toml`, and use them wherever a built-in theme can be used."
 details = """
-Each is a `[custom_themes.NAME]` table with `foreground`, `background` and 16 `ansi` colours; the
+On the Theme tab of Settings, copy any theme and change its 22 colours by hex value or by hue,
+saturation and value. Open terminals that use the theme show each change as you make it.
+
+In the config file each theme is a `[custom_themes.NAME]` table with `foreground`, `background` and 16 `ansi` colours; the
 cursor and selection colours are optional. Name one in `[theme]` or in a preset, or choose it in
 Settings, where your themes come first in the lists. New colours show in open terminals after Apply or
 Reload Config. A theme with a built-in theme's config name is used in place of the built-in one.

@@ -2456,9 +2456,12 @@ mod tests {
 
     impl ThemeSession {
         fn open() -> Self {
+            Self::open_with(&preset_config(ThemeMode::Auto, &[]))
+        }
+
+        fn open_with(config: &Config) -> Self {
             let dir = freminal_common::test_temp::tempdir().expect("tempdir");
-            let config = preset_config(ThemeMode::Auto, &[]);
-            let (mut gui, windows) = gui_with_windows(&config, &[1, 1]);
+            let (mut gui, windows) = gui_with_windows(config, &[1, 1]);
             if let Some(win) = gui.windows.get_mut(&WindowId::for_test(2)) {
                 win.os_color_scheme = ColorScheme::Dark;
             }
@@ -2468,7 +2471,7 @@ mod tests {
             let mut clock = 0.0;
             gui.settings_modal = SettingsModal::new(Some(dir.path().join("config.toml")));
             gui.settings_modal
-                .open(&config, Vec::new(), ColorScheme::Light);
+                .open(config, Vec::new(), ColorScheme::Light);
             gui.settings_modal.set_active_tab(SettingsTab::Theme);
             gui.applied_preview = gui.settings_modal.committed_preview().clone();
             let mut tree = None;
@@ -2533,6 +2536,44 @@ mod tests {
         fn sent(&self) -> Vec<Vec<String>> {
             seen(&self.panes)
         }
+
+        fn key_with(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            self.frame_after(0.1, vec![event(true), event(false)]);
+            self.frame_after(0.1, Vec::new());
+        }
+
+        fn key(&mut self, key: egui::Key) {
+            self.key_with(key, egui::Modifiers::NONE);
+        }
+
+        /// What assistive technology calls the control with the focus.
+        fn focused(&self) -> &str {
+            self.tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == self.tree.focus)
+                .and_then(|(_, node)| node.label())
+                .unwrap_or_default()
+        }
+
+        /// Press Tab until the focus is on a control whose name starts with
+        /// `name`.
+        fn tab_to(&mut self, name: &str) {
+            for _ in 0..90 {
+                if self.focused().starts_with(name) {
+                    return;
+                }
+                self.key(egui::Key::Tab);
+            }
+            panic!("Tab never reached {name:?}, last on {:?}", self.focused());
+        }
     }
 
     /// What the two windows of a [`ThemeSession`] are sent for Nord.
@@ -2569,13 +2610,6 @@ mod tests {
         let mut session = ThemeSession::open();
         session.hover(session.node("Nord, dark theme").1);
         assert_eq!(session.sent(), nord_everywhere());
-        // The first Apply adds the status line, which moves the buttons to
-        // new ids and so takes the focus from the one pressed. From then on a
-        // held key stays on it.
-        session.request(egui::accesskit::Action::Click, "Apply");
-        session.frame_after(0.3, Vec::new());
-        session.frame_after(0.3, Vec::new());
-        drop(session.sent());
         session.request(egui::accesskit::Action::Focus, "Apply");
         let apply = session.node("Apply").0;
 
@@ -2590,6 +2624,44 @@ mod tests {
             session.frame_after(0.033, vec![press]);
         });
         assert_eq!(session.tree.focus, apply, "every press was on Apply");
+    }
+
+    /// The background each window draws its chrome with.
+    fn chrome_backgrounds(gui: &crate::gui::FreminalGui) -> [(u8, u8, u8); 2] {
+        [1, 2].map(|n| {
+            gui.chrome_palette(&gui.windows[&WindowId::for_test(n)])
+                .background
+        })
+    }
+
+    #[test]
+    fn a_custom_theme_edited_by_keys_reaches_panes_and_chrome_and_discard_takes_it_back() {
+        let mut config = preset_config(ThemeMode::Dark, &[]);
+        config.custom_themes.set("mine".to_owned(), grey_theme(40));
+        config.theme.dark_name = "mine".to_owned();
+        let mut session = ThemeSession::open_with(&config);
+
+        session.tab_to("Text, #");
+        session.key(egui::Key::ArrowDown);
+        session.key(egui::Key::Enter);
+        session.tab_to("Background, hex colour");
+        session.key_with(egui::Key::A, egui::Modifiers::COMMAND);
+        assert_eq!(backgrounds(&session.panes), vec![Vec::<u8>::new(); 2]);
+
+        session.frame_after(0.1, vec![egui::Event::Text("#556677".to_owned())]);
+        session.frame_after(0.1, Vec::new());
+
+        assert_eq!(backgrounds(&session.panes), vec![vec![0x55]; 2]);
+        assert_eq!(chrome_backgrounds(&session.gui), [(0x55, 0x66, 0x77); 2]);
+
+        session.tab_to("Cancel");
+        session.key(egui::Key::Enter);
+        session.tab_to("Discard");
+        session.key(egui::Key::Enter);
+
+        assert!(!session.gui.settings_modal.is_open);
+        assert_eq!(backgrounds(&session.panes), vec![vec![40]; 2]);
+        assert_eq!(chrome_backgrounds(&session.gui), [(40, 40, 40); 2]);
     }
 
     #[test]

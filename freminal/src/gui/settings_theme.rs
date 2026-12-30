@@ -7,13 +7,14 @@
 //! used in each.
 //!
 //! The themes offered, here and in the Presets tab, are the custom ones of the
-//! draft followed by the built-in ones.
+//! draft followed by the built-in ones. Below the lists is the editor of the
+//! custom ones.
 
 use std::time::{Duration, Instant};
 
 use egui::accesskit::Action;
 use egui::{Event, FocusDirection, Id, Key, Response, Ui};
-use freminal_common::config::{ThemeConfig, ThemeMode};
+use freminal_common::config::ThemeMode;
 use freminal_common::custom_theme::CustomThemesConfig;
 use freminal_common::themes::{self, SharedTheme, ThemePalette};
 
@@ -21,6 +22,8 @@ use super::chrome_paint::row::{RowLabel, RowState, TabStop, item_row_with_stop};
 use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
 use super::settings_scroll::{SCROLL_HINT, keep_in_view, scroll_by_keys};
+use super::theme_editor::{ThemeDraft, ThemeEditor};
+use super::theme_editor_panel;
 use super::visual_preview::DebouncedPreview;
 
 /// How long what is pointed at has to stay the same before it is previewed.
@@ -241,12 +244,14 @@ fn pointer_used(ui: &Ui) -> bool {
 /// Draw the tab.
 pub(super) fn show(
     ui: &mut Ui,
-    theme: &mut ThemeConfig,
-    custom: &CustomThemesConfig,
+    draft: &mut ThemeDraft<'_>,
+    editor: &mut ThemeEditor,
     pointing: &mut ThemePointing,
     shape: ChromeShape,
     access: ThemeAccess,
 ) {
+    let theme = &mut *draft.theme;
+    let custom = &*draft.custom_themes;
     if access == ThemeAccess::ReadOnly {
         ui.label(SCROLL_HINT);
         scroll_by_keys(ui);
@@ -262,12 +267,20 @@ pub(super) fn show(
     ui.add_space(8.0);
 
     // A row's id is known once it is drawn, so the last frame's are kept.
-    let memories = [ThemeList::Dark, ThemeList::Light]
-        .map(|list| ui.scope_id().with(("one_stop_list", list.id_salt())));
-    let ids: [Vec<Id>; 2] =
+    // The keys of a frame are acted on once, for the two theme lists and the
+    // editor's two together.
+    let [edit_salt, color_salt] = theme_editor_panel::LIST_SALTS;
+    let memories = [
+        ThemeList::Dark.id_salt(),
+        ThemeList::Light.id_salt(),
+        edit_salt,
+        color_salt,
+    ]
+    .map(|salt| ui.scope_id().with(("one_stop_list", salt)));
+    let ids: [Vec<Id>; 4] =
         memories.map(|memory| ui.data(|data| data.get_temp(memory)).unwrap_or_default());
-    let keys = keys_in_lists(ui, [&ids[0], &ids[1]]);
-    let [dark_keys, light_keys] = [0, 1].map(|list| ListInput {
+    let keys = keys_in_lists(ui, [&ids[0], &ids[1], &ids[2], &ids[3]]);
+    let [dark_keys, light_keys, edit_keys, color_keys] = [0, 1, 2, 3].map(|list| ListInput {
         memory: memories[list],
         focus: keys.focus.and_then(|(at, row)| (at == list).then_some(row)),
         chose: keys.chose[list],
@@ -318,7 +331,12 @@ pub(super) fn show(
     }
 
     // Read-only rows are disabled, so none is hovered or focused.
+    // What is in the editor is not in these lists, so it points at nothing.
     pointing.update(ui, [&dark_list, &light_list], chosen);
+
+    if access == ThemeAccess::Editable {
+        theme_editor_panel::show(ui, draft, editor, shape, [edit_keys, color_keys]);
+    }
 }
 
 fn show_mode_selector(ui: &mut Ui, mode: &mut ThemeMode) {
@@ -379,7 +397,7 @@ fn show_list<'a>(
 }
 
 /// What one frame of a list was used for.
-struct ListUse<'a, T> {
+pub(super) struct ListUse<'a, T> {
     /// The item whose row was clicked, by the pointer or by a key left to
     /// egui.
     clicked: Option<&'a T>,
@@ -393,14 +411,14 @@ struct ListUse<'a, T> {
 
 impl<'a, T> ListUse<'a, T> {
     /// The item chosen in this frame.
-    fn picked(&self) -> Option<&'a T> {
+    pub(super) fn picked(&self) -> Option<&'a T> {
         self.clicked.or(self.keyed)
     }
 }
 
 /// What the keys of the frame left for one list.
 #[derive(Debug, Clone, Copy)]
-struct ListInput {
+pub(super) struct ListInput {
     /// Where the ids of the list's rows are kept for the next frame.
     memory: Id,
     /// The row of this list that has the focus.
@@ -414,7 +432,7 @@ struct ListInput {
 /// Tab reaches the row that has the focus, or else the one at `chosen`. The
 /// keys themselves are acted on by [`keys_in_lists`].
 /// `row` draws the row of one item, given its position.
-fn one_stop_list<'a, T>(
+pub(super) fn one_stop_list<'a, T>(
     ui: &mut Ui,
     items: &'a [T],
     chosen: usize,
@@ -686,7 +704,7 @@ fn show_theme_preview(ui: &mut Ui, theme: &ThemePalette) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::gui) mod tests {
     //! Every test drives the real Settings window. A row is told apart from the
     //! row of the same name in the other list by where it is painted, and
     //! followed from then on by its `AccessKit` id.
@@ -696,7 +714,7 @@ mod tests {
     use egui::accesskit::{Node, NodeId, Toggled, TreeUpdate};
     use egui::{Event, Key, Modifiers};
     use freminal_common::buffer_states::modes::theme::ColorScheme;
-    use freminal_common::config::{self, Config};
+    use freminal_common::config::{self, Config, ThemeConfig};
 
     use super::*;
     use crate::gui::settings::{SettingsAction, SettingsModal, SettingsTab};
@@ -710,27 +728,28 @@ mod tests {
     const DARK: usize = 0;
     const LIGHT: usize = 1;
 
-    struct Painted {
-        text: String,
-        place: egui::Rect,
-        clip: egui::Rect,
+    pub(in crate::gui) struct Painted {
+        pub(in crate::gui) text: String,
+        pub(in crate::gui) place: egui::Rect,
+        pub(in crate::gui) clip: egui::Rect,
     }
 
-    struct Window {
-        ctx: egui::Context,
-        modal: SettingsModal,
-        tree: Option<TreeUpdate>,
-        painted: Vec<Painted>,
-        fills: Vec<egui::Color32>,
-        size: egui::Vec2,
+    pub(in crate::gui) struct Window {
+        pub(in crate::gui) ctx: egui::Context,
+        pub(in crate::gui) modal: SettingsModal,
+        pub(in crate::gui) tree: Option<TreeUpdate>,
+        pub(in crate::gui) painted: Vec<Painted>,
+        pub(in crate::gui) fills: Vec<egui::Color32>,
+        pub(in crate::gui) rects: Vec<egui::epaint::RectShape>,
+        pub(in crate::gui) size: egui::Vec2,
         /// Everything the window has asked of its caller.
-        actions: Vec<SettingsAction>,
+        pub(in crate::gui) actions: Vec<SettingsAction>,
         /// egui's clock, in seconds.
-        clock: f64,
+        pub(in crate::gui) clock: f64,
         /// How soon the last frame asked to be followed by another.
-        repaint: Duration,
-        path: PathBuf,
-        _dir: tempfile::TempDir,
+        pub(in crate::gui) repaint: Duration,
+        pub(in crate::gui) path: PathBuf,
+        pub(in crate::gui) _dir: tempfile::TempDir,
     }
 
     fn collect(shape: &egui::epaint::Shape, clip: egui::Rect, window: &mut Window) {
@@ -740,7 +759,10 @@ mod tests {
                 place: text.visual_bounding_rect(),
                 clip,
             }),
-            egui::epaint::Shape::Rect(rect) => window.fills.push(rect.fill),
+            egui::epaint::Shape::Rect(rect) => {
+                window.fills.push(rect.fill);
+                window.rects.push(rect.clone());
+            }
             egui::epaint::Shape::Vec(shapes) => {
                 for inner in shapes {
                     collect(inner, clip, window);
@@ -752,7 +774,7 @@ mod tests {
 
     impl Window {
         /// Settings opened on a config file holding `toml`, on the Theme tab.
-        fn open(toml: &str) -> Self {
+        pub(in crate::gui) fn open(toml: &str) -> Self {
             let dir = freminal_common::test_temp::tempdir().expect("tempdir");
             let path = dir.path().join("config.toml");
             std::fs::write(&path, toml).expect("write the config");
@@ -768,6 +790,7 @@ mod tests {
                 tree: None,
                 painted: Vec::new(),
                 fills: Vec::new(),
+                rects: Vec::new(),
                 size: TALL,
                 actions: Vec::new(),
                 clock: 0.0,
@@ -780,7 +803,7 @@ mod tests {
         }
 
         /// One frame, `seconds` after the last.
-        fn frame_after(&mut self, seconds: f64, events: Vec<Event>) {
+        pub(in crate::gui) fn frame_after(&mut self, seconds: f64, events: Vec<Event>) {
             self.clock += seconds;
             let input = egui::RawInput {
                 time: Some(self.clock),
@@ -798,6 +821,7 @@ mod tests {
             });
             self.painted.clear();
             self.fills.clear();
+            self.rects.clear();
             for clipped in std::mem::take(&mut output.shapes) {
                 collect(&clipped.shape, clipped.clip_rect, self);
             }
@@ -811,18 +835,18 @@ mod tests {
             output.drop_without_applying_deltas();
         }
 
-        fn frame(&mut self, events: Vec<Event>) {
+        pub(in crate::gui) fn frame(&mut self, events: Vec<Event>) {
             self.frame_after(1.0 / 60.0, events);
         }
 
         /// Long enough for a scroll animation to finish.
-        fn settle(&mut self) {
+        pub(in crate::gui) fn settle(&mut self) {
             for _ in 0..40 {
                 self.frame(Vec::new());
             }
         }
 
-        fn key_with(&mut self, key: Key, modifiers: Modifiers) {
+        pub(in crate::gui) fn key_with(&mut self, key: Key, modifiers: Modifiers) {
             let event = |pressed| Event::Key {
                 key,
                 physical_key: Some(key),
@@ -834,11 +858,11 @@ mod tests {
             self.settle();
         }
 
-        fn key(&mut self, key: Key) {
+        pub(in crate::gui) fn key(&mut self, key: Key) {
             self.key_with(key, Modifiers::NONE);
         }
 
-        fn click(&mut self, pos: egui::Pos2) {
+        pub(in crate::gui) fn click(&mut self, pos: egui::Pos2) {
             let button = |pressed| Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -853,7 +877,7 @@ mod tests {
         }
 
         /// The `nth` painting of `text`, from the top.
-        fn painted(&self, text: &str, nth: usize) -> &Painted {
+        pub(in crate::gui) fn painted(&self, text: &str, nth: usize) -> &Painted {
             self.painted
                 .iter()
                 .filter(|painted| painted.text == text)
@@ -861,11 +885,11 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text:?} is not painted {} times", nth + 1))
         }
 
-        fn shows(&self, text: &str) -> bool {
+        pub(in crate::gui) fn shows(&self, text: &str) -> bool {
             self.painted.iter().any(|painted| painted.text == text)
         }
 
-        fn node(&self, id: NodeId) -> &Node {
+        pub(in crate::gui) fn node(&self, id: NodeId) -> &Node {
             let tree = self.tree.as_ref().expect("an accessibility tree");
             tree.nodes
                 .iter()
@@ -873,7 +897,7 @@ mod tests {
                 .expect("the node is in the tree")
         }
 
-        fn bounds(&self, id: NodeId) -> egui::Rect {
+        pub(in crate::gui) fn bounds(&self, id: NodeId) -> egui::Rect {
             let bounds = self.node(id).bounds().expect("the node has bounds");
             let point = |x: f64, y: f64| {
                 use conv2::ConvUtil;
@@ -886,7 +910,7 @@ mod tests {
         }
 
         /// The row called `name` in `list`. The window must be showing both.
-        fn row(&self, list: usize, name: &str) -> NodeId {
+        pub(in crate::gui) fn row(&self, list: usize, name: &str) -> NodeId {
             let at = self.painted(name, list).place.center();
             let tree = self.tree.as_ref().expect("an accessibility tree");
             let rows: Vec<NodeId> = tree
@@ -900,16 +924,16 @@ mod tests {
             rows[0]
         }
 
-        fn is_selected(&self, row: NodeId) -> bool {
+        pub(in crate::gui) fn is_selected(&self, row: NodeId) -> bool {
             self.node(row).toggled() == Some(Toggled::True)
         }
 
-        fn focus(&self) -> NodeId {
+        pub(in crate::gui) fn focus(&self) -> NodeId {
             self.tree.as_ref().expect("an accessibility tree").focus
         }
 
         /// Press Tab until `control` has the focus.
-        fn tab_to(&mut self, control: NodeId) {
+        pub(in crate::gui) fn tab_to(&mut self, control: NodeId) {
             for _ in 0..40 {
                 self.key(Key::Tab);
                 if self.focus() == control {
@@ -920,7 +944,7 @@ mod tests {
         }
 
         /// Tab to the list `row` is in, then move to it with the arrows.
-        fn focus_row(&mut self, list: usize, row: NodeId) {
+        pub(in crate::gui) fn focus_row(&mut self, list: usize, row: NodeId) {
             let rows = self.rows(list);
             for _ in 0..40 {
                 if rows.contains(&self.focus()) {
@@ -941,7 +965,7 @@ mod tests {
 
         /// Tab to the dark list and go to its first row, `first`. Unlike
         /// [`Self::focus_row`], this needs no row to be painted beforehand.
-        fn enter_dark_list_at_the_top(&mut self, first: NodeId) {
+        pub(in crate::gui) fn enter_dark_list_at_the_top(&mut self, first: NodeId) {
             self.tab_to(self.control("Auto (follow OS)"));
             self.key(Key::Tab);
             self.key(Key::Home);
@@ -949,7 +973,7 @@ mod tests {
         }
 
         /// Every row of `list`, top to bottom. The window must be showing both.
-        fn rows(&self, list: usize) -> Vec<NodeId> {
+        pub(in crate::gui) fn rows(&self, list: usize) -> Vec<NodeId> {
             themes::all_themes()
                 .iter()
                 .map(|theme| self.row(list, &theme.name))
@@ -957,7 +981,7 @@ mod tests {
         }
 
         /// The control called `name`.
-        fn control(&self, name: &str) -> NodeId {
+        pub(in crate::gui) fn control(&self, name: &str) -> NodeId {
             let tree = self.tree.as_ref().expect("an accessibility tree");
             tree.nodes
                 .iter()
@@ -966,7 +990,7 @@ mod tests {
         }
 
         /// One frame holding `keys`, pressed in turn.
-        fn press(&mut self, keys: &[(Key, Modifiers)]) {
+        pub(in crate::gui) fn press(&mut self, keys: &[(Key, Modifiers)]) {
             let events = keys
                 .iter()
                 .map(|&(key, modifiers)| Event::Key {
@@ -983,7 +1007,7 @@ mod tests {
         /// Whether the whole height of `row` is on screen. A row's label is
         /// clipped to the scrolled area vertically, but to the row's own
         /// content across, so only the height says anything.
-        fn is_in_view(&self, row: NodeId) -> bool {
+        pub(in crate::gui) fn is_in_view(&self, row: NodeId) -> bool {
             let bounds = self.bounds(row);
             self.painted.iter().any(|painted| {
                 let shown = painted.clip.y_range().expand(0.5);
@@ -993,28 +1017,28 @@ mod tests {
             })
         }
 
-        fn theme(&self) -> &ThemeConfig {
+        pub(in crate::gui) fn theme(&self) -> &ThemeConfig {
             &self.modal.applied_config().theme
         }
 
         /// Move the pointer onto `pos`.
-        fn hover(&mut self, pos: egui::Pos2) {
+        pub(in crate::gui) fn hover(&mut self, pos: egui::Pos2) {
             self.frame(vec![Event::PointerMoved(pos - egui::vec2(1.0, 0.0))]);
             self.frame(vec![Event::PointerMoved(pos)]);
             self.settle();
         }
 
-        fn hover_row(&mut self, list: usize, name: &str) {
+        pub(in crate::gui) fn hover_row(&mut self, list: usize, name: &str) {
             self.hover(self.bounds(self.row(list, name)).center());
         }
 
         /// Move the pointer off both lists, onto the mode's label.
-        fn leave(&mut self) {
+        pub(in crate::gui) fn leave(&mut self) {
             self.hover(self.painted("Theme Mode:", 0).place.center());
         }
 
         /// Press `control` without moving the pointer or the focus.
-        fn activate(&mut self, control: &str) {
+        pub(in crate::gui) fn activate(&mut self, control: &str) {
             let request = egui::accesskit::ActionRequest {
                 action: egui::accesskit::Action::Click,
                 target_tree: egui::accesskit::TreeId::ROOT,
@@ -1026,7 +1050,7 @@ mod tests {
         }
 
         /// The last preview asked for.
-        fn preview(&self) -> Option<(&VisualPreview, PreviewTrigger)> {
+        pub(in crate::gui) fn preview(&self) -> Option<(&VisualPreview, PreviewTrigger)> {
             self.actions.iter().rev().find_map(|action| match action {
                 SettingsAction::Preview(preview, trigger) => Some((preview, *trigger)),
                 _ => None,
@@ -1038,7 +1062,7 @@ mod tests {
             self.preview().map(|(preview, _)| shown(preview))
         }
 
-        fn saved(&self) -> String {
+        pub(in crate::gui) fn saved(&self) -> String {
             std::fs::read_to_string(&self.path).expect("read the config")
         }
     }
@@ -1604,7 +1628,14 @@ mod tests {
                 window.settle();
 
                 let case = format!("list {list} {modifiers:?} {key:?}");
-                assert_eq!(window.theme().dark_name, DEFAULT, "{case}");
+                // Forwards off the light list is the first button of the
+                // theme editor, which the press is then for.
+                let dark = if (list, modifiers) == (LIGHT, Modifiers::NONE) {
+                    "Catppuccin Mocha copy"
+                } else {
+                    DEFAULT
+                };
+                assert_eq!(window.theme().dark_name, dark, "{case}");
                 assert_eq!(window.theme().light_name, "catppuccin-latte", "{case}");
                 assert!(!rows.contains(&window.focus()), "{case}");
             }

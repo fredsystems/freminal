@@ -11,6 +11,7 @@ use super::icons::ChromeIcon;
 use super::osc99::Osc99Filter;
 use super::settings_presets::{PresetsAccess, PresetsEditor};
 use super::settings_theme::{self, ThemeAccess, ThemePointing};
+use super::theme_editor::{ThemeDraft, ThemeEditor};
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
 use freminal_common::buffer_states::modes::theme::ColorScheme;
@@ -329,6 +330,10 @@ pub struct SettingsModal {
     /// The theme pointed at on the Theme tab. It is previewed in place of the
     /// drafted one, and is never saved or committed.
     theme_pointing: ThemePointing,
+
+    /// The state of the custom theme editor on the Theme tab. It edits the
+    /// draft, and is made to forget its boxes whenever that is replaced.
+    theme_editor: ThemeEditor,
 }
 
 impl SettingsModal {
@@ -367,6 +372,7 @@ impl SettingsModal {
             pending_test_paste: false,
             presets_editor: PresetsEditor::new(),
             theme_pointing: ThemePointing::default(),
+            theme_editor: ThemeEditor::new(),
         }
     }
 
@@ -385,6 +391,7 @@ impl SettingsModal {
         self.pending_close = PendingClose::None;
         self.forget_word_character_boxes();
         self.presets_editor.forget(&mut self.status_message);
+        self.theme_editor.forget(&mut self.status_message);
     }
 
     /// Make the word-character boxes show the draft again on the next frame,
@@ -412,6 +419,7 @@ impl SettingsModal {
     pub fn is_dirty(&self) -> bool {
         // A name that is refused is not in the draft, but closing loses it.
         self.presets_editor.has_unresolved(&self.draft.presets)
+            || self.theme_editor.has_unresolved(&self.draft.custom_themes)
             || Self::serialize_for_baseline(&self.draft) != self.baseline_toml
     }
 
@@ -546,6 +554,7 @@ impl SettingsModal {
         self.pending_close = PendingClose::None;
         self.forget_word_character_boxes();
         self.presets_editor.forget(&mut self.status_message);
+        self.theme_editor.forget(&mut self.status_message);
         // A click held back for a later frame must not outlive its session.
         self.clear_pending_clicks();
         self.theme_pointing = ThemePointing::default();
@@ -651,6 +660,9 @@ impl SettingsModal {
         if prompt_action == SettingsAction::Applied {
             action = prompt_action;
         }
+
+        self.theme_editor
+            .update_status(&self.draft.custom_themes, &mut self.status_message);
 
         if self.active_tab != SettingsTab::Theme {
             self.theme_pointing = ThemePointing::default();
@@ -831,10 +843,15 @@ impl SettingsModal {
                     ThemeAccess::Editable
                 };
                 let shape = ChromeShape::of(self.draft.chrome.profile);
+                let mut draft = ThemeDraft {
+                    custom_themes: &mut self.draft.custom_themes,
+                    theme: &mut self.draft.theme,
+                    presets: &mut self.draft.presets,
+                };
                 settings_theme::show(
                     ui,
-                    &mut self.draft.theme,
-                    &self.draft.custom_themes,
+                    &mut draft,
+                    &mut self.theme_editor,
                     &mut self.theme_pointing,
                     shape,
                     access,
@@ -1630,6 +1647,7 @@ impl SettingsModal {
         self.draft = Config::default();
         self.forget_word_character_boxes();
         self.presets_editor.forget(&mut self.status_message);
+        self.theme_editor.forget(&mut self.status_message);
         self.status_message = Some("Reset to defaults (not saved yet)".to_string());
     }
 
@@ -1651,6 +1669,13 @@ impl SettingsModal {
         is_read_only: bool,
         action: &mut SettingsAction,
     ) {
+        // An id of its own: the status line above comes and goes, and a button
+        // whose id moved with it would lose the keyboard focus.
+        let row = egui::UiBuilder::new().scope_id(egui::Id::unique("settings_action_buttons"));
+        ui.scope_builder(row, |ui| self.show_action_row(ui, is_read_only, action));
+    }
+
+    fn show_action_row(&mut self, ui: &mut Ui, is_read_only: bool, action: &mut SettingsAction) {
         ui.horizontal(|ui| {
             let reset_btn = egui::Button::new("Reset to Defaults");
             if ui
@@ -3271,6 +3296,16 @@ impl SettingsModal {
     fn commit_draft(&mut self) -> SettingsAction {
         if let Some(problem) = self.presets_editor.block_save(&mut self.draft.presets) {
             self.active_tab = SettingsTab::Presets;
+            self.status_message = Some(problem);
+            return SettingsAction::None;
+        }
+        let mut draft = ThemeDraft {
+            custom_themes: &mut self.draft.custom_themes,
+            theme: &mut self.draft.theme,
+            presets: &mut self.draft.presets,
+        };
+        if let Some(problem) = self.theme_editor.block_save(&mut draft) {
+            self.active_tab = SettingsTab::Theme;
             self.status_message = Some(problem);
             return SettingsAction::None;
         }
@@ -5821,5 +5856,60 @@ mod tests {
             after.theme.palette(ColorScheme::Light).background,
             (41, 41, 41)
         );
+    }
+
+    /// A window with the focus on the bottom bar's Apply button.
+    fn focused_on_apply() -> crate::gui::settings_theme::tests::Window {
+        let mut window = crate::gui::settings_theme::tests::Window::open("");
+        let request = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: window.control("Apply"),
+            data: None,
+        };
+        window.frame(vec![egui::Event::AccessKitActionRequest(request)]);
+        window.settle();
+        assert_eq!(window.focus(), window.control("Apply"), "setup");
+        window
+    }
+
+    #[test]
+    fn apply_keeps_the_focus_when_the_status_line_appears() {
+        let mut window = focused_on_apply();
+        let apply = window.focus();
+
+        window.key(egui::Key::Enter);
+
+        assert!(window.shows("Settings applied."));
+        assert_eq!(window.control("Apply"), apply);
+        assert_eq!(window.focus(), apply);
+    }
+
+    #[test]
+    fn apply_keeps_the_focus_when_the_status_line_goes() {
+        let mut window = focused_on_apply();
+        window.modal.status_message = Some("Something to say.".to_owned());
+        window.settle();
+        let apply = window.focus();
+        assert_eq!(window.control("Apply"), apply, "setup");
+
+        window.modal.status_message = None;
+        window.settle();
+
+        assert!(!window.shows("Something to say."));
+        assert_eq!(window.focus(), apply);
+    }
+
+    #[test]
+    fn the_close_prompt_leaves_the_focus_where_it_was() {
+        let mut window = focused_on_apply();
+        let apply = window.focus();
+        window.modal.draft.theme.mode = ThemeMode::Light;
+
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+
+        assert!(window.shows("Save before closing?"));
+        assert_eq!(window.focus(), apply);
     }
 }
