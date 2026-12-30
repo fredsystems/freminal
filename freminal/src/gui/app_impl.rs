@@ -4498,7 +4498,11 @@ impl FreminalGui {
                         PaneStanding::Unfocused
                     };
                     let id = egui::Id::unique(("pane_title_bar", pane_id));
-                    title_bar(ui, id, rect, text, ink, standing);
+                    let press_area = crate::gui::hover_focus::title_bar_press_area(
+                        rect,
+                        win.published.chrome_border_rects(),
+                    );
+                    title_bar(ui, id, rect, press_area, text, ink, standing);
                 }
 
                 // Rect of the currently focused pane; used to decide which

@@ -4048,6 +4048,12 @@ All by the orchestrator, 2026-12-30.
   points of a lower bar, as it already has over the command gutter. This replaces the first target of
   `96.C8`, "no further than over terminal text", which was already met and would have fixed nothing.
 - **`R96.27`** — the gutter acting on a press a divider also takes is not from this task: `FUTURE_PLANS.md` B.138.
+- **`R96.28`** — just under the end of a bar beside a divider, a press in a patch about 5 points wide no longer
+  starts a resize, because the bar's own reach is nearer than the divider's. This is a side effect and not a
+  fault to fix: the divider's own grab area is untouched, and egui's extra reach is a convenience. Taking the
+  bar's sensing out to get it back would bring `96.C8` back.
+- **`R96.29`** — a right click, a middle click and the wheel do nothing on a bar, on purpose, and tests pin it. The
+  bar is not part of the terminal's area, so a right click there never opened the terminal's menu.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -4293,7 +4299,20 @@ Nobody has seen any of this on screen. Completed in 96.7.
   small one, resizes and does not focus. _Superseded target:_ "no further than over terminal text". Terminal
   text senses nothing either, so a divider takes the same 7.5 points of it. _Target (`R96.26`):_ the sensor
   alone, 2.5 points. Rejected: nothing at all, because a divider could then be grabbed from one side only.
-  _Verify:_ presses at literal distances from both kinds of divider, in a real egui context. **Home: 96.7.**
+  _Verify:_ presses at literal distances from both kinds of divider, in a real egui context. **Fixed in 96.7:**
+  - The bar senses drags on the part the sensors leave, and `title_bar_press` judges by the same part. Drags only,
+    because a click would offer screen readers an action that does nothing. A press exactly 3 points from a
+    divider's centre is the bar's. All 16 breaks were caught.
+  - A press on the 2.5 points resizes and does not focus. The case accepted under `96.C7` is another one: a press
+    elsewhere on the bar whose pointer reaches the divider in the same frame does both. The pointer now has to
+    reach the sensor itself, so it is rarer.
+  - **The bar sets no cursor, on purpose.** Nothing on it is a link or a button, and the divider keeps its resize
+    cursor exactly where a press would resize.
+  - **It asks for no extra frame.** The same 181 frames of moving over a bar, resting, pressing, holding and leaving
+    were compared with a bar that senses nothing, and egui asked for the same in every one. A bar is painted the
+    same with the pointer on it. The instruction counts of 96.5 cannot show this: they are of frames in which
+    nothing changed. Holding a button on a bar makes egui report the pointer as in use, which nothing in
+    freminal acts on.
 
 ---
 

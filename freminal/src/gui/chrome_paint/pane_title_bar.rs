@@ -7,8 +7,9 @@
 //!
 //! The bar is an opaque strip in the colour of its pane's borders, so it says
 //! which pane has the focus, and turns to the warning yellows while input is
-//! broadcast. It is read-only; what a click on it does is the pane's business,
-//! and nothing here senses one.
+//! broadcast. It is read-only; what a click on it does is the pane's business.
+//! The bar senses one only so that egui gives the press to it rather than to a
+//! divider beside it, and nothing here acts on it.
 
 use conv2::ConvUtil;
 use conv2::RoundToNearest;
@@ -44,12 +45,15 @@ pub(in crate::gui) enum PaneStanding {
 /// Paint the title bar at `rect` saying `text`, which the caller has already
 /// cleared of control and formatting characters.
 ///
-/// `id` names the bar to screen readers, so it must be the pane's own. The bar
-/// senses nothing.
+/// `id` names the bar to screen readers, so it must be the pane's own.
+/// `press_area` is the part of the bar that senses drags, so that no other
+/// widget's reach takes a press there; the bar never takes keyboard focus. With no
+/// such part it senses nothing.
 pub(in crate::gui) fn title_bar(
     ui: &egui::Ui,
     id: egui::Id,
     rect: egui::Rect,
+    press_area: Option<egui::Rect>,
     text: &str,
     ink: PaneBorderInk,
     standing: PaneStanding,
@@ -74,7 +78,13 @@ pub(in crate::gui) fn title_bar(
         painter.galley(corner, galley, ink);
     }
 
-    ui.interact(rect, id, egui::Sense::empty())
+    // Drag alone takes a press from a neighbour's reach, without offering a
+    // click to screen readers. `Sense::drag` would make the bar a Tab stop.
+    let (area, sense) = press_area.map_or_else(
+        || (rect, egui::Sense::empty()),
+        |area| (area, egui::Sense::DRAG),
+    );
+    ui.interact(area, id, sense)
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
 }
 
@@ -154,7 +164,8 @@ mod tests {
         let mut shapes = Vec::new();
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                title_bar(ui, egui::Id::unique("bar"), rect, text, ink, standing);
+                let id = egui::Id::unique("bar");
+                title_bar(ui, id, rect, Some(rect), text, ink, standing);
             });
             shapes = std::mem::take(&mut output.shapes);
             output.drop_without_applying_deltas();
@@ -342,7 +353,7 @@ mod tests {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 for (id, rect, text) in [("one", BAR, "vim"), ("two", other, "htop")] {
                     let id = egui::Id::unique(id);
-                    title_bar(ui, id, rect, text, INK, PaneStanding::Focused);
+                    title_bar(ui, id, rect, Some(rect), text, INK, PaneStanding::Focused);
                 }
             });
             nodes = output
@@ -368,8 +379,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_pointer_on_the_bar_is_still_the_panes() {
+    /// Whether a widget under the bar is hovered, and then held, with the
+    /// pointer on the bar and `press_area` sensing.
+    fn pressed_under(press_area: Option<egui::Rect>) -> (bool, bool) {
         let ctx = context(StyleProfile::Modern);
         let pane = egui::Rect::from_min_max(BAR.min, egui::pos2(210.0, 200.0));
         let on_bar = egui::pos2(100.0, 30.0);
@@ -388,15 +400,32 @@ mod tests {
             ctx.run_ui(raw, |ui| {
                 let id = egui::Id::unique("pane");
                 response = Some(ui.interact(pane, id, egui::Sense::click_and_drag()));
-                title_bar(ui, id.with("bar"), BAR, "vim", INK, PaneStanding::Focused);
+                title_bar(
+                    ui,
+                    id.with("bar"),
+                    BAR,
+                    press_area,
+                    "vim",
+                    INK,
+                    PaneStanding::Focused,
+                );
             })
             .drop_without_applying_deltas();
             response.expect("the pane was drawn")
         };
         frame(Vec::new());
         frame(vec![egui::Event::PointerMoved(on_bar)]);
-        assert!(frame(Vec::new()).hovered());
-        assert!(frame(vec![button(true)]).is_pointer_button_down_on());
-        assert!(frame(vec![button(false)]).clicked());
+        let hovered = frame(Vec::new()).hovered();
+        let down = frame(vec![button(true)]).is_pointer_button_down_on();
+        (hovered, down)
+    }
+
+    #[test]
+    fn the_bar_takes_the_pointer_from_what_lies_under_its_press_area() {
+        assert_eq!(pressed_under(Some(BAR)), (false, false));
+        assert_eq!(pressed_under(None), (true, true));
+        // A press area elsewhere on the bar leaves this position alone.
+        let beside = egui::Rect::from_min_max(egui::pos2(150.0, BAR.min.y), BAR.max);
+        assert_eq!(pressed_under(Some(beside)), (true, true));
     }
 }
