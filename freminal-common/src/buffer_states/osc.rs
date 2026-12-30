@@ -260,6 +260,8 @@ impl UrlResponse {
     ///   non-empty, UTF-8 value is used, as the link id.
     /// - A URI longer than [`MAX_DECLARED_URL_BYTES`] makes no link: it ends
     ///   the current one, so the text after it does not join the link before.
+    ///   This is decided first, whatever the bytes are. (A sequence too long for
+    ///   the parser never gets here: it is dropped whole, like any other.)
     /// - An id longer than [`MAX_DECLARED_URL_ID_BYTES`] is ignored.
     /// - A URI that is not valid UTF-8 yields `None` (no output).
     #[must_use]

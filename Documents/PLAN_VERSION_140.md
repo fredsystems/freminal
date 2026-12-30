@@ -6027,9 +6027,26 @@ sender chooses both the number of runs and the length of the link (up to the 1 M
   place.
 - **`R270.4` — one commit** for the tests and the fix.
 - **`R270.5` — Task 272 is part of Task 270.** With the cap in place memory still grows with the whole
-  scrollback, not with one block (measurements below). The fix: a block writes each link with the first run
-  that has it, later runs name it by number, and the rows share one allocation again after decoding. A row
-  that repeats no link serialises as before.
+  scrollback, not with one block (measurements below). The fix is under "Links in scrollback".
+- **`R270.6` — the break with Task 268.** `url_work_tests.rs` builds a `Url` directly, so merging the two
+  branches does not compile although git reports no conflict. Predicted from the code, then tried in a scratch
+  copy: with `Url::new(None, name.to_string())` there, the 13,360 tests of the three library crates pass. The
+  change is made when `main` is merged, not before.
+- **`R270.7` — `270.C2` is backlog (`B.137`),** because no production code writes either field.
+- **`R270.8` — `268.C2` / `270.C1`** belongs to whichever task merges second.
+- **`R270.9` — the orchestrator merges `main` into this branch.**
+
+### Task 270: links in scrollback
+
+A block's rows name their links by number, and the block holds the links beside the compressed rows. Once the
+rows are gone, a link that nothing but the block holds is compressed too; one that something else holds
+(another block, a row, the format in use) stays the shared allocation. **So a link's text exists once,
+however the rows are cut into blocks.** Two simpler designs were built and replaced:
+
+1. **Each link written once in each block.** The final review showed that a program which pauses after every
+   line gets a block for every line, so the text was still multiplied (the paused rows in the table below).
+2. **Links always shared, never compressed.** Bounded, but 10,000 rows of `ls --hyperlink` settled at 60 MB
+   instead of 9, and 100,000 at 547 instead of 28.
 
 ### Task 270 measurements
 
@@ -6053,8 +6070,18 @@ Every run had a hard address-space limit (`ulimit -v`): 2,500 MB, or 4,000 MB fo
 | 80      | 10,000 | 8,192      | 4.3 MB  | **allocation fails** | 91            |
 | 300     | 10,000 | 8,192      | 16.1 MB | not run              | 292           |
 
+- **Paused output**, 80 columns, link text that does not compress, stored after every line. Bytes held by
+  the blocks, then by the links they share:
+
+  | Case                              | Sent      | Unfixed         | Fixed                 |
+  | --------------------------------- | --------- | --------------- | --------------------- |
+  | one link, 1,000 short lines       | 10,878    | 7,556,646       | 52,305 + 7,871        |
+  | 79 links in vertical stripes, 500 | 6,577,428 | 313,140,100     | 1,042,500 + 6,224,008 |
+
+- **Links that differ on every name** (`ls --hyperlink`, eight a row) settle at 9 MB for 10,000 rows and 32
+  for 100,000, against 9 and 28 on `main`.
 - **A resize is not needed.** For the 1,000-row case, storing the rows peaks at 176 MB, scrolling back at
-  334 MB and searching at 495 MB; fixed: 15, 10 and 12 MB.
+  334 MB and searching at 495 MB; fixed: 15, 10 and 11 MB.
 - **Extrapolated, not run:** at 655 KB a row (80 runs of 8,192 bytes), 10,000 rows need about 6.6 GB at 80
   columns and 24.6 GB at 300. The 80-column run was made and died at the 2,500 MB limit.
 
@@ -6073,7 +6100,7 @@ few rows bounds it. A changed limit reaches new panes only: it is read where a p
 else.
 
 **The `limit` text in `config_example.toml` stays true.** Fixed, 100,000 rows settle at 21 MB for ordinary
-colored text and 22 MB with a long link. A resize takes that to 849 and 853 MB until the idle pass has run;
+colored text and 22 MB with a long link. A resize takes both to 849 MB until the idle pass has run;
 unfixed code does the same for ordinary text (849).
 
 #### Cost
@@ -6085,45 +6112,54 @@ cell; "two" is two such links in alternate cells.
 
 | Text  | Operation | `main`      | Fixed      | Change |
 | ----- | --------- | ----------- | ---------- | ------ |
-| plain | parse     | 21,714,548  | 21,714,548 | 0.0%   |
-| plain | store     | 2,380,420   | 2,382,939  | +0.1%  |
-| plain | resize    | 10,944,712  | 11,099,598 | +1.4%  |
-| plain | snapshot  | 6,890,904   | 6,790,026  | -1.5%  |
-| plain | shape     | 5,554,183   | 5,510,219  | -0.8%  |
-| `ls`  | parse     | 41,035,602  | 42,036,488 | +2.4%  |
-| `ls`  | store     | 3,933,240   | 4,181,478  | +6.3%  |
-| `ls`  | resize    | 10,824,421  | 11,871,736 | +9.7%  |
-| `ls`  | snapshot  | 5,644,058   | 5,601,341  | -0.8%  |
-| `ls`  | shape     | 36,906,422  | 36,692,969 | -0.6%  |
-| long  | store     | 291,300,436 | 11,017,915 | -96%   |
-| long  | resize    | 272,602,092 | 20,616,646 | -92%   |
-| long  | shape     | 380,150,491 | 18,725,638 | -95%   |
-| two   | snapshot  | 149,246,648 | 33,131,314 | -78%   |
-| two   | shape     | 396,695,709 | 19,180,675 | -95%   |
+| plain | parse     | 21,714,548  | 21,714,550 | 0.0%   |
+| plain | store     | 2,380,420   | 1,763,062  | -25.9% |
+| plain | resize    | 10,944,712  | 11,084,517 | +1.3%  |
+| plain | snapshot  | 6,890,904   | 6,814,476  | -1.1%  |
+| plain | shape     | 5,554,183   | 5,509,184  | -0.8%  |
+| `ls`  | parse     | 41,035,602  | 42,036,490 | +2.4%  |
+| `ls`  | store     | 3,933,240   | 4,488,402  | +14.1% |
+| `ls`  | resize    | 10,824,421  | 12,013,744 | +11.0% |
+| `ls`  | snapshot  | 5,644,058   | 5,616,439  | -0.5%  |
+| `ls`  | shape     | 36,906,422  | 36,694,073 | -0.6%  |
+| long  | store     | 291,300,436 | 9,842,257  | -97%   |
+| long  | resize    | 272,602,092 | 20,089,375 | -93%   |
+| long  | shape     | 380,150,491 | 18,731,891 | -95%   |
+| two   | snapshot  | 149,246,648 | 33,325,683 | -78%   |
+| two   | shape     | 396,695,709 | 19,182,596 | -95%   |
 
-- Gate: 15%. A first design, with the links in a table before the rows, failed it (`ls` store +52%) and was
-  replaced. `Cell` (64 bytes) and `Row` (128) are unchanged; `Url` grows by 8 bytes for each link.
+- Gate: 15%. **`ls` store is the nearest to it, at +14.1%**: two LZ4 passes instead of one. It runs in the idle
+  pass, not while output is read or drawn. The first design failed the gate (+52%), and so did this one at
+  first (+28%); borrowing the rows instead of cloning them paid for it, which is also why plain text is
+  cheaper than on `main`. `Cell` (64 bytes) and `Row` (128) are unchanged; `Url` grows by 8 bytes a link.
 - Task 268's branch does not change the "long" and "two" costs (two, snapshot: 151,439,173), so both fixes
   are needed. It reads the text of an equal pair of links less often; this one never reads that of a
   different pair.
+- **What is left:** equal links sent separately are still compared by their text. Two identical 8 KB links in
+  alternate cells at 300 by 120 cost 18,000 comparisons, about 147 MB read, in one full snapshot, and 387
+  after a one-cell change. The cap bounds it; `R270.2` accepts it.
 
 #### Break checks
 
-Made in a copy, each after a passing control, all recompiled, none a compile error. Every one fails a test:
-hashing the text; comparing the text first; trusting the digest alone; writing a link for each run;
-allocating a link for each run when decoding; a wrong link number (two places); no URI cap; no `id` cap. The
-wrong number passed at first, and the test was extended to catch it.
+Eleven, made in a copy, each after a passing control, all recompiled, none a compile error. Every one fails a
+test: hashing the text; comparing the text first; trusting the digest alone; a fixed digest key; copying a
+link's text into a block; copying it for each run when decoding; a wrong link number; packing links that are
+shared; never packing; no URI cap; no `id` cap. A wrong number and a fixed key passed at first, and tests were added for both.
+
+#### Fuzzing
+
+The scrollback format changed, so fuzzing was considered. `compact_row` decodes rows against a list of two
+links and round-trips what it decodes; a new seed names one link from two runs. `terminal_state` runs the idle
+pass, so it reaches blocks and packing; a new seed puts one link under many styles into scrollback. Bounds on
+memory and work are tests that count (`link_work_tests.rs`), not a fuzz oracle; an oracle belongs to Task 269.
 
 ### Task 270 cleanup entries
 
 - **270.C1 — one limit for detected and declared links.** `MAX_DECLARED_URL_BYTES` (here) and
   `MAX_DETECTED_URL_BYTES` (Task 268) are the same number for the same reason. Move one constant to
-  `freminal-common`. The merge also needs `Url::new(None, name.to_string())` in Task 268's
-  `url_work_tests.rs`, which builds a `Url` directly; git reports no conflict. Scheduled: whichever of the two
-  tasks merges second (`268.C2` is the same entry).
-- **270.C2 — `Url`'s `id` and `url` are public.** Changing either after construction leaves the digest
-  stale. Nothing does. Make them private with accessors. Scheduled: Task 267, after Task 266 has merged,
-  because `freminal/src/gui/terminal/widget.rs` reads them and Task 266's branch changes that file.
+  `freminal-common`. Scheduled: whichever of the two tasks merges second (`268.C2` is the same entry).
+- **270.C2 — writing a link's `id` or `url` would leave its digest stale.** Link equality would then be wrong.
+  Every use today is a read. _Scheduled:_ `FUTURE_PLANS.md` B.137 (`R270.7`).
 
 ### Task 270 hands-on steps
 

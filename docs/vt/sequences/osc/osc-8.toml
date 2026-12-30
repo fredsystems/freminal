@@ -12,7 +12,8 @@ a full reset (RIS) does.
 
 A URI longer than 8192 bytes makes no link: it is not shortened, and it ends
 the current link. An `id` longer than 250 bytes is ignored and the link is
-kept without one.
+kept without one. A sequence over the 1 MiB limit for any OSC is dropped whole,
+as if it had not been sent, so it does not end the current link.
 
 Only a few schemes actually open on click: `http`, `https`, `ftp` (with
 `//`), `mailto`, and a local `file` URI (an absolute path, no UNC form, and

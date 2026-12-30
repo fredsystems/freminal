@@ -2062,6 +2062,25 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.137 — Writing a Link's `id` or `url` Would Make Link Equality Wrong
+
+**Severity: Low (latent)** | **Reference: Task 270 (`270.C2`, `R270.7`)**
+
+`Url` (`freminal-common/src/buffer_states/url.rs`) stores a digest of its text when it is built. Hashing uses
+only the digest, and comparing rejects on it before reading any text. Its `id` and `url` fields are public, so
+code that wrote either one would leave the digest describing the old text: two links with the same text would
+compare as different, and a changed link would hash as the old one, so a line on screen could keep the old link.
+
+**Nothing does this today.** Every use of the two fields was checked and is a read; a link is always replaced
+whole. Only a comment on the fields prevents it.
+
+**Approach:** make both fields private with accessors, so that a stale digest cannot be written. The readers to
+convert are two places in `freminal/src/gui/terminal/widget.rs` and a few in `freminal-buffer` and tests.
+**Trigger:** the next change to `Url`, or the first code that wants to alter a link in place.
+**Scope:** Small.
+
+---
+
 ### B.130 — Stopping a Recording Waits Without Limit for a Stuck Disk
 
 **Severity: Low** | **Reference: Task 259 (cleanup entry 259.C12); older than that task; read, not run**

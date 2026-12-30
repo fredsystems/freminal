@@ -18,7 +18,7 @@ use std::{
 /// servers. The OSC 8 specification reports 2083 for VTE and iTerm2, which a
 /// signed login URL can exceed.
 ///
-/// The limit on URLs found in plain text must be the same number, so that a
+/// A limit on URLs found in plain text should be the same number, so that a
 /// link does not work or fail depending on how it reached the screen.
 pub const MAX_DECLARED_URL_BYTES: usize = 8192;
 
@@ -177,6 +177,17 @@ mod tests {
         assert_eq!(text_comparisons::take(), 0);
         assert_eq!(x, link(None, &x.url));
         assert_eq!(text_comparisons::take(), 1, "the counter does count");
+    }
+
+    /// A program that knew the key could build links that share a digest.
+    /// `DefaultHasher::new` is the one fixed key at hand; [`RandomState`] cannot
+    /// be given one.
+    #[test]
+    fn the_digest_is_not_made_with_a_known_key() {
+        let mut fixed = std::hash::DefaultHasher::new();
+        let (id, url) = (None::<String>, "https://example.com".to_string());
+        (&id, &url).hash(&mut fixed);
+        assert_ne!(Url::new(id, url).digest, fixed.finish());
     }
 
     #[test]
