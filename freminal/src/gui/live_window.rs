@@ -2818,4 +2818,1089 @@ mod tests {
             );
         }
     }
+
+    /// The dialogs and editors a prompt, or each other, can be over.
+    mod covered_dialogs {
+        use super::*;
+        use crate::gui::close_guard::CloseScope;
+        use crate::gui::consent::ConsentQueue;
+        use crate::gui::consent::{BroadcastPrompt, ClosePrompt, PastePrompt};
+        use crate::gui::group_editor::editor_layer;
+        use crate::gui::icons::ChromeIcon;
+        use crate::gui::menu::{ABOUT_TITLE, SAVE_LAYOUT_TITLE};
+        use crate::gui::paste_guard::{PasteAnalysis, PasteTarget};
+        use crate::gui::tab_groups::TabGroupId;
+        use crate::gui::welcome::WINDOW_TITLE as WELCOME_TITLE;
+        use crate::gui::window_overlay::window_layer;
+
+        /// What the file the layout would be saved over holds.
+        const THEIRS: &str = "# someone else's layout\n";
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Dialog {
+            SaveLayout,
+            Rename,
+            Group,
+        }
+
+        const DIALOGS: [Dialog; 3] = [Dialog::SaveLayout, Dialog::Rename, Dialog::Group];
+
+        /// The prompt put over a dialog.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Cover {
+            /// Confirms on `Ctrl+Enter`.
+            Close,
+            /// Confirms on the command modifier and `Enter`.
+            Paste,
+            /// Confirms on a bare `Enter`.
+            Broadcast,
+        }
+
+        const CTRL: Modifiers = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+
+        /// What has become of a dialog: the text in it while it is open, and
+        /// the name it has applied.
+        #[derive(Debug, PartialEq, Eq)]
+        struct Seen {
+            open: Option<String>,
+            applied: Option<String>,
+        }
+
+        fn seen_open(typed: &str) -> Seen {
+            Seen {
+                open: Some(typed.to_owned()),
+                applied: None,
+            }
+        }
+
+        fn seen_applied(name: &str) -> Seen {
+            Seen {
+                open: None,
+                applied: Some(name.to_owned()),
+            }
+        }
+
+        fn seen_cancelled() -> Seen {
+            Seen {
+                open: None,
+                applied: None,
+            }
+        }
+
+        struct Under {
+            live: Live,
+            dialog: Dialog,
+            /// The group being edited, for [`Dialog::Group`].
+            group: Option<TabGroupId>,
+        }
+
+        impl Under {
+            /// `dialog` open with `dev` typed in it, over a layout library
+            /// that has another `dev`.
+            fn typed(dialog: Dialog) -> Self {
+                let mut under = Self::opened(dialog);
+                under.live.frame(vec![text("dev")]);
+                under.live.settle();
+                assert_eq!(under.seen(), seen_open("dev"), "setup: {dialog:?}");
+                under
+            }
+
+            fn opened(dialog: Dialog) -> Self {
+                let live = Live::new(2);
+                std::fs::write(live.layout_library().join("dev.toml"), THEIRS)
+                    .expect("the library takes a file");
+                live.keys_sent();
+                let mut under = Self {
+                    live,
+                    dialog,
+                    group: None,
+                };
+                under.open(dialog);
+                under
+            }
+
+            fn open(&mut self, dialog: Dialog) {
+                let action = match dialog {
+                    Dialog::SaveLayout => KeyAction::SaveLayout,
+                    Dialog::Rename => KeyAction::RenameTab,
+                    Dialog::Group => KeyAction::AddTabToNewGroup,
+                };
+                open_unsettled(&mut self.live, action);
+                self.live.settle();
+                if dialog == Dialog::Group {
+                    let editor = self.live.win.group_editor.as_ref();
+                    self.group = Some(editor.expect("setup: the editor is open").group);
+                }
+            }
+
+            fn seen(&self) -> Seen {
+                self.seen_of(self.dialog)
+            }
+
+            fn seen_of(&self, dialog: Dialog) -> Seen {
+                let win = &self.live.win;
+                match dialog {
+                    Dialog::SaveLayout => {
+                        let file = self.live.layout_library().join("dev.toml");
+                        let held = std::fs::read_to_string(file).expect("dev.toml");
+                        Seen {
+                            open: self.live.gui.pending_save_layout.clone(),
+                            applied: (held != THEIRS).then(|| "dev".to_owned()),
+                        }
+                    }
+                    Dialog::Rename => Seen {
+                        open: win.renaming_tab.map(|_| win.rename_buffer.clone()),
+                        applied: win.tabs.active_tab().custom_name.clone(),
+                    },
+                    Dialog::Group => Seen {
+                        open: win.group_editor.as_ref().map(|editor| editor.name.clone()),
+                        applied: self
+                            .group
+                            .and_then(|group| win.tabs.group(group))
+                            .and_then(|group| group.name.clone()),
+                    },
+                }
+            }
+
+            fn cover(&mut self, cover: Cover) {
+                open_prompt(&mut self.live, cover);
+                self.live.settle();
+                assert!(self.live.win.consent.is_open(), "setup: {cover:?}");
+            }
+
+            /// Answer the prompt by its `Escape`.
+            fn dismiss(&mut self) {
+                self.live.frame(tap_released(Key::Escape, Modifiers::NONE));
+                assert!(!self.live.win.consent.is_open(), "setup: dismissed");
+            }
+
+            fn enter(&mut self) {
+                self.live.frame(tap_released(Key::Enter, Modifiers::NONE));
+                self.live.settle();
+            }
+
+            /// Every pane has been sent nothing, and once `dialog` is gone
+            /// what is typed arrives whole.
+            fn then_types_at_the_shell(&mut self, context: &str) {
+                self.live.settle();
+                assert_eq!(per_pane(&self.live), nothing(), "{context}");
+                assert!(!self.live.gui.modal_open(&self.live.win), "{context}");
+                for letter in ['a', 'b', 'c'] {
+                    self.live.stroke(TestKey::letter(letter), KeyStroke::Press);
+                    self.live
+                        .stroke(TestKey::letter(letter), KeyStroke::Release);
+                }
+                let focused = self.live.focused();
+                let sent = per_pane(&self.live);
+                assert_eq!(sent, only(focused, "abc"), "{context}");
+            }
+        }
+
+        fn open_prompt(live: &mut Live, cover: Cover) {
+            let tab_id = live.win.tabs.active_tab().id;
+            let pane_id = live.focused();
+            match cover {
+                Cover::Close => live.win.consent.open_close(ClosePrompt {
+                    scope: CloseScope::Tab(tab_id),
+                    running: Vec::new(),
+                }),
+                Cover::Paste => live.win.consent.open_paste(PastePrompt::new(
+                    "sudo ls".to_owned(),
+                    PasteAnalysis::Patterns {
+                        matched: vec!["sudo".to_owned()],
+                    },
+                    PasteTarget { tab_id, pane_id },
+                )),
+                Cover::Broadcast => live.win.consent.open_broadcast(BroadcastPrompt {
+                    tab_id,
+                    pane_count: 2,
+                }),
+            }
+        }
+
+        fn press(pressed: Key, modifiers: Modifiers, down: bool) -> Event {
+            Event::Key {
+                key: pressed,
+                physical_key: Some(pressed),
+                pressed: down,
+                repeat: false,
+                modifiers,
+            }
+        }
+
+        /// A press and its release in one frame, so that the next press is not
+        /// a repeat to egui.
+        fn tap_released(pressed: Key, modifiers: Modifiers) -> Vec<Event> {
+            vec![
+                press(pressed, modifiers, true),
+                press(pressed, modifiers, false),
+            ]
+        }
+
+        /// What can be done at the keyboard, and whether it answers `cover`.
+        fn keyboard(cover: Cover) -> Vec<(&'static str, Vec<Event>, bool)> {
+            // The broadcast prompt takes `Enter` with any modifier.
+            let confirms = |key: &str| match cover {
+                Cover::Close | Cover::Paste => key == "ctrl",
+                Cover::Broadcast => key == "ctrl" || key == "enter",
+            };
+            vec![
+                (
+                    "Ctrl+Enter",
+                    tap_released(Key::Enter, CTRL),
+                    confirms("ctrl"),
+                ),
+                (
+                    "Enter",
+                    tap_released(Key::Enter, Modifiers::NONE),
+                    confirms("enter"),
+                ),
+                ("Escape", tap_released(Key::Escape, Modifiers::NONE), true),
+                ("typing", vec![text("x")], false),
+                ("Tab", tap_released(Key::Tab, Modifiers::NONE), false),
+                (
+                    "typing and Enter",
+                    {
+                        let mut events = vec![text("x")];
+                        events.extend(tap_released(Key::Enter, Modifiers::NONE));
+                        events
+                    },
+                    confirms("enter"),
+                ),
+            ]
+        }
+
+        fn covered_keys_do_nothing(dialog: Dialog) {
+            for cover in [Cover::Close, Cover::Paste, Cover::Broadcast] {
+                for (what, events, answers) in keyboard(cover) {
+                    let context = format!("{dialog:?} under {cover:?}: {what}");
+                    let mut under = Under::typed(dialog);
+                    under.cover(cover);
+                    let ran = under.live.frame(events);
+                    assert_eq!(
+                        !matches!(ran.consent, ConsentOutcome::Idle),
+                        answers,
+                        "{context}"
+                    );
+                    assert_eq!(under.seen(), seen_open("dev"), "{context}");
+                    if !answers {
+                        under.live.settle();
+                        assert_eq!(under.seen(), seen_open("dev"), "{context}");
+                        under.dismiss();
+                    }
+                    under.live.settle();
+                    assert_eq!(under.seen(), seen_open("dev"), "after: {context}");
+                    under.enter();
+                    assert_eq!(under.seen(), seen_applied("dev"), "Enter: {context}");
+                    under.then_types_at_the_shell(&context);
+                }
+            }
+        }
+
+        #[test]
+        fn a_covered_save_layout_prompt_reads_no_keys() {
+            covered_keys_do_nothing(Dialog::SaveLayout);
+        }
+
+        #[test]
+        fn a_covered_rename_reads_no_keys() {
+            covered_keys_do_nothing(Dialog::Rename);
+        }
+
+        #[test]
+        fn a_covered_group_editor_reads_no_keys() {
+            covered_keys_do_nothing(Dialog::Group);
+        }
+
+        /// Where `label` is painted inside the area of `layer`.
+        fn within(live: &Live, shown: &Ran, layer: egui::LayerId, label: &str) -> Option<Pos2> {
+            let area = live.ctx.memory(|memory| memory.area_rect(layer.id))?;
+            // The last painted is the one on top.
+            shown
+                .texts
+                .iter()
+                .rfind(|(text, at)| text == label && area.contains(*at))
+                .map(|&(_, at)| at)
+        }
+
+        #[test]
+        fn a_covered_dialog_ignores_clicks_on_the_prompt_and_beside_it() {
+            for dialog in DIALOGS {
+                // The prompt's own body, then the terminal beside both.
+                for at in ["body", "beside"] {
+                    let context = format!("{dialog:?}: {at}");
+                    let mut under = Under::typed(dialog);
+                    under.cover(Cover::Broadcast);
+                    let layer = under.live.win.consent.layer().expect("a prompt");
+                    let area = under
+                        .live
+                        .ctx
+                        .memory(|memory| memory.area_rect(layer.id))
+                        .expect("it is drawn");
+                    let at = if at == "body" {
+                        area.center_top() + egui::vec2(0.0, 40.0)
+                    } else {
+                        egui::pos2(900.0, 700.0)
+                    };
+                    under.live.click(at);
+                    under.live.settle();
+                    assert!(under.live.win.consent.is_open(), "{context}");
+                    assert_eq!(under.seen(), seen_open("dev"), "{context}");
+                    under.dismiss();
+                    under.enter();
+                    assert_eq!(under.seen(), seen_applied("dev"), "{context}");
+                }
+                // The prompt's buttons.
+                for label in ["Cancel", "Enable Broadcast"] {
+                    let context = format!("{dialog:?}: the prompt's {label}");
+                    let mut under = Under::typed(dialog);
+                    under.cover(Cover::Broadcast);
+                    let shown = under.live.settle();
+                    let layer = under.live.win.consent.layer().expect("a prompt");
+                    let at = within(&under.live, &shown, layer, label)
+                        .unwrap_or_else(|| panic!("{context}: {:?}", shown.texts));
+                    under.live.click(at);
+                    under.live.settle();
+                    assert!(!under.live.win.consent.is_open(), "{context}");
+                    assert_eq!(under.seen(), seen_open("dev"), "{context}");
+                }
+            }
+        }
+
+        /// The middle of the swatch `n` along, in the editor of `group`.
+        fn swatch(under: &mut Under, n: u8) -> Pos2 {
+            let shown = under.live.settle();
+            let layer = editor_layer(under.group.expect("a group"));
+            let area = under
+                .live
+                .ctx
+                .memory(|memory| memory.area_rect(layer.id))
+                .expect("the editor is drawn");
+            let button = shown.at("New Tab in Group");
+            let item = under.live.ctx.global_style().spacing.item_spacing.x;
+            egui::pos2(
+                f32::from(n).mul_add(18.0 + item, area.left() + 6.0 + 9.0),
+                button.y - 25.0,
+            )
+        }
+
+        fn group_colour(under: &Under) -> Option<freminal_common::tab_group::TabGroupColor> {
+            let group = under
+                .group
+                .and_then(|group| under.live.win.tabs.group(group));
+            group.map(|group| group.color)
+        }
+
+        #[test]
+        fn a_covered_group_editor_ignores_clicks_on_its_own_controls() {
+            // Uncovered, the same places act.
+            let mut open = Under::typed(Dialog::Group);
+            let before = group_colour(&open);
+            let at = swatch(&mut open, 3);
+            open.live.click(at);
+            assert_ne!(group_colour(&open), before, "setup: that is a swatch");
+
+            for control in ["swatch", "Ungroup", "Close Group", "New Tab in Group"] {
+                let mut under = Under::typed(Dialog::Group);
+                under.live.queued = Queued::Recorded;
+                let colour = group_colour(&under);
+                let at = if control == "swatch" {
+                    swatch(&mut under, 3)
+                } else {
+                    under.live.settle().at(control)
+                };
+                under.cover(Cover::Broadcast);
+                let tabs = under.live.win.tabs.tab_count();
+                under.live.click(at);
+                under.live.settle();
+                assert!(under.live.win.consent.is_open(), "{control}");
+                assert_eq!(under.seen(), seen_open("dev"), "{control}");
+                assert_eq!(group_colour(&under), colour, "{control}");
+                assert_eq!(under.live.win.tabs.tab_count(), tabs, "{control}");
+            }
+        }
+
+        // An editor in the tab bar leaves the Save Layout prompt's buttons in
+        // view.
+        #[test]
+        fn a_save_layout_prompt_under_an_editor_ignores_clicks_on_its_buttons() {
+            for editor in [Dialog::Rename, Dialog::Group] {
+                for label in ["Save", "Cancel"] {
+                    let context = format!("{label} under {editor:?}");
+                    let mut under = Under::typed(Dialog::SaveLayout);
+                    under.open(editor);
+                    let shown = under.live.settle();
+                    let at = within(&under.live, &shown, window_layer(SAVE_LAYOUT_TITLE), label)
+                        .unwrap_or_else(|| panic!("{context}: {:?}", shown.texts));
+                    under.live.click(at);
+                    under.live.settle();
+                    assert_eq!(under.seen(), seen_open("dev"), "{context}");
+                }
+            }
+        }
+
+        /// How the prompt leaves.
+        #[derive(Debug, Clone, Copy)]
+        enum Leaves {
+            Escape,
+            Click,
+            /// Taken away between two frames, as for a pane that has closed.
+            Withdrawn,
+        }
+
+        fn uncovered(under: &mut Under, cover: Cover, leaves: Leaves) {
+            match leaves {
+                Leaves::Escape => under.dismiss(),
+                Leaves::Click => {
+                    let shown = under.live.settle();
+                    let layer = under.live.win.consent.layer().expect("a prompt");
+                    let at = within(&under.live, &shown, layer, "Cancel").expect("Cancel");
+                    under.live.click(at);
+                }
+                Leaves::Withdrawn => under.live.win.consent = ConsentQueue::default(),
+            }
+            assert!(!under.live.win.consent.is_open(), "setup: {cover:?} left");
+        }
+
+        #[test]
+        fn what_is_typed_in_the_first_free_frame_lands_in_the_field() {
+            let mut failures = Vec::new();
+            for dialog in DIALOGS {
+                for cover in [Cover::Close, Cover::Paste] {
+                    for leaves in [Leaves::Escape, Leaves::Click, Leaves::Withdrawn] {
+                        let mut under = Under::typed(dialog);
+                        under.cover(cover);
+                        uncovered(&mut under, cover, leaves);
+                        under.live.frame(vec![text("x")]);
+                        under.live.settle();
+                        let seen = under.seen();
+                        if seen != seen_open("devx") {
+                            failures.push(format!("{dialog:?}, {cover:?}, {leaves:?}: {seen:?}"));
+                        }
+                        let sent = per_pane(&under.live);
+                        if !sent.is_empty() {
+                            failures.push(format!("{dialog:?}, {cover:?}, {leaves:?}: {sent:?}"));
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn a_prompt_that_arrives_or_leaves_with_a_key_is_taken_in_order() {
+            let enter = || tap_released(Key::Enter, Modifiers::NONE);
+            for dialog in DIALOGS {
+                let both = {
+                    let mut events = vec![text("x")];
+                    events.extend(enter());
+                    events
+                };
+                for (what, events) in [
+                    ("typing", vec![text("x")]),
+                    ("Enter", enter()),
+                    ("typing and Enter", both),
+                ] {
+                    let context = format!("{dialog:?}: {what} as the prompt arrives");
+                    let mut under = Under::typed(dialog);
+                    open_prompt(&mut under.live, Cover::Close);
+                    under.live.frame(events);
+                    under.live.settle();
+                    assert_eq!(under.seen(), seen_open("dev"), "{context}");
+                    assert_eq!(per_pane(&under.live), nothing(), "{context}");
+                }
+
+                let context = format!("{dialog:?}: Enter as the prompt leaves");
+                let mut under = Under::typed(dialog);
+                under.cover(Cover::Close);
+                under.live.win.consent = ConsentQueue::default();
+                under.live.frame(enter());
+                under.live.settle();
+                assert_eq!(under.seen(), seen_applied("dev"), "{context}");
+                under.then_types_at_the_shell(&context);
+            }
+        }
+
+        #[test]
+        fn a_prompt_up_for_one_frame_leaves_the_field_as_it_was() {
+            let mut failures = Vec::new();
+            for dialog in DIALOGS {
+                let mut under = Under::typed(dialog);
+                open_prompt(&mut under.live, Cover::Close);
+                under.live.frame(Vec::new());
+                under.live.win.consent = ConsentQueue::default();
+                under.live.frame(vec![text("x")]);
+                under.live.settle();
+                check(
+                    &mut failures,
+                    &format!("{dialog:?}"),
+                    &under.seen(),
+                    &seen_open("devx"),
+                );
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        // Clicked while covered, a field does not have the focus that typing
+        // goes to.
+        #[test]
+        fn a_click_in_a_covered_field_does_not_give_it_the_typing() {
+            for editor in EDITORS {
+                let mut under = Under::typed(editor);
+                let at = under.live.settle().at("dev");
+                under.cover(Cover::Broadcast);
+                under.live.click(at);
+                under.live.frame(vec![text("x")]);
+                under.live.settle();
+                assert!(under.live.win.consent.is_open(), "{editor:?}");
+                assert_eq!(under.seen(), seen_open("dev"), "{editor:?}");
+            }
+        }
+
+        // egui's modal blocks the pointer from the frame after it appears, so
+        // in the frame it arrives only the field itself can ignore a press.
+        #[test]
+        fn a_press_in_the_frame_a_prompt_arrives_does_not_move_the_cursor() {
+            let mut failures = Vec::new();
+            for dialog in DIALOGS {
+                let mut under = Under::typed(dialog);
+                let at = under.live.settle().at("dev");
+                under.live.frame(vec![Event::PointerMoved(at)]);
+                open_prompt(&mut under.live, Cover::Broadcast);
+                under.live.frame(vec![button(at, true)]);
+                under.live.frame(vec![button(at, false)]);
+                under.live.settle();
+                under.dismiss();
+                under.live.settle();
+                under.live.frame(vec![text("x")]);
+                under.live.settle();
+                check(
+                    &mut failures,
+                    &format!("{dialog:?}"),
+                    &under.seen(),
+                    &seen_open("devx"),
+                );
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        /// Hold `key` through `frames` frames after its press, then let go.
+        fn hold(live: &mut Live, key: Key, modifiers: Modifiers, frames: u8) {
+            for _ in 0..frames {
+                live.frame(vec![press(key, modifiers, true)]);
+            }
+            live.frame(vec![press(key, modifiers, false)]);
+            live.settle();
+        }
+
+        #[test]
+        fn a_key_held_past_the_prompt_it_answered_does_nothing_underneath() {
+            let mut failures = Vec::new();
+            for dialog in DIALOGS {
+                for (cover, key, modifiers) in [
+                    (Cover::Close, Key::Enter, CTRL),
+                    (Cover::Broadcast, Key::Enter, Modifiers::NONE),
+                    (Cover::Close, Key::Escape, Modifiers::NONE),
+                ] {
+                    let context = format!("{dialog:?} under {cover:?}: {key:?} {modifiers:?}");
+                    let mut under = Under::typed(dialog);
+                    under.cover(cover);
+                    under.live.frame(vec![press(key, modifiers, true)]);
+                    assert!(!under.live.win.consent.is_open(), "setup: {context}");
+                    hold(&mut under.live, key, modifiers, 5);
+                    let seen = under.seen();
+                    if seen != seen_open("dev") {
+                        failures.push(format!("held: {context}: {seen:?}"));
+                        continue;
+                    }
+                    // A rename commits on a bare `Enter` only.
+                    under.live.frame(tap_released(key, Modifiers::NONE));
+                    under.live.settle();
+                    let expected = if key == Key::Escape {
+                        seen_cancelled()
+                    } else {
+                        seen_applied("dev")
+                    };
+                    assert_eq!(under.seen(), expected, "fresh: {context}");
+                    under.then_types_at_the_shell(&context);
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        // The prompt does not take a bare `Enter`, so it is still up while the
+        // key is held, and then goes.
+        #[test]
+        fn a_key_pressed_while_covered_does_not_act_by_its_repeat() {
+            let mut failures = Vec::new();
+            for dialog in DIALOGS {
+                let context = format!("{dialog:?}");
+                let mut under = Under::typed(dialog);
+                under.cover(Cover::Close);
+                under
+                    .live
+                    .frame(vec![press(Key::Enter, Modifiers::NONE, true)]);
+                under.live.win.consent = ConsentQueue::default();
+                hold(&mut under.live, Key::Enter, Modifiers::NONE, 5);
+                let seen = under.seen();
+                if seen != seen_open("dev") {
+                    failures.push(format!("{context}: {seen:?}"));
+                    continue;
+                }
+                under.enter();
+                assert_eq!(under.seen(), seen_applied("dev"), "{context}");
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        /// An editor opened over the Save Layout prompt, `tab` typed in it.
+        fn editor_over_save_layout(editor: Dialog) -> Under {
+            let mut under = Under::typed(Dialog::SaveLayout);
+            under.open(editor);
+            under.live.frame(vec![text("tab")]);
+            under.live.settle();
+            assert_eq!(under.seen_of(editor), seen_open("tab"), "setup");
+            assert_eq!(under.seen(), seen_open("dev"), "setup: {editor:?}");
+            under
+        }
+
+        /// Note in `failures` when a dialog is not as `expected`.
+        fn check(failures: &mut Vec<String>, context: &str, seen: &Seen, expected: &Seen) {
+            if seen != expected {
+                failures.push(format!("{context}: {seen:?}, not {expected:?}"));
+            }
+        }
+
+        const EDITORS: [Dialog; 2] = [Dialog::Rename, Dialog::Group];
+
+        #[test]
+        fn the_enter_that_commits_an_editor_does_not_also_save_the_layout() {
+            let mut failures = Vec::new();
+            for editor in EDITORS {
+                for (what, before, expected) in [("Enter", "", "tab"), ("x, Enter", "x", "tabx")] {
+                    let context = format!("{editor:?}: {what}");
+                    let mut under = editor_over_save_layout(editor);
+                    let mut events = if before.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![text(before)]
+                    };
+                    events.extend(tap_released(Key::Enter, Modifiers::NONE));
+                    under.live.frame(events);
+                    under.live.settle();
+                    let editor_seen = under.seen_of(editor);
+                    check(
+                        &mut failures,
+                        &context,
+                        &editor_seen,
+                        &seen_applied(expected),
+                    );
+                    let below = under.seen();
+                    check(&mut failures, &context, &below, &seen_open("dev"));
+                    if below == seen_open("dev") {
+                        under.enter();
+                        assert_eq!(under.seen(), seen_applied("dev"), "{context}");
+                        under.then_types_at_the_shell(&context);
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn the_escape_that_closes_an_editor_does_not_also_cancel_the_save() {
+            let mut failures = Vec::new();
+            for editor in EDITORS {
+                let context = format!("{editor:?}");
+                let mut under = editor_over_save_layout(editor);
+                under.live.frame(tap_released(Key::Escape, Modifiers::NONE));
+                under.live.settle();
+                let editor_seen = under.seen_of(editor);
+                check(&mut failures, &context, &editor_seen, &seen_cancelled());
+                let below = under.seen();
+                check(&mut failures, &context, &below, &seen_open("dev"));
+                if below == seen_open("dev") {
+                    under.live.frame(tap_released(Key::Escape, Modifiers::NONE));
+                    under.live.settle();
+                    assert_eq!(under.seen(), seen_cancelled(), "{context}");
+                    under.then_types_at_the_shell(&context);
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn an_enter_or_escape_held_on_an_editor_does_not_reach_the_save_layout_prompt() {
+            let mut failures = Vec::new();
+            for editor in EDITORS {
+                for key in [Key::Enter, Key::Escape] {
+                    let context = format!("{editor:?}: {key:?}");
+                    let mut under = editor_over_save_layout(editor);
+                    under.live.frame(vec![press(key, Modifiers::NONE, true)]);
+                    hold(&mut under.live, key, Modifiers::NONE, 5);
+                    check(&mut failures, &context, &under.seen(), &seen_open("dev"));
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        // What is typed after the key belongs to what is left.
+        #[test]
+        fn text_after_the_enter_that_commits_an_editor_goes_to_the_prompt_below() {
+            let mut failures = Vec::new();
+            for editor in EDITORS {
+                let context = format!("{editor:?}");
+                let mut under = editor_over_save_layout(editor);
+                let mut events = tap_released(Key::Enter, Modifiers::NONE);
+                events.push(text("x"));
+                under.live.frame(events);
+                under.live.settle();
+                let editor_seen = under.seen_of(editor);
+                check(&mut failures, &context, &editor_seen, &seen_applied("tab"));
+                check(&mut failures, &context, &under.seen(), &seen_open("devx"));
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn text_typed_in_the_frame_a_press_closes_the_group_editor_is_the_editors_alone() {
+            let mut under = editor_over_save_layout(Dialog::Group);
+            let outside = egui::pos2(900.0, 700.0);
+            under.live.frame(vec![Event::PointerMoved(outside)]);
+            under.live.frame(vec![text("x"), button(outside, true)]);
+            under.live.frame(vec![button(outside, false)]);
+            under.live.settle();
+            assert_eq!(under.seen_of(Dialog::Group), seen_applied("tabx"));
+            assert_eq!(under.seen(), seen_open("dev"));
+        }
+
+        /// A menu that can be open over the Save Layout prompt.
+        #[derive(Debug, Clone, Copy)]
+        enum Menu {
+            Bar,
+            Tab,
+            Overflow,
+        }
+
+        /// The Save Layout prompt with `menu` open over it, and an entry the
+        /// menu paints.
+        fn menu_over_save_layout(menu: Menu) -> (Under, &'static str) {
+            let mut under = Under::typed(Dialog::SaveLayout);
+            if matches!(menu, Menu::Overflow) {
+                for _ in 0..30 {
+                    open_unsettled(&mut under.live, KeyAction::NewTab);
+                }
+                under.live.settle();
+            }
+            let shown = under.live.settle();
+            let entry = match menu {
+                Menu::Bar => {
+                    let at = shown.at("Tab");
+                    under.live.click(at);
+                    "New Tab"
+                }
+                Menu::Tab => {
+                    let at = shown.at("tab-b");
+                    under.live.frame(vec![Event::PointerMoved(at)]);
+                    under
+                        .live
+                        .frame(vec![secondary(at, true), secondary(at, false)]);
+                    "Rename Tab\u{2026}"
+                }
+                Menu::Overflow => {
+                    let at = shown.at(ChromeIcon::ChevronDown.rich_text().text());
+                    under.live.click(at);
+                    "tab-b"
+                }
+            };
+            under.live.settle();
+            assert!(
+                egui::Popup::is_any_open(&under.live.ctx),
+                "setup: {menu:?} is open, {entry}"
+            );
+            assert_eq!(under.seen(), seen_open("dev"), "setup: {menu:?}");
+            (under, entry)
+        }
+
+        #[test]
+        fn the_escape_that_closes_a_menu_leaves_the_save_layout_prompt() {
+            for menu in [Menu::Bar, Menu::Tab, Menu::Overflow] {
+                let (mut under, _) = menu_over_save_layout(menu);
+                under
+                    .live
+                    .frame(vec![press(Key::Escape, Modifiers::NONE, true)]);
+                hold(&mut under.live, Key::Escape, Modifiers::NONE, 3);
+                assert!(!egui::Popup::is_any_open(&under.live.ctx), "{menu:?}");
+                assert_eq!(under.seen(), seen_open("dev"), "{menu:?}");
+                assert_eq!(per_pane(&under.live), nothing(), "{menu:?}");
+                under.live.frame(tap_released(Key::Escape, Modifiers::NONE));
+                under.live.settle();
+                assert_eq!(under.seen(), seen_cancelled(), "{menu:?}");
+            }
+        }
+
+        /// Press `Tab` until the menu entry `label` has the focus.
+        fn focus_entry(live: &mut Live, label: &str) {
+            let at = live.settle().at(label);
+            for _ in 0..40 {
+                let focused = live.ctx.memory(egui::Memory::focused);
+                let on_it = focused
+                    .and_then(|id| egui::Context::read_response(&live.ctx, id))
+                    .is_some_and(|response| response.rect.contains(at));
+                if on_it {
+                    return;
+                }
+                live.frame(tap_released(Key::Tab, Modifiers::NONE));
+            }
+            panic!("{label} never had the focus");
+        }
+
+        // The press opens the editor and its repeats arrive in it.
+        #[test]
+        fn a_rename_opened_by_enter_on_its_menu_entry_takes_no_repeat_of_it() {
+            let mut live = Live::new(2);
+            live.keys_sent();
+            let at = live.settle().at("tab-a");
+            live.frame(vec![Event::PointerMoved(at)]);
+            live.frame(vec![secondary(at, true), secondary(at, false)]);
+            focus_entry(&mut live, "Rename Tab\u{2026}");
+            live.frame(vec![press(Key::Enter, Modifiers::NONE, true)]);
+            assert!(live.win.renaming_tab.is_some(), "the press opens it");
+            hold(&mut live, Key::Enter, Modifiers::NONE, 5);
+            assert!(live.win.renaming_tab.is_some(), "still open");
+            assert_eq!(live.win.tabs.active_tab().custom_name, None);
+            live.frame(vec![text("dim")]);
+            live.frame(tap_released(Key::Enter, Modifiers::NONE));
+            live.settle();
+            assert_eq!(
+                live.win.tabs.active_tab().custom_name.as_deref(),
+                Some("dim")
+            );
+            assert_eq!(per_pane(&live), nothing());
+        }
+
+        // This entry opens its editor in the frame of the press.
+        #[test]
+        fn a_group_editor_opened_by_enter_on_its_menu_entry_stays_open() {
+            let mut live = Live::new(2);
+            live.keys_sent();
+            let shown = live.settle();
+            live.click(shown.at("Tab"));
+            focus_entry(&mut live, "Add Tab to New Group");
+            live.frame(vec![press(Key::Enter, Modifiers::NONE, true)]);
+            assert!(live.win.group_editor.is_some(), "the press opens it");
+            hold(&mut live, Key::Enter, Modifiers::NONE, 5);
+            live.frame(vec![text("dim")]);
+            let editor = live.win.group_editor.as_ref().expect("still open");
+            assert_eq!(editor.name, "dim");
+            assert_eq!(per_pane(&live), nothing());
+        }
+
+        // The key is down before the editor is there.
+        #[test]
+        fn an_editor_opened_under_a_held_key_takes_no_repeat_of_it() {
+            let mut failures = Vec::new();
+            for dialog in DIALOGS {
+                for key in [Key::Enter, Key::Escape] {
+                    let context = format!("{dialog:?}: {key:?}");
+                    let mut live = Live::new(2);
+                    live.keys_sent();
+                    live.gui.about_window_open = true;
+                    live.settle();
+                    live.frame(vec![press(key, Modifiers::NONE, true)]);
+                    live.gui.about_window_open = false;
+                    let mut under = Under {
+                        live,
+                        dialog,
+                        group: None,
+                    };
+                    std::fs::write(under.live.layout_library().join("dev.toml"), THEIRS)
+                        .expect("the library takes a file");
+                    under.open(dialog);
+                    for _ in 0..5 {
+                        under.live.frame(vec![press(key, Modifiers::NONE, true)]);
+                        // Typed while the key is still down.
+                    }
+                    under
+                        .live
+                        .frame(vec![text("de"), press(key, Modifiers::NONE, true)]);
+                    under.live.frame(vec![press(key, Modifiers::NONE, false)]);
+                    under.live.frame(vec![text("v")]);
+                    under.live.settle();
+                    let seen = under.seen();
+                    check(&mut failures, &context, &seen, &seen_open("dev"));
+                    assert_eq!(per_pane(&under.live), nothing(), "{context}");
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        /// Pick the first tab up and carry it, the button held. It is the one
+        /// the menu bar's "Tab" dropdown does not cover.
+        fn drag_a_tab(live: &mut Live) {
+            let at = live.settle().at("tab-a");
+            live.frame(vec![Event::PointerMoved(at)]);
+            live.frame(vec![button(at, true)]);
+            for step in [20.0, 60.0] {
+                live.frame(vec![Event::PointerMoved(at + egui::vec2(step, 0.0))]);
+            }
+            assert!(live.win.dragging_tab.is_some(), "setup: it is dragged");
+        }
+
+        fn menu_is_open(live: &Live) -> bool {
+            egui::Popup::is_any_open(&live.ctx)
+        }
+
+        // A prompt ranks above a menu, so the key is the prompt's and the menu
+        // stays.
+        #[test]
+        fn a_key_that_answers_a_prompt_over_a_menu_leaves_the_menu() {
+            for menu in [Menu::Bar, Menu::Tab, Menu::Overflow] {
+                for key in [Key::Escape, Key::Enter] {
+                    let context = format!("{menu:?}: {key:?}");
+                    let (mut under, _) = menu_over_save_layout(menu);
+                    under.cover(Cover::Broadcast);
+                    assert!(menu_is_open(&under.live), "setup: {context}");
+                    under.live.frame(tap_released(key, Modifiers::NONE));
+                    under.live.settle();
+                    assert!(!under.live.win.consent.is_open(), "{context}");
+                    assert!(menu_is_open(&under.live), "{context}");
+                    assert_eq!(under.seen(), seen_open("dev"), "{context}");
+                    assert_eq!(per_pane(&under.live), nothing(), "{context}");
+                }
+            }
+        }
+
+        // With a menu open, `Enter` is the menu's even when no entry has the
+        // focus.
+        #[test]
+        fn an_enter_under_a_menu_does_not_save_the_layout() {
+            for menu in [Menu::Bar, Menu::Tab, Menu::Overflow] {
+                let (mut under, _) = menu_over_save_layout(menu);
+                under.enter();
+                assert_eq!(under.seen(), seen_open("dev"), "{menu:?}");
+                assert_eq!(per_pane(&under.live), nothing(), "{menu:?}");
+            }
+        }
+
+        #[test]
+        fn the_escape_that_cancels_a_tab_drag_is_its_alone() {
+            for menu in [None, Some(Menu::Bar)] {
+                let context = format!("{menu:?}");
+                let mut under = menu.map_or_else(
+                    || Under::typed(Dialog::SaveLayout),
+                    |menu| menu_over_save_layout(menu).0,
+                );
+                drag_a_tab(&mut under.live);
+                assert_eq!(
+                    menu_is_open(&under.live),
+                    menu.is_some(),
+                    "setup: {context}"
+                );
+                under.live.frame(tap_released(Key::Escape, Modifiers::NONE));
+                assert!(under.live.win.dragging_tab.is_none(), "{context}");
+                assert_eq!(menu_is_open(&under.live), menu.is_some(), "{context}");
+                assert_eq!(under.seen(), seen_open("dev"), "{context}");
+            }
+        }
+
+        #[test]
+        fn an_escape_that_answers_a_prompt_does_not_also_cancel_a_tab_drag() {
+            let mut under = Under::typed(Dialog::SaveLayout);
+            drag_a_tab(&mut under.live);
+            open_prompt(&mut under.live, Cover::Close);
+            under.live.frame(Vec::new());
+            under.live.frame(Vec::new());
+            assert!(
+                under.live.win.dragging_tab.is_some(),
+                "setup: still dragged"
+            );
+            under.live.frame(tap_released(Key::Escape, Modifiers::NONE));
+            assert!(!under.live.win.consent.is_open(), "the prompt's");
+            assert!(under.live.win.dragging_tab.is_some(), "not the drag's");
+            assert_eq!(under.seen(), seen_open("dev"));
+        }
+
+        /// The Save Layout prompt with nothing typed.
+        fn unnamed() -> Under {
+            let under = Under::opened(Dialog::SaveLayout);
+            assert_eq!(under.seen(), seen_open(""), "setup");
+            under
+        }
+
+        #[test]
+        fn an_enter_with_no_name_drops_nothing_typed_with_it() {
+            let enter = || tap_released(Key::Enter, Modifiers::NONE);
+
+            let mut under = unnamed();
+            let mut events = enter();
+            events.push(text("d"));
+            under.live.frame(events);
+            under.live.settle();
+            assert_eq!(under.seen(), seen_open("d"));
+            assert_eq!(saved_layouts(&under.live), ["dev.toml"], "nothing saved");
+
+            let mut under = unnamed();
+            under.live.frame(enter());
+            under.live.settle();
+            assert_eq!(under.seen(), seen_open(""), "alone, it does nothing");
+            under.live.frame(vec![text("d")]);
+            under.live.settle();
+            assert_eq!(under.seen(), seen_open("d"));
+
+            for leading in [false, true] {
+                let mut under = unnamed();
+                let mut events = if leading { enter() } else { Vec::new() };
+                events.push(text("dev"));
+                events.extend(enter());
+                under.live.frame(events);
+                under.live.settle();
+                assert_eq!(under.seen(), seen_applied("dev"), "leading: {leading}");
+                under.then_types_at_the_shell("saved");
+            }
+        }
+
+        // What has no field of its own, and ranks below, changes nothing.
+        #[test]
+        fn about_and_welcome_under_a_dialog_behave_as_before() {
+            for title in [ABOUT_TITLE, WELCOME_TITLE] {
+                let show = |live: &mut Live| {
+                    if title == ABOUT_TITLE {
+                        live.gui.about_window_open = true;
+                    } else {
+                        live.gui.welcome.open();
+                    }
+                    live.settle();
+                };
+                let open = |live: &Live| {
+                    if title == ABOUT_TITLE {
+                        live.gui.about_window_open
+                    } else {
+                        live.gui.welcome.is_open()
+                    }
+                };
+
+                let mut under = Under::typed(Dialog::SaveLayout);
+                show(&mut under.live);
+                under.enter();
+                assert_eq!(under.seen(), seen_applied("dev"), "{title}");
+                assert!(open(&under.live), "{title}");
+
+                let mut under = Under::typed(Dialog::SaveLayout);
+                show(&mut under.live);
+                under.cover(Cover::Close);
+                under.dismiss();
+                assert!(open(&under.live), "{title}");
+                under.live.frame(tap_released(Key::Escape, Modifiers::NONE));
+                under.live.settle();
+                assert_eq!(under.seen(), seen_cancelled(), "{title}");
+                assert!(open(&under.live), "{title}");
+                assert_eq!(per_pane(&under.live), nothing(), "{title}");
+            }
+        }
+    }
 }

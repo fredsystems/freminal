@@ -29,9 +29,23 @@
 //! back while something that belongs to no pane has the keyboard
 //! ([`KeyboardOwner::holds_every_terminal`]).
 //!
-//! Outside it: the dialogs and editors are drawn whenever they are open and
-//! read keys then, and a pane's right-click menu holds that pane's terminal
-//! back through the terminal widget without being named here.
+//! Outside it: the dialogs and editors are drawn whenever they are open, and a
+//! pane's right-click menu holds that pane's terminal back through the
+//! terminal widget without being named here.
+//!
+//! # A covered dialog
+//!
+//! The tab rename editor, the tab group editor and the Save Layout prompt are
+//! covered while an overlay of higher priority is open
+//! ([`FreminalGui::dialog_cover`]). A covered one is drawn disabled: it reads
+//! no keys, ignores clicks, and does not take the lack of focus for the user
+//! leaving it.
+//!
+//! One key also serves one dialog. What acts on `Enter` or `Escape` takes the
+//! press out of the frame's events, so that nothing drawn later acts on it,
+//! and acts on a first press only, so that a key still held as one dialog
+//! closes does nothing to the next. The terminal is unaffected: it reads the
+//! frame's raw events.
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarDragState, TabBarPopup};
@@ -164,10 +178,10 @@ impl PaneSurface {
 /// Who has the keyboard in a frame. See [`FreminalGui::keyboard_owner`].
 ///
 /// **Dialogs and editors do not ask this.** Each reads keys whenever it is
-/// open, and [`Self::Overlay`] is worked out to agree with that, not the other
-/// way round. With one of them open it does agree. With two open both read the
-/// same key, while this names only the first. The panes' search bars and
-/// history lists, and the filterable lists, do ask.
+/// open and, where it has a field or buttons to protect, not covered
+/// ([`FreminalGui::dialog_cover`]). [`Self::Overlay`] is worked out to agree
+/// with that, not the other way round. The panes' search bars and history
+/// lists, and the filterable lists, do ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum KeyboardOwner {
     /// An open dialog, editor or filterable list.
@@ -365,6 +379,118 @@ impl TabDrag {
     }
 }
 
+/// What [`take_held_repeats`] found of a held `Escape`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeldEscape {
+    /// An auto-repeat of it was in the input. egui drops the focus on one,
+    /// which the field that had it must undo.
+    Repeated,
+    /// None was.
+    Absent,
+}
+
+/// Take the auto-repeats of a held `Enter` or `Escape` out of this frame's
+/// events, so that only a first press acts.
+pub(super) fn take_held_repeats(input: &mut egui::InputState) -> HeldEscape {
+    let mut escape = HeldEscape::Absent;
+    input.events.retain(|event| match event {
+        egui::Event::Key {
+            key: key @ (egui::Key::Enter | egui::Key::Escape),
+            pressed: true,
+            repeat: true,
+            ..
+        } => {
+            if *key == egui::Key::Escape {
+                escape = HeldEscape::Repeated;
+            }
+            false
+        }
+        _ => true,
+    });
+    escape
+}
+
+/// Whether `event` puts text into a focused field.
+pub(super) const fn is_typed_text(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(egui::ImeEvent::Commit(_))
+    )
+}
+
+/// Whether `event` is a press of `wanted`.
+fn is_press_of(event: &egui::Event, wanted: egui::Key) -> bool {
+    matches!(event, egui::Event::Key { key, pressed: true, .. } if *key == wanted)
+}
+
+/// Take the presses of `key` out of this frame's events: it has been acted on,
+/// and nothing drawn later is to act on it too.
+pub(super) fn take_presses(input: &mut egui::InputState, key: egui::Key) {
+    input.events.retain(|event| !is_press_of(event, key));
+}
+
+/// [`take_presses`], for an editor that closes on `key`: the text ahead of the
+/// press went into its field, so that is taken too. What follows the press is
+/// left for whatever has the keyboard next.
+pub(super) fn take_presses_and_text_before(input: &mut egui::InputState, key: egui::Key) {
+    let mut ahead = input
+        .events
+        .iter()
+        .position(|event| is_press_of(event, key))
+        .unwrap_or(0);
+    input.events.retain(|event| {
+        let before = ahead > 0;
+        ahead = ahead.saturating_sub(1);
+        !(is_press_of(event, key) || (before && is_typed_text(event)))
+    });
+}
+
+/// Take this frame's text out of its events, for an editor that has read it and
+/// closes.
+pub(super) fn take_typed_text(input: &mut egui::InputState) {
+    input.events.retain(|event| !is_typed_text(event));
+}
+
+/// Key presses kept out of a frame's events while a menu draws, each with the
+/// place it was in.
+#[must_use = "they are to be put back with `restore_keys`"]
+pub(super) struct WithheldKeys(Vec<(usize, egui::Event)>);
+
+/// Keep the presses of the keys that belong to something ranking above the
+/// menus out of this frame's events, so that no menu acts on them: a prompt has
+/// `Enter` and `Escape`, a tab drag has `Escape`. [`restore_keys`] puts them
+/// back.
+pub(super) fn withhold_from_menus(
+    input: &mut egui::InputState,
+    win: &PerWindowState,
+) -> WithheldKeys {
+    let above: &[egui::Key] = if win.consent.is_open() {
+        &[egui::Key::Enter, egui::Key::Escape]
+    } else if win.dragging_tab.is_some() {
+        &[egui::Key::Escape]
+    } else {
+        &[]
+    };
+    let mut withheld = Vec::new();
+    let mut at = 0;
+    input.events.retain(|event| {
+        let kept = !above.iter().any(|&key| is_press_of(event, key));
+        if !kept {
+            withheld.push((at, event.clone()));
+        }
+        at += 1;
+        kept
+    });
+    WithheldKeys(withheld)
+}
+
+/// Put back what [`withhold_from_menus`] kept out.
+pub(super) fn restore_keys(input: &mut egui::InputState, withheld: WithheldKeys) {
+    for (at, event) in withheld.0 {
+        input.events.insert(at.min(input.events.len()), event);
+    }
+}
+
 /// Where the chrome damage decision learns that an overlay appeared or
 /// vanished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -386,26 +512,35 @@ enum PaneListPrecedence {
     PaneList,
 }
 
-/// Whether something that takes the keyboard covered an overlay that yields
-/// to it at the start of the frame.
+/// Whether something that takes the keyboard covers an overlay.
 ///
-/// Sample it before any dialog or editor is drawn, because those clear their
-/// own state while they draw (Escape closes the Save Layout prompt and the
-/// tab rename editor in the same frame). Reading the live state after they
-/// ran would let the yielding overlay take that same Escape and close with
-/// them.
+/// For an overlay that yields, sample it before any dialog or editor is drawn
+/// ([`FreminalGui::overlay_cover`]), because those clear their own state while
+/// they draw (Escape closes the Save Layout prompt and the tab rename editor in
+/// the same frame). Reading the live state after they ran would let the
+/// yielding overlay take that same Escape and close with them.
+///
+/// A dialog or editor asks as it is drawn ([`FreminalGui::dialog_cover`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OverlayCover {
-    /// Something it yields to was open when the frame began.
+    /// Something it gives way to is open.
     Covered,
-    /// Nothing it yields to was open when the frame began.
+    /// Nothing it gives way to is open.
     Clear,
 }
 
 impl OverlayCover {
+    /// Whether the text field of a dialog with this cover has the keyboard.
+    pub(super) const fn field_input(self) -> ListInput {
+        match self {
+            Self::Clear => ListInput::Takes,
+            Self::Covered => ListInput::Leaves,
+        }
+    }
+
     /// This cover, or [`Self::Covered`] while a tab is dragged and in the
-    /// frame that ends the drag: the drag reads Escape without removing it,
-    /// and Enter would act on a list the user is not looking at.
+    /// frame that ends the drag: `Enter` would act on a list the user is not
+    /// looking at.
     pub(super) fn with_drag(self, drag: TabDrag) -> Self {
         if drag.before_bar == TabBarDragState::Dragging || drag.drawn == TabBarDragState::Dragging {
             Self::Covered
@@ -539,6 +674,16 @@ impl FreminalGui {
         overlay
             .above()
             .any(|above| self.overlay_state(win, above) == OverlayState::Open)
+    }
+
+    /// Whether `dialog`, a dialog or editor being drawn now, is covered by an
+    /// overlay of higher priority.
+    pub(super) fn dialog_cover(&self, win: &PerWindowState, dialog: WindowOverlay) -> OverlayCover {
+        if self.higher_priority_overlay_open(win, dialog) {
+            OverlayCover::Covered
+        } else {
+            OverlayCover::Clear
+        }
     }
 
     /// Sample whether anything `overlay` yields to is open: an overlay of
@@ -2444,12 +2589,12 @@ mod tests {
 
     #[test]
     fn what_the_dialogs_do_with_a_key_agrees_with_the_owner() {
-        use WindowOverlay::{ConsentPrompt, SaveLayoutPrompt, TabGroupEditor, TabRenameEditor};
         let dialogs: Vec<_> = WindowOverlay::ALL
             .into_iter()
             .filter(|overlay| overlay.pane_list_precedence() == PaneListPrecedence::Overlay)
             .collect();
         let mut disagreements = Vec::new();
+        let mut acted_cases = 0;
         for (index, &first) in dialogs.iter().enumerate() {
             // `first` alone, then with each dialog after it.
             for second in std::iter::once(None).chain(dialogs.iter().skip(index + 1).map(Some)) {
@@ -2467,29 +2612,19 @@ mod tests {
                             == OverlayState::Closed
                             || (overlay == WindowOverlay::ConsentPrompt
                                 && got.prompt != ConsentOutcome::Idle);
-                        if acted && owner != KeyboardOwner::Overlay(overlay) {
-                            disagreements.push((pressed, owner, overlay));
+                        if acted {
+                            acted_cases += 1;
+                            if owner != KeyboardOwner::Overlay(overlay) {
+                                disagreements.push((pressed, owner, overlay));
+                            }
                         }
                     }
                 }
             }
         }
-        // Each dialog alone agrees. With two open both read the one key,
-        // and the dialog that is not the owner acts too.
-        let pair = |key, owner, other| (key, KeyboardOwner::Overlay(owner), other);
-        let (escape, enter) = (egui::Key::Escape, egui::Key::Enter);
-        assert_eq!(
-            disagreements,
-            [
-                pair(escape, ConsentPrompt, TabGroupEditor),
-                pair(enter, ConsentPrompt, TabGroupEditor),
-                pair(escape, ConsentPrompt, SaveLayoutPrompt),
-                pair(escape, TabRenameEditor, TabGroupEditor),
-                pair(enter, TabRenameEditor, TabGroupEditor),
-                pair(escape, TabRenameEditor, SaveLayoutPrompt),
-                pair(escape, TabGroupEditor, SaveLayoutPrompt),
-            ]
-        );
+        // Alone or in pairs, only the owner acts on a key.
+        assert_eq!(disagreements, []);
+        assert_eq!(acted_cases, 17, "how many cases had a dialog act");
     }
 
     // ── dialogs over a pane's surfaces ──────────────────────────────

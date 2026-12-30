@@ -3,8 +3,11 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use super::window_overlay::WindowOverlay;
 use super::window_overlay::window_layer;
+use super::window_overlay::{
+    HeldEscape, OverlayCover, WindowOverlay, WithheldKeys, is_typed_text, restore_keys,
+    take_held_repeats, take_presses, take_presses_and_text_before, withhold_from_menus,
+};
 use egui;
 use freminal_common::config::TabTitlePolicy;
 use freminal_common::keybindings::KeyAction;
@@ -30,7 +33,7 @@ use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
 use super::program_status_badge::ProgramStatusBadge;
 use super::program_status_watch::ProgramStatusLook;
-use super::select_list::{ListInput, focus_before_field};
+use super::select_list::focus_before_field;
 use super::tab_drag::{
     CancelledPress, ChipGrab, DragDrop, DragGeometry, DragPlacement, EntryLefts, Slots,
     TAB_SLIDE_SECONDS, TabDrag, chip_grab, items_lead,
@@ -405,6 +408,8 @@ struct TabEditState<'a> {
     dragged: Option<usize>,
     /// Whether the pointer over a tab gives it the hovered look.
     hover: TabHover,
+    /// Whether the rename editor is covered.
+    rename_cover: OverlayCover,
 }
 
 /// What a tab's title and width are drawn from; the same for every tab of the
@@ -490,9 +495,14 @@ impl super::FreminalGui {
             // top-level bar buttons.
             style.spacing.button_padding = egui::vec2(8.0, 6.0);
         };
+        let withheld = ui.input_mut(|input| withhold_from_menus(input, win));
         egui::MenuBar::new().style(bar_style).ui(ui, |ui| {
             self.show_menu_bar_contents(ui, win, window_id, &mut menu_action, &mut any_menu_open);
         });
+        if any_menu_open {
+            ui.input_mut(take_menu_keys);
+        }
+        ui.input_mut(|input| restore_keys(input, withheld));
         (menu_action, any_menu_open)
     }
 
@@ -1076,6 +1086,30 @@ impl super::FreminalGui {
         }
     }
 
+    /// What follows the strip and its menus: a menu left open takes the
+    /// frame's `Enter` and `Escape`, the keys kept from the menus are put back,
+    /// and the group editor is drawn under its chip. A name the editor commits
+    /// becomes `action` unless the strip already asked for one, in which case
+    /// the model takes it directly. Returns whether anything is open.
+    fn show_after_strip(
+        &self,
+        ui: &egui::Ui,
+        win: &mut PerWindowState,
+        mut popup: TabBarPopup,
+        withheld: WithheldKeys,
+        editor_anchor: Option<egui::Rect>,
+        action: &mut TabBarAction,
+    ) -> TabBarPopup {
+        if popup == TabBarPopup::Open {
+            ui.input_mut(take_menu_keys);
+        }
+        ui.input_mut(|input| restore_keys(input, withheld));
+        let editor = self.show_group_editor(ui, win, editor_anchor);
+        popup = popup.either(editor.popup);
+        editor.fold_into(win, action);
+        popup
+    }
+
     /// Render the tab bar between the menu bar and the terminal area.
     ///
     /// Shows one button per visible tab (the active tab filled with the
@@ -1142,6 +1176,8 @@ impl super::FreminalGui {
         let mid_drag = win.dragging_tab.is_some();
         let mut dragging = win.dragging_tab.take();
         let released = ui.input(|i| i.pointer.primary_released());
+        // The bar's menus draw with a prompt's keys kept out of the input.
+        let withheld = ui.input_mut(|input| withhold_from_menus(input, win));
         let shown = ShownRun {
             entries: &entries,
             visible: &visible,
@@ -1193,13 +1229,7 @@ impl super::FreminalGui {
             if !matches!(end.action, TabBarAction::None) {
                 action = end.action;
             }
-
-            // The group editor, under its chip. Its name is committed as
-            // an action, unless the strip already asked for one, in which
-            // case the model takes the name directly.
-            let editor = self.show_group_editor(ui, win, editor_anchor);
-            popup = popup.either(editor.popup);
-            editor.fold_into(win, &mut action);
+            popup = self.show_after_strip(ui, win, popup, withheld, editor_anchor, &mut action);
 
             // Resolve the drag. A release drops the tab into the gap, in
             // one reorder with indices into the whole tab list, and does
@@ -1378,8 +1408,10 @@ impl super::FreminalGui {
                         groups: win.tabs.groups(),
                         palette: menu_palette,
                     };
+                    let rename_cover = self.dialog_cover(win, WindowOverlay::TabRenameEditor);
                     let mut edit = TabEditState {
                         renaming,
+                        rename_cover,
                         rename_buffer: &mut win.rename_buffer,
                         dragged: None,
                         hover,
@@ -1486,8 +1518,10 @@ impl super::FreminalGui {
                         count,
                     };
                     let facts = self.tab_facts(tab, position, status_look);
+                    let rename_cover = self.dialog_cover(win, WindowOverlay::TabRenameEditor);
                     let mut edit = TabEditState {
                         renaming,
+                        rename_cover,
                         rename_buffer: &mut win.rename_buffer,
                         dragged: drag.carries_tab(index).then_some(index),
                         hover: TabHover::Withheld,
@@ -1844,7 +1878,11 @@ impl super::FreminalGui {
         let Some(drag) = &win.dragging_tab else {
             return;
         };
-        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        // A prompt ranks above the drag, so with one open `Escape` is its.
+        let escaped = !win.consent.is_open() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if escaped {
+            ui.input_mut(|input| take_presses(input, egui::Key::Escape));
+        }
         let held = down || ui.input(|i| i.pointer.primary_released());
         let same_entries = match &drag.geometry {
             // A drag frozen to a run of tabs alone runs over a strip where an
@@ -2762,13 +2800,15 @@ impl super::FreminalGui {
     ///
     /// The editor is `width` wide, the room the tab gives its content, and no
     /// taller than the tab's row, so the tab, the bar and the terminal below
-    /// it keep their size while a tab is renamed.
+    /// it keep their size while a tab is renamed. A covered editor is drawn
+    /// disabled and asks for nothing.
     fn show_tab_rename_editor(
         ui: &mut egui::Ui,
         tab_id: super::tabs::TabId,
         index: usize,
         rename_buffer: &mut String,
         width: f32,
+        cover: OverlayCover,
     ) -> TabBarAction {
         // The editor pads its text as a button does, which is more than the row
         // has room for: take only what is left above and below the text. Whole
@@ -2782,22 +2822,44 @@ impl super::FreminalGui {
         let edit = egui::TextEdit::singleline(rename_buffer)
             .id(edit_id)
             .desired_width(width);
-        // Focus is asked for before the field is first drawn, or it does not
-        // read what was typed in that frame. Not in later frames: the rename is
-        // cancelled when something else takes the focus.
-        if ui.ctx().read_response(edit_id).is_none() {
+        // The frames it was covered in leave a mark, for the first one it is
+        // free in: the focus it lost to the cover is not the user leaving.
+        let covered_mark = edit_id.with("covered");
+        if cover == OverlayCover::Covered {
+            ui.data_mut(|data| data.insert_temp(covered_mark, cover));
+            focus_before_field(ui, edit_id, cover.field_input());
+            ui.add_enabled(false, edit);
+            return TabBarAction::None;
+        }
+        let was_covered = ui.data_mut(|data| {
+            let marked = data.get_temp::<OverlayCover>(covered_mark).is_some();
+            data.remove::<OverlayCover>(covered_mark);
+            marked
+        });
+        let held = ui.input_mut(take_held_repeats);
+        // Focus is asked for before the field is drawn, or it does not read
+        // what was typed in that frame: when the field is new or has just been
+        // uncovered, and when a held Escape took the focus from it. Not when
+        // the focus was lost any other way, which cancels the rename.
+        let user_left = ui
+            .ctx()
+            .read_response(edit_id)
+            .is_some_and(|previous| previous.lost_focus());
+        if was_covered || held == HeldEscape::Repeated || !user_left {
             ui.memory_mut(|memory| memory.request_focus(edit_id));
         }
         let response = ui.add(edit);
-        // Without having lost it to the user, the editor keeps the focus.
-        if !response.has_focus() && !response.lost_focus() {
-            response.request_focus();
-        }
-        let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        // The field gives up the focus on `Enter`. egui does not call that a
+        // loss in the first frame the field had it, so it is asked for here.
+        let enter = !response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if enter {
+            ui.input_mut(|input| take_presses_and_text_before(input, egui::Key::Enter));
             TabBarAction::CommitRename(index, rename_buffer.clone())
-        } else if escape || response.lost_focus() {
+        } else if escape {
+            ui.input_mut(|input| take_presses_and_text_before(input, egui::Key::Escape));
+            TabBarAction::CancelRename
+        } else if response.lost_focus() {
             TabBarAction::CancelRename
         } else {
             TabBarAction::None
@@ -3046,6 +3108,7 @@ impl super::FreminalGui {
                         index,
                         edit.rename_buffer,
                         content_width,
+                        edit.rename_cover,
                     );
                     return;
                 }
@@ -3468,15 +3531,15 @@ impl super::FreminalGui {
     /// Returns the name on the frame the user confirms it, for the caller to
     /// save the layout under. Both Save and Cancel close the prompt.
     ///
-    /// The name field keeps the keyboard unless an overlay of higher priority
-    /// is open in `win`.
+    /// The name field keeps the keyboard unless the prompt is covered by an
+    /// overlay of higher priority in `win`, which also disables it.
     pub(super) fn show_save_layout_prompt(
         &mut self,
         ctx: &egui::Context,
         win: &PerWindowState,
     ) -> Option<String> {
         self.pending_save_layout.as_ref()?;
-        let covered = self.higher_priority_overlay_open(win, WindowOverlay::SaveLayoutPrompt);
+        let cover = self.dialog_cover(win, WindowOverlay::SaveLayoutPrompt);
 
         let mut confirmed = false;
         let mut cancelled = false;
@@ -3489,6 +3552,9 @@ impl super::FreminalGui {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
+                if cover == OverlayCover::Covered {
+                    ui.disable();
+                }
                 ui.label("Enter a name for this layout:");
                 ui.add_space(4.0);
 
@@ -3498,10 +3564,20 @@ impl super::FreminalGui {
                 // that frame's text. Not from an overlay above the prompt,
                 // whose own field asks every frame too.
                 let name_field = egui::Id::unique("save_layout_name");
-                if !covered {
-                    focus_before_field(ui, name_field, ListInput::Takes);
-                }
                 let mut name_buf = self.pending_save_layout.clone().unwrap_or_default();
+                if cover == OverlayCover::Clear {
+                    ui.input_mut(|input| {
+                        // The field is focused every frame, so a held Escape
+                        // needs nothing more.
+                        let _ = take_held_repeats(input);
+                        if name_buf.is_empty() {
+                            drop_enters_before_text(input);
+                        }
+                    });
+                }
+                // Before the field is added, so that a covered one does not
+                // read the frame's text.
+                focus_before_field(ui, name_field, cover.field_input());
                 ui.add(
                     egui::TextEdit::singleline(&mut name_buf)
                         .id(name_field)
@@ -3512,8 +3588,11 @@ impl super::FreminalGui {
                 self.pending_save_layout = Some(name_buf.clone());
 
                 let can_save = !name_buf.is_empty();
+                let pressed =
+                    |key| cover == OverlayCover::Clear && ui.input(|i| i.key_pressed(key));
                 // Confirm on Enter (whether focus was lost by Enter or not).
-                let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let enter_pressed = pressed(egui::Key::Enter);
+                let escape_pressed = pressed(egui::Key::Escape);
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -3524,9 +3603,7 @@ impl super::FreminalGui {
                     {
                         confirmed = true;
                     }
-                    if ui.button("Cancel").clicked()
-                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
+                    if ui.button("Cancel").clicked() || escape_pressed {
                         cancelled = true;
                     }
                 });
@@ -3540,6 +3617,33 @@ impl super::FreminalGui {
         }
         None
     }
+}
+
+/// Take this frame's `Enter` and `Escape` out of the events while a menu is
+/// open: they are the menu's, which has read them as it drew, and a dialog drawn
+/// after it must not act on them too.
+fn take_menu_keys(input: &mut egui::InputState) {
+    take_presses(input, egui::Key::Enter);
+    take_presses(input, egui::Key::Escape);
+}
+
+/// Take out each `Enter` that comes before the frame's first text, for a name
+/// field that is empty. Such an `Enter` confirms nothing, and the field would
+/// stop reading the frame at it, losing what was typed after it.
+fn drop_enters_before_text(input: &mut egui::InputState) {
+    let mut typed = false;
+    input.events.retain(|event| {
+        typed |= is_typed_text(event);
+        typed
+            || !matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    ..
+                }
+            )
+    });
 }
 
 /// Draw a list entry so that egui knows its widgets by `id`, which names what
