@@ -1,0 +1,3 @@
+area = "notifications"
+kind = "security"
+summary = "Updated the D-Bus library behind desktop notifications on Linux and the BSDs to a version without a published security advisory."
