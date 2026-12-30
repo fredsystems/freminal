@@ -877,13 +877,19 @@ pub enum KeyAction {
     ///
     /// Default binding: `Ctrl+Shift+M`.  Deliberately NOT `Ctrl+R`
     /// (collides with the shell's reverse-i-search), NOT `Ctrl+Shift+R`
-    /// (taken by `toggle_recording`), NOT `Ctrl+Shift+P` (reserved
-    /// for the forthcoming command palette).
+    /// (taken by `toggle_recording`), NOT `Ctrl+Shift+P` (the command
+    /// palette).
     ShowCommandHistory,
-    /// Open the command palette, a searchable list of every action.
+    /// Open the command palette, a searchable list of the actions with the
+    /// shortcut of each.
     ///
-    /// Not available yet: the action is accepted in `[keybindings]` but does
-    /// nothing. No default binding; `Ctrl+Shift+P` is reserved for it.
+    /// Type to filter, Up and Down to move, Enter to run, Escape to close.
+    /// Many actions that would do nothing at the moment are greyed out, though
+    /// Freminal cannot always tell. The palette acts on the pane that had
+    /// focus when it opened, and closes if that pane loses focus or something
+    /// else takes the keyboard.
+    ///
+    /// Default binding: `Ctrl+Shift+P`.
     OpenCommandPalette,
     /// Label the links and other patterns on screen so one can be picked by
     /// typing its label.
@@ -924,6 +930,43 @@ pub enum KeyAction {
     ResizePaneUp,
     /// Grow the focused pane rightward (shrink left neighbor).
     ResizePaneRight,
+    /// Move the focused pane one step to the left.
+    ///
+    /// It swaps places with the pane beside it, moves in among the panes
+    /// there, or becomes a column of its own. The moved pane keeps focus. A pane
+    /// that already fills the whole left edge of the tab, a tab's only pane
+    /// and a zoomed pane stay where they are.
+    MovePaneLeft,
+    /// Move the focused pane one step down.
+    ///
+    /// It swaps places with the pane below it, moves in among the panes
+    /// there, or becomes a row of its own. The moved pane keeps focus. A pane
+    /// that already fills the whole bottom edge of the tab, a tab's only pane
+    /// and a zoomed pane stay where they are.
+    MovePaneDown,
+    /// Move the focused pane one step up.
+    ///
+    /// It swaps places with the pane above it, moves in among the panes
+    /// there, or becomes a row of its own. The moved pane keeps focus. A pane
+    /// that already fills the whole top edge of the tab, a tab's only pane
+    /// and a zoomed pane stay where they are.
+    MovePaneUp,
+    /// Move the focused pane one step to the right.
+    ///
+    /// It swaps places with the pane beside it, moves in among the panes
+    /// there, or becomes a column of its own. The moved pane keeps focus. A pane
+    /// that already fills the whole right edge of the tab, a tab's only pane
+    /// and a zoomed pane stay where they are.
+    MovePaneRight,
+    /// Stack the focused pane with the pane next to it.
+    ///
+    /// Two panes side by side end up one above the other, and two panes one
+    /// above the other end up side by side. The neighbor is the one to the
+    /// right or below, or the one before when there is none. A pane stacked
+    /// onto an area already divided between several panes takes half of it.
+    /// The moved pane keeps focus. A tab's only pane and a zoomed pane stay
+    /// where they are.
+    StackPaneWithNeighbor,
     /// Toggle zoom on the focused pane (full-tab or restore).
     ZoomPane,
     /// Toggle broadcasting keyboard input to every pane in the active tab.
@@ -948,7 +991,11 @@ pub enum KeyAction {
     ///
     /// No default binding.
     LoadLayout,
-    /// Save the current session topology as a layout file.
+    /// Save every open window as a layout.
+    ///
+    /// Asks for a name first, as Save Layout in the Layouts menu does.
+    ///
+    /// No default binding.
     SaveLayout,
 
     // -- Configuration ---------------------------------------------------
@@ -1038,6 +1085,11 @@ impl KeyAction {
             Self::ResizePaneDown => "resize_pane_down",
             Self::ResizePaneUp => "resize_pane_up",
             Self::ResizePaneRight => "resize_pane_right",
+            Self::MovePaneLeft => "move_pane_left",
+            Self::MovePaneDown => "move_pane_down",
+            Self::MovePaneUp => "move_pane_up",
+            Self::MovePaneRight => "move_pane_right",
+            Self::StackPaneWithNeighbor => "stack_pane_with_neighbor",
             Self::ZoomPane => "zoom_pane",
             Self::ToggleBroadcastInput => "toggle_broadcast_input",
             Self::LoadLayout => "load_layout",
@@ -1121,6 +1173,11 @@ impl KeyAction {
             Self::ResizePaneDown => "Resize Pane Down",
             Self::ResizePaneUp => "Resize Pane Up",
             Self::ResizePaneRight => "Resize Pane Right",
+            Self::MovePaneLeft => "Move Pane Left",
+            Self::MovePaneDown => "Move Pane Down",
+            Self::MovePaneUp => "Move Pane Up",
+            Self::MovePaneRight => "Move Pane Right",
+            Self::StackPaneWithNeighbor => "Stack Pane with Neighbor",
             Self::ZoomPane => "Zoom Pane",
             Self::ToggleBroadcastInput => "Toggle Broadcast Input",
             Self::LoadLayout => "Load Layout",
@@ -1201,6 +1258,11 @@ impl KeyAction {
         Self::ResizePaneDown,
         Self::ResizePaneUp,
         Self::ResizePaneRight,
+        Self::MovePaneLeft,
+        Self::MovePaneDown,
+        Self::MovePaneUp,
+        Self::MovePaneRight,
+        Self::StackPaneWithNeighbor,
         Self::ZoomPane,
         Self::ToggleBroadcastInput,
         Self::LoadLayout,
@@ -1293,6 +1355,11 @@ impl FromStr for KeyAction {
             "resize_pane_down" => Ok(Self::ResizePaneDown),
             "resize_pane_up" => Ok(Self::ResizePaneUp),
             "resize_pane_right" => Ok(Self::ResizePaneRight),
+            "move_pane_left" => Ok(Self::MovePaneLeft),
+            "move_pane_down" => Ok(Self::MovePaneDown),
+            "move_pane_up" => Ok(Self::MovePaneUp),
+            "move_pane_right" => Ok(Self::MovePaneRight),
+            "stack_pane_with_neighbor" => Ok(Self::StackPaneWithNeighbor),
             "zoom_pane" => Ok(Self::ZoomPane),
             "toggle_broadcast_input" => Ok(Self::ToggleBroadcastInput),
             "load_layout" => Ok(Self::LoadLayout),
@@ -1634,12 +1701,15 @@ fn register_misc_bindings(map: &mut BindingMap) {
         KeyAction::ShowCommandHistory,
     );
 
-    // `OpenCommandPalette`, `EnterHintsMode` and `ToggleLigatures` do nothing
-    // yet and are deliberately unbound: a bound key is always consumed, so
-    // binding one now would take the key from the running program and give
-    // nothing back. Two combos are reserved for when they work:
-    //   - Ctrl+Shift+P — the command palette.
-    //   - Ctrl+Shift+E — hints mode, as in kitty.
+    map.bind(
+        KeyCombo::new(BindingKey::P, BindingModifiers::CTRL_SHIFT),
+        KeyAction::OpenCommandPalette,
+    );
+
+    // `EnterHintsMode` and `ToggleLigatures` do nothing yet and are
+    // deliberately unbound: a bound key is always consumed, so binding one now
+    // would take the key from the running program and give nothing back.
+    // Ctrl+Shift+E is reserved for hints mode, as in kitty.
     // `ToggleLigatures` stays unbound, like the fold actions above.
 }
 
@@ -1698,6 +1768,28 @@ fn register_pane_bindings(map: &mut BindingMap) {
     map.bind(
         KeyCombo::new(BindingKey::L, BindingModifiers::CTRL_ALT),
         KeyAction::ResizePaneRight,
+    );
+
+    // Moving the focused pane: the focus keys with Alt added.
+    map.bind(
+        KeyCombo::new(BindingKey::H, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::MovePaneLeft,
+    );
+    map.bind(
+        KeyCombo::new(BindingKey::J, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::MovePaneDown,
+    );
+    map.bind(
+        KeyCombo::new(BindingKey::K, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::MovePaneUp,
+    );
+    map.bind(
+        KeyCombo::new(BindingKey::L, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::MovePaneRight,
+    );
+    map.bind(
+        KeyCombo::new(BindingKey::S, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::StackPaneWithNeighbor,
     );
 
     // Zoom toggle.
@@ -2045,7 +2137,7 @@ mod tests {
         // roundtrip test above covers ALL, and name() is exhaustive.
         assert_eq!(
             KeyAction::ALL.len(),
-            72,
+            77,
             "KeyAction::ALL should contain all variants"
         );
     }
@@ -2476,6 +2568,57 @@ mod tests {
     }
 
     #[test]
+    fn pane_move_actions_have_names_labels_and_default_keys() {
+        let expected = [
+            (
+                KeyAction::MovePaneLeft,
+                "move_pane_left",
+                "Move Pane Left",
+                BindingKey::H,
+                "Ctrl+Shift+Alt+H",
+            ),
+            (
+                KeyAction::MovePaneDown,
+                "move_pane_down",
+                "Move Pane Down",
+                BindingKey::J,
+                "Ctrl+Shift+Alt+J",
+            ),
+            (
+                KeyAction::MovePaneUp,
+                "move_pane_up",
+                "Move Pane Up",
+                BindingKey::K,
+                "Ctrl+Shift+Alt+K",
+            ),
+            (
+                KeyAction::MovePaneRight,
+                "move_pane_right",
+                "Move Pane Right",
+                BindingKey::L,
+                "Ctrl+Shift+Alt+L",
+            ),
+            (
+                KeyAction::StackPaneWithNeighbor,
+                "stack_pane_with_neighbor",
+                "Stack Pane with Neighbor",
+                BindingKey::S,
+                "Ctrl+Shift+Alt+S",
+            ),
+        ];
+        let map = BindingMap::default();
+        for (action, name, label, key, written) in expected {
+            assert_eq!(action.name(), name);
+            assert_eq!(action.display_label(), label);
+            assert_eq!(name.parse::<KeyAction>().unwrap(), action);
+            let combo = KeyCombo::new(key, BindingModifiers::CTRL_SHIFT_ALT);
+            assert_eq!(written.parse::<KeyCombo>().unwrap(), combo);
+            assert_eq!(map.all_combos_for(action), vec![combo], "{name}");
+            assert_eq!(map.lookup(&combo), Some(action), "{name}");
+        }
+    }
+
+    #[test]
     fn default_binding_total_count() {
         // The default map should have a known number of bindings.
         // This catches silent additions or removals.
@@ -2492,11 +2635,13 @@ mod tests {
         //        + ToggleRecording(1) + UnfoldAll(1)
         //        + CopyLastCommandOutput(1) + ShowCommandHistory(1)
         //        + ToggleBroadcastInput(1) + ResetTerminal(1)
-        //        + NewTabWithPreset(1) + SwitchPreset(1) = 52
+        //        + OpenCommandPalette(1)
+        //        + NewTabWithPreset(1) + SwitchPreset(1)
+        //        + MovePaneLeft/Down/Up/Right(4) + StackPaneWithNeighbor(1) = 58
         assert_eq!(
             map.len(),
-            52,
-            "default binding map should have exactly 52 bindings"
+            58,
+            "default binding map should have exactly 58 bindings"
         );
     }
 
@@ -2561,11 +2706,6 @@ mod tests {
     #[test]
     fn actions_without_behaviour_yet_round_trip_and_take_no_key() {
         let cases = [
-            (
-                KeyAction::OpenCommandPalette,
-                "open_command_palette",
-                "Command Palette",
-            ),
             (KeyAction::EnterHintsMode, "enter_hints_mode", "Hints Mode"),
             (
                 KeyAction::ToggleLigatures,
@@ -2581,13 +2721,11 @@ mod tests {
             assert!(KeyAction::ALL.contains(&action));
             assert!(map.combo_for(action).is_none(), "{action:?} is bound");
         }
-        // The combos kept for them still reach the running program.
-        for key in [BindingKey::P, BindingKey::E] {
-            assert_eq!(
-                map.lookup(&KeyCombo::new(key, BindingModifiers::CTRL_SHIFT)),
-                None
-            );
-        }
+        // The combo kept for hints mode still reaches the running program.
+        assert_eq!(
+            map.lookup(&KeyCombo::new(BindingKey::E, BindingModifiers::CTRL_SHIFT)),
+            None
+        );
     }
 
     #[test]

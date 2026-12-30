@@ -310,6 +310,11 @@ impl super::FreminalGui {
         win: &mut super::window::PerWindowState,
         index: usize,
     ) {
+        // The window's only tab is never closed, so asking about its running
+        // commands would offer a confirmation that does nothing.
+        if win.tabs.tab_count() <= 1 {
+            return;
+        }
         let running = self.gather_running_for_tab(win, index);
         if running.is_empty() {
             win.close_tab(index);
@@ -679,6 +684,53 @@ mod tests {
             gui.guard_window_close(window(), WindowCloseOrigin::Window),
             WindowCloseGuard::Vetoed
         );
+    }
+
+    /// An app and its one window of `tabs` tabs, the close guard enabled and
+    /// the first tab's pane running a command.
+    fn app_running_in_first_tab(
+        tabs: u64,
+    ) -> (
+        super::super::FreminalGui,
+        super::super::window::PerWindowState,
+    ) {
+        let mut config = freminal_common::config::Config::default();
+        config.close_guard.enabled = true;
+        let mut gui = super::super::test_support::gui_with_windows(&config, &[tabs]).0;
+        let win = gui
+            .windows
+            .remove(&window())
+            .unwrap_or_else(|| panic!("window 1 exists"));
+        let pane = win
+            .tabs
+            .iter()
+            .next()
+            .and_then(super::super::tabs::Tab::active_pane)
+            .unwrap_or_else(|| panic!("the first tab has a pane"));
+        let mut snapshot = (**pane.arc_swap.load()).clone();
+        snapshot.command_blocks = vec![running_executed()].into();
+        pane.arc_swap.store(std::sync::Arc::new(snapshot));
+        (gui, win)
+    }
+
+    #[test]
+    fn closing_the_only_tab_opens_no_prompt_and_keeps_the_tab() {
+        let (gui, mut win) = app_running_in_first_tab(1);
+
+        gui.guarded_close_tab(&mut win, 0);
+
+        assert!(!win.consent.is_open(), "nothing to confirm");
+        assert_eq!(win.tabs.tab_count(), 1);
+    }
+
+    #[test]
+    fn closing_one_of_two_tabs_with_a_running_command_opens_the_prompt() {
+        let (gui, mut win) = app_running_in_first_tab(2);
+
+        gui.guarded_close_tab(&mut win, 0);
+
+        assert!(win.consent.is_open());
+        assert_eq!(win.tabs.tab_count(), 2, "nothing closes before an answer");
     }
 
     /// Closing the window through the windowing layer's close request, the

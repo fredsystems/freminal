@@ -52,6 +52,39 @@ how to write a chord are in [the keybindings reference](/docs/keybindings/).
 On macOS, `Ctrl` in a chord stands for the Command key. `Ctrl+Shift+W` closes the focused pane,
 and closes the tab when that is its last pane.
 
+## Arrange split panes
+
+You can move the focused pane around its tab without closing anything. What runs in it keeps
+running, and it keeps the focus.
+
+| Action                             | Default chord                  |
+| ---------------------------------- | ------------------------------ |
+| `move_pane_left`                   | `Ctrl+Shift+Alt+H`             |
+| `move_pane_down`                   | `Ctrl+Shift+Alt+J`             |
+| `move_pane_up`                     | `Ctrl+Shift+Alt+K`             |
+| `move_pane_right`                  | `Ctrl+Shift+Alt+L`             |
+| `stack_pane_with_neighbor`         | `Ctrl+Shift+Alt+S`             |
+
+What a move does depends on what is next in that direction in the pane's own row or column:
+
+- **One pane:** the two swap places. The sizes stay where they are, so moving back undoes it.
+- **Several panes that share that place:** the pane moves in among them, next to the one level with
+  it, and takes half of that one's space.
+- **Nothing:** the pane leaves its row or column. With A above B in one column and nothing beside
+  them, moving B right makes it a column of its own. With a single pane C to their right, B lands
+  between A and C and takes half of C's space. If C's place is shared by several panes one above
+  another, B moves in among them.
+
+A pane that already fills a whole edge of the tab does not move further that way.
+
+**Stack Pane with Neighbor** puts two panes that are side by side one above the other, or two that
+are one above the other side by side. It takes the pane to the right or below, or the one before
+it when there is none. To turn a row of four panes into a grid of two by two, stack the third pane
+and then the first. A pane stacked onto a space that several panes already share takes half of that
+space.
+
+None of these does anything while a pane is zoomed.
+
 ## Group tabs
 
 A tab group is a named, coloured set of neighbouring tabs. Use groups to keep related tabs

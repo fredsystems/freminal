@@ -327,8 +327,8 @@ Freminal reads a pane's folder from the shell when shell integration is on (see
 [shell integration](shell-integration.md)) and otherwise asks the operating system, so folders
 are recorded even without it.
 
-Save Layout has no default key. To bind one, add it to `config.toml`; see
-[the keybindings reference](/docs/keybindings/):
+Save Layout has no default key. A key bound to it opens the same name prompt as the menu. To
+bind one, add it to `config.toml`; see [the keybindings reference](/docs/keybindings/):
 
 ```toml
 [keybindings]

@@ -69,14 +69,16 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
-| 83  | Command Palette                      | Medium | Planned       | Task 260              |
+| 83  | Command Palette                      | Medium | In progress   | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned       | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
-| 264 | Insert-Mode Text Never Wraps         | Small  | In progress   | Task 263              |
+| 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | In progress   | None; before Task 96  |
+| 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
+| 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -496,7 +498,8 @@ stated. The orchestrator confirmed every home on 2026-12-26.
 - **`260.C2` — Close Tab on the only tab can prompt for a close that then does nothing**
   (`close_guard.rs:303`). The guard checks for a running command before anything checks the tab
   count, and `TabManager::close_tab` then refuses. Reachable by a bound key. Fix: return early with
-  one tab, plus a regression test. **Home: Task 83**, whose palette exposes the action.
+  one tab, plus a regression test. **Home: Task 83**, whose palette exposes the action. **Fixed in
+  83.1.**
 - **`260.C3` — Zoom Pane differs between menu and key** (`menu.rs:1108`, `actions.rs:1224`). Only
   the key path calls `forget_sent_size` on every pane. Whether the menu path shows a wrong size was
   not checked. Fix: one shared function, plus a test that both routes match. **Home: Task 96**,
@@ -510,7 +513,7 @@ stated. The orchestrator confirmed every home on 2026-12-26.
 - **`260.C6` — Save Layout differs between menu and key** (`actions.rs:1296`, `menu.rs:709`). The
   menu asks for a name; the action saves at once under a timestamp, because the same action is also
   the prompt's own confirmation. A palette entry would inherit that. Ruled a bug (`R260.8`).
-  **Home: Task 83.**
+  **Home: Task 83. Fixed in 83.2.**
 - **`260.C7` — the modal skill describes the old registration**
   (`.opencode/skills/freminal-modal-input-suppression/SKILL.md`, Part 1). It tells authors to add a
   line to the `ui_overlay_open` expression; a window overlay now registers as a `WindowOverlay`
@@ -529,7 +532,9 @@ stated. The orchestrator confirmed every home on 2026-12-26.
   user cannot see is never answered by a key. Pre-existing, found by review of the code, and not
   moved by Task 260. It needs both actions in one frame, which becomes practical once something can
   invoke several actions at once. Fix: let Force Close answer only a prompt that has been drawn,
-  plus a test applying both actions in one frame. **Home: Task 83.**
+  plus a test applying both actions in one frame. **Home: Task 83.** **Closed in 83.1:** the queue
+  already answered only a prompt that had been drawn; the test now proves it, and fails when that
+  condition is removed.
 
 ---
 
@@ -3416,30 +3421,213 @@ is expected, and the caps the current URL path lacks are named constants with bo
 ## Task 83 — Command Palette
 
 Absorbs `FUTURE_PLANS.md` B.2. A configurable binding opens a fuzzy-search palette listing
-`KeyAction`s with their current bindings; selecting one executes it.
+`KeyAction`s with their current bindings; selecting one executes it. Fixes `260.C2`, `260.C6` and
+`260.C8` (see "Task 260 cleanup entries") on the way.
 
-Recon established that the palette **cannot be built before Task 260**: there is no way to invoke
-every action programmatically (the `pending_menu_actions` route silently no-ops for scroll, folds,
-clear-scrollback and copy-command-output), and no way to ask whether an action currently applies,
-so a palette could neither execute reliably nor grey out what does not apply. It can already
-enumerate `KeyAction::ALL` with `display_label()` and `combo_for()`.
+### Task 83 activation pass (2026-12-29)
 
-Note that `command_history.rs` is already a per-pane command-recall palette with its own filter
-box and list. Task 83 is a different thing, and recon recommends modelling it on the layout picker
-(window-level, since actions are not pane-specific) rather than on `command_history`.
+Read against `f8b0f42b`. Everything here was found by reading; nothing was run.
 
-Open for the lead (`Q83.x`): the fuzzy-match algorithm; whether non-`KeyAction` commands appear
-(layout load, profile switch, theme picker); history and frecency ordering; and whether
-inapplicable actions are hidden or shown greyed.
+- **Invoking works as Task 260 left it.** An action pushed onto `win.pending_menu_actions` is applied in the
+  same frame, after the consent prompts. `action_applicability` answers for every action.
+- **Task 260 allocated the `OpenCommandPalette` variant and not its binding** (`R260.2`, `R260.5`).
+  Ctrl+Shift+P is this task's to add. The version has three pre-allocated variants, not all of them
+  (`R260.4`).
+- **Counts.** Default bindings: 52 before this task, 53 on this branch, 58 with Task 265's five.
+  `KeyAction::ALL` stays at 72 here and becomes 77 with Task 265. Whichever branch merges second
+  updates the count test.
+- **`260.C2` and `260.C6` are open. `260.C8` is already fixed:** `take_shown_close` answers only a
+  prompt that has been drawn. Both actions in one frame had no test, so the test is the work
+  (`R83.11`).
+- **Four actions can never apply while the palette has the keyboard:** Command Palette, Force Close,
+  Search Next and Search Previous.
+- **The shared list (`select_list.rs`) lacks three things:** ranked matching, rows that cannot be
+  chosen, and protection from a held Enter.
+- **`WindowOverlay::ALL` is an order of precedence,** highest first, and not just a list:
+  `overlay_cover` makes a filterable list yield to every overlay before it. The palette goes last,
+  so it yields to all of them, and like the other filterable lists it also yields to a pane's search
+  bar and command history.
 
-Inherited from Task 260: the `OpenCommandPalette` action exists unbound; this task binds it to
-Ctrl+Shift+P (`R260.5`) and gives it its behaviour. This task also fixes two entries recorded under
-Task 260: `260.C2` (Close Tab on the only tab can ask for confirmation and then do nothing) and
-`260.C6` (Save Layout from a key or the palette must open the name prompt as the menu does,
-`R260.8`). It stops Force Close confirming a prompt the user never saw (`260.C8`), before the
-palette can invoke several actions in one frame. The modal skill it must follow when adding the
-palette's overlay was corrected in Task 260's own pull request (`260.C7`), so this task inherits
-accurate instructions rather than having to fix them first.
+**Task 260's tripwire fired as designed.**
+`actions_without_behaviour_yet_round_trip_and_take_no_key` (`keybindings.rs`) and
+`actions_without_behaviour_yet_request_nothing` (`actions.rs`) fail when an action that was allocated
+without behaviour gains some, so that nobody half-wires one. This task takes the palette out of both
+and leaves Enter Hints Mode and Toggle Ligatures in. Tasks 82 and 80 will see the same failure: finish
+the action, then take it out of the two lists.
+
+### Task 83 rulings
+
+By the orchestrator, 2026-12-29.
+
+- **`R83.1`** — the Ctrl+Shift+P binding is this task's to add.
+- **`R83.2`** — a ranked matcher of our own, with no new dependency: label prefix, word starts,
+  initials, substring, letters in order. **Ties keep the order of `KeyAction::ALL`,** so the same
+  keystrokes always choose the same row.
+- **`R83.3`** — layouts and presets are not entries. "Load Layout" and "Switch Preset" open their own
+  lists. It is an action palette, not a universal finder.
+- **`R83.4`** — no history and no frecency in this version. They need storage and a decay rule, which
+  is a design question of its own.
+- **`R83.5`** — an action that does not apply is greyed in place. It takes no highlight, click or
+  Enter, and the arrows skip it. When the best match is greyed nothing is highlighted and Enter does
+  nothing: **it never falls through to the next match,** which would act on an entry other than the
+  one shown. The four actions above are left out; for Force Close see also `FUTURE_PLANS.md` B.119.
+- **`R83.6`** — the palette closes when the focused pane changes. Its rows mean "the focused pane" as
+  it was when the palette opened. **Looking the pane up again instead would be the fault, not an
+  improvement:** Close Pane would then act on a pane the user did not choose.
+- **`R83.7`** — a repeat of a held Enter chooses nothing, in every `select_list` list and in the
+  broadcast prompt. Holding Enter on "Load Layout" could otherwise load the first layout and replace
+  every tab. It has no changelog entry (`R83.21`).
+- **`R83.8`** — whether there is a menu entry follows the comparable overlays. **It came out as
+  yes:** Search ("Find...") and both preset lists have one. The layout picker has none, but the
+  Layouts menu lists every layout, so what it offers can be found there too.
+- **`R83.9`** — `Applies` promises only that an action _may_ do something, and the palette shows that
+  answer for every action at once. Rename Tab, Previous Command, Next Command and Fold All are
+  corrected here where the condition is local. The rest of the table is audited by reading, and what
+  is left is listed in `FUTURE_PLANS.md` B.121 and named in the pull request.
+- **`R83.10`** — the files the subtasks need are granted. Ranking and unavailable rows are opt-in, so
+  the picker, preset and history tests go unedited. `command_palette.rs` and `match_rank.rs` are
+  approved; `match_rank.rs` is folded back if it turns out to be one function with no identity of its
+  own.
+- **`R83.11`** — `260.C8` is closed by its test, not by reading alone.
+- **`R83.12`** — a palette that loses the keyboard closes, for the reason of `R83.6` one level up: visible but
+  inert, it would be a whole surface that looks available and does nothing. The typed filter is lost, which
+  the user can see and repeat. It gives up its text field before the field is drawn, so it takes none of the
+  text or keys of the frame it loses the keyboard in. Tests cover losing the keyboard, not only getting it. The
+  layout and preset pickers hide instead and come back; they are not changed here. The Window menu is granted
+  for the menu entry (`R83.8`).
+- **`R83.13`** (amended the same day) — which of the two states a row is in:
+  - **Grey** when the action is inert, silent, **and the state is knowable.**
+  - **Available** when it acts, when it explains, **or when its state cannot be determined.**
+
+  A greyed row says "no" and nothing else, and refuses the highlight, the click and Enter, so it is for an action
+  with nothing to offer. For a new action, ask: does it have something to say? "Available" has two causes that are
+  easy to confuse:
+  - _It explains._ Reload Config with no file, and Reset Terminal in a pane whose program has exited, each raise a
+    message that says why.
+  - _It cannot be known._ Copy with blank text and Paste with an empty clipboard are silent, but the GUI has neither
+    the text nor the clipboard to decide by. They are available by necessity.
+  - **The Reset Terminal row depends on a setting, and that is not a bug:** with its message turned off in the
+    notification settings the action is silent, so the row is greyed. Both settings are tested.
+  - _Where it lives:_ in `action_applicability`, as a **third answer** beside `Applies` and `DoesNothing`, for
+    an action that would only explain. What `Applies` means does not change. Calling the two `Applies` would
+    have changed the Session menu, whose Reload Config entry is greyed with the reason shown on hover. The
+    menus go on asking for `Applies`, and the palette also accepts the new answer. A list kept in the palette
+    would be a second table to keep in step with the first.
+  - A message for Copy and Paste when they find nothing is left to `FUTURE_PLANS.md` B.121.
+  - `pane_action_applicability` (`terminal/input.rs`) and its tests are granted for the pane's answers on Previous
+    Command, Next Command and Fold All. The dispatch code there is not touched. The list in
+    `action_applicability.rs` that declares `PaneDecidedAction` is granted too, and gains those three.
+- **`R83.14`** — ten existing tests of the lists pressed Enter twice without letting it go, which egui reports as
+  a held key. Each gets the missing release before **every** later Enter, and no assertion changes. Where such a press
+  expects nothing to happen, a repeat would now pass whatever the list did, so the check would test nothing.
+  - **This does not break the guard in `R83.10`.** That guard is about 83.4: if ranking or unavailable rows need the
+    other lists' tests edited, they were not opt-in. 83.3 changes every list on purpose (`R83.7`), so the tests that
+    used the old behaviour change with it. For 83.4 the guard stands as written.
+  - In the broadcast prompt only Enter ignores repeats. A held Escape still cancels: that costs nothing, and lets
+    a user with a stuck key get out.
+  - **The danger is on `main` today, found by reading and not tried in a running window:** Enter held on "Switch
+    Preset..." opens the list and then chooses from it, so a preset is applied that nobody picked. The hands-on
+    checklist has a step for it. Presets are not in a release yet, so there is nothing to say of it in the
+    changelog.
+- **`R83.21`** — the held-Enter fix has **no changelog entry**. An entry was written for the layout picker, command
+  history and the broadcast prompt, then removed: none of the three has a menu entry in a released version, and
+  opening one by shortcut normally ends the held Enter's repeats, so a user could hardly have met the fault. A
+  shortcut that itself uses Enter might still reach it. **This is from reading, not a test:** the missing entry
+  does not prove that nobody could. The code fix stays, for the preset menus and the palette.
+- **`R83.15`** — fixed here: a list that opens and closes between two frames held nothing back, so its text and
+  Enter also went to the shell. Only the dialogs were sampled as the frame began. It is in scope because this branch
+  asserts that one surface has the keyboard, and must not ship a counterexample. Reproduced by test for the palette,
+  the preset and layout lists, the Save Layout prompt and the tab rename editor (the group editor never leaked: the tab
+  bar reports it as an open popup in the frame it closes, which holds the terminals by itself), and fixed for every
+  window overlay by one rule (`FreminalGui::hold_terminals`) that the app and the test harness share. v0.13.4 appears
+  to have the fault too: read in that release's code, not run.
+  - The closing frame is presented in full.
+- **`R83.20`** — only the closing frame is held. As first written, the rule held the frame after it as well, and a
+  letter typed in that frame was lost: Escape, then `ab`, gave `b`, where `main` gives `ab`. It had been recorded
+  as a cost, "typing arrives in the second frame", which is true for one letter and hides the loss of another. The
+  widget's own frame of delay after a menu, a tab bar popup, a tab drag or a pane-border drag is not changed.
+  - **The exception is the tab group editor.** It counts as a tab bar popup in the frame it closes, so it keeps the
+    delay: close it with a key, then `abc` gives `bc`. Measured, and `main` does the same.
+  - Six older tests fail without that delay, and none was edited. The message of commit `90f6d46a` says eight, which
+    is wrong: the other two expect nothing to be sent and pass either way. It was left as it is, because correcting
+    it would mean rewriting a commit that others already sit on.
+- **`R83.23`** — **not** fixed here, but in **Task 266:** a program using the kitty keyboard protocol's event types
+  gets the _release_ of the Escape that closed a list, with no press before it (`ESC[27;1:3u`). Enter does the same
+  if the program asks for all keys. Measured on this branch and on `main`.
+  - `main` does it too for a list that was open a while, and when the search bar or command history closes.
+  - Only a list answered in its first frame behaves differently here, and it is an improvement: `main` sent the
+    press, which was the leak of `R83.15`, and then the release. Here only the release is sent.
+  - It goes there because one fix covers it: remember the keys pressed while the terminal is held back, and drop
+    their releases as well as their repeats.
+- **`R83.24`** — the tab group editor's lost letter (see `R83.20`) also goes to **Task 266, after `R83.23` or together
+  with it, never before.** Its extra frame is what hides the stray release in that editor, so removing the frame
+  alone would expose it there. It is the smaller of the two, and so the tempting one to take first.
+- **`R83.25`** — a tab left with a list open can lose the first letter typed on return: `FUTURE_PLANS.md` B.127.
+- **`R83.26`** — the Save Layout prompt lost what was typed after Enter with no name, Tab, or a click elsewhere. Found
+  by CodeRabbit on PR #759, reproduced by test (`dev` typed, the name still empty), and fixed: the field takes the
+  focus back in every frame, before it reads that frame's text, unless an overlay of higher priority is open.
+  - **Not a fault of `KeyboardOwner`.** It held the terminal back, and nothing reached the shell. It settles which
+    surface has the keyboard, not whether the text field inside a dialog has egui's focus, so a dialog with a field
+    must see to that itself.
+  - It dates from 2026-04-20 (`53f78df3`), when asking once was chosen on purpose, so as not to override a click on
+    Save or Cancel. Tests cover a click on each. v0.13.4 has the same code: read, not run.
+  - _A cost:_ Tab no longer moves to the two buttons. Enter saves and Escape cancels.
+- **`R83.27`** — **not** fixed here, but in **Task 267:** a dialog covered by a prompt still answers keys. Ctrl+Enter that
+  confirms a paste or a close also confirms a name typed in the Save Layout prompt beneath, Escape cancels both, and
+  typing under a prompt with no text field goes into the name. The tab rename and tab group editors do the same.
+  - Measured on this branch through the test harness; `main` has the same code, read and not run. **That the save then
+    replaces a layout of the same name is also read, not reproduced.**
+  - Not `R83.26`, which was one dialog losing its own focus, and not Task 266, which is about keys that get past a
+    surface to the shell. Here one key answers two dialogs.
+  - Two smaller faults found with it: Escape that closes a menu over the Save Layout prompt also cancels the prompt,
+    and text that arrives in the same frame as an Enter with no name is dropped.
+- **The palette's test harness drew command history before the terminal,** the reverse of the app. Corrected on its
+  own before anything else changed: **no existing test changed its result.** The harness in `window_overlay.rs` draws
+  no terminal at all, so its tests say who has the keyboard and nothing about what reaches the shell. Nor can they
+  see a third state beside having the keyboard and not having it: **the terminal has the keyboard, though its input
+  is blocked.** With a pane's right-click menu open, or a pane border being dragged, `keyboard_owner` names the
+  terminal, and it is the pane's own gate in the widget that holds its input back.
+- **`R83.17`** — the surfaces `R83.15` does not cover, measured with text and a closing key or click in the first
+  frame and once settled. **None has that leak:** the search bar, command history, the right-click menu, the menus,
+  the tab bar's popup and a tab drag. For a pane-border drag only the terminal's side was measured, with the
+  dragging flag set by hand; no real mouse drag was made.
+- **`R83.16`** — **not** fixed here: a key held when a list closes goes on repeating into the shell. Split off as
+  **Task 266**, in v0.14.0, because it is on `main`, and its fix changes key handling for every terminal.
+  - _Reproduced by test,_ four repeats after the choice: the palette (running Toggle Menu Bar) and the preset list
+    each send four Enters. **Command history sends the chosen command and then four Enters, so a command it promises
+    only to insert is run.** A quick tap is not affected.
+  - _Expected from reading, not reproduced:_ a held Escape leaks the same way. Task 266 reproduces or disproves it.
+  - _The fix to make:_ remember the keys pressed while the terminal is held back, and drop their repeats until each
+    is released.
+  - _The fix not to make, though it looks simpler:_ ignore every repeat whose press the terminal never saw. That
+    also drops a key that was already down when the window gained focus, which works today.
+  - Until then the hands-on checklist says that holding Enter still reaches the shell.
+- **A greyed best match is scrolled into view, without being highlighted** (approved with 83.4), so that the user
+  sees why Enter does nothing. Refusing to act is acceptable; refusing and explaining nothing is not.
+
+**Two opposite choices about exhaustiveness, both meant.** `action_applicability` matches every `KeyAction`, so an
+action added by another branch does not compile until it says when it applies: there, every branch must answer. The
+list of actions the palette leaves out is deliberately not exhaustive, so an action added by another branch appears
+in the palette and cannot break its build: there, only the palette must answer. The code comment on the list says
+so too.
+
+### Task 83 subtasks
+
+In order. Each ends with the version's three verification commands.
+
+| #    | Deliverable                                                                      | Also verified by                         | Stop if                                 | Status  |
+| ---- | -------------------------------------------------------------------------------- | ---------------------------------------- | --------------------------------------- | ------- |
+| 83.1 | `260.C2` fixed, `260.C8` tested, B.119 and B.120 written                         | the `C2` test fails on the old code      | the `C8` test fails                     | Done    |
+| 83.2 | `260.C6`: menu and action open one name prompt; no timestamp fallback            | `site-data`, `changelog check`           | tests beyond `save_layout_tests` change | Done    |
+| 83.3 | A held Enter chooses nothing (`R83.7`)                                           | a test for each list and the prompt      | an existing test relies on a repeat     | Done    |
+| 83.4 | `match_rank.rs`; ranking and unavailable rows in `select_list`, opt-in           | the other lists' tests unedited          | one of them needs editing               | Done    |
+| 83.5 | The palette, its overlay, action, binding and menu entry; `R83.9` fixes and list | `site-data`; one key does one thing      | `KeyboardOwner` needs a new rule        | Done    |
+| 83.6 | User docs, changelog, hands-on fixes, whole-branch review                        | `ci`, `changelog check`, `check-windows` | a fault class that is also on `main`    | Planned |
+
+83.4 and 83.5 share a commit, because the lints refuse code nothing calls. The maintainer's hands-on
+build comes after 83.5.
+
+**Fuzzing:** no new target. Nothing a program prints reaches the palette's text or opens it.
 
 ---
 
@@ -3639,6 +3827,13 @@ rest of the UI.** Task 261 gives the main window a new chrome font, but the Sett
 own egui context that never receives the chrome fonts. v0.14.0 must not ship with the two in
 different fonts. Meeting this also resolves `FUTURE_PLANS.md` B.21, whose font sample is drawn in
 the wrong face for the same reason.
+
+**Condition on that, from Task 79's recon (`R79.4`): the chrome fonts must be refreshed while the
+Settings window is open, not only when it is created.** B.21's symptom is that the font tab's sample
+ignores the family the user has just drafted. Setting the fonts once at window creation gives the
+Settings window the right face but leaves the sample showing the committed family, so **B.21 would
+survive a fix that satisfies `R261.9`.** Task 79 declined to pull B.21 in for exactly this reason:
+the work is the same work, and it belongs here.
 
 Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
 
@@ -4683,6 +4878,57 @@ sampled starts, all with the same counts.
   pull request, and subtask 265.6b is dropped. The limit of five copies is stated plainly to users.
 - **`R265.20`** (orchestrator) — the text a toast measures is limited per line, not cached: a cache
   misses on the first frame and whenever a program changes the text. `265.C7` records the fault.
+- **`R265.21`** (orchestrator) — this task adds the five variants: `MovePaneLeft`, `MovePaneDown`,
+  `MovePaneUp`, `MovePaneRight` and `StackPaneWithNeighbor`. Task 260 did not pre-allocate them. The
+  matches and count tests they touch are in scope for these five only.
+- **`R265.22`** (orchestrator) — 265.2 also covers `PaneBorderDrag` in `gui/mod.rs` and
+  `benches/pane_resolution_bench.rs`, which builds a `SplitBorder` itself.
+- **`R265.23`** (orchestrator) — a divider identifies its split by one pane from each side; the split
+  is the lowest one that holds both. It names the split itself, not a place to start searching from.
+- **`R265.24`** (orchestrator) — a pane that climbs to a run with no next item lands at that end of the
+  run: in `H(D,V(A,B))`, B right gives `H(D,A,B)`. A key that does nothing there looks like a broken
+  binding.
+- **`R265.25`** (orchestrator) — a pane that lands beside an item takes half of that item's slot. With
+  no next item it takes half of the slot it left. Other ratios do not change.
+- **`R265.26`** (orchestrator) — hovering takes focus only on a frame with a pointer-move event. The
+  event is a fact about the frame; a remembered pointer position would go stale. It needs no stored
+  state, and covers splits, closes, tab switches and closing dialogs with no extra cases.
+  **Overstated, corrected by `R265.31` and `R265.33`:** a movement still waiting to be drawn could undo a
+  focus change made by a notification or an exiting program, so it did not cover every close, and the fix
+  does need one stored value.
+- **`R265.27`** (orchestrator) — answers `R265.15`: making an empty `PaneTree` impossible was
+  considered and declined. It would change about 66 call sites for no benefit to users, and a move that
+  fails puts the tree back.
+- **`R265.28`** (orchestrator) — `265.C8` is fixed here.
+- **`R265.29`** (orchestrator) — the user documentation is a short section in `docs/tabs.md`.
+- **`R265.30`** (orchestrator) — every tie goes down or right. An exact center lands after its item, and
+  a center exactly on the edge between two items belongs to the lower or right-hand one: `H(A,V(B,C))`,
+  A right gives `V(B,A,C)` at 1/2, 1/4 and 1/4. A tolerance must not decide this. It only moves the
+  boundary, so there would be a new tie at each end of it, at the centers and at the edges. Positions
+  are compared exactly, in `f64`, where splits made by halving have no rounding. The accepted cost is
+  drift: resizing a pane and resizing it back can leave its ratio off by an invisible amount, and a tie
+  may then go the other way. Two nestings of one visible run can round differently in the same way when
+  their ratios are not made by halving. If either is ever noticed, the fix is to store ratios exactly,
+  not to add a tolerance.
+- **`R265.31`** (orchestrator) — `265.C9` is fixed here, and corrects `R265.26`. Hovering also takes no
+  focus on a frame whose active pane is not the one this window's last frame left active. That stores
+  one value per window. It is the reference for a question about now, not an old answer to it.
+- **`R265.32`** (orchestrator) — `265.C10` was to be deferred if `main` fails for the same reason. It
+  does so in one case of two; `R265.23` caused the other. Both are fixed here.
+- **`R265.33`** (orchestrator) — hovering also takes no focus on a frame whose panes are laid out
+  differently from the last frame's. Any change of layout can make it ignore one real movement: a split, a
+  close, a move, a resize, zooming, or a menu or tab bar appearing. The next one works.
+- **`R265.34`** (orchestrator) — the divider cost below is accepted although it is over the +5% gate, up to
+  +9.9%, and the fix goes to `FUTURE_PLANS.md` B.125. Two reasons: the size in instructions, and that the
+  fix is not separate from `B.123`, which is about what a drag knows of its divider. Size alone would be a
+  weak reason, since work done on every frame that only a rare event needs adds up.
+- **The conditions on hovering, considered together.** They are two questions, not three conditions.
+  _Is there a movement this frame?_ stands alone: without one there is no position to judge. _Was it
+  made over the panes as they are now?_ covers the active pane and the layout, which matter for the same
+  reason: a movement can wait while something changes, and its position then means something else. That
+  question has one name and one comparison, `PanesUnderPointer` in `hover_focus.rs`; a further way for a
+  position to change its meaning belongs there. An open overlay and a dragged tab stay separate, because
+  they decide who owns the pointer.
 
 ### Task 265 semantics
 
@@ -4696,8 +4942,9 @@ to be nested is invisible on screen and must not change what a key does.
 | The neighbor is a split                     | Enter it, one level deep, at the item level with the moving pane's center        |
 | Which side of that item                     | Before it if the center is in its first half, after it otherwise                 |
 | The parent split is in the other direction  | Climb to the nearest split on the move's axis; enter the next item or land by it |
-| The end of an inner run                     | Keep climbing                                                                    |
-| The outer edge, root run on the move's axis | Nothing                                                                          |
+| That split has no next item                 | Land at that end of it: `H(D,V(A,B))`, B right gives `H(D,A,B)`                  |
+| The end of its own run, inside another      | Climb as above, once: it lands in the run it reaches                             |
+| The outer edge, already an item of that run | Nothing                                                                          |
 | The outer edge, no split on that axis       | A new root split: `V(A,B)`, B left gives `H(B,A)`                                |
 | A split left with one child                 | The child takes its slot; that ratio is dropped and the others stay              |
 | Focus                                       | Stays on the moved pane                                                          |
@@ -4714,11 +4961,50 @@ i3 and sway climb, wrap the root and flatten the same way. They differ on enteri
 to its most recently focused child, down to a single window, and they disagree with each other about
 which side of it a move right or down lands on.
 
+Two effects on sizes were accepted with `R265.30`:
+
+- When a pane leaves a run of three or more, its space goes to its sibling in the tree, as it does when
+  a pane is closed. The arrangement never depends on how the run is nested, but which pane grows can.
+- Stacking onto a split takes half of it (`R265.25`): `H(A,V(B,C))`, stacking A gives `V(A,B,C)` with A
+  at half the height, not a third. One sizing rule applies everywhere.
+
+### Task 265 per-frame cost
+
+**Hovering, as a count.** No benchmark covers it. With _n_ visible panes in the active tab, a frame makes at
+most 5*n* + 2 number comparisons (`panes_under_pointer`): 2 for the active tab and pane, _n_ for the pane
+ids and 4*n* for the rectangles. That is 7 for one pane and 22 for four. It is O(_n_) over a flat list, not
+O(1), and allocates nothing. It runs even when the pointer is still. The frame also scans its input events
+as far as the first pointer movement, and stores two ids at its end.
+
+**Dividers, measured.** Instructions for one `split_borders` call, Callgrind on `pane_resolution_bench`,
+`main` at `280ae43a` against `a0d66c7d`. A frame with several panes, none zoomed, makes up to two calls.
+
+| Panes | Active pane | `main` | Branch | Change        | freminal's own code |
+| ----- | ----------- | ------ | ------ | ------------- | ------------------- |
+| 1     | The only    | 25     | 25     | 0             | 0                   |
+| 2     | First       | 465    | 478    | +13 (+2.8%)   | +13                 |
+| 2     | Last        | 484    | 497    | +13 (+2.7%)   | +13                 |
+| 4     | First       | 845    | 893    | +48 (+5.7%)   | +48                 |
+| 4     | Last        | 915    | 963    | +48 (+5.2%)   | +48                 |
+| 8     | First       | 2,224  | 2,393  | +169 (+7.6%)  | +127                |
+| 8     | Last        | 2,529  | 2,478  | -51 (-2.0%)   | +127                |
+| 16    | First       | 4,594  | 5,051  | +457 (+9.9%)  | +294                |
+| 16    | Last        | 5,045  | 5,516  | +471 (+9.3%)  | +294                |
+
+- _Cause:_ a pane is looked up on both sides of every divider (265.2) instead of on one.
+- _The fall at 8:_ the memory allocator. The C library's part went from 590 instructions to 412 there, and
+  up in the other rows for 8 and 16 panes. It depends on the state of the heap, not on this change, so the
+  last column leaves it out.
+- _Timings:_ three alternating passes on a heavily loaded machine contradicted each other and are not used.
+
 ### Task 265 interactions
 
 - **Damage.** A move changes the pane order or geometry, which `pane_layout_changed` already reports,
-  so the frame is a `Full` present with no new trigger. The change is BOUNDABLE-WITH-WORK (the affected
-  split's rectangle), not GLOBAL; for one key press `Full` is kept.
+  so the frame is a `Full` present with no new trigger. The change is BOUNDABLE-WITH-WORK (the smallest
+  split that contains everything that moved), not GLOBAL: none of the eight global categories, and not a
+  new one. The comment on `ChromeLayoutSample` already says so for a moved divider. For one key press
+  `Full` is kept. The test in 265.6 that finds `Full` records what the code does today; it does not
+  confirm that a full repaint is needed. `FUTURE_PLANS.md` B.122 says why a bound is not worth building.
 - **State keyed on panes.** Broadcast targets, the active pane and the zoomed pane are held by
   `PaneId` and survive a move. Tree order still decides broadcast send order and which pane is focused
   after a close.
@@ -4728,30 +5014,62 @@ which side of it a move right or down lands on.
 ### Task 265 subtasks
 
 Serial, in order. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three
-commands under "Verification" above. `cargo xtask check-windows` runs once, before the pull request.
-Only `265.C1` and `265.C5` to `265.C7` are authorized so far.
+commands under "Verification" above. `cargo xtask ci`, `cargo xtask changelog check` and
+`cargo xtask check-windows` run once, before the pull request. 265.1 is committed with 265.3: alone,
+its types have no caller and fail the dead-code lint.
 
-- **265.1 — Types.** _Files:_ new `freminal/src/gui/panes/move_pane.rs`. The direction of a move, a
-  position in a split (first or second) and the outcome (moved, at the edge, only pane), as enums.
-  _Tests:_ each direction's axis and side.
-- **265.2 — Divider identity (`265.C2`).** _Files:_ `panes/mod.rs`, the drag handler in `app_impl.rs`.
+`265.C1` and `265.C5` to `265.C7` are merged. `265.C2` and `265.C3` were still in the code at
+`f8b0f42b`.
+
+- **265.1 — Types. Done**, in one commit with 265.3. _Files:_ new `freminal/src/gui/panes/move_pane.rs`.
+  The direction of a move, a position in a split (first or second) and the outcome (moved, at the edge,
+  only pane), as enums. _Tests:_ each direction's axis and side.
+- **265.2 — Divider identity (`265.C2`). Done.** The drag wiring itself is checked only by the compiler:
+  no test harness can run the real frame. _Files:_ `panes/mod.rs`, the drag handler in `app_impl.rs`,
+  `PaneBorderDrag` in `gui/mod.rs`, `benches/pane_resolution_bench.rs`.
   A divider identifies its own split. _Tests:_ dragging the outer divider of `H(H(A,B),C)` changes the
   outer ratio only.
-- **265.3 — The tree operations.** _Files:_ `panes/move_pane.rs`, `panes/mod.rs`. The moves and the
+- **265.3 — The tree operations. Done.** _Files:_ `panes/move_pane.rs`, `panes/mod.rs`. The moves and the
   stack, as pure changes to the tree. _Tests:_ one for each row of the table; over every tree of four
   panes, no pane is lost or duplicated; a swap and the move back restore every ratio; a 2x2 grid is
   reached from a row.
-- **265.4 — Actions and bindings.** _Files:_ `keybindings.rs`, `actions.rs`,
-  `action_applicability.rs`, `config_example.toml`. Five `KeyAction` variants with their defaults (the
-  default count goes from 50 to 55) and dispatch. _Tests:_ parsing, defaults, dispatch, and
+- **265.4 — Actions and bindings. Done.** _Files:_ `keybindings.rs`, `actions.rs`,
+  `action_applicability.rs`, `config_example.toml`. Five `KeyAction` variants with their defaults and
+  dispatch, and `265.C8`. Default bindings go from 52 to 57 and `KeyAction::ALL` from 72 to 77; Task 83
+  adds one more binding, and whichever merges second updates the count. _Tests:_ parsing, defaults, dispatch, and
   no effect when zoomed or with one pane.
-- **265.5 — Hover focus (`265.C3`).** _Files:_ `app_impl.rs`, `panes/mod.rs`. After a keyboard focus
+- **265.5 — Hover focus (`265.C3`). Done.** _Files:_ `app_impl.rs`, `panes/mod.rs`. After a keyboard focus
   change or move, hovering takes focus again only once the pointer moves. _Tests:_ a still pointer
   does not take focus; a moved one does; a click always does.
-- **265.6 — Drawing and sizes.** _Files:_ tests in the existing modules. _Tests:_ a move gives a `Full`
+- **265.6 — Drawing and sizes. Done.** _Files:_ tests in the existing modules. _Tests:_ a move gives a `Full`
   present, and each pane whose grid changed is sent its new size.
-- **265.7 — User documentation and branch review.** _Files:_ `docs/`, `changelog.d/`. The changelog
+- **265.7 — User documentation and branch review. Done.** _Files:_ `docs/`, `changelog.d/`. The changelog
   covers the actions, the divider and the hover change.
+
+### Task 265 hands-on steps
+
+- **Divider drag (265.2).** No test drives a real mouse drag. Split left and right, then split the left
+  pane left and right again, and drag the right-hand divider. That divider moves, and the one between
+  the two left panes keeps its share of their space. Then run `sleep 5; exit` in the leftmost pane and
+  drag the right-hand divider while it exits: the divider goes on following the pointer.
+  Do it once more with focus-follows-mouse off, `sleep 5; exit` in the right-hand pane, and the button held
+  down past the exit: the divider goes away, and neither moving nor releasing changes the focus.
+- **Hover focus (265.5).** The tests repeat the pane loop's step instead of running it. With
+  focus-follows-mouse on, rest the pointer over a pane, split that pane from the keyboard and type. The
+  text goes to the new pane, and the pointer takes focus back only when it moves.
+- **A notification against an old movement (`265.C9`).** Needs Linux or BSD with a notification daemon that
+  supports actions. Turn on focus-follows-mouse, a steady cursor and notifications, and set
+  `routing_osc99 = "system"`, because the animation of freminal's own toast draws frames that use up the
+  movement. Run `sleep 5; printf '\033]99;;Done\033\\'` in one of two panes and focus the other. Once the
+  notification has appeared, move the pointer slightly inside the focused pane, and within a few seconds
+  activate the notification from the keyboard. The pane that sent it gets the focus and keeps it.
+- **A pane closing beside the pointer (`265.C9`).** With focus-follows-mouse and a steady cursor, split pane
+  A left and right, then split the new pane B the same way to make C. Run `sleep 5; exit` in A, focus B, and
+  move the pointer slightly in the middle of B just before A exits. B and C are now half the tab each and
+  the pointer is over C, but B keeps the focus until the pointer moves again.
+- **Pane moves (265.3, 265.4).** In a row of four panes A, B, C and D, focus C and press
+  `Ctrl+Shift+Alt+S`, then focus A and press it again. The result is a 2x2 grid, every program is still
+  running, and A still has focus.
 
 ### Task 265 cleanup entries
 
@@ -4772,11 +5090,13 @@ fixing the first, also by reading.
 - **`265.C2` — Dragging a divider can resize the wrong split** (`panes/mod.rs`, `SplitBorder`).
   _Impact:_ a divider is identified by the first pane of its first side, and the resize picks the
   nearest split in that direction above that pane, so the outer divider of `H(H(A,B),C)` moves the
-  inner one. _Home:_ 265.2.
+  inner one. **Fixed** in 265.2.
 - **`265.C3` — Hover focus undoes keyboard focus** (`app_impl.rs`, `should_focus_inactive_pane`).
   _Impact:_ with `focus_follows_mouse`, on by default, the pane under the pointer takes focus on every
   drawn frame, even if the pointer has not moved. After a keyboard focus change or move, the next key
-  goes to the wrong pane. _Home:_ 265.5.
+  goes to the wrong pane. It also took focus back from a pane just made by a split. That was reproduced in
+  a test with the real decision code and a copy of the pane loop's step, not in a running window.
+  **Fixed** in 265.5.
 - **`265.C4` — A pane that cannot start takes its layout neighbors with it** (`layout_ops.rs`).
   _Impact:_ if the first pane of a split's second side fails to spawn, that whole side is left out; if
   a tab's first pane fails, the tab is. `265.C1` narrows this, since panes further out now load, but
@@ -4843,6 +5163,42 @@ fixing the first, also by reading.
   A message that fits one line costs the same. A medium-length error costs more than before, about
   three times the chars at 200, because it is drawn on several lines instead of being cut. The cost
   no longer grows past about 2,200 chars for such text, and a test holds it under a fixed maximum.
+
+- **`265.C8` — Pane focus claims to apply while a pane is zoomed** (`action_applicability.rs`). Found
+  while reconciling this plan. _Impact:_ `FocusPane*` does nothing with a zoomed pane, but the query
+  that menus and the command palette ask says it applies. _Fix:_ it does nothing when zoomed. _Tests:_
+  each focus action, zoomed and not. **Fixed** in 265.4 (`R265.28`).
+- **`265.C9` — A pointer movement made before a focus change can still undo it** (`app_impl.rs`,
+  `hover_focus_this_frame`). Found by the branch review, by reading; on `main` the same happens with no
+  movement at all. Movement inside the active pane that needs no redraw waits for the next frame. If
+  focus moved in the meantime, that movement took it back. Two ways in: an activated notification
+  (`drain_osc99_focus_requests`, which also runs with no frame drawn and while another window draws), and
+  the active pane's program exiting. The second review found a third, by running the decision code: the
+  active pane stays, but another pane closes, moves or is resized, and a different one is then under the
+  pointer. Pane moves are a new way to cause it. _Impact:_ rare and short, longer with a cursor that does
+  not blink. _Fix:_ `R265.31` and `R265.33`. The layout compared with is the one the last frame drew,
+  already kept for chrome damage. The active pane is recorded after the last step of a frame that can
+  move focus. `previous_active_pane_key` does not serve: it also differs on the frame after hovering
+  moved focus, so a fast sweep over three panes could stop on the second. _Tests:_ focus moved between
+  frames, a pane closing, a tab switch, the sweep, a change the frame made itself, a click, and for the
+  layout another pane closing, a move, an equal swap and a window resize. They repeat the pane loop's
+  step and the place of the recording. **Fixed** (`R265.31`, `R265.33`).
+- **`265.C10` — A divider drag stops when a pane that names it exits** (`panes/mod.rs`, `SplitId`).
+  Found by the branch review. If the program in either pane that names the dragged divider exits, the
+  divider stopped following the pointer until the button was released. No other divider moved. `main`'s
+  own resize code, run on both cases:
+
+  | Dragging the outer divider        | `main`    | `R265.23` as first built |
+  | --------------------------------- | --------- | ------------------------ |
+  | `H(H(A,B),C)`, A's program exits  | Stops     | Stops                    |
+  | `H(A,V(C,D))`, C's program exits  | Continues | Stops                    |
+
+  So the second case came from this branch. _Fix:_ a drag remembers every pane on each side and names
+  the split by a survivor of each (`panes/split_drag.rs`). It resizes until a whole side is gone; the
+  split going away does not clear the drag state, so that the held button does nothing in a terminal.
+  _Tests:_ both cases, both sides at once, several closes in a row, a whole side closing. The
+  wiring in `app_impl.rs` is only compiled. **Fixed** (`R265.32`). What is left is `FUTURE_PLANS.md`
+  B.123: drag sensors are numbered by position.
 
 ### `265.C5` design: the ways a session file is destroyed
 
@@ -4917,6 +5273,153 @@ a complete restore, an empty file or another layout; the two copy rules; a faile
 a sixth copy removes only the oldest; the toast as drawn holds the whole file name; a session without
 windows is never written; panes that ended unused, held or closed, and a window that never opened are
 kept in a copy, made by the save and only once; the session's name is refused for a layout.
+
+---
+
+## Task 266 — Keys Reach the Shell Past a Surface
+
+**New, found by Task 83 while building the command palette (`R83.16`).** Split out rather than
+absorbed: it is a class of fault that is also on `main`, and it changes key handling for every
+terminal, which is too broad a blast radius to ride inside a palette commit.
+
+**The fault.** Once a list closes, each repeat of a held key is sent to the shell. Measured with four
+repeat frames: the palette sent 4 Enters, the preset list 4, and command history sent the chosen
+command followed by 4 Enters. A quick tap is unaffected.
+
+**Command history is the serious case.** That surface promises to insert a command _without_ running
+it, and a held Enter runs it — a command the user chose not to run, running. It predates the palette.
+
+**A held Escape is expected to leak the same way.** Established by reading, not reproduced; this task
+reproduces it or disproves it.
+
+**The fix: remember keys pressed while the terminal is held back, and drop their repeats until
+release.** The broader alternative — ignore any repeat whose press the terminal never saw — is
+**rejected**: it would also drop keys already held when the window gains focus, which is a real
+regression for anyone holding a key as they switch windows.
+
+**Files:** `terminal/key_input.rs`, `terminal/widget.rs`, and the key-handling part of
+`terminal/input.rs`.
+
+**Not to be confused with `R83.7`**, which stopped a held key _choosing_ from a list. This is the
+leak _past_ the list, into the shell, after it closes. `R83.15` separately fixed text and Enter
+arriving in the first frame after the palette opens.
+
+### Item 2 — keypad and media keys as search or the right-click menu closes (`R83.18`)
+
+**Measured by Task 83 under `R83.17`, and reproduced by test:** a keypad Enter in the closing frame
+reached the shell.
+
+**The mechanism.** These keys are delivered after the pane is drawn, by `deliver_pending_raw_keys`. By
+then the search bar or right-click menu has closed, and `raw_key_suppression` reads its state **as it
+is now, not as the frame began** — so nothing holds the key back. It needs the key and the close in one
+frame, so it is rare.
+
+**Command history does not leak here, and the reason matters:** it is drawn _after_ these keys are
+sent, so by the time they are delivered it has not yet closed.
+
+**This is not the held-key fault.** It is a per-pane surface, outside `window_overlay.rs`, which is why
+`R83.15`'s window-overlay rule does not cover it.
+
+**The same measurement pass cleared the rest:** command history, the menus, the tab-bar popup, the tab
+drag and the pane-border drag showed no leak, and **none of the three per-pane groups has the
+first-frame leak** that `R83.15` fixed for window overlays.
+
+### Item 3 — shortcut, text and Enter arriving in one frame (`R83.19`)
+
+**If the shortcut, the text and Enter all arrive in a single frame, the surface opens but the shell
+receives the text and Enter.** Reproduced by test for the palette, the preset list, the search bar and
+command history: each one opened, and the shell received `dim` and Enter. It takes a slow frame or
+scripted input, and the shell can run what was typed.
+
+**This does not break the one-owner rule, and that is why it is here rather than in Task 83.** The
+surface only opens at the end of the frame, so when those keys are read **the terminal genuinely does
+own the keyboard**. `R83.15`'s fault was the opposite case: the surface was already open at the start of
+the frame and the terminal still received the keys.
+
+**The fix is an open decision, and it carries a hazard.** Two candidates:
+
+- **Drop the rest of that frame's typing.** Simple; loses what the user typed.
+- **Pass it to the surface that opened.** Better for text — `nt⏎` to the palette is what the user
+  meant — but **passing _Enter_ on recreates this task's own headline fault**: in command history Enter
+  lands on confirm, and a dialog's Enter commits whatever default is in the field. **A command the user
+  chose not to run, running.**
+
+**Whoever takes this task decides, possibly by treating text and Enter differently. Neither candidate
+is pre-approved.**
+
+### Item 4 — a key release with no press before it (`R83.23`)
+
+**A program that asks for key releases (the kitty keyboard protocol) can see the release of the Escape
+that closed a list, with no press before it.** Enter does the same for a program asking for all keys.
+
+**On `main` for a list that had been open a while. New in Task 83 only for the first-frame case** —
+where `main` leaked the press too. **So Task 83 makes that fault cleaner rather than wider**: `main`
+sent a press and a release, Task 83's branch sends a release alone. Stated because "new here" reads as
+a regression without it.
+
+**It belongs with item 1 because one fix covers both:** remember the keys pressed while the terminal is
+held back, then drop their repeats **and their releases**. Note that the pane search bar and command
+history **have this fault on `main`; they do not have the fix.**
+
+### Item 5 — the tab group editor loses the first letter (`R83.24`)
+
+**Close the tab group editor with a key, type `abc`, and the shell receives `bc`.** Also on `main`.
+
+**Ordering constraint, not a note: this must not be fixed before item 4.** The extra held frame that
+causes this is what currently hides item 4 in that editor, **so fixing this one alone would expose item
+4 there.** Whoever takes this task will otherwise reach for this item first, precisely because it is
+the smallest.
+
+**Task 83's `R83.20` names this editor as the exception** to "only the closing frame is held".
+
+### Scope note
+
+**These items share the terminal's key-handling files but are distinct faults, not several faces of one
+bug**: repeats of a held key after a surface closes (item 1), keys delivered after the
+pane is drawn (item 2), keys read before the surface exists (item 3), a release delivered without its
+press (item 4), and one surface still holding an extra frame (item 5). A fix for one does not imply a
+fix for another — **except items 1 and 4, which share one fix, and item 5, which must follow item 4.**
+
+---
+
+## Task 267 — A Covered Dialog Still Answers Keys
+
+**New, found by Task 83's narrow review (`R83.27`). Older than that branch and present on `main`**, so
+it ships in v0.13.4. Split out because **one shared rule should cover all three dialogs**, and because
+it is not Task 266's subject: Task 266 is keys reaching the **shell** past a surface; this is **one key
+answering two dialogs**.
+
+**The fault.** When a prompt opens on top of a dialog, the dialog underneath still reads keys. Measured
+through the frame harness on Task 83's branch with `dev` already typed into Save Layout; `main` carries
+the same code, read rather than run.
+
+| With a prompt on top | What Save Layout does |
+| --- | --- |
+| `Ctrl+Enter` confirms a paste or a close | **Also saves the layout as `dev`** |
+| Enter, which most such prompts ignore | Saves the layout while the prompt stays open |
+| Escape cancels the prompt | Also cancels Save Layout, losing the name |
+| Typing, where the prompt has no text field | Goes into the name behind it |
+
+**It can destroy a file.** If a layout called `dev` already exists, saving replaces it **without
+asking**. The harness showed the name being confirmed; the overwrite itself is read from the save code
+and must be reproduced before the fix is called complete.
+
+**It reaches users.** From reading: a paste can arrive late, closing a window can ask for confirmation,
+and a program can raise a permission prompt at any moment.
+
+**It is not only Save Layout.** The tab rename and tab group editors do the same, and they also fight a
+paste prompt for focus, so typing reaches neither.
+
+**The rule to implement: a covered dialog reads no keys and gives up its text focus.** One rule, all
+three dialogs.
+
+**Two smaller faults belong with it:**
+
+- Escape closing a menu over Save Layout also cancels the prompt.
+- Text arriving in the same frame as an empty Enter is dropped.
+
+**Not a security advisory.** The input is the user's own keystrokes, not terminal output, so it is not a
+trust-boundary fault — but it is data loss and that is why it is scheduled rather than deferred.
 
 ---
 

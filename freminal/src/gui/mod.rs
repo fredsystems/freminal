@@ -59,6 +59,7 @@ mod clipboard_reads;
 mod close_guard;
 mod command_blocks;
 mod command_history;
+mod command_palette;
 mod consent;
 mod effective_theme;
 mod follow_up_frame;
@@ -71,11 +72,13 @@ mod hidden_sizing;
 mod host_capabilities;
 mod hot_reload;
 mod hover_cursor;
+mod hover_focus;
 pub(crate) mod icons;
 mod kitty_clipboard;
 mod layout_ops;
 mod layout_picker;
 mod link_open;
+mod match_rank;
 mod menu;
 mod menu_bar_visibility;
 mod notifications;
@@ -215,13 +218,17 @@ struct TabBarOutput {
 /// Tracks an in-progress mouse drag on a pane split border.
 ///
 /// Created when the user starts dragging a border sensor rect and
-/// cleared when the drag ends. While active, mouse movement deltas
-/// are converted to ratio deltas and fed to [`panes::PaneTree::resize_split`].
-#[derive(Debug, Clone, Copy)]
+/// cleared when egui ends the drag: on release, or on Escape with the button
+/// still down. While active, mouse movement deltas
+/// are converted to ratio deltas and fed to
+/// [`panes::SplitMembers::resize`].
+///
+/// The split going away (a whole side of it closed) does not clear it, so that
+/// the button still held starts nothing in a terminal.
+#[derive(Debug, Clone)]
 struct PaneBorderDrag {
-    /// A pane id in the first child of the split being resized.
-    /// Used as `target_id` for `resize_split()`.
-    target_pane: panes::PaneId,
+    /// The panes on each side of the split being resized.
+    members: panes::SplitMembers,
 
     /// The direction of the split being resized.
     direction: panes::SplitDirection,
@@ -489,9 +496,6 @@ struct FreminalGui {
     /// The string holds the name being typed; an empty string is a valid
     /// initial state (user hasn't typed yet).
     pending_save_layout: Option<String>,
-    /// True only on the first frame after the save-layout prompt opens.
-    /// Used to focus the text field exactly once instead of every frame.
-    save_layout_prompt_just_opened: bool,
 
     /// When `true`, the Help menu "About" dialog is visible.  Rendered as a
     /// small floating `egui::Window` each frame while this is set.
@@ -893,7 +897,6 @@ impl FreminalGui {
             discovered_layouts,
             pending_load_layout: None,
             pending_save_layout: None,
-            save_layout_prompt_just_opened: false,
             about_window_open: false,
             welcome: welcome_overlay,
             pending_open_keybindings: false,

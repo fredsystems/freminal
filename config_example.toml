@@ -930,6 +930,10 @@ limit = 10000
 #                                             selecting an entry inserts it on the prompt
 #                                             without sending Enter)
 #
+#   Command palette:
+#     open_command_palette = "Ctrl+Shift+P"  (search the actions and run one;
+#                                             Enter runs it, Escape closes)
+#
 #   Pane management:
 #     split_vertical   = "Ctrl+Shift+Pipe"   (split focused pane left | right)
 #     split_horizontal = "Ctrl+Shift+Minus"  (split focused pane top / bottom)
@@ -944,6 +948,13 @@ limit = 10000
 #     resize_pane_down  = "Ctrl+Alt+J"       (grow pane downward)
 #     resize_pane_up    = "Ctrl+Alt+K"       (shrink pane upward)
 #     resize_pane_right = "Ctrl+Alt+L"       (grow pane rightward)
+#     move_pane_left   = "Ctrl+Shift+Alt+H"  (move focused pane left)
+#     move_pane_down   = "Ctrl+Shift+Alt+J"  (move focused pane down)
+#     move_pane_up     = "Ctrl+Shift+Alt+K"  (move focused pane up)
+#     move_pane_right  = "Ctrl+Shift+Alt+L"  (move focused pane right)
+#     stack_pane_with_neighbor = "Ctrl+Shift+Alt+S" (put the focused pane and
+#                                             the next one above each other, or
+#                                             side by side if they already are)
 #     zoom_pane        = "Ctrl+Shift+Z"      (toggle zoom on focused pane)
 #     toggle_broadcast_input = "Ctrl+Shift+I" (broadcast keyboard input to every
 #                                              pane in the active tab)

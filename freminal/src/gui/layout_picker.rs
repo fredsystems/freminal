@@ -202,7 +202,7 @@ mod tests {
     use super::*;
     use crate::gui::chrome_damage::TabBarDragState;
     use crate::gui::select_list::{ListInput, SelectionMove, filter_by_label, show_rows};
-    use crate::gui::test_support::gui_with_layout_library;
+    use crate::gui::test_support::{gui_with_layout_library, tap};
     use crate::gui::window_overlay::{KeyboardSamples, PaneSurface, TabDrag};
     use freminal_common::config::Config;
 
@@ -349,6 +349,26 @@ mod tests {
                 key_event(Key::Enter, Modifiers::NONE),
             ],
         );
+        assert!(matches!(outcome, LayoutPickerOutcome::Load(l) if l.name == "Dev"));
+    }
+
+    #[test]
+    fn an_enter_held_since_before_the_list_opened_chooses_nothing() {
+        let mut picker = LayoutPicker::default();
+        let layouts = library();
+        let ctx = egui::Context::default();
+        let enter = || vec![key_event(Key::Enter, Modifiers::NONE)];
+        // The key goes down while the list is closed and stays down.
+        frame_with_events(&ctx, &mut picker, &layouts, enter());
+        picker.open();
+
+        for _ in 0..3 {
+            let outcome = frame_with_events(&ctx, &mut picker, &layouts, enter());
+            assert!(matches!(outcome, LayoutPickerOutcome::Idle), "{outcome:?}");
+            assert!(picker.is_open());
+        }
+
+        let outcome = frame_with_events(&ctx, &mut picker, &layouts, tap(Key::Enter));
         assert!(matches!(outcome, LayoutPickerOutcome::Load(l) if l.name == "Dev"));
     }
 
@@ -514,7 +534,7 @@ mod tests {
         // With the other modal gone the same Enter loads.
         gui.pending_save_layout = None;
         let raw = egui::RawInput {
-            events: vec![key_event(Key::Enter, Modifiers::NONE)],
+            events: tap(Key::Enter),
             ..Default::default()
         };
         let output = ctx.run_ui(raw, |ui| {
@@ -553,7 +573,7 @@ mod tests {
             };
             let output = ctx.run_ui(raw, |ui| {
                 let cover = gui.picker_cover(win);
-                gui.show_save_layout_prompt(ui.ctx());
+                gui.show_save_layout_prompt(ui.ctx(), win);
                 gui.show_layout_picker(
                     ui.ctx(),
                     win,
@@ -692,12 +712,12 @@ mod tests {
             .view_state
     }
 
-    /// One frame with `Enter` pressed, as `update()` runs it: sample the
-    /// cover, then draw the picker. Returns whether the Enter was left for
+    /// One frame with `Enter` pressed afresh, as `update()` runs it: sample
+    /// the cover, then draw the picker. Returns whether the Enter was left for
     /// whoever else wanted it.
     fn enter_frame(ctx: &egui::Context, gui: &mut FreminalGui, win: &mut PerWindowState) -> bool {
         let raw = egui::RawInput {
-            events: vec![key_event(Key::Enter, Modifiers::NONE)],
+            events: tap(Key::Enter),
             ..Default::default()
         };
         let mut left_for_others = false;

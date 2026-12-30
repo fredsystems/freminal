@@ -41,7 +41,26 @@ use super::terminal::FreminalTerminalWidget;
 use super::terminal::input::PaneFocus;
 use super::terminal::widget::InputSuppression;
 use super::view_state::ViewState;
+use super::window_overlay::TerminalHold;
 use super::{FreminalGui, StartupState};
+
+/// A key released and pressed again, unmodified, which egui sees as a fresh
+/// press even when the key was already down from an earlier frame.
+///
+/// egui decides for itself whether a press is a repeat: one for a key it
+/// still has as down is marked so, whatever the event says.
+pub(super) fn tap(pressed: egui::Key) -> Vec<egui::Event> {
+    [false, true]
+        .into_iter()
+        .map(|down| egui::Event::Key {
+            key: pressed,
+            physical_key: Some(pressed),
+            pressed: down,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        })
+        .collect()
+}
 
 /// A [`FramelessHost`](super::viewport_effects::FramelessHost) that records
 /// what it is asked, in order, instead of waking an event loop or touching an OS
@@ -396,6 +415,8 @@ pub(super) struct ShowHarness {
     /// Whether the pane is at a password prompt (echo off): the cursor is a
     /// lock.
     pub(super) echo: super::terminal::cursor_appearance::EchoState,
+    /// Whether a pane-border drag holds input back in the frames shown.
+    pub(super) border_drag: InputSuppression,
     /// Where the last pass painted the password lock, in physical pixels
     /// (the harness's scale is 1), top-left origin; empty when it painted none.
     pub(super) lock_paints: Vec<egui::Rect>,
@@ -477,6 +498,7 @@ impl ShowHarness {
             cache: super::terminal::PaneRenderCache::new(),
             view_state: ViewState::new(),
             echo: super::terminal::cursor_appearance::EchoState::Normal,
+            border_drag: InputSuppression::Accepting,
             lock_paints: Vec::new(),
             lock_inks: Vec::new(),
             gutter_inset: 0.0,
@@ -689,8 +711,11 @@ impl ShowHarness {
             ..egui::RawInput::default()
         };
         // Named so the call below does not pass bare `true` / `false`.
-        let ui_overlay_open = live == InputSuppression::Suppressed;
-        let border_drag_active = false;
+        let hold = match live {
+            InputSuppression::Suppressed => TerminalHold::Held,
+            InputSuppression::Accepting => TerminalHold::Free,
+        };
+        let border_drag_active = self.border_drag == InputSuppression::Suppressed;
         let is_echo_off = self.echo == super::terminal::cursor_appearance::EchoState::EchoOff;
         let is_active_pane = matches!(pane_focus, PaneFocus::Active);
         let mut pane_life = super::panes::PaneLife::Running;
@@ -703,7 +728,7 @@ impl ShowHarness {
                 &mut self.cache,
                 &self.input_tx,
                 &self.search_buffer_rx,
-                ui_overlay_open,
+                hold,
                 border_drag_active,
                 self.window_fill,
                 0.5,

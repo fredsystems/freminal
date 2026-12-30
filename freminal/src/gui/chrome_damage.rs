@@ -808,6 +808,12 @@ impl ChromeLayoutSample {
             .extend(pane_layout.iter().map(|(_, rect)| *rect));
     }
 
+    /// Each pane's rect as the sample recorded it, in layout order.
+    #[must_use]
+    pub(super) fn pane_rects(&self) -> &[egui::Rect] {
+        &self.pane_rects
+    }
+
     /// Whether this sample equals a fresh sample of the given layout, decided
     /// without building one. Every field [`Self::refill`] writes is compared.
     #[must_use]
@@ -1645,6 +1651,7 @@ mod tests {
             ),
             ("layout_picker", only_open(WindowOverlay::LayoutPicker)),
             ("preset_picker", only_open(WindowOverlay::PresetPicker)),
+            ("command_palette", only_open(WindowOverlay::CommandPalette)),
             (
                 "save_layout_prompt",
                 only_open(WindowOverlay::SaveLayoutPrompt),

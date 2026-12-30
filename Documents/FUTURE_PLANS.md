@@ -1981,6 +1981,230 @@ Paste from the menu of the one without focus.
 
 ---
 
+### B.119 — A Key Bound to Force Close Never Works
+
+**Severity: Low** | **Reference: Task 83; older than Task 83, found by reading, not tried**
+
+`force_close` can be bound (it has no default key) and is meant to confirm the close prompt on screen. While
+that prompt is open, `FreminalGui::modal_open` holds back every terminal, and the key bindings are read by the
+terminal widget. So the key does nothing in the only situation it exists for. Ctrl+Enter, which the prompt reads
+by itself, does work. The command palette leaves the action out for the same reason.
+
+**Approach:** let the close prompt read the binding itself, as it reads Ctrl+Enter, and only once it has been
+drawn. Or remove the action, if Ctrl+Enter is enough: say so in the changelog, and keep a configuration file that
+binds it loading. Test: with the key bound and the prompt shown, the key closes what the prompt names; with a paste
+prompt shown it does nothing.
+**Trigger:** the next work on the consent prompts (B.107, B.109). **Scope:** Small.
+
+---
+
+### B.120 — The Save Layout Prompt Belongs to the Application, Not to a Window
+
+**Severity: Low to Medium** | **Reference: Task 83; older than Task 83, found by reading, not tried**
+
+`pending_save_layout` is a field of `FreminalGui`, and every window draws the prompt while it is set. With two windows
+open, asking for it in one opens it in both, and each holds its terminals back. It has been so since the prompt was
+added (`293f5a8d`, 2026-04-20).
+
+About and Welcome are application state too (`about_window_open`, `welcome`). Closing any of the three in one window
+closes it in the others, which then hold their terminals back for the frame that finds it gone, so text typed there in
+that frame is lost. Found by reading, not tried. Moving the state into the window fixes both.
+
+**Approach:** move it into `PerWindowState`, as the layout and preset pickers are, so that the prompt opens only in the
+window that asked. Test: two windows, the prompt asked for in the second; the first shows
+nothing and keeps its keyboard, whichever draws first.
+**Trigger:** the next work on layouts. **Scope:** Small.
+
+---
+
+### B.121 — Actions Offered as Available That Do Nothing
+
+**Severity: Low** | **Reference: Task 83, `R83.9`; older than Task 83, found by reading, not tried**
+
+`FreminalGui::action_applicability` promises only that an action it calls `Applies` _may_ do something. The command
+palette shows that answer for every action at once, so an available row can do nothing when chosen. All 72 actions
+were read against what they do. Task 83 corrected Rename Tab, Previous Command, Next Command and Fold All. **These are
+left, and each does nothing the user can see in the state named:**
+
+| Action                                 | Does nothing when                                                                          | To decide it                                                                   |
+| -------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| Next Tab, Previous Tab                 | every other tab is in a collapsed group                                                    | `TabManager::is_hidden`                                                        |
+| Switch to Tab 1–9                      | that tab is already active                                                                 | the active index                                                               |
+| Move Tab Left, Move Tab Right          | the active tab is first, or last                                                           | the active index                                                               |
+| Add Tab to New Group                   | the tab bar is hidden: the group is made, but its editor closes unseen                     | as for Rename Tab                                                              |
+| Remove Tab from Group                  | the tab bar is hidden: the tab leaves the group unseen                                     | as for Rename Tab                                                              |
+| Focus Pane, four directions            | a pane is zoomed, or none lies that way                                                    | the zoomed pane and the published layout                                       |
+| Resize Pane, four directions           | a pane is zoomed (the change shows later), no split has that axis, or it is at its limit   | a read-only query on `PaneTree`                                                |
+| Force Close                            | the prompt shown is not a close prompt, or has not been drawn (see B.119)                  | a query on the consent queue that takes nothing                                |
+| Zoom In, Zoom Out, Zoom Reset          | the font size is at 96 or 4, or is not zoomed                                              | the pane's effective font size                                                 |
+| Search Next, Search Previous           | there is one match and it is already centred, or its row has gone                          | the pane's search state                                                        |
+| Fold Previous Command, Unfold All      | no fold would be drawn or removed (rows gone, or on the other screen)                      | `compute_fold_ranges`                                                          |
+| Clear Scrollback                       | there is no scrollback and no image                                                        | the snapshot                                                                   |
+| Copy, the two command-output copies    | the text is blank, or its rows have gone                                                   | **not known to the GUI:** the text is on the PTY thread                        |
+| Paste, Paste Unsafe                    | the clipboard has no text                                                                  | **not known to the GUI:** the clipboard is read asynchronously                 |
+
+**And one the other way round, greyed although its key does something.** Fold All is greyed when no finished block
+would draw a new fold. If one of those blocks has not been recorded as folded yet, the key records it, folds nothing
+the user can see, and **clears the selection** (`ViewState::fold_all`). The answer is right, since there is nothing to
+fold; it is the key that should leave the selection alone. Whoever audits this table should check both directions.
+
+**Not in the list, on purpose:** Reload Config with no file, and Reset Terminal in a pane whose program has exited,
+change nothing but are **available and explain themselves**. Each raises a message that says why, which a greyed row
+could not. The rule (`R83.13`): grey an action when it is inert, silent, and the state is knowable; leave it available
+when it acts, when it explains, or when its state cannot be determined.
+
+**Approach:** correct the ones whose state is at hand, each with a test of the state where it does nothing and of the
+nearest one where it works. The menus ask the same function, so their entries change with it. **Copy and Paste stay
+available, and need a message instead.** They are available only because the GUI cannot tell, and are silent when they
+find nothing. A message would move them from "cannot be determined" to "explains", and that is what done looks like.
+Greying Paste would need the clipboard read on every frame.
+**Trigger:** any work on one of these actions. **Scope:** Small for each.
+
+---
+
+### B.127 — A Tab Left With a List Open Loses the First Letter Typed on Return
+
+**Severity: Low** | **Reference: Task 83, `R83.25`; also on `main`, with the layout list**
+
+Open a list, click another tab, close the list there, go back to the first tab and type `abc`: the shell gets `bc`.
+Reproduced by test. A pane that is not drawn keeps the last value of `previous_live_suppression`
+(`terminal/widget.rs`), so its first frame back is held as if the list had just closed. The field's own comment says so.
+
+**Approach:** clear that value for a pane that was not drawn in the previous frame. A menu that closes, or a border drag
+that ends, while the pane is on screen must still hold the frame after it. Test: the steps above, expecting `abc`.
+**Trigger:** the next change to how long a terminal is held back; Task 266 works in the same place. **Scope:** Small.
+
+---
+
+### B.126 — The Palette's Tests Cannot See a Wiring Mistake in `App::update`
+
+**Severity: Medium** | **Reference: Task 83, whole-branch review; the test harness is new in Task 83**
+
+The test harness in `command_palette.rs` (`Live`) draws a window frame by frame, terminals included, but it **copies the
+order of `App::update` by hand** instead of running it. Every test there inherits that. They exercise the real
+functions, joined up by the harness and not by the app.
+
+**A green run there means** that the palette, the lists, the dialogs and the terminals behave when called in the right
+order with the right values. **It does not mean the app calls them so.** These faults in `App::update` pass every one of
+those tests:
+
+- a sample taken too late (an overlay cover, or which overlays were open as the frame began, read after one has drawn);
+- a surface drawn in another place in the order, or not drawn;
+- a wrong or stale value passed to `keyboard_owner`, `hold_terminals` or the terminal widget;
+- a queued or deferred action applied at another point in the frame, or never.
+
+It also has no pane-border sensors and no keypad or media keys, and drops the answers of the Save Layout and consent
+prompts. The order had already drifted once: the harness drew command history before the terminal, the reverse of the
+app. It was found by reading; no test noticed.
+
+The harness in `window_overlay.rs` sees less still: it draws no terminal, so a green run there says who has the
+keyboard, never what reaches the shell.
+
+**Approach:** move the part of `App::update` between the start-of-frame samples and the drawing of the panes into a
+function that needs neither a GL context nor a window handle, and have the app and both harnesses call it. Proof that it
+worked: move one sample below the draws in that function, and a palette test fails.
+**Trigger:** the next change to what is drawn, or who has the keyboard, in `App::update`. **Scope:** Medium.
+
+---
+
+### B.122 — Why the Full Repaint After a Pane Move Is Not Worth Bounding
+
+**Severity: Low (cost only; what is drawn is right)** | **Reference: Task 265 (265.6); older than Task 265. From
+reading the code, not from measurement**
+
+**The cost.** A key press that moves a pane costs one full present for the change of layout, and nothing on the
+next frame, which a test pins. Bounding that signal alone would save little: a pane whose grid changed reports
+`PaneFrameDamage::Full` (`dims_changed`), and one such pane makes the whole window `Full` in
+`decide_frame_damage`. The moved pane really does have to be drawn again in full.
+
+**The only real saving is the panes that did not move, and the bars.** It shrinks as the split that holds the
+move grows. When the move spans the whole tab, as it always does with two panes, only the bars are left.
+
+**Why the layout signal is `Full`.** `ChromeDamage` has two values, `Changed` and `Unchanged`, and the pane
+layout is one of its inputs. `FrameDamage` does have `None` and `Partial`, but any chrome change overrides them
+(`compose_with_chrome_damage`).
+
+**All three of these are needed before a move that resizes a pane saves anything:**
+
+1. Split `pane_layout_changed` in two. It also fires when the menu bar or the tab bar moves, which is GLOBAL.
+2. Give `ChromeDamage` a value that carries rectangles, united with the panes' own. Any other signal on the same
+   frame still has to force `Full`.
+3. Have a resized pane report its own rectangle instead of `Full`.
+
+**The bound is known; the plumbing is the hard part.** It is the smallest split that contains everything that
+moved, with the borders around it, because the active-pane highlight is drawn there. The change is
+BOUNDABLE-WITH-WORK, none of the eight global categories in the `freminal-damage-model` skill. That judgement is
+older than this entry: the comment on `ChromeLayoutSample` in `chrome_damage.rs` makes it for a moved divider,
+for the same reason.
+
+**First step: a measurement, not an implementation.** A change of layout that repeats on many frames, such as
+dragging a divider, is the one to measure. If a bound is built, `the_frame_after_a_move_is_presented_in_full_once`
+may change: its `Full` records today's behaviour. That the move reaches the screen, and that the next frame does
+not repeat it, must stay.
+**Trigger:** a measurement that shows a repeating layout change costs too much. **Scope:** Medium.
+
+---
+
+### B.123 — A Divider Drag Can Stop When a Program Exits, Because Drag Sensors Are Numbered by Position
+
+**Severity: Low (rare; releasing and pressing again recovers)** | **Reference: Task 265 (`265.C10`, `R265.32`);
+the numbering is older than Task 265. From reading the code, not tried**
+
+**Identity versus position, one level down.** Task 265 made a drag name its split by the panes on each side
+(`R265.23`, `SplitMembers`), so an exiting program no longer confuses which split is resized. The invisible drag
+sensors are still numbered by their place in the list of dividers (`pane_border_sensor` with `border_idx`, in
+`app_impl.rs`), and egui knows a drag by that number. This was left out on purpose, not missed: it is the same on
+older versions, and it fails safe.
+
+**What happens.** When a program exits during a drag and takes a divider earlier in the list with it, the later
+ones move up one number. If the dragged divider was the last, its number is gone and it stops moving. egui keeps the
+drag alive all the same, so it resumes if a sensor with that number comes back before the release. If the dragged
+divider was not the last, its number now belongs to the next one, and the drag goes on. Either way the wrong
+split is never resized, because the split is looked up by its panes; the pointer may show the other divider's
+arrow.
+
+**Related, both older than Task 265:**
+
+- A drag keeps the size its split had when it began (`parent_extent`). If an exit makes the split larger, the
+  divider no longer keeps pace with the pointer until the next drag.
+- Escape ends a drag while the button is still down, because egui reports `drag_stopped` for it. The pane under
+  the pointer is then focused, as on a release, and the held button is no longer kept from the terminals.
+
+**Approach:** give each sensor an id that stays with its split while panes exit. The first pane of each side is
+not enough, since it changes when that pane exits; the dragged divider can keep the id it started with, found
+through `SplitMembers`. Read the size from the current layout at each step. Tests: with real egui frames, close
+the pane that owns an earlier divider while the last one is dragged.
+**Trigger:** the next work on pane dividers. **Scope:** Small.
+
+---
+
+### B.125 — Every Divider Is Named on Every Frame, Though Only a Drag's Start Needs It
+
+**Severity: Low (cost only)** | **Reference: Task 265 (265.2, `R265.23`, `R265.34`)**
+
+**What the code does.** `PaneNode::split_borders` names each divider's split by the first pane of each side
+(`SplitId`), and so walks down both sides of every split. A frame with several panes and none zoomed calls it
+once to draw the dividers and, unless something holds the terminals back, once more for the drag sensors. The
+name is read in one place: when a drag starts, to collect the panes of each side (`PaneTree::split_members`).
+Before Task 265 one side was named, for the same purpose.
+
+**Measured cost.** Callgrind, `280ae43a` against `a0d66c7d`: freminal's own code runs 13 more instructions per
+call with 2 panes, 48 with 4, 127 with 8 and 294 with 16, whichever pane is active. For the whole call that is
++5.7% with 4 panes and up to +9.9% with 16, over the +5% at which a change is fixed or escalated. The full table
+is in Task 265's plan section, under "Task 265 per-frame cost".
+
+**Approach:** leave the names out of `SplitBorder`, and find the dragged split when the drag starts, by its place
+in that frame's list of dividers. That should cost less than before Task 265, since neither side would be walked.
+
+**Why it was not done at the end of Task 265:** together with B.123 it is one design, not two. Both decide how a
+divider is known, and when: B.123 asks for a sensor id that stays with its split while panes exit, and that may
+need a name on every frame, which is what this entry removes. A place in the list is safe only within the frame
+that made it. A drag already remembers its panes and its split's size from its start, and the size is one of
+B.123's faults, so nothing more should be remembered there without answering B.123.
+**Trigger:** B.123, or the next work on pane dividers. **Scope:** Small, together with B.123.
+
+---
+
 ### B.59 — Notification Backend Errors Logged by Kind
 
 **Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**

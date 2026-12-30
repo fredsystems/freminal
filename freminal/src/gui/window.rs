@@ -571,6 +571,12 @@ pub(super) struct PerWindowState {
     /// when the list opened.
     pub(super) preset_picker: super::preset_picker::PresetPicker,
 
+    /// The command palette of this window.
+    ///
+    /// Opened by `KeyAction::OpenCommandPalette` and rendered every frame
+    /// while open. A chosen action is queued with the menu actions.
+    pub(super) command_palette: super::command_palette::CommandPalette,
+
     /// The clipboard reads this window asked the windowing layer for and has
     /// not been answered: OSC 52 queries, and pastes requested through the
     /// binding map (`KeyAction::Paste` / `PasteUnsafe`, the Edit menu) with the
@@ -673,6 +679,16 @@ pub(super) struct PerWindowState {
     /// re-anchored so its cursor appears immediately rather than inheriting the
     /// global blink cycle's current half. `None` before the first frame.
     pub(super) previous_active_pane_key: Option<(TabId, crate::gui::panes::PaneId)>,
+
+    /// The `(active tab, active pane)` the previous frame left active, after
+    /// every change that frame made itself. A difference from it when the next
+    /// frame decides about hovering was made between the two, or by that frame
+    /// before the decision. `None` before the first frame.
+    ///
+    /// Not [`Self::previous_active_pane_key`], which is sampled while a frame
+    /// is under way, and so also differs on the frame after one that moved
+    /// focus by hovering or by a key.
+    pub(super) active_pane_at_frame_end: Option<(TabId, crate::gui::panes::PaneId)>,
 
     /// Authoritative published present region for this window (it replaced
     /// a boolean `present_is_partial` flag).
