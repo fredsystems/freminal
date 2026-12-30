@@ -3343,10 +3343,7 @@ fn build_auto_urls(bytes: &[u8], byte_to_char: &[u32]) -> Vec<AutoUrlRange> {
         out.push(AutoUrlRange {
             char_start,
             char_end,
-            url: Arc::new(Url {
-                id: None,
-                url: url_str,
-            }),
+            url: Arc::new(Url::new(None, url_str)),
             touches_row_end: m.touches_buffer_end,
         });
     }
@@ -3406,10 +3403,7 @@ fn redetect_urls_for_group(
         let Ok(url_str) = std::str::from_utf8(&group_bytes[m.byte_start..m.byte_end]) else {
             continue;
         };
-        let shared_url = Arc::new(Url {
-            id: None,
-            url: url_str.to_string(),
-        });
+        let shared_url = Arc::new(Url::new(None, url_str.to_string()));
 
         for offset_idx in 0..(group_end - group_start) {
             let row_idx = group_start + offset_idx;
@@ -4103,10 +4097,7 @@ mod incremental_merge_equivalence_tests {
         buf.handle_cr();
 
         // Row: OSC-8 hyperlink.
-        let hyperlink = Arc::new(Url {
-            id: None,
-            url: "https://osc8.example/target".to_string(),
-        });
+        let hyperlink = Arc::new(Url::new(None, "https://osc8.example/target".to_string()));
         buf.current_tag.url = Some(hyperlink);
         buf.insert_text(&text("click here"));
         buf.current_tag = FormatTag::default();
@@ -4686,10 +4677,7 @@ mod incremental_merge_tests {
         // Rows 1-2: an OSC-8 hyperlink spanning the wrap boundary (15 chars
         // at width 10 -> row1 gets "AAAAABBBBB", row2 starts with "CCCCC"),
         // followed by plain trailing text finishing out row2.
-        let link = Arc::new(Url {
-            id: None,
-            url: "https://osc8.example/target".to_string(),
-        });
+        let link = Arc::new(Url::new(None, "https://osc8.example/target".to_string()));
         buf.current_tag.url = Some(link.clone());
         buf.insert_text(&text("AAAAABBBBBCCCCC"));
         buf.current_tag = FormatTag::default();

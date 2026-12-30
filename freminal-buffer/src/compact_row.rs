@@ -21,7 +21,7 @@
 //! wired into the scrollback storage path via [`crate::row::Row`]'s
 //! `RowStorage::Compact` representation and `Buffer::compact_idle_scrollback`.
 
-use std::sync::Arc;
+use std::{collections::hash_map::Entry, sync::Arc};
 
 use conv2::ValueFrom;
 use freminal_common::{
@@ -41,6 +41,7 @@ use freminal_common::{
     },
     colors::TerminalColor,
 };
+use rustc_hash::FxHashMap;
 
 use crate::{
     cell::{Cell, CellRole},
@@ -564,7 +565,7 @@ impl CompactRow {
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.encoded_len_hint());
-        self.write_bytes(&mut out);
+        self.write_bytes(&mut WrittenLinks::default(), &mut out);
         out
     }
 
@@ -580,13 +581,15 @@ impl CompactRow {
             + 4 * self.geometries().len()
     }
 
-    /// Append this row's serialised form (exactly what [`CompactRow::to_bytes`]
-    /// returns) to `out`.
+    /// Append this row's serialised form to `out`. `links` holds the hyperlinks
+    /// already written to `out`; this row refers back to those and adds its
+    /// own.
     ///
-    /// Lets a caller serialising many rows into one buffer
-    /// ([`crate::compressed_block::CompressedBlock`]) skip the per-row
-    /// allocation and the copy out of it.
-    pub fn write_bytes(&self, out: &mut Vec<u8>) {
+    /// [`CompactRow::to_bytes`] is this with no earlier links. A caller
+    /// serialising many rows into one buffer
+    /// ([`crate::compressed_block::CompressedBlock`]) passes the same `links`
+    /// for all of them.
+    pub(crate) fn write_bytes<'a>(&'a self, links: &mut WrittenLinks<'a>, out: &mut Vec<u8>) {
         // Every count below (`chars.len()`, `tag_runs.len()`,
         // `class_runs.len()`) is bounded by a single row's column width —
         // nowhere near `u32::MAX` in practice. Degrade to `u32::MAX` rather
@@ -599,7 +602,7 @@ impl CompactRow {
         let tag_run_count = u32::value_from(self.tag_runs.len()).unwrap_or(u32::MAX);
         out.extend_from_slice(&tag_run_count.to_le_bytes());
         for (tag, len) in &self.tag_runs {
-            encode_format_tag(tag, out);
+            encode_format_tag(tag, links, out);
             out.extend_from_slice(&len.to_le_bytes());
         }
 
@@ -636,30 +639,41 @@ impl CompactRow {
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<(Self, usize)> {
         let mut pos = 0usize;
+        let row = Self::read_bytes(bytes, &mut pos, &mut Vec::new())?;
+        Some((row, pos))
+    }
 
-        let char_count = usize::value_from(read_u32(bytes, &mut pos)?).unwrap_or(0);
+    /// Decode what [`CompactRow::write_bytes`] wrote at the cursor, advancing
+    /// it past the row. `links` holds the hyperlinks of the rows decoded before
+    /// it from the same buffer, and gains this row's own.
+    pub(crate) fn read_bytes(
+        bytes: &[u8],
+        pos: &mut usize,
+        links: &mut Vec<Arc<Url>>,
+    ) -> Option<Self> {
+        let char_count = usize::value_from(read_u32(bytes, pos)?).unwrap_or(0);
         let mut chars = Vec::with_capacity(char_count.min(bytes.len()));
         for _ in 0..char_count {
-            decode_tchar_into(bytes, &mut pos, &mut chars)?;
+            decode_tchar_into(bytes, pos, &mut chars)?;
         }
 
-        let tag_run_count = usize::value_from(read_u32(bytes, &mut pos)?).unwrap_or(0);
+        let tag_run_count = usize::value_from(read_u32(bytes, pos)?).unwrap_or(0);
         let mut tag_runs = Vec::with_capacity(tag_run_count.min(bytes.len()));
         for _ in 0..tag_run_count {
-            let tag = decode_format_tag(bytes, &mut pos)?;
-            let len = read_u32(bytes, &mut pos)?;
+            let tag = decode_format_tag(bytes, pos, links)?;
+            let len = read_u32(bytes, pos)?;
             tag_runs.push((tag, len));
         }
 
-        let class_run_count = usize::value_from(read_u32(bytes, &mut pos)?).unwrap_or(0);
+        let class_run_count = usize::value_from(read_u32(bytes, pos)?).unwrap_or(0);
         let mut class_runs = Vec::with_capacity(class_run_count.min(bytes.len()));
         let mut multicell_runs = 0usize;
         for _ in 0..class_run_count {
-            let class = read_u8(bytes, &mut pos)?;
+            let class = read_u8(bytes, pos)?;
             if class & !(CLASS_ROLE_MASK | CLASS_SOURCE_EXPLICIT) != 0 {
                 return None;
             }
-            let len = read_u32(bytes, &mut pos)?;
+            let len = read_u32(bytes, pos)?;
             if class & CLASS_ROLE_MASK == CLASS_ROLE_MULTICELL {
                 multicell_runs += 1;
             }
@@ -668,41 +682,33 @@ impl CompactRow {
 
         // A width past the widest terminal is malformed input, not a width to
         // clamp.
-        let width = u32::value_from(read_u64(bytes, &mut pos)?).ok()?;
+        let width = u32::value_from(read_u64(bytes, pos)?).ok()?;
         if usize::value_from(width).map_or(true, |w| w > MAX_COMPACT_ROW_WIDTH) {
             return None;
         }
-        let origin = decode_row_origin(read_u8(bytes, &mut pos)?)?;
-        let join = decode_row_join(read_u8(bytes, &mut pos)?)?;
-        let line_width = decode_line_width(read_u8(bytes, &mut pos)?)?;
+        let origin = decode_row_origin(read_u8(bytes, pos)?)?;
+        let join = decode_row_join(read_u8(bytes, pos)?)?;
+        let line_width = decode_line_width(read_u8(bytes, pos)?)?;
 
         // The geometry words follow, one for each multicell cell the class
         // runs describe, and nothing for a row without one (nearly every row,
         // which skips the call).
         let multicell = if multicell_runs > 0 {
-            Some(decode_geometries(
-                bytes,
-                &mut pos,
-                &class_runs,
-                chars.len(),
-            )?)
+            Some(decode_geometries(bytes, pos, &class_runs, chars.len())?)
         } else {
             None
         };
 
-        Some((
-            Self {
-                chars,
-                tag_runs,
-                class_runs,
-                multicell,
-                width,
-                origin,
-                join,
-                line_width,
-            },
-            pos,
-        ))
+        Some(Self {
+            chars,
+            tag_runs,
+            class_runs,
+            multicell,
+            width,
+            origin,
+            join,
+            line_width,
+        })
     }
 }
 
@@ -1178,7 +1184,7 @@ const fn decode_blink_and_concealment(byte: u8) -> Option<(BlinkState, Concealme
 }
 
 // ===========================================================================
-// `Url` encoding
+// Hyperlink encoding
 // ===========================================================================
 
 fn encode_string(s: &str, out: &mut Vec<u8>) {
@@ -1209,14 +1215,64 @@ fn encode_optional_string(s: Option<&str>, out: &mut Vec<u8>) {
     }
 }
 
-fn encode_url(url: Option<&Url>, out: &mut Vec<u8>) {
-    match url {
-        None => out.push(0),
-        Some(u) => {
-            out.push(1);
-            encode_optional_string(u.id.as_deref(), out);
-            encode_string(&u.url, out);
-        }
+/// A run without a hyperlink.
+const LINK_NONE: u8 = 0;
+/// A run with a hyperlink not written before: its id and URI follow.
+const LINK_NEW: u8 = 1;
+/// A run with a hyperlink written before: its number follows, counting the
+/// [`LINK_NEW`] entries from the start of the buffer.
+const LINK_EARLIER: u8 = 2;
+
+/// The hyperlinks already written to a buffer of serialised rows.
+///
+/// A row has a format run for every change of style, and every run of a link
+/// carries the link. Writing the text with each run would cost the number of
+/// runs times the length of the link, both chosen by the program that printed
+/// it: a few hundred kilobytes of output could need gigabytes here. So the text
+/// is written with the first run only, later runs name it by number, and
+/// decoding shares one [`Url`] between all of them again.
+///
+/// Links are told apart by allocation, not by text. There is one allocation
+/// for each OSC 8 sequence received, or for each [`LINK_NEW`] decoded, so a
+/// buffer never holds more link text than was sent, and no text is compared.
+#[derive(Default)]
+pub(crate) struct WrittenLinks<'a> {
+    numbers: FxHashMap<*const Url, u32>,
+    /// The link of the last run that had one: neighbouring runs mostly share it.
+    last: Option<(&'a Arc<Url>, u32)>,
+}
+
+impl<'a> WrittenLinks<'a> {
+    fn encode(&mut self, url: Option<&'a Arc<Url>>, out: &mut Vec<u8>) {
+        let Some(url) = url else {
+            out.push(LINK_NONE);
+            return;
+        };
+        let number = match self.last {
+            Some((last, number)) if Arc::ptr_eq(last, url) => number,
+            _ => {
+                // One buffer holds a few hundred rows, so the count is nowhere
+                // near `u32::MAX`.
+                let next = u32::value_from(self.numbers.len()).unwrap_or(u32::MAX);
+                match self.numbers.entry(Arc::as_ptr(url)) {
+                    Entry::Occupied(earlier) => {
+                        let number = *earlier.get();
+                        self.last = Some((url, number));
+                        number
+                    }
+                    Entry::Vacant(new) => {
+                        new.insert(next);
+                        self.last = Some((url, next));
+                        out.push(LINK_NEW);
+                        encode_optional_string(url.id.as_deref(), out);
+                        encode_string(&url.url, out);
+                        return;
+                    }
+                }
+            }
+        };
+        out.push(LINK_EARLIER);
+        out.extend_from_slice(&number.to_le_bytes());
     }
 }
 
@@ -1224,7 +1280,7 @@ fn encode_url(url: Option<&Url>, out: &mut Vec<u8>) {
 // `FormatTag` encoding
 // ===========================================================================
 
-fn encode_format_tag(tag: &FormatTag, out: &mut Vec<u8>) {
+fn encode_format_tag<'a>(tag: &'a FormatTag, links: &mut WrittenLinks<'a>, out: &mut Vec<u8>) {
     // `start`/`end` are deliberately not serialized — see the doc comment
     // on `CompactRow::to_bytes` for the full evidence trail. That safety
     // rests on the invariant that every `Cell`-resident `FormatTag` carries
@@ -1244,14 +1300,14 @@ fn encode_format_tag(tag: &FormatTag, out: &mut Vec<u8>) {
     out.push(encode_reverse_video(tag.colors.reverse_video));
     out.push(encode_font_weight(tag.attributes.font_weight()));
     out.extend_from_slice(&encode_font_decorations(tag.attributes.decorations()).to_le_bytes());
-    encode_url(tag.url.as_deref(), out);
+    links.encode(tag.url.as_ref(), out);
     out.push(encode_blink_and_concealment(
         tag.attributes.blink(),
         tag.attributes.concealment(),
     ));
 }
 
-/// Decode the `url: Option<Arc<Url>>` field written by [`encode_url`].
+/// Decode the `url: Option<Arc<Url>>` field written by [`WrittenLinks::encode`].
 ///
 /// Inlined directly into [`decode_format_tag`] rather than factored into a
 /// standalone `decode_url` helper: the field's own type is already
@@ -1263,7 +1319,11 @@ fn encode_format_tag(tag: &FormatTag, out: &mut Vec<u8>) {
 /// field value, and a malformed/truncated input instead short-circuits the
 /// enclosing `decode_format_tag` via `return None` before reaching the
 /// point where it would need to be wrapped again.
-fn decode_format_tag(bytes: &[u8], pos: &mut usize) -> Option<FormatTag> {
+fn decode_format_tag(
+    bytes: &[u8],
+    pos: &mut usize,
+    links: &mut Vec<Arc<Url>>,
+) -> Option<FormatTag> {
     let color = decode_terminal_color(bytes, pos)?;
     let background_color = decode_terminal_color(bytes, pos)?;
     let underline_color = decode_terminal_color(bytes, pos)?;
@@ -1272,18 +1332,20 @@ fn decode_format_tag(bytes: &[u8], pos: &mut usize) -> Option<FormatTag> {
     let font_decorations = decode_font_decorations(read_u16(bytes, pos)?);
 
     let url = match read_u8(bytes, pos)? {
-        0 => None,
-        1 => {
+        LINK_NONE => None,
+        LINK_NEW => {
             let id = match read_u8(bytes, pos)? {
                 0 => None,
                 1 => Some(decode_string(bytes, pos)?),
                 _ => return None,
             };
-            let url_string = decode_string(bytes, pos)?;
-            Some(Arc::new(Url {
-                id,
-                url: url_string,
-            }))
+            let url = Arc::new(Url::new(id, decode_string(bytes, pos)?));
+            links.push(Arc::clone(&url));
+            Some(url)
+        }
+        LINK_EARLIER => {
+            let number = usize::value_from(read_u32(bytes, pos)?).ok()?;
+            Some(Arc::clone(links.get(number)?))
         }
         _ => return None,
     };
@@ -1546,10 +1608,7 @@ mod tests {
     fn round_trip_preserves_and_shares_url_arc() {
         let mut row = Row::new(10);
         let default_tag = FormatTag::default();
-        let url = Arc::new(Url {
-            id: None,
-            url: "https://example.com".to_string(),
-        });
+        let url = Arc::new(Url::new(None, "https://example.com".to_string()));
         let url_tag = FormatTag {
             url: Some(Arc::clone(&url)),
             ..FormatTag::default()
@@ -1960,9 +2019,14 @@ mod tests {
         assert_byte_round_trip_exact(&row);
         for flags in all {
             let mut bytes = Vec::new();
-            encode_format_tag(&tag_with_decorations(flags), &mut bytes);
+            encode_format_tag(
+                &tag_with_decorations(flags),
+                &mut WrittenLinks::default(),
+                &mut bytes,
+            );
             let mut pos = 0;
-            let decoded = decode_format_tag(&bytes, &mut pos).expect("a tag decodes");
+            let decoded =
+                decode_format_tag(&bytes, &mut pos, &mut Vec::new()).expect("a tag decodes");
             assert_eq!(decoded.attributes.decorations(), flags);
         }
     }
@@ -2041,9 +2105,13 @@ mod tests {
         }
 
         let mut bytes = Vec::new();
-        encode_format_tag(&tag_with_decorations(flags), &mut bytes);
+        encode_format_tag(
+            &tag_with_decorations(flags),
+            &mut WrittenLinks::default(),
+            &mut bytes,
+        );
         let mut pos = 0;
-        let decoded = decode_format_tag(&bytes, &mut pos).expect("a tag decodes");
+        let decoded = decode_format_tag(&bytes, &mut pos, &mut Vec::new()).expect("a tag decodes");
         assert_eq!(pos, bytes.len(), "the whole encoding is consumed");
         assert_eq!(decoded.attributes.decorations(), flags);
     }
@@ -2155,15 +2223,12 @@ mod tests {
     fn byte_round_trip_url_tag() {
         let mut row = Row::new(10);
         let default_tag = FormatTag::default();
-        let url_no_id = Arc::new(Url {
-            id: None,
-            url: "https://example.com".to_string(),
-        });
+        let url_no_id = Arc::new(Url::new(None, "https://example.com".to_string()));
         let url_with_id_tag = FormatTag {
-            url: Some(Arc::new(Url {
-                id: Some("link1".to_string()),
-                url: "https://example.org".to_string(),
-            })),
+            url: Some(Arc::new(Url::new(
+                Some("link1".to_string()),
+                "https://example.org".to_string(),
+            ))),
             ..FormatTag::default()
         };
         let url_no_id_tag = FormatTag {
@@ -2260,13 +2325,56 @@ mod tests {
         let compact = CompactRow::from_row(&row);
 
         let mut out = vec![0xAA, 0xBB];
-        compact.write_bytes(&mut out);
+        compact.write_bytes(&mut WrittenLinks::default(), &mut out);
         assert_eq!(&out[..2], &[0xAA, 0xBB], "existing bytes are kept");
         assert_eq!(&out[2..], compact.to_bytes().as_slice());
         assert!(
             compact.encoded_len_hint() >= compact.to_bytes().len(),
             "the reservation hint covers a typical row"
         );
+    }
+
+    #[test]
+    fn rows_name_an_earlier_link_and_a_number_never_written_is_malformed() {
+        let row_with = |link: &Arc<Url>| {
+            let tag = FormatTag {
+                url: Some(Arc::clone(link)),
+                ..FormatTag::default()
+            };
+            let mut row = Row::new(4);
+            row.insert_text(0, &[TChar::Ascii(b'a')], &tag);
+            CompactRow::from_row(&row)
+        };
+        let a = Arc::new(Url::new(Some("id".to_string()), "https://a".to_string()));
+        let b = Arc::new(Url::new(None, "https://b".to_string()));
+        let rows = [&a, &b, &b, &a, &b, &b].map(row_with);
+
+        let mut bytes = Vec::new();
+        let mut written = WrittenLinks::default();
+        let starts: Vec<usize> = rows
+            .iter()
+            .map(|row| {
+                let start = bytes.len();
+                row.write_bytes(&mut written, &mut bytes);
+                start
+            })
+            .collect();
+
+        let mut pos = 0;
+        let mut links = Vec::new();
+        for row in &rows {
+            let decoded = CompactRow::read_bytes(&bytes, &mut pos, &mut links);
+            let decoded = decoded.expect("the row decodes");
+            assert_eq!(decoded.to_row().cells(), row.to_row().cells());
+        }
+        assert_eq!(pos, bytes.len());
+        assert_eq!(links, [a, b]);
+
+        // The last row names the second link; without it there is none.
+        let last = |links: &mut Vec<_>| CompactRow::read_bytes(&bytes, &mut { starts[5] }, links);
+        assert!(last(&mut links).is_some());
+        links.truncate(1);
+        assert!(last(&mut links).is_none());
     }
 
     #[test]
@@ -2669,7 +2777,8 @@ mod tests {
             4, 0, 0, 0, 0, 0, 0, 0, // row width 4
             0, 0, 0, // hard break, new logical line, normal line width
         ];
-        assert_eq!(CompactRow::from_row(&row).to_bytes(), expected);
+        let row = CompactRow::from_row(&row);
+        assert_eq!(row.to_bytes(), expected);
     }
 
     // -----------------------------------------------------------------------

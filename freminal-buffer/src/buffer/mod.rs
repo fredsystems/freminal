@@ -11660,10 +11660,7 @@ mod scrollback_compaction_tests {
 
         // Attach one shared `Arc<Url>` to the current tag, then write several
         // cells so the same `Arc` is cloned into each cell's `FormatTag`.
-        let url = Arc::new(Url {
-            id: None,
-            url: "https://example.com/shared".to_owned(),
-        });
+        let url = Arc::new(Url::new(None, "https://example.com/shared".to_owned()));
         let expected = url.url.len();
         buf.current_tag.url = Some(Arc::clone(&url));
         buf.insert_text(&text("ABCDEFGH"));

@@ -8,7 +8,7 @@
 //! [`CompactRow`] is the only thing safe to byte-compress —
 //! a raw [`crate::cell::Cell`] holds `Arc`/`Box` pointers that cannot
 //! survive a byte-for-byte round trip. [`CompressedBlock`] serializes a run
-//! of `CompactRow`s (via [`CompactRow::to_bytes`]/[`CompactRow::from_bytes`])
+//! of `CompactRow`s, with each hyperlink they share written once,
 //! into one contiguous buffer and LZ4-compresses it using `lz4_flex`'s
 //! **block format** (not the frame format — the block API is used because
 //! it needs no extra frame header/checksum bookkeeping and the exact
@@ -25,7 +25,7 @@
 use conv2::ValueFrom;
 use freminal_common::buffer_states::tchar::{ClusterId, TChar};
 
-use crate::compact_row::CompactRow;
+use crate::compact_row::{CompactRow, WrittenLinks};
 
 /// A single LZ4-compressed block of serialized [`CompactRow`]s.
 ///
@@ -39,8 +39,7 @@ pub struct CompressedBlock {
     /// The LZ4 block-format compressed payload.
     compressed: Vec<u8>,
     /// Byte length of the pre-compression buffer (the `u32` row-count
-    /// prefix plus every row's [`CompactRow::to_bytes`] output,
-    /// concatenated). `lz4_flex`'s block-format API needs the exact
+    /// prefix, then every row's serialised form, concatenated). `lz4_flex`'s block-format API needs the exact
     /// decompressed length up front to size its output buffer — unlike
     /// the frame format, the block format does not self-describe its own
     /// uncompressed size.
@@ -70,8 +69,8 @@ impl CompressedBlock {
     /// summary is not part of the compressed payload, and it stays exact
     /// because the rows are immutable while compressed.
     ///
-    /// Serializes `rows` (via [`CompactRow::to_bytes`]) into one
-    /// contiguous buffer prefixed with a little-endian `u32` row count,
+    /// Serializes `rows` into one contiguous buffer prefixed with a
+    /// little-endian `u32` row count, writing each hyperlink of the rows once,
     /// then LZ4-compresses that buffer (`lz4_flex::block::compress`).
     #[must_use]
     pub fn from_rows(rows: &[CompactRow]) -> Self {
@@ -85,8 +84,9 @@ impl CompressedBlock {
         let mut plain =
             Vec::with_capacity(4 + rows.iter().map(CompactRow::encoded_len_hint).sum::<usize>());
         plain.extend_from_slice(&row_count.to_le_bytes());
+        let mut links = WrittenLinks::default();
         for row in rows {
-            row.write_bytes(&mut plain);
+            row.write_bytes(&mut links, &mut plain);
         }
 
         let decompressed_len = u32::value_from(plain.len()).unwrap_or(u32::MAX);
@@ -180,11 +180,9 @@ impl CompressedBlock {
         let row_count = usize::value_from(self.row_count).unwrap_or(0);
         let mut rows = Vec::with_capacity(row_count.min(scratch.len()));
         let mut offset = 4usize;
+        let mut links = Vec::new();
         for _ in 0..row_count {
-            let remaining = scratch.get(offset..)?;
-            let (row, consumed) = CompactRow::from_bytes(remaining)?;
-            rows.push(row);
-            offset = offset.checked_add(consumed)?;
+            rows.push(CompactRow::read_bytes(scratch, &mut offset, &mut links)?);
         }
 
         Some(rows)
@@ -403,14 +401,69 @@ mod tests {
 
         let mut row = Row::new(10);
         let url_tag = freminal_common::buffer_states::format_tag::FormatTag {
-            url: Some(Arc::new(freminal_common::buffer_states::url::Url {
-                id: Some("id1".to_string()),
-                url: "https://example.com".to_string(),
-            })),
+            url: Some(Arc::new(freminal_common::buffer_states::url::Url::new(
+                Some("id1".to_string()),
+                "https://example.com".to_string(),
+            ))),
             ..freminal_common::buffer_states::format_tag::FormatTag::default()
         };
         row.insert_text(0, &[TChar::Ascii(b'a'), TChar::Ascii(b'b')], &url_tag);
         assert_block_round_trip_exact(&[row]);
+    }
+
+    /// A link under many styled runs is written once for the block, and the
+    /// runs share one allocation again afterwards. Either one done for each run
+    /// lets a little output need gigabytes.
+    #[test]
+    fn a_link_is_stored_once_however_many_runs_carry_it() {
+        use std::sync::Arc;
+
+        use freminal_common::buffer_states::{format_tag::FormatTag, url::Url};
+
+        const COLUMNS: usize = 80;
+        const LINK_BYTES: usize = 8192;
+
+        let link = Arc::new(Url::new(None, "a".repeat(LINK_BYTES)));
+        let rows: Vec<CompactRow> = (0..256)
+            .map(|_| {
+                let mut row = Row::new(COLUMNS);
+                for column in 0..COLUMNS {
+                    let mut tag = FormatTag {
+                        url: Some(Arc::clone(&link)),
+                        ..FormatTag::default()
+                    };
+                    let color = u8::try_from(column % 2).unwrap();
+                    tag.colors.set_color(TerminalColor::Custom(color, 0, 0));
+                    row.insert_text(column, &[TChar::Ascii(b'x')], &tag);
+                }
+                CompactRow::from_row(&row)
+            })
+            .collect();
+        let runs = 256 * COLUMNS;
+
+        let block = CompressedBlock::from_rows(&rows);
+        let plain = usize::value_from(block.decompressed_len).unwrap();
+        assert!(
+            plain < LINK_BYTES + runs * 64,
+            "{plain} bytes for one {LINK_BYTES}-byte link under {runs} runs"
+        );
+
+        let decoded: Vec<Row> = block
+            .decompress()
+            .expect("the block decodes")
+            .iter()
+            .map(CompactRow::to_row)
+            .collect();
+        let mut links = decoded
+            .iter()
+            .flat_map(Row::cells)
+            .filter_map(|cell| cell.tag().url.as_ref());
+        let first = links.next().expect("the link survives");
+        assert_eq!(first, &link);
+        assert_eq!(
+            links.filter(|url| Arc::ptr_eq(url, first)).count(),
+            runs - 1
+        );
     }
 
     #[test]

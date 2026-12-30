@@ -1,0 +1,8 @@
+kind = "security"
+area = "terminal"
+summary = "Output with a very long hyperlink can no longer freeze freminal or use up memory."
+details = """
+A program, or a file shown with `cat`, could mark text with a hyperlink (OSC 8) of up to a megabyte and change
+the text's style often. Drawing or scrolling that text froze every window and pane, and keeping it in the
+scrollback could take gigabytes of memory. No click was needed.
+"""

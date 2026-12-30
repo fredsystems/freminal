@@ -6002,6 +6002,144 @@ trust-boundary fault — but it is data loss and that is why it is scheduled rat
 
 ---
 
+## Task 270 — Long OSC 8 Links Stall the Terminal and Exhaust Memory
+
+**In progress.** Branch `task-270/osc8-link-hashing`. **Task 272, the scrollback memory fault, lands in this
+task (`R270.5`)** and keeps its number: "Task 272" below means that part of the work.
+
+Every styled run carries its link, and three places did work over the link's whole text for each run. The
+sender chooses both the number of runs and the length of the link (up to the 1 MB OSC limit).
+
+| Place                                                 | Thread   | Work repeated for each run    |
+| ----------------------------------------------------- | -------- | ----------------------------- |
+| `hash_line`, `freminal/src/gui/shaping.rs`            | GUI      | hashing the link              |
+| `same_format` and `tags_same_format`                  | GUI, PTY | comparing two links           |
+| `encode_format_tag`, `decode_format_tag` (scrollback) | PTY      | writing and allocating a link |
+
+### Task 270 rulings
+
+- **`R270.1` — caps.** A URI over 8,192 bytes makes no link and is never truncated; an `id` over 250 bytes is
+  ignored. The URI number is Task 268's cap on detected URLs.
+- **`R270.2` — a stored digest.** `Url::new` digests the text once. `Hash` uses only the digest; equality
+  reads the text only when the digests match. The key is random on purpose: with a fixed one a sender could
+  build different links with one digest and bring the full comparison back.
+- **`R270.3` — memory.** Task 272 is separate unless a user can still be put out of memory with the cap in
+  place.
+- **`R270.4` — one commit** for the tests and the fix.
+- **`R270.5` — Task 272 is part of Task 270.** With the cap in place memory still grows with the whole
+  scrollback, not with one block (measurements below). The fix: a block writes each link with the first run
+  that has it, later runs name it by number, and the rows share one allocation again after decoding. A row
+  that repeats no link serialises as before.
+
+### Task 270 measurements
+
+Unfixed code, 300 by 120, one 1 MB link, a style change in every cell. The counts are exact: the first draw
+makes **36,000 hash calls and hashes 36.0 GB**; each scroll hashes 35.7 GB.
+
+**The hash counts are of bytes, not time.** They come from an instrumented copy of the unfixed code.
+
+#### Memory
+
+Peak resident size in MB of a headless emulator, one link, a style change in every cell, 24 rows visible.
+Every run had a hard address-space limit (`ulimit -v`): 2,500 MB, or 4,000 MB for the 100,000-row runs.
+"Unfixed" is `origin/main` at `15144e1b`; Task 268's branch gives the same numbers.
+
+| Columns | Rows   | Link bytes | Sent    | Resize, unfixed      | Resize, fixed |
+| ------- | ------ | ---------- | ------- | -------------------- | ------------- |
+| 80      | 250    | 8,192      | 115 KB  | 295                  | not run       |
+| 80      | 500    | 8,192      | 223 KB  | 474                  | not run       |
+| 80      | 1,000  | 8,192      | 439 KB  | **794**              | **15**        |
+| 80      | 300    | 16,384     | 145 KB  | 679                  | 10 (no link)  |
+| 80      | 10,000 | 8,192      | 4.3 MB  | **allocation fails** | 91            |
+| 300     | 10,000 | 8,192      | 16.1 MB | not run              | 292           |
+
+- **A resize is not needed.** For the 1,000-row case, storing the rows peaks at 176 MB, scrolling back at
+  334 MB and searching at 495 MB; fixed: 15, 10 and 12 MB.
+- **Extrapolated, not run:** at 655 KB a row (80 runs of 8,192 bytes), 10,000 rows need about 6.6 GB at 80
+  columns and 24.6 GB at 300. The 80-column run was made and died at the 2,500 MB limit.
+
+**`scrollback.limit` is not a practical mitigation.** Unfixed, 80 columns, resize peak:
+
+| Limit  | Link bytes | Peak MB |
+| ------ | ---------- | ------- |
+| 1      | 1,000,000  | 160     |
+| 100    | 100,000    | 1,537   |
+| 100    | 8,192      | 134     |
+| 1,000  | 8,192      | 809     |
+| 10,000 | 1,000      | 941     |
+
+Memory follows limit times link length, and the unfixed code takes links of up to 1 MB, so only a limit of a
+few rows bounds it. A changed limit reaches new panes only: it is read where a pane is spawned and nowhere
+else.
+
+**The `limit` text in `config_example.toml` stays true.** Fixed, 100,000 rows settle at 21 MB for ordinary
+colored text and 22 MB with a long link. A resize takes that to 849 and 853 MB until the idle pass has run;
+unfixed code does the same for ordinary text (849).
+
+#### Cost
+
+Instructions (Callgrind, so machine load does not matter), release build, 124 by 50. "Parse", "store" and
+"resize" cover 300 rows; "snapshot" and "shape" cover 20 one-line scrolls. `ls` is eight links of 60 bytes a
+row, all different, as `ls --hyperlink` prints; "long" is one 8,000-byte link under a style change in every
+cell; "two" is two such links in alternate cells.
+
+| Text  | Operation | `main`      | Fixed      | Change |
+| ----- | --------- | ----------- | ---------- | ------ |
+| plain | parse     | 21,714,548  | 21,714,548 | 0.0%   |
+| plain | store     | 2,380,420   | 2,382,939  | +0.1%  |
+| plain | resize    | 10,944,712  | 11,099,598 | +1.4%  |
+| plain | snapshot  | 6,890,904   | 6,790,026  | -1.5%  |
+| plain | shape     | 5,554,183   | 5,510,219  | -0.8%  |
+| `ls`  | parse     | 41,035,602  | 42,036,488 | +2.4%  |
+| `ls`  | store     | 3,933,240   | 4,181,478  | +6.3%  |
+| `ls`  | resize    | 10,824,421  | 11,871,736 | +9.7%  |
+| `ls`  | snapshot  | 5,644,058   | 5,601,341  | -0.8%  |
+| `ls`  | shape     | 36,906,422  | 36,692,969 | -0.6%  |
+| long  | store     | 291,300,436 | 11,017,915 | -96%   |
+| long  | resize    | 272,602,092 | 20,616,646 | -92%   |
+| long  | shape     | 380,150,491 | 18,725,638 | -95%   |
+| two   | snapshot  | 149,246,648 | 33,131,314 | -78%   |
+| two   | shape     | 396,695,709 | 19,180,675 | -95%   |
+
+- Gate: 15%. A first design, with the links in a table before the rows, failed it (`ls` store +52%) and was
+  replaced. `Cell` (64 bytes) and `Row` (128) are unchanged; `Url` grows by 8 bytes for each link.
+- Task 268's branch does not change the "long" and "two" costs (two, snapshot: 151,439,173), so both fixes
+  are needed. It reads the text of an equal pair of links less often; this one never reads that of a
+  different pair.
+
+#### Break checks
+
+Made in a copy, each after a passing control, all recompiled, none a compile error. Every one fails a test:
+hashing the text; comparing the text first; trusting the digest alone; writing a link for each run;
+allocating a link for each run when decoding; a wrong link number (two places); no URI cap; no `id` cap. The
+wrong number passed at first, and the test was extended to catch it.
+
+### Task 270 cleanup entries
+
+- **270.C1 — one limit for detected and declared links.** `MAX_DECLARED_URL_BYTES` (here) and
+  `MAX_DETECTED_URL_BYTES` (Task 268) are the same number for the same reason. Move one constant to
+  `freminal-common`. The merge also needs `Url::new(None, name.to_string())` in Task 268's
+  `url_work_tests.rs`, which builds a `Url` directly; git reports no conflict. Scheduled: whichever of the two
+  tasks merges second (`268.C2` is the same entry).
+- **270.C2 — `Url`'s `id` and `url` are public.** Changing either after construction leaves the digest
+  stale. Nothing does. Make them private with accessors. Scheduled: Task 267, after Task 266 has merged,
+  because `freminal/src/gui/terminal/widget.rs` reads them and Task 266's branch changes that file.
+
+### Task 270 hands-on steps
+
+1. Run the command below, then scroll up and down and resize the window.
+
+   ```sh
+   python3 -c 'l="a"*1000000; print("\x1b]8;;http://"+l+"\x1b\\"+"".join(f"\x1b[3{i%7+1}mx" for i in range(36000))+"\x1b[0m\x1b]8;;\x1b\\")'
+   ```
+
+   Expect colored text with no link, and no pause. On `main` every window freezes for seconds at each
+   scroll. **On `main` do not leave it running or resize it: it can use all memory.**
+2. Run it again with `1000000` changed to `8000`. Expect the text to be a link (hover it), and scrolling and
+   resizing to stay smooth. `main` is slower here but may not visibly fail; its memory use grows.
+
+---
+
 ## Settings tab consolidation — ideas, not a plan
 
 The maintainer raised that the Settings window has a lot of tabs. Recon confirms **14**

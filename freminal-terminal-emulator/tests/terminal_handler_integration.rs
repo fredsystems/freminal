@@ -1205,10 +1205,7 @@ fn osc_url_sets_format() {
 
     // Start URL
     handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Url(
-        UrlResponse::Url(Url {
-            id: None,
-            url: String::from("https://example.com"),
-        }),
+        UrlResponse::Url(Url::new(None, String::from("https://example.com"))),
     ))]);
 
     // Write text inside the URL
