@@ -2125,6 +2125,9 @@ the user has not read is the hazard the paste guard exists to prevent. A prompt 
 when it appeared, as the lists and the dialogs of Task 267 do.
 **Approach:** in `freminal/src/gui/consent/`, count only first presses. Test: a held key confirms the first of two queued
 prompts and not the second; a new press confirms that one.
+**With it, a smaller case of a prompt's key acting twice:** with the Close button of About focused, one Ctrl+Enter confirms a
+close prompt and also closes About. Reproduced by probe; nothing is lost. Draw About and Welcome disabled under a prompt,
+as the dialogs of Task 267 are.
 **Trigger:** the next change to the prompts. **Scope:** Small.
 
 ---

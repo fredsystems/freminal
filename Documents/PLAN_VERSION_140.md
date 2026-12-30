@@ -3738,7 +3738,8 @@ By the orchestrator, 2026-12-29.
 - **`R83.24`** — the tab group editor's lost letter (see `R83.20`) also goes to **Task 266, after `R83.23` or together
   with it, never before.** Its extra frame is what hides the stray release in that editor, so removing the frame
   alone would expose it there. It is the smaller of the two, and so the tempting one to take first.
-- **`R83.25`** — a tab left with a list open can lose the first letter typed on return: `FUTURE_PLANS.md` B.127.
+- **`R83.25`** — a tab left with a list open can lose the first letter typed on return. Was B.127; fixed by
+  Task 266 (`266.C4`), with a test of the exact steps.
 - **`R83.26`** — the Save Layout prompt lost what was typed after Enter with no name, Tab, or a click elsewhere. Found
   by CodeRabbit on PR #759, reproduced by test (`dev` typed, the name still empty), and fixed: the field takes the
   focus back in every frame, before it reads that frame's text, unless an overlay of higher priority is open.
@@ -6063,8 +6064,8 @@ frame at a time, the step passes without proving anything.
    history, the layout list, Rename Tab, the tab group editor. _Expect:_ `cat` shows no empty lines, only the command
    chosen from history. Release Enter and press it again: one empty line. _Before:_ **fails,** measured by test.
 2. **A held Escape, and keypad Enter.** _Do:_ the same with Escape, with `cat -v` running, also for the search bar. Then
-   hold keypad Enter and press Escape to close the list, and hold it again and click to close the right-click menu, which
-   Escape does not close. _Expect:_ no `^[` and no empty lines.
+   choose an entry of a list with keypad Enter and keep holding it. Last, hold keypad Enter with the right-click menu open
+   and click to close the menu, which Escape does not close. _Expect:_ no `^[` and no empty lines.
    _Before:_ **fails,** measured by test.
 3. **First letters.** _Do:_ open Rename Tab and type at once; the same for the tab group editor. Close the editor with
    Enter and type `abc` at once. _Expect:_ every letter in the name, and `abc` in the shell. _Before:_ **fails,** measured
@@ -6185,7 +6186,8 @@ a fault in the code. A reviewer runs cargo in a copy of the worktree with a targ
   later one. It was not worth its place in a shared module: it helps only when the opening press and the next letter share a
   frame, which a person reaches only in a stalled window, and the cost there is one letter in a name field.
   _What is given up:_ in such a frame, letters typed after choosing Rename Tab or Add Tab to New Group from a tab's
-  right-click menu are lost, as before.
+  right-click menu are lost, as before. Space **held** past the key-repeat delay still types spaces into the name; they are
+  in plain sight and easy to delete.
 - **`R267.4` — that lost letter gets no backlog number,** because one would declare an intent to fix it. A user reporting it
   is the reason to look again.
 
@@ -6241,7 +6243,7 @@ sleep 5; printf '\e]5522;type=read;dGV4dC9wbGFpbg==\e\\'
 6. **An empty Enter.** _Do:_ in an empty Save Layout press Enter and at once type `dev`. _Expect:_ `dev`. _Before:_ fails only
    if the `d` comes in the same frame as the Enter.
 7. **Space past a prompt.** _Do:_ have two tabs and About open. Press Tab until the active tab's close button is focused,
-   raise the prompt, and press Space. _Expect:_ no tab closes. Then Tab to one of the prompt's own buttons: Space works it.
+   raise the prompt (with `sleep 15`, for the time this takes), and press Space. _Expect:_ no tab closes. Then Tab to one of the prompt's own buttons: Space works it.
    _Before:_ **fails:** the tab closes. Measured by test.
 8. **The right-click menu under a prompt.** _Do:_ open the terminal's right-click menu, raise the prompt, and click Paste
    beside it. _Expect:_ the menu is grey and nothing is pasted. _Before:_ **fails.** Measured by test.
