@@ -837,6 +837,27 @@ impl RecordingHandle {
         })
     }
 
+    /// [`Self::try_emit`] for an event that no later one will make up for: if
+    /// the queue is full, wait for room until `deadline`.
+    ///
+    /// The calling thread blocks, so this is for the end of a window or of a
+    /// recording, never for the ordinary flow of events. With room in the
+    /// queue it returns at once, even past the deadline, and so it does when
+    /// the writer is gone.
+    #[must_use]
+    pub fn emit_by(&self, payload: EventPayload, deadline: std::time::Instant) -> EventQueued {
+        let event = RecordingEvent {
+            timestamp_us: self.timestamp_us(),
+            payload,
+        };
+        if self.tx.send_deadline(event, deadline).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            EventQueued::Dropped
+        } else {
+            EventQueued::Queued
+        }
+    }
+
     /// Whether this recording's writer can still produce a complete file.
     ///
     /// Lock-free, so it is cheap enough to poll every frame. It is per recording: a
@@ -3692,6 +3713,71 @@ mod tests {
             health: Arc::new(WriterHealth::new()),
         };
         (handle, rx)
+    }
+
+    /// Long enough that a test which waits for it has hung.
+    fn far_off() -> std::time::Instant {
+        std::time::Instant::now() + std::time::Duration::from_secs(3600)
+    }
+
+    #[test]
+    fn emit_by_queues_at_once_when_there_is_room_even_past_the_deadline() {
+        let (handle, rx) = undrained_handle();
+        let past = std::time::Instant::now();
+
+        let queued = handle.emit_by(output_event(1, 4).payload, past);
+
+        assert_eq!(queued, EventQueued::Queued);
+        assert_eq!(rx.len(), 1);
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn emit_by_waits_for_a_full_queue_to_be_drained() {
+        let (handle, rx) = undrained_handle();
+        handle.send(output_event(1, 4));
+        let (returned_tx, returned_rx) = crossbeam_channel::bounded(1);
+        let sender = handle.clone();
+        let waiting = std::thread::spawn(move || {
+            let queued = sender.emit_by(output_event(2, 4).payload, far_off());
+            returned_tx.send(queued).unwrap();
+        });
+
+        // It cannot have returned: the queue is full until the receive below.
+        assert!(returned_rx.try_recv().is_err());
+        rx.recv().unwrap();
+
+        assert_eq!(returned_rx.recv(), Ok(EventQueued::Queued));
+        assert_eq!(rx.len(), 1);
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 0);
+        waiting.join().unwrap();
+    }
+
+    #[test]
+    fn emit_by_drops_and_counts_once_when_the_queue_stays_full() {
+        let (handle, _rx) = undrained_handle();
+        handle.send(output_event(1, 4));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(20);
+
+        let queued = handle.emit_by(output_event(2, 4).payload, deadline);
+
+        assert_eq!(queued, EventQueued::Dropped);
+        assert!(std::time::Instant::now() >= deadline);
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn emit_by_does_not_wait_for_a_writer_that_is_gone() {
+        let (handle, rx) = undrained_handle();
+        handle.send(output_event(1, 4));
+        drop(rx);
+        let deadline = far_off();
+
+        let queued = handle.emit_by(output_event(2, 4).payload, deadline);
+
+        assert_eq!(queued, EventQueued::Dropped);
+        assert!(std::time::Instant::now() < deadline);
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 1);
     }
 
     #[test]

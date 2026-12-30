@@ -3804,6 +3804,10 @@ is corrected.
 A `reviewer` over the whole branch, every finding fixed or scheduled, then `cargo xtask ci`,
 `cargo xtask changelog check` and `cargo xtask check-windows`.
 
+**Done.** The review found nothing blocking and eight smaller faults; all are fixed (`259.C10`, `259.C11`, and
+corrections to the documents). _Not covered by a test:_ that a stopped recording is taken from the panes before its last
+layout is written, which matters only while a pane floods the queue at that moment.
+
 ### Task 259 cleanup entries
 
 - **`259.C1` — a deeply nested pane tree in a recording overflows the parser's stack.** _Surface:_ 259.1, by the
@@ -3847,6 +3851,18 @@ A `reviewer` over the whole branch, every finding fixed or scheduled, then `carg
   3.14 and the package is the 3.13 one, so its compiled part is not used and decoding is slower. The results
   are right. _Scheduled:_ `FUTURE_PLANS.md` B.129, because it changes `flake.nix`, after which every open shell
   has to be entered again.
+- **`259.C10` — the last layout can be missing when a window or a recording ends.** _Surface:_ the final review,
+  which reproduced it. _Impact:_ if the queue was full on the last pass, the layout was tried once more at most:
+  not at all when a window closed or the application quit, and once when a recording was stopped, where 8 of 20
+  stops lost it. The test for quitting did not follow the real order, so it passed. _Fix:_ a window's final layout
+  waits for room, up to a limit. _Verification:_ tests with a full queue for all three endings. _Fixed_ in 259.8.
+- **`259.C11` — `sequence_decoder.py` crashes on output that is not a list of bytes.** _Surface:_ the final review,
+  over 510 damaged files. Most of it predates this task. _Impact:_ a traceback, for a file Freminal did not write.
+  _Fix:_ show the value; with `--raw-pty`, warn and exit 1. _Verification:_ decoder tests. _Fixed_ in 259.8.
+- **`259.C12` — stopping a recording can freeze the window if the disk is stuck.** _Surface:_ 259.8, by reading. It
+  predates this task. _Impact:_ `stop_recording` joins the writer thread on the GUI thread with no time limit.
+  Quitting has one, of 2 seconds. _Scheduled:_ `FUTURE_PLANS.md` B.130: the toast that says whether the file is
+  complete needs the result of that wait, so the fix changes when it appears.
 
 ### Task 259 hands-on steps
 
@@ -3881,9 +3897,10 @@ decoder prints `|` for panes side by side, `/` for one above the other, `*` for 
 6. **A reset in a pane that is held open.** _Do:_ start with `--hold` and `--recording-path` and a program that ends at
    once, such as `true`. Use Reset Terminal, then quit and decode. _Expect:_ the message that nothing was reset, and no
    `TerminalReset` line. _Before:_ no line either. This checks that the recording does not claim a reset.
-7. **Two recordings in one second.** _Do:_ press `Ctrl+Shift+R` three times quickly. _Expect:_ two files if the first and
-   last press fell in the same second, the second ending in `-1.frec`, and both decode. _Before:_ **fails:** one file.
-   A test shows it.
+7. **Two recordings in one second.** _Do:_ press `Ctrl+Shift+R` three times quickly, as separate presses, wait a moment,
+   and press it once more to stop the second recording. _Expect:_ two files. If the first and third press fell in the same
+   second, the second file ends in `-1.frec`; if not, try again. Both decode. _Before:_ **fails:** one file. A test shows
+   it.
 8. **Two windows.** _Do:_ while recording, open a second window, split in it, close it, then split in the first.
    _Expect:_ each layout names its own window, `WindowClose` for the second, and no `PaneClose` for the panes that went
    with it. _Before:_ **fails:** no layouts. From reading.

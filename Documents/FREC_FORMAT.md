@@ -401,8 +401,12 @@ before it.
 - **Sizes.** A change of size alone writes no layout. `PaneResize` is the
   authority on a pane's size: it is written once when the pane starts, before any
   of its output, and after every resize, with the size the terminal then has.
-  The sizes in a layout are the last ones asked for.
+  The sizes in a layout are the last ones asked for. A pane that was already
+  open when the recording started has no `PaneResize` until it is next resized;
+  until then its size is the one in the header.
 - **A closed pane.** `PaneClose` follows the layout the pane is no longer in.
+  That event can be dropped like any other and is not written again, so a pane
+  that is in no tab of its window's newest layout is closed, with or without it.
   When a whole window closes there is only its `WindowClose`.
 - **Dropped layouts.** A layout that found the queue full is written again at the
   next opportunity. Each failed attempt counts as one dropped event.

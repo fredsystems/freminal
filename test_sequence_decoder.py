@@ -8,6 +8,7 @@
 # skipped. Expected output is written out as literals, never computed by the
 # decoder's own code.
 
+import random
 import re
 import struct
 import subprocess
@@ -314,6 +315,146 @@ class EventTypes(DecoderTestCase):
             if not name.startswith("Unknown("):
                 named[number] = name
         self.assertEqual(named, rust)
+
+
+def pty_output(**fields):
+    return event(0x01, {"PtyOutput": {"pane_id": 0, **fields}})
+
+
+class ByteFieldsThatHoldNoBytes(DecoderTestCase):
+    def setUp(self):
+        super().setUp()
+        key = {"window_id": 0, "pane_id": 0, "key_name": "a", "modifiers": 0}
+        self.path = self.write(
+            v2_file(
+                [
+                    pty_output(data=[300]),
+                    pty_output(),
+                    pty_output(data={"a": 1}),
+                    pty_output(data="abc"),
+                    pty_output(data=5),
+                    pty_output(data=[111, -1]),
+                    pty_output(data=["a"]),
+                    pty_output(data=list(b"ok")),
+                    event(0x02, {"PtyInput": {"pane_id": 0, "data": [300]}}),
+                    event(0x14, {"ClipboardPaste": {"pane_id": 0, "data": [256]}}),
+                    event(0x0D, {"KeyboardInput": {**key, "encoded": [999]}}),
+                ]
+            )
+        )
+
+    def test_value_is_printed_as_it_is(self):
+        expected = [
+            "E0 PtyOutput: pane_id=0 data=[300]",
+            "E1 PtyOutput: pane_id=0",
+            "E2 PtyOutput: pane_id=0 data={'a': 1}",
+            "E3 PtyOutput: pane_id=0 data='abc'",
+            "E4 PtyOutput: pane_id=0 data=5",
+            "E5 PtyOutput: pane_id=0 data=[111, -1]",
+            "E6 PtyOutput: pane_id=0 data=['a']",
+            "E7 PtyOutput: 'ok'",
+            "E8 PtyInput: pane_id=0 data=[300]",
+            "E9 ClipboardPaste: pane_id=0 data=[256]",
+            "E10 KeyboardInput: window_id=0 pane_id=0 key_name='a' modifiers=0 encoded=[999]",
+        ]
+        self.assertEqual(self.event_lines(self.path), expected)
+        self.assertEqual(self.event_lines(self.path, "--pane=0"), expected)
+        self.assertEqual(self.event_lines(self.path, "--pane=1"), [])
+
+    def test_raw_pty_skips_them_warns_and_fails(self):
+        warnings = "".join(
+            f"Warning: E{n} PtyOutput has no bytes in its data; skipped.\n" for n in range(7)
+        )
+        cases = [([], b"ok"), (["--framed"], b"\x02\x00\x00\x00ok"), (["--pane=0"], b"ok")]
+        for args, written in cases:
+            with self.subTest(args=args):
+                out = self.tmp / "pty.out"
+                result = self.run_decoder(self.path, f"--raw-pty={out}", *args)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, warnings)
+                self.assertEqual(out.read_bytes(), written)
+
+    def test_raw_pty_of_another_pane_is_complete(self):
+        self.assertEqual(self.raw_pty(self.path, "--pane=1"), b"")
+
+
+JUNK = [None, True, -1, 0, 255, 256, 2**40, 1.5, "x", b"y", [], [300], [-1], ["z"], {}, {"a": 1}]
+
+
+def fixture_events():
+    """The (type byte, payload) pairs of the committed layout fixture."""
+    data = LAYOUT_FIXTURE.read_bytes()
+    at = 13 + struct.unpack_from("<I", data, 9)[0]
+    stored_len, raw_len = struct.unpack_from("<II", data, at)
+    raw = zlib.decompress(data[at + 8 : at + 8 + stored_len])
+    assert len(raw) == raw_len
+    events, pos = [], 0
+    while pos < len(raw):
+        _, event_type, length = struct.unpack_from("<QBI", raw, pos)
+        events.append((event_type, raw[pos + 13 : pos + 13 + length]))
+        pos += 13 + length
+    return events
+
+
+def replace_one_value(rng, value):
+    """`value` with one value somewhere inside it replaced or removed."""
+    if isinstance(value, (dict, list)) and value and rng.random() < 0.85:
+        copy = dict(value) if isinstance(value, dict) else list(value)
+        key = rng.choice(list(copy)) if isinstance(copy, dict) else rng.randrange(len(copy))
+        if rng.random() < 0.1:
+            del copy[key]
+        else:
+            copy[key] = replace_one_value(rng, copy[key])
+        return copy
+    return rng.choice(JUNK)
+
+
+def flip_bytes(rng, data):
+    data = bytearray(data)
+    for _ in range(rng.randint(1, 3)):
+        data[rng.randrange(len(data))] = rng.randrange(256)
+    return bytes(data)
+
+
+class MutatedRecordings(DecoderTestCase):
+    def assert_no_traceback(self, data, modes):
+        path = self.write(data)
+        for args in modes:
+            result = self.run_decoder(path, *args)
+            self.assertNotIn("Traceback", result.stdout + result.stderr, args)
+            self.assertIn(result.returncode, (0, 1), args)
+
+    def test_no_mutation_of_the_layout_fixture_raises(self):
+        rng = random.Random(259)
+        originals = fixture_events()
+        out = f"--raw-pty={self.tmp / 'o'}"
+        modes = [
+            [],
+            ["--pane=0"],
+            ["--pane=5", "--events-only"],
+            ["--summary"],
+            ["--split-commands", "--convert-escape"],
+            [out],
+            [out, "--framed", "--pane=5"],
+        ]
+        # Payloads change and the record framing stays right, so every mutated
+        # event in a file is reached.
+        for _ in range(4):
+            records = []
+            for _ in range(150):
+                event_type, payload = rng.choice(originals)
+                if rng.random() < 0.75:
+                    value = msgpack.unpackb(payload, raw=False)
+                    payload = msgpack.packb(replace_one_value(rng, value))
+                else:
+                    payload = flip_bytes(rng, payload)
+                records.append(event(event_type, payload))
+            self.assert_no_traceback(v3_file([block(b"".join(records))]), modes)
+
+        # Record headers change too.
+        region = b"".join(event(t, p) for t, p in originals)
+        for _ in range(12):
+            self.assert_no_traceback(v3_file([block(flip_bytes(rng, region))]), [[], [out]])
 
 
 class Headers(DecoderTestCase):

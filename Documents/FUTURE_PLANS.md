@@ -2061,6 +2061,20 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.130 — Stopping a Recording Waits Without Limit for a Stuck Disk
+
+**Severity: Low** | **Reference: Task 259 (cleanup entry 259.C12); older than that task; read, not run**
+
+`stop_recording` joins the writer thread on the GUI thread. If the writer is blocked on its file, for example on a
+network folder that has gone away, every window freezes until it returns. Quitting has a limit of 2 seconds for the same
+wait; stopping has none.
+
+**Approach:** wait on another thread, and raise the "stopped" or "failed" toast when it reports. A recording started
+in the meantime must not be confused with the one still finishing. **Trigger:** a report of a freeze on stopping, or the
+next change to how a recording is finished. **Scope:** Small to medium.
+
+---
+
 ### B.129 — The Dev Shells Load `msgpack` for a Different Python
 
 **Severity: Low** | **Reference: Task 259 (cleanup entry 259.C9)**

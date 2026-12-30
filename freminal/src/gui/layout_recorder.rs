@@ -14,6 +14,7 @@
 //! recording's header, so the two cannot describe a window differently.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use freminal_terminal_emulator::recording::{
     EventPayload, EventQueued, PaneNodeSnapshot, PaneTreeSnapshot, RecordingHandle, TabSnapshot,
@@ -176,6 +177,18 @@ impl LayoutRecorder {
     /// it, and the `PaneClose` events with it.
     pub(super) fn record_window(&mut self, recording: &RecordingHandle, window: LiveWindow<'_>) {
         self.record_window_with(window, |payload| recording.try_emit(payload));
+    }
+
+    /// [`Self::record_window`] for the last time a window can be seen: each
+    /// event waits for room in a full queue until `deadline`, since no later
+    /// call will write what is dropped here.
+    pub(super) fn record_window_by(
+        &mut self,
+        recording: &RecordingHandle,
+        window: LiveWindow<'_>,
+        deadline: Instant,
+    ) {
+        self.record_window_with(window, |payload| recording.emit_by(payload, deadline));
     }
 
     /// Drop what is held for a window that has closed. Its `WindowClose` event

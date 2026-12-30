@@ -460,6 +460,10 @@ struct FreminalGui {
     /// nothing to compare the layout with.
     layout_recorder: Option<layout_recorder::LayoutRecorder>,
 
+    /// What is left of [`recording::FINAL_LAYOUT_WAIT`] for windows that end
+    /// before the next pass.
+    final_wait_left: std::time::Duration,
+
     /// Whether recording was asked to be turned on or off during this frame.
     recording_toggle: recording::RecordingToggle,
 
@@ -918,6 +922,7 @@ impl FreminalGui {
             recording_path: None,
             recording_dir_override: None,
             layout_recorder,
+            final_wait_left: recording::FINAL_LAYOUT_WAIT,
             recording_toggle: recording::RecordingToggle::default(),
             recording_failure_notice: None,
             config_layers,

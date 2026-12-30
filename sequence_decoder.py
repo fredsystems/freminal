@@ -46,6 +46,8 @@
 #   --summary also prints the layout of each window of the header, and the last
 #   recorded layout of each window that had one.
 #   A header whose metadata is not a MessagePack map is rejected.
+#   A byte field (data, encoded) that does not hold bytes is printed as it is.
+#   --raw-pty skips such a PtyOutput, warns on stderr, and exits 1.
 #
 # This decoder is deliberately more lenient than the Rust reader: it streams the
 # events before a bad block and then fails, decodes footer-less files, does not
@@ -285,16 +287,22 @@ def format_as_is(fields):
     return " ".join(f"{k}={v!r}" for k, v in fields.items())
 
 
+def as_bytes(value):
+    """`value` as bytes if it is a byte string or a list of byte values, else None."""
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, list) and all(type(x) is int and 0 <= x <= 255 for x in value):
+        return bytes(value)
+    return None
+
+
 def format_payload(event_type_name, payload_dict, convert_esc=False):
     """Format a decoded msgpack payload for display."""
     if event_type_name in ("PtyOutput", "PtyInput"):
-        raw = payload_dict.get("data", b"")
-        if isinstance(raw, list):
-            raw = bytes(raw)
-        if isinstance(raw, bytes):
-            text = raw.decode("utf-8", errors="replace")
-        else:
-            text = str(raw)
+        raw = as_bytes(payload_dict.get("data"))
+        if raw is None:
+            return format_as_is(payload_dict)
+        text = raw.decode("utf-8", errors="replace")
         if convert_esc:
             text = text.replace("\x1b", "ESC")
         return repr(text)
@@ -308,10 +316,9 @@ def format_payload(event_type_name, payload_dict, convert_esc=False):
     # For other event types, show the payload as key=value pairs.
     parts = []
     for k, v in payload_dict.items():
-        if isinstance(v, list) and all(isinstance(x, int) for x in v):
-            v = bytes(v).decode("utf-8", errors="replace")
-        elif isinstance(v, bytes):
-            v = v.decode("utf-8", errors="replace")
+        raw = as_bytes(v)
+        if raw is not None:
+            v = raw.decode("utf-8", errors="replace")
         parts.append(f"{k}={v!r}")
     return " ".join(parts)
 
@@ -678,12 +685,13 @@ if raw_pty_out is not None:
     collected = bytearray()
     event_count = 0
     decode_failures = []  # byte offsets of events whose payload failed to decode
-    for event_offset, _ts, etype, payload_raw in events:
+    unwritable = 0  # PtyOutput events whose data is not bytes
+    for number, (event_offset, _ts, etype, payload_raw) in enumerate(events):
         if EVENT_TYPES.get(etype) != "PtyOutput":
             continue
         try:
             pd = msgpack.unpackb(payload_raw, raw=False)
-        except (msgpack.exceptions.UnpackException, ValueError):
+        except Exception:
             decode_failures.append(event_offset)
             continue
         if isinstance(pd, dict) and len(pd) == 1:
@@ -698,14 +706,18 @@ if raw_pty_out is not None:
         # matching every pane.
         if filter_pane is not None and pd.get("pane_id") != filter_pane:
             continue
-        raw = pd.get("data", b"")
-        if isinstance(raw, list):
-            raw = bytes(raw)
-        if isinstance(raw, bytes):
-            if raw_pty_framed:
-                collected.extend(struct.pack("<I", len(raw)))
-                event_count += 1
-            collected.extend(raw)
+        raw = as_bytes(pd.get("data"))
+        if raw is None:
+            print(
+                f"Warning: E{number} PtyOutput has no bytes in its data; skipped.",
+                file=sys.stderr,
+            )
+            unwritable += 1
+            continue
+        if raw_pty_framed:
+            collected.extend(struct.pack("<I", len(raw)))
+            event_count += 1
+        collected.extend(raw)
 
     with open(raw_pty_out, "wb") as out:
         out.write(collected)
@@ -746,7 +758,8 @@ if raw_pty_out is not None:
             f"(byte offsets: {decode_failures}); export is incomplete.",
             file=sys.stderr,
         )
-    sys.exit(1 if (truncated or decode_failures or scan.error is not None) else 0)
+    incomplete = truncated or decode_failures or unwritable or scan.error is not None
+    sys.exit(1 if incomplete else 0)
 
 # Print header info
 if not events_only:

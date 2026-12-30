@@ -27,13 +27,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use freminal_common::config::ShellConfig;
 use freminal_common::term_name::{TermName, TermPlatform};
 
 use freminal_terminal_emulator::recording::{
-    RecordingError, RecordingHandle, RecordingHealth, RecordingMetadata, TopologySnapshot,
-    start_recording,
+    EventPayload, RecordingError, RecordingHandle, RecordingHealth, RecordingMetadata,
+    TopologySnapshot, start_recording,
 };
 
 use super::layout_recorder::{LayoutRecorder, LiveWindow, build_window_snapshot};
@@ -93,6 +94,17 @@ pub(super) enum RecordingToggle {
     /// Turn it on if it is off, and off if it is on.
     Requested,
 }
+
+/// The longest the GUI thread is held, in total, to get the last layout of
+/// ending windows and recordings into a full queue. A writer that is merely
+/// behind makes room in far less; one that has not after this long is stuck on
+/// its disk, and closing a window must not hang on it.
+#[cfg(not(test))]
+pub(super) const FINAL_LAYOUT_WAIT: Duration = Duration::from_millis(500);
+/// Tests that let the writer catch up must not depend on how fast it does. Those
+/// about a writer that never does set a short wait themselves.
+#[cfg(test)]
+pub(super) const FINAL_LAYOUT_WAIT: Duration = Duration::from_secs(3600);
 
 /// `win` as the layout recorder reads it.
 const fn live_window(window_id: u32, win: &super::window::PerWindowState) -> LiveWindow<'_> {
@@ -190,6 +202,8 @@ impl super::FreminalGui {
     /// Without a recording this is one branch: no tree is read. With one and
     /// nothing changed, nothing is allocated.
     pub(super) fn record_layouts(&mut self) {
+        // A pass is running again, so whatever windows were ending are done.
+        self.final_wait_left = FINAL_LAYOUT_WAIT;
         let Some(recorder) = self.layout_recorder.as_mut() else {
             return;
         };
@@ -204,6 +218,72 @@ impl super::FreminalGui {
             );
             recorder.record_window(&recording, live_window(window_id, win));
         }
+    }
+
+    /// Run `write` with the deadline for an ending window's events.
+    ///
+    /// Several windows can end with no pass between them, at exit or on
+    /// quitting all of them, so they share [`FINAL_LAYOUT_WAIT`]: what one
+    /// uses is not there for the next.
+    fn within_final_wait(&mut self, write: impl FnOnce(&mut Self, Instant)) {
+        let began = Instant::now();
+        write(self, began + self.final_wait_left);
+        self.final_wait_left = self.final_wait_left.saturating_sub(began.elapsed());
+    }
+
+    /// Write `os_wid`'s layout, if it is not already written, while the window
+    /// is still in the window map to be read.
+    fn write_final_layout(
+        &mut self,
+        os_wid: super::WindowId,
+        recording: &RecordingHandle,
+        deadline: Instant,
+    ) {
+        let Some(recorder) = self.layout_recorder.as_mut() else {
+            return;
+        };
+        let Some(win) = self.windows.get(&os_wid) else {
+            return;
+        };
+        let window_id = super::assign_recording_window_id(
+            &mut self.recording_window_ids,
+            &mut self.next_recording_window_id,
+            os_wid,
+        );
+        recorder.record_window_by(recording, live_window(window_id, win), deadline);
+    }
+
+    /// The window `os_wid` is about to leave the window map for good: write
+    /// its last layout, forget it, and record that it closed.
+    pub(super) fn record_window_closing(&mut self, os_wid: super::WindowId) {
+        let recording = self.recording_swap.load_full();
+        self.within_final_wait(|gui, deadline| {
+            if let Some(recording) = &recording {
+                gui.write_final_layout(os_wid, recording, deadline);
+            }
+            // A window the recording never knew of gets no event.
+            let Some(window_id) = gui.recording_window_ids.remove(&os_wid) else {
+                return;
+            };
+            if let Some(recorder) = gui.layout_recorder.as_mut() {
+                recorder.forget_window(window_id);
+            }
+            if let Some(recording) = &recording {
+                // Counted in the file's footer if it is dropped even so.
+                let _ = recording.emit_by(EventPayload::WindowClose { window_id }, deadline);
+            }
+        });
+    }
+
+    /// The window `os_wid` is being destroyed while still in the window map,
+    /// as at exit: write its last layout.
+    pub(super) fn record_window_destroyed(&mut self, os_wid: super::WindowId) {
+        let Some(recording) = self.recording_swap.load_full() else {
+            return;
+        };
+        self.within_final_wait(|gui, deadline| {
+            gui.write_final_layout(os_wid, &recording, deadline);
+        });
     }
 
     /// The end of a pass, with every window back in the window map: write any
@@ -446,6 +526,17 @@ impl super::FreminalGui {
         // `RecordingSwap` closes the sender side of the channel, which
         // causes the writer thread to exit its loop and finalize.
         let old = self.recording_swap.swap(None);
+        // With the panes no longer adding to the queue, write what the last
+        // pass could not.
+        if let Some(recording) = &old {
+            self.final_wait_left = FINAL_LAYOUT_WAIT;
+            let open: Vec<super::WindowId> = self.windows.keys().copied().collect();
+            self.within_final_wait(|gui, deadline| {
+                for os_wid in open {
+                    gui.write_final_layout(os_wid, recording, deadline);
+                }
+            });
+        }
         self.layout_recorder = None;
         let failed = old
             .as_ref()
@@ -1560,19 +1651,234 @@ mod layout_pass_tests {
         });
     }
 
-    #[test]
-    fn exiting_records_the_last_layout_change() {
-        with_three_panes(|fixture| {
-            let path = fixture.start();
-            fixture.win().tabs.switch_to(1).unwrap();
-            let live = seen_live(&fixture.win().tabs);
+    // ── Endings after a layout the queue had no room for ────────────
 
-            fixture.gui.on_exiting();
+    /// The writer here is a real one, stuck: it writes to a pipe that nobody
+    /// reads until the test says so, and its header is larger than the pipe.
+    /// It has taken nothing from its queue, which holds one event, so whether
+    /// that is full never depends on timing.
+    #[cfg(unix)]
+    mod endings {
+        use std::io::Read as _;
+        use std::sync::Arc;
 
-            fixture.gui.stop_recording();
-            let events = events(&path);
-            assert_eq!(seen_recorded(layouts(&events).last().unwrap()), live);
-        });
+        use freminal_terminal_emulator::recording::{
+            EventPayload, EventQueued, RecordingMetadata, TopologySnapshot, start_recording,
+        };
+        use freminal_windowing::{App as _, WindowId};
+
+        use super::fixture::{Fixture, with_fixture};
+        use super::{Seen, apply, events, layouts, seen_live, seen_recorded, window};
+        use crate::gui::layout_recorder::LayoutRecorder;
+        use crate::gui::recording::{FINAL_LAYOUT_WAIT, live_window};
+        use freminal_common::keybindings::KeyAction;
+
+        /// Larger than a pipe's buffer.
+        const HEADER_PADDING: usize = 256 * 1024;
+
+        struct HeldWriter {
+            /// Dropping it lets the pipe be read.
+            release: crossbeam_channel::Sender<()>,
+            reader: std::thread::JoinHandle<Vec<u8>>,
+        }
+
+        /// Start recording with a stuck writer and a full queue, then change
+        /// what window 1 shows and end a pass, which drops every layout.
+        fn drop_every_layout(fixture: &mut Fixture) -> HeldWriter {
+            let fifo = fixture.dir.path().join("held.fifo");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            let (release, released) = crossbeam_channel::bounded::<()>(0);
+            let pipe = fifo.clone();
+            let reader = std::thread::spawn(move || {
+                let mut pipe = std::fs::File::open(pipe).unwrap();
+                // Returns, with an error, once the sender is dropped.
+                let _ = released.recv();
+                let mut bytes = Vec::new();
+                pipe.read_to_end(&mut bytes).unwrap();
+                bytes
+            });
+            let metadata = RecordingMetadata {
+                freminal_version: "x".repeat(HEADER_PADDING),
+                created_at: 0,
+                term: "xterm-256color".to_string(),
+                initial_topology: TopologySnapshot { windows: vec![] },
+                scrollback_limit: 10_000,
+            };
+            let (handle, join) = start_recording(&fifo, metadata, 1).unwrap();
+            assert_eq!(
+                handle.try_emit(EventPayload::PaneClose { pane_id: 9999 }),
+                EventQueued::Queued
+            );
+            fixture.gui.recording_swap.store(Some(Arc::new(handle)));
+            fixture.gui.recording_join = Some(join);
+            fixture.gui.layout_recorder = Some(LayoutRecorder::default());
+
+            fixture.frame(|gui, win| apply(gui, win, KeyAction::NextTab));
+
+            let recorder = fixture.gui.layout_recorder.as_ref().unwrap();
+            assert_eq!(
+                fixture.gui.recording_window_ids.len(),
+                fixture.gui.windows.len()
+            );
+            for &id in fixture.gui.recording_window_ids.values() {
+                assert!(!recorder.holds(id));
+            }
+            HeldWriter { release, reader }
+        }
+
+        impl HeldWriter {
+            /// Let the writer go, run `ending`, finish the file and return its
+            /// events.
+            fn ending(
+                self,
+                fixture: &mut Fixture,
+                ending: impl FnOnce(&mut Fixture),
+            ) -> Vec<EventPayload> {
+                drop(self.release);
+                ending(fixture);
+                fixture.gui.recording_swap.store(None);
+                if let Some(mut join) = fixture.gui.recording_join.take() {
+                    join.join();
+                }
+                let path = fixture.dir.path().join("held.frec");
+                std::fs::write(&path, self.reader.join().unwrap()).unwrap();
+                events(&path)
+            }
+        }
+
+        /// What every window shows, under its id in the recording.
+        fn live(fixture: &Fixture) -> Vec<(u32, Seen)> {
+            fixture
+                .gui
+                .windows
+                .iter()
+                .map(|(wid, win)| (fixture.gui.recording_window_ids[wid], seen_live(&win.tabs)))
+                .collect()
+        }
+
+        /// The last layout `events` holds for `window_id`.
+        fn last_layout(events: &[EventPayload], window_id: u32) -> Seen {
+            let last = layouts(events)
+                .into_iter()
+                .rfind(|window| window.window_id == window_id)
+                .unwrap();
+            seen_recorded(last)
+        }
+
+        #[test]
+        fn exiting_after_a_dropped_layout_writes_the_last_one_of_every_window() {
+            with_fixture(&[2, 2], |fixture| {
+                let held = drop_every_layout(fixture);
+                let live = live(fixture);
+
+                let events = held.ending(fixture, |fixture| {
+                    let windows: Vec<WindowId> = fixture.gui.windows.keys().copied().collect();
+                    for window_id in windows {
+                        let _ = fixture.gui.retire_destroyed_window(window_id);
+                    }
+                    fixture.gui.on_exiting();
+                });
+
+                for (window_id, live) in live {
+                    assert_eq!(last_layout(&events, window_id), live);
+                }
+                // Destroying a window that was never asked to close records no close.
+                assert!(
+                    !events
+                        .iter()
+                        .any(|e| matches!(e, EventPayload::WindowClose { .. }))
+                );
+            });
+        }
+
+        #[test]
+        fn closing_a_window_after_a_dropped_layout_writes_it_before_the_close() {
+            with_fixture(&[2, 1], |fixture| {
+                let held = drop_every_layout(fixture);
+                let live = seen_live(&fixture.win().tabs);
+                let window_id = fixture.gui.recording_window_ids[&window()];
+
+                let events = held.ending(fixture, |fixture| {
+                    assert!(fixture.gui.on_close_requested(window()));
+                });
+
+                assert_eq!(last_layout(&events, window_id), live);
+                assert_eq!(
+                    events.last(),
+                    Some(&EventPayload::WindowClose { window_id })
+                );
+            });
+        }
+
+        #[test]
+        fn stopping_with_a_full_queue_writes_the_last_layout_of_every_window() {
+            with_fixture(&[2, 2], |fixture| {
+                let held = drop_every_layout(fixture);
+                let live = live(fixture);
+
+                let events = held.ending(fixture, |fixture| fixture.gui.stop_recording());
+
+                assert!(!fixture.gui.is_recording());
+                for (window_id, live) in live {
+                    assert_eq!(last_layout(&events, window_id), live);
+                }
+            });
+        }
+
+        #[test]
+        fn a_window_close_waits_for_room_even_with_its_layout_already_written() {
+            with_fixture(&[2, 1], |fixture| {
+                let held = drop_every_layout(fixture);
+                // Give the recorder window 1's layout through another
+                // recording, so that only the close is left for the stuck one.
+                let path = fixture.dir.path().join("spare.frec");
+                let metadata = RecordingMetadata {
+                    freminal_version: "test".to_string(),
+                    created_at: 0,
+                    term: "xterm-256color".to_string(),
+                    initial_topology: TopologySnapshot { windows: vec![] },
+                    scrollback_limit: 10_000,
+                };
+                let (spare, mut spare_join) = start_recording(&path, metadata, 64).unwrap();
+                let window_id = fixture.gui.recording_window_ids[&window()];
+                let recorder = fixture.gui.layout_recorder.as_mut().unwrap();
+                recorder.record_window(
+                    &spare,
+                    live_window(window_id, &fixture.gui.windows[&window()]),
+                );
+                assert!(recorder.holds(window_id));
+                drop(spare);
+                spare_join.join();
+                fixture.gui.final_wait_left = std::time::Duration::from_millis(20);
+
+                assert!(fixture.gui.on_close_requested(window()));
+
+                assert_eq!(fixture.gui.final_wait_left, std::time::Duration::ZERO);
+                let _ = held.ending(fixture, |_| {});
+            });
+        }
+
+        #[test]
+        fn a_writer_that_never_makes_room_is_waited_for_once_across_windows() {
+            with_fixture(&[2, 2], |fixture| {
+                let held = drop_every_layout(fixture);
+                fixture.gui.final_wait_left = std::time::Duration::from_millis(20);
+
+                let windows: Vec<WindowId> = fixture.gui.windows.keys().copied().collect();
+                for window_id in windows {
+                    let _ = fixture.gui.retire_destroyed_window(window_id);
+                }
+
+                assert_eq!(fixture.gui.final_wait_left, std::time::Duration::ZERO);
+                fixture.gui.record_layouts();
+                assert_eq!(fixture.gui.final_wait_left, FINAL_LAYOUT_WAIT);
+                let _ = held.ending(fixture, |_| {});
+            });
+        }
     }
 
     #[test]

@@ -1559,23 +1559,11 @@ impl freminal_windowing::App for FreminalGui {
         // call has no GL context current, `on_window_destroying` will.
         // Stop the OSC 99 wake-up targeting the closing window.
         self.notify_wake.unregister(window_id);
+        // Before the removal: its last layout can only be read from the map.
+        self.record_window_closing(window_id);
         if let Some(win) = self.windows.remove(&window_id) {
             self.closing_window_gl
                 .insert(window_id, win.into_gl_teardown());
-        }
-
-        // Emit WindowClose recording event (only for known windows), and clean up the mapping.
-        if let Some(rec_wid) = self.recording_window_ids.remove(&window_id) {
-            if let Some(recorder) = self.layout_recorder.as_mut() {
-                recorder.forget_window(rec_wid);
-            }
-            if let Some(h) = self.recording_swap.load_full() {
-                h.emit(
-                    freminal_terminal_emulator::recording::EventPayload::WindowClose {
-                        window_id: rec_wid,
-                    },
-                );
-            }
         }
 
         true
@@ -1649,15 +1637,7 @@ impl freminal_windowing::App for FreminalGui {
         gl: &glow::Context,
         context: GlContextState,
     ) {
-        // Idempotent with `on_close_requested`; this also covers a window that
-        // is destroyed without a close request.
-        self.notify_wake.unregister(window_id);
-        let teardown = self.closing_window_gl.remove(&window_id).or_else(|| {
-            self.windows
-                .remove(&window_id)
-                .map(PerWindowState::into_gl_teardown)
-        });
-        if let Some(teardown) = teardown {
+        if let Some(teardown) = self.retire_destroyed_window(window_id) {
             // A window whose context could not be made current must not issue
             // a single GL call: with unshared contexts the names it holds may
             // belong to another window's objects. Drop the handles instead.
@@ -1671,8 +1651,6 @@ impl freminal_windowing::App for FreminalGui {
     /// Finish the recordings: on macOS Cmd+Q the process ends in `exit()` after this
     /// notification, so nothing after the event loop's `run` would get to.
     fn on_exiting(&mut self) {
-        // A change the last pass did not see, or one the queue had no room for.
-        self.record_layouts();
         crate::recording_exit::finish_recordings_once(&self.recording_swap);
     }
 
@@ -5871,6 +5849,25 @@ impl FreminalGui {
         );
         self.insert_terminal_window(window_id, win);
         self.emit_window_create_recording(window_id, inner_size);
+    }
+
+    /// Everything [`App::on_window_destroying`](freminal_windowing::App::on_window_destroying)
+    /// does short of GL: what is left of the window's state is consumed, and
+    /// its teardown handles returned.
+    pub(super) fn retire_destroyed_window(
+        &mut self,
+        window_id: WindowId,
+    ) -> Option<super::renderer::WindowGlTeardown> {
+        // Idempotent with `on_close_requested`; this also covers a window that
+        // is destroyed without a close request.
+        self.notify_wake.unregister(window_id);
+        self.closing_window_gl.remove(&window_id).or_else(|| {
+            // Still in the map at exit: write its last layout while it is.
+            self.record_window_destroyed(window_id);
+            self.windows
+                .remove(&window_id)
+                .map(PerWindowState::into_gl_teardown)
+        })
     }
 
     /// Add a newly created terminal window's state to `self.windows` and make
