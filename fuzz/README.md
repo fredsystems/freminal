@@ -401,21 +401,30 @@ already set) so that every sanitizer finding reports as `77`.
 ### Fork-job logs
 
 In fork mode libFuzzer runs each job with its output in a temporary log, copies
-only the lines containing `ERROR:` to its own output, and deletes the log. A Rust
-panic and its backtrace contain no such line, so they would be lost. To keep
-them, a keep-going run starts the fuzz binary with `argv[0]` set to the `xtask`
-executable: libFuzzer starts every job through its own `argv[0]`, so each job
-runs through `xtask`, which runs the real binary and, when the job does not end
-cleanly, keeps the last 256 KiB of its output in `<artifacts>/<t>/worker-logs/`.
-After the run each kept log is renamed after the finding it records
-(`crash-<hash>.log`); a log that records none keeps its `worker-<pid>-<n>.log`
-name. At most 64 logs are kept per target: the cap counts only this run's logs
-(logs left by an earlier run do not use it up), and a job that finds an artifact
-whose log was already kept is a duplicate and takes no slot. Logs left by an
-earlier run that name no artifact are removed when the run starts. Fork-job logs
-are kept on Linux only, because only Linux can open a job's write-only log again
-for reading; on other platforms a keep-going run works as before, without logs
-and without the worker warning below.
+only the lines containing `ERROR:` to its own output, and deletes the log. A
+Rust panic and its backtrace contain no such line, so they would be lost. To
+keep them, a keep-going run starts the fuzz binary with `argv[0]` set to the
+`xtask` executable: libFuzzer starts every job through its own `argv[0]`, so
+each job runs through `xtask`, which runs the real binary and, when the job does
+not end cleanly, keeps the last 256 KiB of its output in
+`<artifacts>/<t>/worker-logs/`. After the run each kept log is renamed after the
+finding it records (`crash-<hash>.log`); a log that records none, or only slow
+units, keeps its `worker-<pid>-<n>.log` name. At most 64 logs are kept per
+target: the cap counts only this run's logs (logs left by an earlier run do not
+use it up), and a job that finds an artifact whose log was already kept is a
+duplicate and takes no slot. Logs left by an earlier run that name no artifact
+are removed when the run starts.
+
+A job that reports a slow unit usually ends cleanly, and the duration libFuzzer
+printed for it is nowhere else. From the last 256 KiB of every job log, `xtask`
+therefore writes the two lines that report each slow unit (`Slowest unit: <N> s:`
+and `Test unit written to <path>`) to `worker-logs/slow-unit-<hash>.log`, unless
+that file exists. At most 64 of these are kept per target per run, counted apart,
+so slow units never use the slot of a failed job's log.
+
+Fork-job logs are kept on Linux only, because only Linux can open a job's
+write-only log again for reading; on other platforms a keep-going run works as
+before, without logs and without the worker warning below.
 
 The worker is the built `xtask` executable itself, started again for every fork
 job, so do not rebuild `xtask` (any `cargo xtask`, `cargo build` or a flake
@@ -438,23 +447,27 @@ variable yourself, so a panic prints a backtrace. It never gets `GH_TOKEN`,
 
 `cargo xtask fuzz-triage --names <file>` replays each finding listed in the file
 (`<t>/<name>` per line, names as found in `<artifacts>/<t>/`) once, unforked,
-with the same limits as `fuzz-replay`, and writes `<artifacts>/<t>/replay/<name>.md`
-for every listed finding, a short report, and `<name>.log` (the output, last
-1 MiB) only for a finding it replayed (a stale log of an earlier run is removed
-for the others). The report says whether the replay
-reproduced the finding, did not reproduce it, failed, or was not run, followed
-by the panic and backtrace (or libFuzzer's error report). **"Did not reproduce"**
-means the input ran cleanly when replayed on its own, so the cause is not in
-that input alone; the report then quotes the fork job's own log, if one was
-kept, which is the only record of the failure. `slow-unit-*` findings are not
-replayed and take no slot. A run replays at most 50 findings (`--max-findings`)
-and starts no replay after 300 s (`--time-budget`); the rest are listed as not
-replayed. Findings listed in the `--first` file are chosen before the others,
-and within each of those two groups the choice goes round-robin over the
-targets (one finding per target per pass, a target's own order kept), so one
-noisy target cannot take every slot. A replay still running after 60 s
-(twice libFuzzer's 25 s per-input timeout, plus a margin) is killed and
-reported as failed. The directories of the runner's checkout and home are
+with the same limits as `fuzz-replay`, and writes
+`<artifacts>/<t>/replay/<name>.md` for every listed finding, a short report, and
+`<name>.log` (the output, last 1 MiB) only for a finding it replayed (a stale
+log of an earlier run is removed for the others). The report says whether the
+replay reproduced the finding, did not reproduce it, failed, or was not run,
+followed by the panic and backtrace (or libFuzzer's error report). **"Did not
+reproduce"** means the input ran cleanly when replayed on its own, so the cause
+is not in that input alone; the report then quotes the fork job's own log, if
+one was kept, which is the only record of the failure. A `slow-unit-*` finding
+is expected to run cleanly, so its report states how long the replay took, the
+duration the fuzz run saw (when it was kept) and the command that runs the input
+again; wall time depends on the load of the machine, so the two durations can
+differ. A run replays at most 50 findings (`--max-findings`) and starts no
+replay after 300 s (`--time-budget`); the rest are listed as not replayed. Slow
+units get only the slots the other findings leave, and are replayed last. Among
+the slow units, and among the rest, findings listed in the `--first` file are
+chosen before the others, and within each of those two groups the choice goes
+round-robin over the targets (one finding per target per pass, a target's own
+order kept), so one noisy target cannot take every slot. A replay still running
+after 60 s (twice libFuzzer's 25 s per-input timeout, plus a margin) is killed
+and reported as failed. The directories of the runner's checkout and home are
 shown as `<repo>` and `~` in the reports, and invisible Unicode format
 characters are dropped from quoted output.
 
@@ -480,11 +493,12 @@ prints nothing).
    `fuzz-nightly-findings` artifact from the workflow run. Next to each input it
    holds `replay/<name>.md` (the report; there is one for every listed finding)
    and, when it was replayed, `replay/<name>.log` (the replay's output; absent
-   for a slow unit, a finding past the replay limits, a target that did not
-   build, a missing artifact file and a replay that could not be started). It
-   also holds `worker-logs/<name>.log` (the fork job's output) when one was
-   kept; at most 64 are kept per target per run, and only on Linux, so it can be
-   absent; see [Fork-job logs](#fork-job-logs).
+   for a finding past the replay limits, a target that did not build, a missing
+   artifact file and a replay that could not be started). It also holds
+   `worker-logs/<name>.log` (the fork job's output, or for a slow unit the two
+   lines that report it) when one was kept; at most 64 of each are kept per
+   target per run, and only on Linux, so it can be absent; see
+   [Fork-job logs](#fork-job-logs).
 2. **Reproduce** by running the built binary on the file. Replace
    `<host-triple>` with the output of `rustc -vV | sed -n 's/^host: //p'`
    (for example `x86_64-unknown-linux-gnu`):
