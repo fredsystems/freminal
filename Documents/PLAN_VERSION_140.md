@@ -79,6 +79,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
+| 268 | URL Detection Cost and Caps          | Medium | In progress   | None (security fix)   |
 | 269 | Fuzz the Consumers of Stored State   | Medium | In progress   | None                  |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
@@ -6000,6 +6001,164 @@ three dialogs.
 
 **Not a security advisory.** The input is the user's own keystrokes, not terminal output, so it is not a
 trust-boundary fault — but it is data loss and that is why it is scheduled rather than deferred.
+
+---
+
+## Task 268 — URL Detection Cost and Caps
+
+**New, 2026-12-30, found by an audit of what URL detection costs. In released versions**, so it gets a
+security advisory, written by the orchestrator and published by the maintainer. There is no backport to
+v0.13.4.
+
+**The fault.** Finding plain-text URLs took time that grew with the square of the text. Output of 411 KB
+froze its pane for over 40 seconds, and again after every later change, however small. Detection is on by
+default and needs nothing from the user.
+
+Three steps were quadratic on the pane's PTY thread, and one on the GUI thread:
+
+1. Trimming a URL's end counted its brackets again for every character trimmed.
+2. Placing found URLs searched all format tags, and all rows of a wrapped line, again for each URL.
+3. Comparing a row with the previous frame compared a URL's whole text again for every tag inside it.
+4. Shaping hashes a URL's whole text for every tag inside it (`hash_line` in `shaping.rs`). This runs on the **GUI
+   thread**, so it stops every window. The limit on a URL's length bounds it for detected URLs. The hashing itself is
+   unchanged and belongs to Task 270, because declared links reach it too.
+
+### Task 268 rulings
+
+- **`R268.1`** — the linear splice (step 2) is part of this task.
+- **`R268.2`** — limits of 8,192 bytes for one URL, 8,192 for one row and 65,536 for one wrapped line. Text over
+  a limit gets no link. A URL is never shortened to fit, because a shortened URL is a different address. The line limit
+  applies only when a URL may run from one row into the next; otherwise each row keeps its own links. `268.C4` is a
+  shortening at the window's edge, which these limits do not prevent.
+- **`R268.3`** — detection is not tied to a held modifier: the right-click menu offers "Open URL" and "Copy URL"
+  without one. The plain click that sometimes opens a link is therefore a separate defect, looked at after this task.
+- **`R268.4`** — no cache is added. Each row already keeps its URLs until it changes. Only wrapped lines are searched
+  again, and `268.C1` removed the needless repeat.
+- **`R268.5`** — whether lazy detection would change shaping is answered below. Lazy detection is not part of this task.
+- **`R268.6`** — the cost under continuous output is accepted. There is no limit per snapshot.
+- **Split with Task 270:** this task covers URLs found in text; Task 270 covers links a program declares (OSC 8).
+
+### Task 268 work
+
+| Commit subject                                         | What it does                                         |
+| ------------------------------------------------------ | ---------------------------------------------------- |
+| trim a detected URL's tail in linear time              | Step 1                                               |
+| place detected URLs in one pass over the tags and rows | Step 2                                               |
+| read a URL's text once a row when comparing frames     | Step 3, found by measuring after the first two       |
+| limit how much text is searched for URLs               | `R268.2`, with tests at each limit and one byte over |
+| search a wrapped line once when the first row changes  | `268.C1`                                             |
+| benchmark, fuzz seeds, changelog, naming               | See "Task 268 tests, benchmark and fuzzing"          |
+
+### Task 268 measurements
+
+Instructions per update in a 200x50 window. "Weak target" times are **derived**, not measured: they assume 1.5
+billion instructions a second, and the range covers 1.0 to 2.5 billion.
+
+| Update                                             | Instructions | Weak target (derived) |
+| -------------------------------------------------- | ------------ | --------------------- |
+| One changed cell in ordinary text                  | 315,233      | 0.2 ms                |
+| Full redraw of ordinary text                       | 1,556,273    | 1 ms                  |
+| One batch of an ordinary output flood (266 KB)     | 69.5 million | 46 ms (28 to 70)      |
+| Worst capped redraw found, crafted for the purpose | 88.7 million | 59 ms (35 to 89)      |
+
+- **Ordinary redraws got 6% cheaper** (1,659,538 before).
+- **The last row is the worst found, not a proven maximum**, for crafted input in one pane, on that pane's own
+  thread. The pane recovers when the output stops. A key typed meanwhile can wait for the update in progress and then
+  its own, so its echo takes up to 70 to 180 ms on the weak target (derived). The cost grows with the number of rows.
+- **Continuous output can hold a pane there.** Up to 65 reads of 4,096 bytes join one update (read, not run), but
+  nothing limits how often updates run. Rewriting all 50 rows takes only 441 bytes. That is 1.3 times the cost of an
+  ordinary flood.
+- **Whether a busy pane's own thread slows the GUI is reasoned, not measured.** Each pane has one thread and no
+  thread priority was found, so one busy pane leaves the other cores free.
+
+Before the fix, on builds of the released versions, while the machine was busy with other work:
+
+| Version | 411 KB with text sizing (OSC 66), 200x50 | One line of `)`, 400x100, no OSC 66 |
+| ------- | ---------------------------------------- | ----------------------------------- |
+| v0.13.2 | Not possible: no text sizing             | 0.53 s for each 8-byte update       |
+| v0.13.3 | 40 s, then 36 to 46 s for each update    | 0.54 s                              |
+| v0.13.4 | 43 s, then 36 to 44 s for each update    | 0.65 s                              |
+
+Shaping on the GUI thread, on v0.13.4, for one URL whose cells alternate between two colors (200x50, 4,096 bytes a
+cell). The probe calls the shaping code directly with no row keys, so this is the cost of a frame in which every row
+changed:
+
+| Output | v0.13.4             | This branch     |
+| ------ | ------------------- | --------------- |
+| 2 MB   | 40 to 60 ms a frame | Under 25 ms     |
+| 8 MB   | 0.7 to 0.9 s        | Under 40 ms     |
+| 21 MB  | 5 to 8 s            | Under 50 ms     |
+| 41 MB  | 19 to 32 s          | Under 80 ms     |
+
+These URLs are over the limit, so this branch gives them no link. The 80 ms is the first frame only and is the same with
+detection off. One URL of 8,009 bytes, just under the limit, in 8,001 colored cells costs 5.4 ms a frame.
+
+### Task 268 tests, benchmark and fuzzing
+
+- `url_work_tests.rs` counts steps and never measures time. `url_cap_tests.rs` tests each limit and one byte over.
+- `bench_flatten_url_hostile` (`prose`, `dense_urls`, `closers`, `over_limit`) in `buffer_row_bench.rs`. Its row for
+  the benchmark skill's table went to the orchestrator as a proposal, because `.opencode/` is the maintainer's.
+- **The seeds were replayed through the harness's own chunking**, printing what each snapshot sees. Two versions of
+  `url_wrapped_line_hidden_by_long_row` never showed a hidden link; the committed one does, and shows it come back.
+- **No new fuzz target.** `terminal_state` already builds snapshots with detection on, and debug assertions compare
+  each incremental merge with a full one. It gained three seeds (`url_*`) and four dictionary entries.
+- **A restart interrupted a commit.** The hook had set aside the unstaged edits of three files: the benchmark, the fuzz
+  dictionary and the skill table. They were restored from the hook's saved patch. The final review compares the first
+  two with what was intended; the skill edit was then removed from the branch.
+
+### Lazy detection and URL-dependent shaping
+
+**Yes, in rare cases** (measured with the bundled font and ligatures on, which is the default). A run of text is split
+where a URL starts or ends, so a ligature cannot form across the edge. Every pair of printable ASCII characters was tried
+directly before a URL, and as the last two characters after one, 8,836 pairs each:
+
+- Before a URL, 2 pairs are drawn differently: `/\` and `\/`.
+- At a URL's end, 17 are, among them `->`, `=>` and `|>`.
+- A URL in brackets, in quotes, in a Markdown link or followed by a full stop is drawn the same.
+
+Detecting only on hover would let those ligatures form. If detection then added its tags on hover, the text could
+change under the pointer, so a lazy design must keep its result out of the format tags.
+
+### Task 268 cleanup entries
+
+- **`268.C1` — A wrapped line was searched twice when the first row changed.** _Impact:_ needless cost.
+  _Status:_ **fixed** here. One changed cell in a URL that fills the window went from 1,516,824 to 836,438
+  instructions.
+- **`268.C2` — One shared limit for the longest link.** `MAX_DETECTED_URL_BYTES` here and
+  `MAX_DECLARED_URL_BYTES` in **Task 270** are both 8,192. _Impact:_ two constants for one rule can drift apart.
+  _Fix:_ one constant in `freminal-common`, used by both. _Verified by:_ both tasks' limit tests. _Scheduled:_
+  whichever of Tasks 268 and 270 merges second does it. Task 270 has the same entry.
+- **`268.C3` — The tooltip of a link lays out the whole address.** _Surface:_ the hover code in
+  `freminal/src/gui/terminal/widget.rs`, shared by detected and declared links. _Impact:_ a 410 KB address took 71 to
+  86 ms to lay out (measured). The limits of this task and Task 270 stop that; what is left is a tooltip of up to 8 KB
+  that can fill the window. _Fix:_ shorten only the text shown, with a visible ellipsis, never the address that opens.
+  _Verified by:_ a test that a long address is shown shortened and opened whole. _Scheduled:_ v0.14.0 as its own item,
+  after Tasks 266 and 270 merge. It is not in this task because it is a GUI change to code this task does not touch.
+- **`268.C4` — A wrapped URL cut off by the window's bottom edge links to a shortened address.** Found by the final
+  review **from reading; there is no reproduction, so reproduce it before fixing it.** _Surface:_
+  `redetect_urls_for_group` in `flatten.rs` sees only the rows in the window. _Impact:_ when the view is scrolled back so
+  that a URL's last rows are below the window, the visible part is a link that opens the wrong address. The address
+  opened is the visible text. A URL over 8,192 bytes, which has no link at the bottom, can gain such a link when scrolled
+  back. Older than this task. _Fix:_ give no link to a match that reaches the window's end when
+  the next row continues the line, or join the rows below. _Verified by:_ a test that scrolls a wrapped URL partly out of
+  view. _Scheduled:_ v0.14.0, as its own item, because it changes when links appear.
+- **`268.C5` — Splitting tags at text sizing blocks searched from the row's start for each block.** Found by the final
+  review. _Impact:_ quadratic in the blocks of a row, bounded by the window's width. _Status:_ **fixed** here with a
+  binary search in `split_tag_at`.
+- **`268.C6` — A detected URL cut up by OSC 8 links was still compared once per piece.** Found by the final review.
+  _Impact:_ step 3 again, bounded by the limits. _Status:_ **fixed** here: the comparison remembers every pair it has
+  read in the row. A test counts the comparisons with one, two and three links between the pieces, because a first fix
+  that remembered two pairs failed with two.
+- **`268.C7` — URL detection's state was a bare `bool`.** Found by the pull request's review, in `RowUrlText::new`. The
+  same `bool` ran from the config through the settings event, the pane's initial state and the buffer to every flatten
+  function. _Impact:_ none at run time; bool parameters are not allowed. _Status:_ **fixed** here: `UrlDetection` in
+  `freminal-common`, made from the config once by `UrlDetection::from_config`. The config option stays a `bool`.
+
+**Note for Task 270's merge.** `url_work_tests.rs` builds `Url { id: None, url: … }` directly, in `link`. Task 270
+makes a field of `Url` private, so that line must become `Url::new(None, name.to_string())`. Whichever task merges
+second makes the change. `flatten.rs` also builds a `Url` for each detected link.
+
+---
 
 ---
 

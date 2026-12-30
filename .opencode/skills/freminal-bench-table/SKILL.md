@@ -80,6 +80,7 @@ build, so a one-iteration `--test` callgrind pass measures the steady state.
 | Erase display (ED, full — Ps=2)                                                                                                                              | `bench_erase_display_full`                        | `bench_erase_display_full`            |
 | Erase display with BCE background                                                                                                                            | `bench_erase_display_bce`                         | `bench_erase_display_bce`             |
 | Erase display, push screen to scrollback (ED, Ps=22; at the cap and with room)                                                                               | `bench_erase_display_to_scrollback`               | `bench_erase_display_to_scrollback`   |
+| Erase line (EL 0) past column 0 (`el0_unwrapped_80x24`; the two `el0_wide_gap*` IDs are soft-wrapped, each row a column short)                               | `bench_erase_line`                                | `bench_erase_line`                    |
 | Command block record/finish cycle                                                                                                                            | `command_block_record_10k` (bare id, no group)    | `bench_command_block_record`          |
 | Kitty image store insert + quota scan (store drop untimed)                                                                                                   | `image_store_insert_at_quota` (bare id, no group) | `bench_image_store_insert_at_quota`   |
 | Kitty image store whole-store drop (257 images)                                                                                                              | `image_store_teardown_full` (bare id, no group)   | `bench_image_store_teardown`          |
@@ -92,6 +93,20 @@ build, so a one-iteration `--test` callgrind pass measures the steady state.
 | Full-depth width-change reflow, 10k scrollback: `{live,compacted,compressed}/{widen,narrow,one_col}` IDs (Task 120.1)                                        | `reflow_full_depth`                               | `bench_reflow_full_depth`             |
 | Full-depth reflow, 100k scrollback, `{live,compacted,compressed}/one_col` (opt-in: runs only when the filter names `100k`)                                   | `reflow_full_depth_100k`                          | `bench_reflow_full_depth_100k`        |
 | Cluster-table sweep (`freminal-buffer/src/buffer/cluster_reclaim.rs`, `ClusterTable::reclaim`): IDs `sweep_plain/10000`, `sweep_clusters/10000`, `due_check` | `bench_cluster_reclaim`                           | `bench_cluster_reclaim`               |
+
+**Two benchmarks in this file give unusable Criterion times.**
+`bench_erase_display/erase_to_end_of_display_80x24` and
+`…_from_home_80x24` ranged from -33% to +61% between rounds on a machine at
+least 97% idle; the cursor-at-end case is roughly 93% buffer teardown, and the
+from-home case was changed to return its buffer and is steadier but still not
+fit to judge a small change. The cause is not known (`FUTURE_PLANS.md` B.93).
+**No Criterion time from either is evidence** -- judge a change to ED 0 by the
+Callgrind instruction counts, which repeat exactly.
+
+Both `el0_wide_gap*` IDs time a plain EL 0 past column 0 over a wide-glyph
+screen. They once timed EL 0's wide-character exception, which no longer
+exists, so counts recorded before commit `50688efd` are not comparable with
+counts taken after it.
 
 ## freminal-terminal-emulator/benches/buffer_benches.rs
 
@@ -109,6 +124,7 @@ Group IDs in this file match their defining function names 1:1, except
 | ANSI parser — long OSC bodies: 1 MiB OSC 52 (`osc52_1mib`, `osc52_1mib_reads_4096` in 4 KiB reads), 64 OSC 5113 packets, UTF-8 titles, S8C1T, 4 MiB over cap                         | `bench_parse_osc_bulk` (also `osc5113_packets`, `osc2_utf8_titles`, `osc2_utf8_titles_s8c1t`, `osc52_s8c1t`, `osc_oversize_4mib`)                               |
 | ANSI parser — Sixel decode (`parse_sixel`, 400x300)                                                                                                                                  | `bench_parse_sixel`                                                                                                                                             |
 | ANSI parser + handler — CUP writes (TUI redraw)                                                                                                                                      | `bench_parse_cup_writes`                                                                                                                                        |
+| ANSI parser + handler — insert mode (IRM), mid-row and wrapping, ASCII and wide (IDs `mid_row_{ascii,wide}`, `wrapping_{ascii,wide}`, `replace_mid_row_ascii`, `keystrokes_ascii`)   | `bench_parse_insert_mode`                                                                                                                                       |
 | ANSI parser + handler — bursty PTY chunking                                                                                                                                          | `bench_parse_bursty`                                                                                                                                            |
 | ANSI parser + handler — CUB (default modes; `?45` on a soft-wrapped screen)                                                                                                          | `bench_parse_cursor_back` (IDs `default_modes_80x24`, `reverse_wrap_45_soft_wrapped_80x24`)                                                                     |
 | `handle_incoming_data` (UTF-8 reassembly + parse)                                                                                                                                    | `bench_handle_incoming_data`                                                                                                                                    |
@@ -116,6 +132,7 @@ Group IDs in this file match their defining function names 1:1, except
 | Data flatten for GUI (`data_and_format_data_for_gui`)                                                                                                                                | `bench_data_and_format_for_gui`                                                                                                                                 |
 | `build_snapshot()` — dirty/clean/partial-dirty paths                                                                                                                                 | `bench_build_snapshot` (see #405 Part C table above for `build_snapshot_80x24_partial_dirty`)                                                                   |
 | `build_snapshot()` with 10k-row scrollback                                                                                                                                           | `bench_build_snapshot_with_scrollback`                                                                                                                          |
+| `build_snapshot()` partial-dirty after EL 2 on row 11, over one soft-wrapped logical line vs. 24 separate ones (`build_snapshot_80x24_after_el2_{wrapped,unwrapped}`)                | `bench_snapshot_after_el2` (group `bench_build_snapshot`)                                                                                                       |
 | `build_snapshot()` with 0 / 500 / 10,000 command blocks (clean and text-change paths; the `Arc<[CommandBlock]>` generation cache)                                                    | `bench_build_snapshot_command_blocks`                                                                                                                           |
 | `build_snapshot()` with 0 / 8 / 64 visible kitty image placements and a 10x5 Unicode-placeholder block (clean and text-change paths; sparse placement list, run and image-map build) | `bench_build_snapshot_images` (IDs `clean/{0,8,64}`, `text_change/{0,8,64}`, `placeholder/1x10x5`)                                                              |
 | Kitty graphics placement burst (64 `a=p` puts, coexisting vs distinct `p=` ids, through `handle_incoming_data`)                                                                      | `bench_kitty_place` (IDs `p0`, `pN`)                                                                                                                            |
@@ -141,6 +158,13 @@ work for the chunks of one drain plus one `build_snapshot()` and its drop.
 snapshot frequency of a real window. A change on the PTY / parser / buffer /
 snapshot path should run both IDs, because the snapshot build is amortised over
 64x fewer bytes in `seq_batch1`.
+
+`bench_parse_insert_mode`'s `wrapping_ascii` and `wrapping_wide` IDs did
+different work before insert mode learned to wrap, so read them as absolute
+costs and never as a change measured across that fix. `replace_mid_row_ascii`
+is the non-insert control, and `keystrokes_ascii` feeds one byte per
+`handle_incoming_data` call; the fixtures settle through `parser.push` and
+`process_outputs` so Callgrind counts only the measured call.
 
 Every `build_snapshot` fixture in `buffer_benches.rs` acknowledges its setup
 reflow (the file's `settle_setup_reflow` helper, which calls

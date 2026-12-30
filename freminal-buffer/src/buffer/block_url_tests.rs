@@ -8,6 +8,7 @@
 //! A block is one entry of its row whatever its text's length, so a URL that
 //! ends inside the text of a block is one link covering the whole block.
 
+use freminal_common::buffer_states::url_detection::UrlDetection;
 use freminal_common::buffer_states::{
     cell_width::WidthSource, modes::irm::Irm, tchar::TChar, text_sizing::TextSizing,
 };
@@ -18,7 +19,7 @@ use crate::buffer::{Buffer, MulticellBlock};
 /// start of row 0, followed by `after` as ordinary text.
 fn buffer_with_block(block_text: &str, after: &str) -> Buffer {
     let mut buf = Buffer::new(40, 3);
-    assert!(buf.auto_detect_urls());
+    assert_eq!(buf.url_detection(), UrlDetection::Enabled);
     let text = TChar::from_cluster(block_text, buf.clusters_mut());
     assert!(
         matches!(text, TChar::Cluster(_)),

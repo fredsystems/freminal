@@ -30,6 +30,32 @@
 use regex::bytes::Regex;
 use std::sync::LazyLock;
 
+/// The longest URL that becomes a link, in bytes.
+///
+/// RFC 9110 (section 4.1) recommends that senders and recipients support URIs
+/// of at least 8000 octets, and common web servers stop at about 8 KiB. A
+/// longer match gets no link. It is never shortened to fit: a shortened URL is
+/// a different address, which is worse to open than nothing.
+pub const MAX_DETECTED_URL_BYTES: usize = 8192;
+
+/// The most text of one row that is searched for URLs, in bytes.
+///
+/// This is what bounds the search of a whole window, whose rows can all change
+/// at once. Ordinary text is far below it: a row of 400 columns holds at most
+/// 1600 bytes of single code points. A text sizing block can hold 4096 bytes in
+/// one cell, so without a bound a row could hold hundreds of kilobytes. A row
+/// over it has no detected links; OSC 8 links are not affected.
+pub const MAX_ROW_SCAN_BYTES: usize = 8192;
+
+/// The most text of one soft-wrapped line that is searched for URLs, in bytes.
+///
+/// A window of 400 by 100 ASCII cells is 40,000 bytes, so a line that fills an
+/// ordinary window is below it. The rows of a line are searched together only
+/// when a URL may run from one into the next. When such a line is over the
+/// limit it has no detected links, because searching its rows apart would link
+/// the first piece of a wrapped URL. Otherwise each row keeps its own links.
+pub const MAX_WRAPPED_LINE_SCAN_BYTES: usize = 65_536;
+
 /// A detected URL range within a row's byte buffer.
 ///
 /// Offsets are half-open: `[byte_start, byte_end)`.
@@ -147,6 +173,8 @@ pub fn row_tail_could_be_wrapped_scheme(bytes: &[u8]) -> bool {
 /// `see https://example.com.` yield `https://example.com` and
 /// `(see https://example.com)` yields `https://example.com` (without the
 /// closing paren).
+///
+/// A URL longer than [`MAX_DETECTED_URL_BYTES`] is left out.
 #[must_use]
 pub fn find_urls_bytes(bytes: &[u8]) -> Vec<UrlMatch> {
     let mut out = Vec::new();
@@ -154,7 +182,7 @@ pub fn find_urls_bytes(bytes: &[u8]) -> Vec<UrlMatch> {
         let start = m.start();
         let raw_end = m.end();
         let end = trim_trailing(bytes, start, raw_end);
-        if end > start {
+        if end > start && end - start <= MAX_DETECTED_URL_BYTES {
             out.push(UrlMatch {
                 byte_start: start,
                 byte_end: end,
@@ -172,41 +200,95 @@ pub fn find_urls_bytes(bytes: &[u8]) -> Vec<UrlMatch> {
 /// `}`, and `>`, the character is only stripped when there is no matching
 /// opener earlier in the URL (heuristic: if an URL contains more closers of
 /// that kind than openers, the trailing one is presumed extraneous).
-fn trim_trailing(bytes: &[u8], start: usize, mut end: usize) -> usize {
-    while end > start {
-        let b = bytes[end - 1];
-        let strip = match b {
+fn trim_trailing(bytes: &[u8], start: usize, end: usize) -> usize {
+    start + trimmed_len(end - start, |offset| bytes[start + offset])
+}
+
+/// The length left of a `len` byte match after [`trim_trailing`]'s rule, with
+/// the match's bytes read through `byte_at`.
+///
+/// Terminal output chooses the match, and one match can span every row of the
+/// window, so the work must stay linear in `len`: the brackets are counted once
+/// and the counts follow the bytes that are stripped. Recounting for each
+/// stripped closer lets a long run of `)` block the thread that owns the
+/// emulator. Reading through `byte_at` lets the tests count the reads.
+fn trimmed_len(len: usize, mut byte_at: impl FnMut(usize) -> u8) -> usize {
+    let mut kept = len;
+    // Counted when the first trailing closer is reached: most URLs have none.
+    let mut balance: Option<BracketBalance> = None;
+    while kept > 0 {
+        let byte = byte_at(kept - 1);
+        let strip = match byte {
             // Unconditional sentence punctuation and quote/backtick
             // characters that commonly wrap URLs in prose.
             b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'"' | b'`' => true,
             // Conditional closers: strip only when unbalanced.
-            b')' => unbalanced(&bytes[start..end], b'(', b')'),
-            b']' => unbalanced(&bytes[start..end], b'[', b']'),
-            b'}' => unbalanced(&bytes[start..end], b'{', b'}'),
-            b'>' => unbalanced(&bytes[start..end], b'<', b'>'),
+            b')' | b']' | b'}' | b'>' => balance
+                .get_or_insert_with(|| BracketBalance::of((0..kept).map(&mut byte_at)))
+                .strip_closer(byte),
             _ => false,
         };
-        if strip {
-            end -= 1;
-        } else {
+        if !strip {
             break;
         }
+        kept -= 1;
     }
-    end
+    kept
 }
 
-/// Return `true` when `slice` contains more `close` bytes than `open` bytes.
-fn unbalanced(slice: &[u8], open: u8, close: u8) -> bool {
-    let mut opens: usize = 0;
-    let mut closes: usize = 0;
-    for &b in slice {
-        if b == open {
-            opens += 1;
-        } else if b == close {
-            closes += 1;
+/// How many openers and closers of one bracket kind a match holds.
+#[derive(Debug, Default)]
+struct BracketCount {
+    opens: usize,
+    closes: usize,
+}
+
+/// The [`BracketCount`] of each bracket kind [`trimmed_len`] balances.
+#[derive(Debug, Default)]
+struct BracketBalance {
+    round: BracketCount,
+    square: BracketCount,
+    curly: BracketCount,
+    angle: BracketCount,
+}
+
+impl BracketBalance {
+    /// Count the brackets in `bytes`.
+    fn of(bytes: impl Iterator<Item = u8>) -> Self {
+        let mut balance = Self::default();
+        for byte in bytes {
+            match byte {
+                b'(' => balance.round.opens += 1,
+                b')' => balance.round.closes += 1,
+                b'[' => balance.square.opens += 1,
+                b']' => balance.square.closes += 1,
+                b'{' => balance.curly.opens += 1,
+                b'}' => balance.curly.closes += 1,
+                b'<' => balance.angle.opens += 1,
+                b'>' => balance.angle.closes += 1,
+                _ => {}
+            }
+        }
+        balance
+    }
+
+    /// Whether the trailing `closer` is unbalanced and so is stripped. If it
+    /// is, it no longer counts.
+    const fn strip_closer(&mut self, closer: u8) -> bool {
+        let count = match closer {
+            b')' => &mut self.round,
+            b']' => &mut self.square,
+            b'}' => &mut self.curly,
+            b'>' => &mut self.angle,
+            _ => return false,
+        };
+        if count.closes > count.opens {
+            count.closes -= 1;
+            true
+        } else {
+            false
         }
     }
-    closes > opens
 }
 
 #[cfg(test)]
@@ -422,5 +504,119 @@ mod tests {
         assert!(!row_tail_could_be_wrapped_scheme(b"a gift"));
         assert!(!row_tail_could_be_wrapped_scheme(b""));
         assert!(!row_tail_could_be_wrapped_scheme(b"just prose"));
+    }
+
+    /// Whether `url` holds more `close` than `open` bytes, by walking all of it.
+    fn unbalanced(url: &[u8], open: u8, close: u8) -> bool {
+        let mut opens = 0_usize;
+        let mut closes = 0_usize;
+        for &byte in url {
+            if byte == open {
+                opens += 1;
+            } else if byte == close {
+                closes += 1;
+            }
+        }
+        closes > opens
+    }
+
+    /// The trimming rule with the brackets recounted for every closer: too slow
+    /// to ship, simple enough to be the reference.
+    fn trimmed_len_by_recounting(url: &[u8]) -> usize {
+        let mut kept = url.len();
+        while kept > 0 {
+            let left = &url[..kept];
+            let strip = match url[kept - 1] {
+                b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'"' | b'`' => true,
+                b')' => unbalanced(left, b'(', b')'),
+                b']' => unbalanced(left, b'[', b']'),
+                b'}' => unbalanced(left, b'{', b'}'),
+                b'>' => unbalanced(left, b'<', b'>'),
+                _ => false,
+            };
+            if !strip {
+                break;
+            }
+            kept -= 1;
+        }
+        kept
+    }
+
+    #[test]
+    fn trimming_matches_the_recounting_reference_for_every_short_tail() {
+        // Every string of up to five bytes over the four bracket pairs, one
+        // punctuation byte and one ordinary byte.
+        const ALPHABET: &[u8] = b"()[]{}<>.a";
+        let mut tails: Vec<Vec<u8>> = vec![Vec::new()];
+        for _ in 0..5 {
+            for tail in &tails {
+                assert_eq!(
+                    trim_trailing(tail, 0, tail.len()),
+                    trimmed_len_by_recounting(tail),
+                    "{}",
+                    String::from_utf8_lossy(tail)
+                );
+            }
+            tails = tails
+                .iter()
+                .flat_map(|tail| {
+                    ALPHABET.iter().map(move |&byte| {
+                        let mut longer = tail.clone();
+                        longer.push(byte);
+                        longer
+                    })
+                })
+                .collect();
+        }
+        for tail in &tails {
+            assert_eq!(
+                trim_trailing(tail, 0, tail.len()),
+                trimmed_len_by_recounting(tail),
+                "{}",
+                String::from_utf8_lossy(tail)
+            );
+        }
+    }
+
+    #[test]
+    fn trimming_reads_each_byte_a_bounded_number_of_times() {
+        // Work is counted in bytes read, not time. Recounting the brackets for
+        // each stripped closer reads about `len * len / 2` bytes here, some
+        // five thousand times the limit.
+        const LEN: usize = 20_000;
+        for tail in [
+            &b")"[..],
+            b"]",
+            b"}",
+            b">",
+            b".",
+            b")]}>",
+            b").",
+            b"()",
+            b"(",
+        ] {
+            let url: Vec<u8> = b"https://x"
+                .iter()
+                .chain(tail.iter().cycle())
+                .copied()
+                .take(LEN)
+                .collect();
+            let mut reads = 0_usize;
+            trimmed_len(url.len(), |offset| {
+                reads += 1;
+                url[offset]
+            });
+            assert!(
+                reads <= 2 * LEN,
+                "{reads} reads for {LEN} bytes ending in repeated {}",
+                String::from_utf8_lossy(tail)
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_unbalanced_closers_is_stripped_whole() {
+        let text = format!("https://example.com/a_(b){}", ")".repeat(10_000));
+        assert_eq!(detect(&text), vec!["https://example.com/a_(b)"]);
     }
 }

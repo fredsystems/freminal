@@ -19,6 +19,7 @@
 mod vttest_common;
 
 use freminal_common::buffer_states::fonts::FontWeight;
+use freminal_common::buffer_states::url_detection::UrlDetection;
 use vttest_common::VtTestHelper;
 
 /// Helper: collect all tag URL strings (deduplicated in order of first
@@ -163,7 +164,10 @@ fn osc8_hyperlink_is_not_overridden() {
 #[test]
 fn disabling_auto_detect_suppresses_detection() {
     let mut h = VtTestHelper::new_default();
-    h.state.handler.buffer_mut().set_auto_detect_urls(false);
+    h.state
+        .handler
+        .buffer_mut()
+        .set_url_detection(UrlDetection::Disabled);
     h.feed_str("see https://example.com here");
     let urls = detected_urls(&mut h);
     assert!(

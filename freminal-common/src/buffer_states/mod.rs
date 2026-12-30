@@ -77,6 +77,7 @@ pub mod unicode_cells;
 pub mod unicode_placeholder;
 /// `Url` — an OSC 8 hyperlink URL with optional ID.
 pub mod url;
+pub mod url_detection;
 /// `WindowManipulation` — window-level commands (resize, title, report queries).
 pub mod window_manipulation;
 pub mod word_characters;
