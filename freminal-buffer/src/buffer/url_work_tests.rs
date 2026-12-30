@@ -13,8 +13,14 @@
 use std::sync::Arc;
 
 use freminal_common::buffer_states::{
-    cell_width::WidthSource, format_tag::FormatTag, modes::irm::Irm, tchar::TChar,
-    text_sizing::TextSizing, url::Url,
+    cell_width::WidthSource,
+    fonts::{BlinkState, FontDecorationFlags, FontWeight},
+    format_tag::FormatTag,
+    modes::irm::Irm,
+    tchar::TChar,
+    text_attributes::TextAttributes,
+    text_sizing::TextSizing,
+    url::Url,
 };
 
 use crate::buffer::flatten::{AutoUrlRange, URL_WORK, UrlWork, splice_auto_urls};
@@ -181,4 +187,40 @@ fn placing_the_urls_of_a_wrapped_line_does_not_try_every_row_for_each() {
         work.group_row_visits <= 2 * (urls + ROWS),
         "{urls} URLs over {ROWS} rows: {work:?}"
     );
+}
+
+#[test]
+fn a_url_cut_into_many_tags_is_compared_once_a_row_with_the_last_frame() {
+    const WIDTH: usize = 100;
+    const ROWS: usize = 10;
+    let mut buf = Buffer::new(WIDTH, ROWS);
+    // One URL over the whole window, its weight changing at every character.
+    let url: Vec<TChar> = "https://example.com/"
+        .chars()
+        .chain(std::iter::repeat('a'))
+        .take(WIDTH * ROWS)
+        .map(TChar::from)
+        .collect();
+    for (nth, character) in url.iter().enumerate() {
+        let weight = if nth % 2 == 0 {
+            FontWeight::Normal
+        } else {
+            FontWeight::Bold
+        };
+        buf.set_format(FormatTag {
+            attributes: TextAttributes::new(weight, FontDecorationFlags::empty(), BlinkState::None),
+            ..FormatTag::default()
+        });
+        buf.insert_text(std::slice::from_ref(character));
+    }
+    let (_chars, tags, _offsets, url_tags) = buf.visible_as_tchars_and_tags(0);
+    assert_eq!(url_tags.len(), WIDTH * ROWS, "setup: {} tags", tags.len());
+
+    // Writing the last character again detects the URL again.
+    buf.set_cursor_pos(Some(WIDTH - 1), Some(ROWS - 1));
+    buf.insert_text(&url[url.len() - 1..]);
+    let work = flatten_work(&mut buf);
+    assert!(work.url_texts_compared >= 1, "setup: {work:?}");
+    // Once in the merge, and once more in the cross-check debug builds do.
+    assert!(work.url_texts_compared <= 2 * ROWS, "{work:?}");
 }

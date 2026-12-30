@@ -1041,17 +1041,58 @@ impl RowRenderBasis<'_> {
 
         let mut a_tags = self.window.row_tags(a_start, a_end);
         let mut b_tags = other.window.row_tags(b_start, b_end);
+        let mut urls = SameUrls::default();
         loop {
             match (a_tags.next(), b_tags.next()) {
                 (None, None) => return true,
                 (Some((a_lo, a_hi, a_tag)), Some((b_lo, b_hi, b_tag))) => {
-                    if a_lo != b_lo || a_hi != b_hi || !tags_same_format(a_tag, b_tag) {
+                    if a_lo != b_lo
+                        || a_hi != b_hi
+                        || a_tag.colors != b_tag.colors
+                        || a_tag.attributes != b_tag.attributes
+                        || !urls.same(a_tag.url.as_ref(), b_tag.url.as_ref())
+                    {
                         return false;
                     }
                 }
                 _ => return false,
             }
         }
+    }
+}
+
+/// Compares the URLs of two windows' tags, reading the text of each pair of
+/// URLs once however many tags in a row carry it.
+///
+/// A URL detected again is a new allocation with the old text, so the pointers
+/// differ and only the text tells. Terminal output chooses both the length of a
+/// URL and how many tags it is cut into, and reading it for each tag multiplies
+/// the two.
+#[derive(Default)]
+struct SameUrls<'a> {
+    /// The last pair whose text was read and found equal.
+    equal: Option<(&'a Arc<Url>, &'a Arc<Url>)>,
+}
+
+impl<'a> SameUrls<'a> {
+    fn same(&mut self, a: Option<&'a Arc<Url>>, b: Option<&'a Arc<Url>>) -> bool {
+        let (Some(a), Some(b)) = (a, b) else {
+            return a.is_none() && b.is_none();
+        };
+        if Arc::ptr_eq(a, b)
+            || self
+                .equal
+                .is_some_and(|(x, y)| Arc::ptr_eq(a, x) && Arc::ptr_eq(b, y))
+        {
+            return true;
+        }
+        #[cfg(test)]
+        record_url_work(|work| work.url_texts_compared += 1);
+        let same = a == b;
+        if same {
+            self.equal = Some((a, b));
+        }
+        same
     }
 }
 
@@ -3363,12 +3404,14 @@ pub(in crate::buffer) struct UrlWork {
     pub splice_steps: usize,
     /// Rows [`redetect_urls_for_group`] looked at to place its matches.
     pub group_row_visits: usize,
+    /// Pairs of URLs whose text [`SameUrls`] read.
+    pub url_texts_compared: usize,
 }
 
 #[cfg(test)]
 thread_local! {
     pub(in crate::buffer) static URL_WORK: std::cell::Cell<UrlWork> =
-        const { std::cell::Cell::new(UrlWork { splice_steps: 0, group_row_visits: 0 }) };
+        const { std::cell::Cell::new(UrlWork { splice_steps: 0, group_row_visits: 0, url_texts_compared: 0 }) };
 }
 
 #[cfg(test)]
