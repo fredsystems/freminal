@@ -32,7 +32,7 @@
 //! key that is already held when the window gains focus.
 
 use egui::Event;
-use freminal_windowing::{KeyRecord, KeyRepeat, KeyTransition, RawKeyEvent};
+use freminal_windowing::{KeyOrigin, KeyRecord, KeyRepeat, KeyTransition, RawKeyEvent};
 use winit::keyboard::PhysicalKey;
 
 use super::key_identity::KeyIdentityTable;
@@ -45,6 +45,17 @@ pub(in crate::gui) enum KeyAdmission {
     Admitted,
     /// The program never saw the press this record belongs to.
     Dropped,
+}
+
+/// What becomes of a press that follows a shortcut which handed the keyboard
+/// on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HandedOnPress {
+    /// It is noted for its text.
+    Noted,
+    /// The repeat of a key held back since before the shortcut: it types
+    /// nothing and ends nothing.
+    Ignored,
 }
 
 /// The keys of one window whose press did not reach the program and whose
@@ -162,6 +173,37 @@ impl HeldKeys {
         }
     }
 
+    /// [`Self::withhold_queued`] a press that follows a shortcut which handed
+    /// the keyboard on, and say whether it is to be noted for its text. Every
+    /// way such a press arrives asks here.
+    ///
+    /// The shortcut's frame withholds the keys first pressed after it, so
+    /// being withheld does not tell their repeats from those of a key held
+    /// back before. A press winit made up at a focus gain describes a key
+    /// that was already down, so it is not a first press here.
+    pub(super) fn withhold_handed_on(
+        &mut self,
+        record: &KeyRecord,
+        focus_lost_at: Option<usize>,
+    ) -> HandedOnPress {
+        let key = record.physical_key;
+        let withheld = self.withheld.contains(&key);
+        let mut answer = HandedOnPress::Noted;
+        if let Some(handed_on) = self.handed_on.as_mut() {
+            match record.repeat {
+                KeyRepeat::First if record.origin != KeyOrigin::FocusSynthesized => {
+                    handed_on.note_first_press(key);
+                }
+                KeyRepeat::Repeat if withheld && !handed_on.pressed_since(key) => {
+                    answer = HandedOnPress::Ignored;
+                }
+                KeyRepeat::First | KeyRepeat::Repeat => {}
+            }
+        }
+        self.withhold_queued(record, focus_lost_at);
+        answer
+    }
+
     /// Note that a shortcut handed the keyboard on in this frame.
     pub(super) fn hand_on(&mut self, handed_on: HandedOn) {
         self.handed_on = Some(handed_on);
@@ -275,8 +317,9 @@ impl<'a> RawKeyQueue<'a> {
                 .as_ref()
                 .is_some_and(|handed_on| queued_at > handed_on.shortcut_at());
             if later && record.transition == KeyTransition::Press {
-                held_keys.withhold_queued(record, focus_lost_at);
-                if let Some(handed_on) = held_keys.handed_on.as_mut() {
+                if held_keys.withhold_handed_on(record, focus_lost_at) == HandedOnPress::Noted
+                    && let Some(handed_on) = held_keys.handed_on.as_mut()
+                {
                     handed_on.note_eventless(record, queued_at);
                 }
                 return false;
@@ -297,9 +340,12 @@ impl<'a> RawKeyQueue<'a> {
 
 #[cfg(test)]
 mod tests {
-    use freminal_windowing::{EmittedEvents, EventIndex, KeyOrigin, SideModifiers};
+    use freminal_common::config::MacosOptionAsAlt;
+    use freminal_windowing::{EmittedEvents, EventIndex, SideModifiers};
     use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey};
 
+    use super::super::alt_text::HostPlatform;
+    use super::super::keyboard_handoff::KeyReading;
     use super::*;
 
     const A: PhysicalKey = PhysicalKey::Code(KeyCode::KeyA);
@@ -383,6 +429,43 @@ mod tests {
         assert_eq!(held.admit(&a(Stroke::Repeat)), KeyAdmission::Admitted);
         assert_eq!(held.admit(&a(Stroke::Release)), KeyAdmission::Dropped);
         assert_eq!(held, HeldKeys::default());
+    }
+
+    fn handed_on() -> HandedOn {
+        let reading = KeyReading {
+            platform: HostPlatform::Other,
+            option_policy: MacosOptionAsAlt::None,
+        };
+        HandedOn::new(0, None, reading)
+    }
+
+    #[test]
+    fn after_a_handoff_only_a_key_held_back_from_before_has_its_repeat_ignored() {
+        use HandedOnPress::{Ignored, Noted};
+
+        let mut held = withholding_a();
+        held.hand_on(handed_on());
+        let mut press = |record| held.withhold_handed_on(&record, None);
+        assert_eq!(press(a(Stroke::Repeat)), Ignored);
+        assert_eq!(press(a(Stroke::Repeat)), Ignored);
+        assert_eq!(press(a(Stroke::Press)), Noted);
+        assert_eq!(press(a(Stroke::Repeat)), Noted);
+        // A key the program saw pressed.
+        assert_eq!(press(record(KeyCode::KeyB, Stroke::Repeat)), Noted);
+    }
+
+    // It describes a key that was down already.
+    #[test]
+    fn a_synthesised_press_after_a_handoff_is_not_a_first_press() {
+        let mut held = HeldKeys::default();
+        held.hand_on(handed_on());
+        let mut synthesised = a(Stroke::Press);
+        synthesised.origin = KeyOrigin::FocusSynthesized;
+        held.withhold_handed_on(&synthesised, None);
+        assert_eq!(
+            held.withhold_handed_on(&a(Stroke::Repeat), None),
+            HandedOnPress::Ignored
+        );
     }
 
     #[test]

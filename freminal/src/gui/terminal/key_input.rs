@@ -80,7 +80,7 @@ use crate::gui::panes::{PaneId, PaneInputGate, PaneLife};
 use crate::gui::tabs::Tab;
 
 use super::alt_text::HostPlatform;
-use super::held_keys::{HeldKeys, KeyAdmission};
+use super::held_keys::{HandedOnPress, HeldKeys, KeyAdmission};
 use super::input::{egui_key_to_binding_key, egui_mods_to_binding_mods, payload_bytes};
 use super::key_event_builder::{build_key_event, build_key_event_from_egui, build_pure_text_event};
 use super::key_identity::KeyIdentityTable;
@@ -236,8 +236,9 @@ impl KeyInput<'_> {
             Event::Text(text) => Some(text.as_str()),
             _ => None,
         });
-        self.held_keys.withhold(record);
-        if let Some(handed_on) = self.held_keys.handed_on_mut() {
+        if self.held_keys.withhold_handed_on(record, None) == HandedOnPress::Noted
+            && let Some(handed_on) = self.held_keys.handed_on_mut()
+        {
             handed_on.note_press(index, record, sides, bound, text);
         }
         KeyOutcome::Dropped
@@ -282,8 +283,9 @@ impl KeyInput<'_> {
         for record in identities.unemitted_at(position) {
             // After a handoff a press is only noted; a release goes on.
             if record.transition == KeyTransition::Press && self.held_keys.has_handed_on() {
-                self.held_keys.withhold(record);
-                if let Some(handed_on) = self.held_keys.handed_on_mut() {
+                if self.held_keys.withhold_handed_on(record, None) == HandedOnPress::Noted
+                    && let Some(handed_on) = self.held_keys.handed_on_mut()
+                {
                     handed_on.note_eventless(record, position);
                 }
                 continue;

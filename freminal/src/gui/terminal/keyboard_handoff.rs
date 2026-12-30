@@ -136,12 +136,18 @@ pub(super) const fn keyboard_after(action: KeyAction) -> KeyboardAfter {
     }
 }
 
-/// Where a key falls in a frame, ordered by arrival.
+/// Where a key falls in a frame, ordered by arrival. Declared in the order
+/// that decides it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Arrival {
     /// The index of the frame's event this is at, or comes before.
     position: usize,
     order: Order,
+    /// The order it was noted in. Keys with no event share a position. They
+    /// come from two queues, each noted in the order its keys arrived, one
+    /// queue after the other, so between the two the true order is not known.
+    /// Whichever way it fell, no `Enter` is carried: it is never text.
+    noted: usize,
 }
 
 /// A key with no event, queued when `position` events were in the frame,
@@ -216,6 +222,10 @@ pub(super) struct HandedOn {
     typed: Vec<(Arrival, String)>,
     /// The first key after the shortcut that is not text.
     stopped: Option<Arrival>,
+    /// The keys first pressed since the shortcut.
+    pressed_since: Vec<PhysicalKey>,
+    /// How many arrivals have been noted.
+    noted: usize,
 }
 
 // Typed text must never reach a log, so it is left out.
@@ -242,12 +252,24 @@ impl HandedOn {
             reading,
             typed: Vec::new(),
             stopped: None,
+            pressed_since: Vec::new(),
+            noted: 0,
         }
     }
 
     /// The index of the shortcut's first event.
     pub(super) const fn shortcut_at(&self) -> usize {
         self.shortcut_at
+    }
+
+    /// Note that `key` went down after the shortcut.
+    pub(super) fn note_first_press(&mut self, key: PhysicalKey) {
+        self.pressed_since.push(key);
+    }
+
+    /// Whether `key` went down after the shortcut.
+    pub(super) fn pressed_since(&self, key: PhysicalKey) -> bool {
+        self.pressed_since.contains(&key)
     }
 
     /// Take the press of `record`, whose first event is at `index`: `sides`
@@ -264,10 +286,7 @@ impl HandedOn {
         if self.repeats_the_shortcut(record) {
             return;
         }
-        let at = Arrival {
-            position: index,
-            order: Order::Event,
-        };
+        let at = self.arrival(index, Order::Event);
         // A second shortcut is not typing, whatever its key types, and it
         // does not run.
         if bound.is_some() {
@@ -281,10 +300,7 @@ impl HandedOn {
     /// Take the event at `index` of the frame, which has no record: a paste,
     /// an input method's event, or one of a test's.
     pub(super) fn note_unrecorded(&mut self, index: usize, event: &Event) {
-        let at = Arrival {
-            position: index,
-            order: Order::Event,
-        };
+        let at = self.arrival(index, Order::Event);
         match event {
             Event::Text(text) => self.typed.push((at, text.clone())),
             Event::Key { pressed: false, .. } => {}
@@ -304,10 +320,7 @@ impl HandedOn {
         {
             return;
         }
-        let at = Arrival {
-            position,
-            order: Order::BeforeEvent,
-        };
+        let at = self.arrival(position, Order::BeforeEvent);
         let typing = self.reading.typing(record, record.sides, None);
         Self::take(&mut self.typed, &mut self.stopped, at, typing);
     }
@@ -322,6 +335,16 @@ impl HandedOn {
             .take_while(|(at, _)| stopped.is_none_or(|stopped| *at < stopped))
             .map(|(_, text)| text)
             .collect()
+    }
+
+    /// The next arrival, at `position` among the frame's events.
+    const fn arrival(&mut self, position: usize, order: Order) -> Arrival {
+        self.noted += 1;
+        Arrival {
+            position,
+            order,
+            noted: self.noted,
+        }
     }
 
     fn take(
@@ -489,6 +512,64 @@ mod tests {
             handed_on.note_eventless(&record, 1);
             handed_on.note_unrecorded(2, &Event::Text("a".to_owned()));
             assert_eq!(handed_on.into_text(), ["a"], "{:?}", record.logical_key);
+        }
+    }
+
+    /// Keypad keys in the order they arrived: a digit's text, or `Enter`.
+    type Keys<'a> = &'a [Option<&'a str>];
+
+    /// A keypad press of `typed`, or of `Enter`.
+    fn keypad(typed: Option<&str>) -> KeyRecord {
+        let mut record = press("7", typed.unwrap_or("7"), SideModifiers::default());
+        if typed.is_none() {
+            record.logical_key = Key::Named(NamedKey::Enter);
+            record.key_without_modifiers = Key::Named(NamedKey::Enter);
+            record.text = Some(SmolStr::new("\r"));
+            record.text_with_all_modifiers = record.text.clone();
+        }
+        record
+    }
+
+    // Keys with no egui event do not advance the position. The two queues they
+    // come from are noted one after the other, so between them the true order
+    // is not known; an `Enter` is carried in neither.
+    #[test]
+    fn keys_at_one_position_are_ordered_as_noted() {
+        let reading = KeyReading {
+            platform: HostPlatform::Other,
+            option_policy: MacosOptionAsAlt::None,
+        };
+        let (seven, eight, enter) = (Some("7"), Some("8"), None);
+        let rows: [(&[Option<&str>], &[&str]); 4] = [
+            (&[seven, enter, eight], &["7"]),
+            (&[seven, eight], &["7", "8"]),
+            (&[enter, seven], &[]),
+            (&[seven, enter], &["7"]),
+        ];
+        for (keys, carried) in rows {
+            let mut handed_on = HandedOn::new(0, None, reading);
+            for &typed in keys {
+                handed_on.note_eventless(&keypad(typed), 1);
+            }
+            assert_eq!(handed_on.into_text(), carried, "{keys:?}");
+        }
+
+        // With a letter's event between, at index 1.
+        let rows: [(Keys<'_>, Keys<'_>, &[&str]); 3] = [
+            (&[seven], &[enter, eight], &["7", "a"]),
+            (&[seven], &[eight], &["7", "a", "8"]),
+            (&[enter], &[seven], &[]),
+        ];
+        for (before, after, carried) in rows {
+            let mut handed_on = HandedOn::new(0, None, reading);
+            for &typed in before {
+                handed_on.note_eventless(&keypad(typed), 1);
+            }
+            handed_on.note_unrecorded(1, &Event::Text("a".to_owned()));
+            for &typed in after {
+                handed_on.note_eventless(&keypad(typed), 2);
+            }
+            assert_eq!(handed_on.into_text(), carried, "{before:?} a {after:?}");
         }
     }
 

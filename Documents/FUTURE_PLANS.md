@@ -2112,6 +2112,26 @@ colours or cursor, or the next change to the recording format. **Scope:** Small.
 
 ---
 
+### B.139 — The Keypad Does Nothing in Lists and Text Fields
+
+**Severity: Medium** | **Reference: Task 267, `R267.7`; from reading, not tested**
+
+Keypad keys appear to do nothing in the search bar, a tab's name and the Save Layout prompt. If so, a user with a keypad
+cannot type a digit with it into any text field freminal has, and keypad Enter neither confirms a dialog nor chooses a list
+entry. That is a fault of daily use, not an edge case.
+
+**Why, by reading:** the windowing layer takes every keypad digit, operator and Enter before egui sees it (`is_blocked_key`,
+`freminal-windowing/src/event_loop.rs`), because egui cannot tell them from the main-row keys and a program in the terminal
+must be able to. They wait in a queue that only the terminal reads, and while something else has the keyboard the queue is
+emptied and dropped.
+
+**First: reproduce it** in those three places. **Approach, not ruled:** while something other than the terminal has the
+keyboard, give its keypad text and Enter to egui. The rules of Task 266 must hold: nothing of it reaches the shell, and a
+key held as the surface closes stays quiet.
+**Trigger:** none needed; schedule it. **Scope:** Small to Medium.
+
+---
+
 ### B.135 — A Held Key Can Confirm Two Prompts in a Row
 
 **Severity: Medium, ruled (`R267.2`), not started** | **Reference: Task 267, `267.C3`; also on `main`, by reading**

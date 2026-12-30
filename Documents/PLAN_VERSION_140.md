@@ -6064,8 +6064,8 @@ frame at a time, the step passes without proving anything.
    history, the layout list, Rename Tab, the tab group editor. _Expect:_ `cat` shows no empty lines, only the command
    chosen from history. Release Enter and press it again: one empty line. _Before:_ **fails,** measured by test.
 2. **A held Escape, and keypad Enter.** _Do:_ the same with Escape, with `cat -v` running, also for the search bar. Then
-   choose an entry of a list with keypad Enter and keep holding it. Last, hold keypad Enter with the right-click menu open
-   and click to close the menu, which Escape does not close. _Expect:_ no `^[` and no empty lines.
+   choose an entry of a list with the ordinary Enter and keep holding it: keypad Enter does not reach a list. Last, hold
+   keypad Enter with the right-click menu open and click to close the menu, which Escape does not close. _Expect:_ no `^[` and no empty lines.
    _Before:_ **fails,** measured by test.
 3. **First letters.** _Do:_ open Rename Tab and type at once; the same for the tab group editor. Close the editor with
    Enter and type `abc` at once. _Expect:_ every letter in the name, and `abc` in the shell. _Before:_ **fails,** measured
@@ -6190,6 +6190,25 @@ a fault in the code. A reviewer runs cargo in a copy of the worktree with a targ
   in plain sight and easy to delete.
 - **`R267.4` — that lost letter gets no backlog number,** because one would declare an intent to fix it. A user reporting it
   is the reason to look again.
+
+- **`R267.5` — after a shortcut, a repeat is ignored only if its key was withheld and was not first pressed after the
+  shortcut.** The handoff puts every key pressed after the shortcut on the withheld list, so asking that list alone would
+  turn a held `a` from `aa` into `a`: one lost keystroke for another. One method answers for all three paths, because the
+  fault was that `HeldKeys::admit` asked and the handoff's paths did not. Pressing another key usually stops the first one
+  repeating, so it should be hard to reach by hand; that is **from memory, not a test**.
+- **`R267.6` — two keys can share an event position, and their order is then kept as far as it is known.** The windowing
+  layer takes keypad keys before egui sees them, so they add no event and do not advance the position. Within one queue
+  the order of arrival is known. When one key from each of the two queues is at the same position, it **cannot be known in
+  this code**, and the comment there says so. The guarantee is that an Enter is never carried, whichever came first.
+  Tested with one key from each queue, an Enter in either. _What it does meanwhile:_ text from egui's side is carried and
+  keypad text is dropped, whichever of the two came first.
+  _Why no test found it:_ every test with two keypad keys had a letter between them.
+- **`R267.7` — the keypad in lists and text fields is `FUTURE_PLANS.md` `B.139`,** from reading, and outside this task.
+
+**A hands-on step that cannot be done.** The second review said that keypad Enter chooses a list entry, and it went into
+step 2 of Task 266 unchecked. It never reaches a list. A step that cannot be done is worse than none: whoever tries it
+cannot tell whether the feature or the instruction is broken. A claim about what a key does is checked in the code before
+it becomes a step.
 
 ### Task 267 Cleanup
 

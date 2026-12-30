@@ -1912,6 +1912,15 @@ mod tests {
             )
         }
 
+        fn keypad_eight(self) -> Self {
+            self.keypad(
+                KeyCode::Numpad8,
+                WinitKey::Character(SmolStr::new("8")),
+                "8",
+                KeyStroke::Press,
+            )
+        }
+
         fn keypad_enter(self) -> Self {
             self.keypad(
                 KeyCode::NumpadEnter,
@@ -1933,6 +1942,20 @@ mod tests {
             record.key_without_modifiers = record.logical_key.clone();
             record.text = None;
             record.text_with_all_modifiers = None;
+            self.records.push(record);
+            self
+        }
+
+        /// A key with text and no egui event: one egui has no name for, whose
+        /// text egui-winit does not hand on because Control is held, as
+        /// Windows reports `AltGr`.
+        fn unemitted_text(mut self, typed: &str, stroke: KeyStroke) -> Self {
+            let mut record = TestKey::ENTER.record(stroke, EventIndex::new(self.events.len()));
+            record.physical_key = PhysicalKey::Code(KeyCode::IntlRo);
+            record.logical_key = WinitKey::Character(SmolStr::new(typed));
+            record.key_without_modifiers = record.logical_key.clone();
+            record.text = (stroke != KeyStroke::Release).then(|| SmolStr::new(typed));
+            record.text_with_all_modifiers = record.text.clone();
             self.records.push(record);
             self
         }
@@ -2826,6 +2849,259 @@ mod tests {
                 None,
                 "{quiet_frames}"
             );
+        }
+    }
+
+    /// The three ways a press that follows a shortcut reaches the terminal.
+    #[derive(Debug, Clone, Copy)]
+    enum Path {
+        /// A letter, with its egui events.
+        Recorded,
+        /// A keypad digit, in the queue past egui.
+        RawQueue,
+        /// A key with text and no egui event.
+        Unemitted,
+    }
+
+    const PATHS: [Path; 3] = [Path::Recorded, Path::RawQueue, Path::Unemitted];
+
+    impl Path {
+        const fn typed(self) -> &'static str {
+            match self {
+                Self::Recorded => "a",
+                Self::RawQueue => "7",
+                Self::Unemitted => "\u{a4}",
+            }
+        }
+
+        /// The path's key, which types [`Self::typed`], going `stroke`.
+        fn text_key(self, frame: OneFrame, stroke: KeyStroke) -> OneFrame {
+            match self {
+                Self::Recorded => frame.stroke(TestKey::letter('a'), stroke),
+                Self::RawQueue => frame.keypad(
+                    KeyCode::Numpad7,
+                    WinitKey::Character(SmolStr::new("7")),
+                    "7",
+                    stroke,
+                ),
+                Self::Unemitted => frame.unemitted_text(self.typed(), stroke),
+            }
+        }
+
+        /// The path's `Enter` going `stroke`.
+        fn enter(self, frame: OneFrame, stroke: KeyStroke) -> OneFrame {
+            match self {
+                Self::Recorded => frame.stroke(TestKey::ENTER, stroke),
+                Self::RawQueue => frame.keypad(
+                    KeyCode::NumpadEnter,
+                    WinitKey::Named(NamedKey::Enter),
+                    "\r",
+                    stroke,
+                ),
+                Self::Unemitted => frame.unemitted_stroke(KeyCode::Enter, NamedKey::Enter, stroke),
+            }
+        }
+    }
+
+    /// A window of two tabs, the next one on the shortcut, after `press` went
+    /// down while the About window held the terminal back. About has closed.
+    fn held_down_from_before(press: impl FnOnce(OneFrame) -> OneFrame) -> Live {
+        let mut live = with_shortcut(2, KeyAction::NextTab);
+        live.gui.about_window_open = true;
+        live.settle();
+        press(frame()).run(&mut live);
+        live.settle();
+        live.gui.about_window_open = false;
+        live.settle();
+        assert_eq!(per_pane(&live), nothing(), "setup: the press was held back");
+        live
+    }
+
+    /// Run `after` in one frame and the quiet frames after it: the pane that
+    /// had the keyboard must be sent nothing, and the one the shortcut moved
+    /// to exactly `carried`.
+    #[track_caller]
+    fn assert_carried(mut live: Live, after: OneFrame, carried: &str, context: &str) {
+        let before = live.focused();
+        after.run(&mut live);
+        live.settle();
+        assert_ne!(live.focused(), before, "setup: {context}");
+        let expected = if carried.is_empty() {
+            nothing()
+        } else {
+            only(live.focused(), carried)
+        };
+        assert_eq!(per_pane(&live), expected, "{context}");
+    }
+
+    #[test]
+    fn a_repeat_of_a_key_held_back_before_the_shortcut_is_not_carried() {
+        for path in PATHS {
+            let live = held_down_from_before(|frame| path.text_key(frame, KeyStroke::Press));
+            let after = path.text_key(frame().shortcut(), KeyStroke::Repeat);
+            assert_carried(live, after, "", &format!("{path:?}"));
+
+            // Nor does it end what is typed after it.
+            let live = held_down_from_before(|frame| path.text_key(frame, KeyStroke::Press));
+            let after = path.text_key(frame().shortcut(), KeyStroke::Repeat);
+            assert_carried(live, after.word("b"), "b", &format!("{path:?}, b"));
+        }
+    }
+
+    #[test]
+    fn a_repeat_of_an_enter_held_back_before_the_shortcut_ends_nothing() {
+        for path in PATHS {
+            let live = held_down_from_before(|frame| path.enter(frame, KeyStroke::Press));
+            let after = path.enter(frame().shortcut(), KeyStroke::Repeat);
+            assert_carried(live, after.word("ab"), "ab", &format!("{path:?}"));
+        }
+    }
+
+    // The shortcut's frame withholds the press, and its repeat is still typing.
+    #[test]
+    fn a_key_first_pressed_after_the_shortcut_carries_its_repeat() {
+        for path in PATHS {
+            let after = path.text_key(frame().shortcut(), KeyStroke::Press);
+            let after = path.text_key(after, KeyStroke::Repeat);
+            let live = with_shortcut(2, KeyAction::NextTab);
+            assert_carried(live, after, &path.typed().repeat(2), &format!("{path:?}"));
+        }
+    }
+
+    #[test]
+    fn a_held_back_key_pressed_again_after_the_shortcut_types() {
+        for path in PATHS {
+            let live = held_down_from_before(|frame| path.text_key(frame, KeyStroke::Press));
+            let after = path.text_key(frame().shortcut(), KeyStroke::Release);
+            let after = path.text_key(after, KeyStroke::Press);
+            let after = path.text_key(after, KeyStroke::Repeat);
+            assert_carried(live, after, &path.typed().repeat(2), &format!("{path:?}"));
+        }
+    }
+
+    #[test]
+    fn a_repeat_of_a_key_the_old_program_saw_pressed_is_carried() {
+        for path in PATHS {
+            let mut live = with_shortcut(2, KeyAction::NextTab);
+            let first = live.focused();
+            path.text_key(frame(), KeyStroke::Press).run(&mut live);
+            assert_eq!(
+                per_pane(&live),
+                only(first, path.typed()),
+                "setup: {path:?}"
+            );
+            let after = path.text_key(frame().shortcut(), KeyStroke::Repeat);
+            assert_carried(live, after, path.typed(), &format!("{path:?}"));
+        }
+    }
+
+    // Keys past egui do not move the position in the frame's events along, so
+    // several share one.
+    #[test]
+    fn keys_past_egui_at_one_position_keep_their_order() {
+        type Keys = fn(OneFrame) -> OneFrame;
+        let rows: [(&str, Keys, &str); 7] = [
+            (
+                "7 Enter 8",
+                |f| f.keypad_seven().keypad_enter().keypad_eight(),
+                "7",
+            ),
+            ("7 8", |f| f.keypad_seven().keypad_eight(), "78"),
+            ("Enter 7", |f| f.keypad_enter().keypad_seven(), ""),
+            (
+                "7 a Enter 8",
+                |f| f.keypad_seven().word("a").keypad_enter().keypad_eight(),
+                "7a",
+            ),
+            (
+                "7 a 8",
+                |f| f.keypad_seven().word("a").keypad_eight(),
+                "7a8",
+            ),
+            (
+                "Enter a 7",
+                |f| f.keypad_enter().word("a").keypad_seven(),
+                "",
+            ),
+            (
+                "7 Enter 8 a",
+                |f| f.keypad_seven().keypad_enter().keypad_eight().word("a"),
+                "7",
+            ),
+        ];
+        for (context, keys, carried) in rows {
+            let live = with_shortcut(2, KeyAction::NextTab);
+            assert_carried(live, keys(frame().shortcut()), carried, context);
+        }
+    }
+
+    // One key from each queue at one position. The queues are two lists, so
+    // swapping which key arrived first builds the same frame, and the order
+    // between them is not known: the queue of records with events is noted
+    // first.
+    #[test]
+    fn no_enter_is_carried_between_the_two_queues_at_one_position() {
+        type Keys = fn(OneFrame) -> OneFrame;
+        fn text_record(frame: OneFrame) -> OneFrame {
+            Path::Unemitted.text_key(frame, KeyStroke::Press)
+        }
+        fn enter_record(frame: OneFrame) -> OneFrame {
+            Path::Unemitted.enter(frame, KeyStroke::Press)
+        }
+        let rows: [(&str, Keys, Keys, &str); 4] = [
+            (
+                "text record, keypad Enter",
+                text_record,
+                OneFrame::keypad_enter,
+                "\u{a4}",
+            ),
+            // What it does: the text is carried though the Enter came first.
+            (
+                "keypad Enter, text record",
+                OneFrame::keypad_enter,
+                text_record,
+                "\u{a4}",
+            ),
+            // What it does: the digit is dropped though it came first.
+            (
+                "keypad 7, Enter record",
+                OneFrame::keypad_seven,
+                enter_record,
+                "",
+            ),
+            (
+                "Enter record, keypad 7",
+                enter_record,
+                OneFrame::keypad_seven,
+                "",
+            ),
+        ];
+        for (keys, first, second, carried) in rows {
+            for letter in ["", "b"] {
+                let context = format!("{keys}, then {letter:?}");
+                let mut live = with_shortcut(2, KeyAction::NextTab);
+                let before = live.focused();
+                second(first(frame().shortcut()))
+                    .word(letter)
+                    .run(&mut live);
+                live.settle();
+                let after = live.focused();
+                assert_ne!(after, before, "setup: {context}");
+                let expected = if carried.is_empty() {
+                    nothing()
+                } else {
+                    only(after, carried)
+                };
+                let sent = per_pane(&live);
+                assert!(
+                    sent.iter().all(|(_, bytes)| !bytes.contains(['\r', '\n'])),
+                    "{context}: {sent:?}"
+                );
+                assert_eq!(sent, expected, "{context}");
+                live.frame(Vec::new());
+                live.settle();
+                assert_eq!(per_pane(&live), nothing(), "later: {context}");
+            }
         }
     }
 
