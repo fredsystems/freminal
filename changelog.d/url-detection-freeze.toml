@@ -1,0 +1,8 @@
+kind = "security"
+area = "terminal"
+summary = "Output with very long or very many plain-text URLs can no longer freeze a pane for seconds or minutes."
+details = """
+A program, or a file shown with `cat`, could print text that took far longer to search for links than it took
+to print. The pane then stopped updating and answering keys until the search finished. Other panes and windows
+were not affected. Turning `auto_detect_urls` off also avoided it.
+"""
