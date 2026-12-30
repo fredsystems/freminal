@@ -79,6 +79,14 @@ pub const MAX_BLOCK_RAW_LEN: usize = 144 * 1024 * 1024;
 /// Default limit on the summed `raw_len` of all blocks in one file.
 pub const DEFAULT_MAX_TOTAL_RAW_LEN: usize = 1024 * 1024 * 1024;
 
+/// Deepest `MessagePack` nesting accepted in the metadata or an event payload.
+///
+/// A pane tree nests one level per split, and decoding one costs about 6 KiB of stack
+/// per level in a debug build, so the library's default limit of 1024 lets a file
+/// overflow a 2 MiB thread stack. 128 levels need under half of one, and a layout
+/// reaching the limit would need about 120 panes nested in one tab.
+pub const MAX_NESTING_DEPTH: usize = 128;
+
 /// Size of the file header before the metadata blob:
 /// magic (4) + version (1) + flags (4) + `metadata_length` (4) = 13 bytes.
 pub const HEADER_FIXED_SIZE: usize = 13;
@@ -214,6 +222,8 @@ pub enum RecordingSplitDirection {
 // ---------------------------------------------------------------------------
 
 /// Event type discriminant. Encoded as a single `u8` in the event header.
+// 0x05, 0x06, 0x07, 0x09, 0x0A and 0x0B are reserved: they were defined but never
+// written, and `WindowLayout` carries what they described. Do not reuse them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum EventType {
@@ -225,20 +235,8 @@ pub enum EventType {
     PaneResize = 0x03,
     /// Window resize.
     WindowResize = 0x04,
-    /// New tab created.
-    TabCreate = 0x05,
-    /// Tab closed.
-    TabClose = 0x06,
-    /// Pane split.
-    PaneSplit = 0x07,
     /// Pane closed.
     PaneClose = 0x08,
-    /// Focus changed to a different pane.
-    FocusChange = 0x09,
-    /// Pane zoom toggled.
-    ZoomToggle = 0x0A,
-    /// Switched to a different tab.
-    TabSwitch = 0x0B,
     /// Color theme changed.
     ThemeChange = 0x0C,
     /// Keyboard input event.
@@ -263,6 +261,12 @@ pub enum EventType {
     SelectionEvent = 0x16,
     /// Window moved.
     WindowMove = 0x17,
+    /// The whole layout of one window after it changed.
+    WindowLayout = 0x18,
+    /// The user reset the terminal.
+    TerminalReset = 0x19,
+    /// The user cleared a pane's scrollback.
+    ScrollbackClear = 0x1A,
 }
 
 impl EventType {
@@ -274,13 +278,7 @@ impl EventType {
             0x02 => Some(Self::PtyInput),
             0x03 => Some(Self::PaneResize),
             0x04 => Some(Self::WindowResize),
-            0x05 => Some(Self::TabCreate),
-            0x06 => Some(Self::TabClose),
-            0x07 => Some(Self::PaneSplit),
             0x08 => Some(Self::PaneClose),
-            0x09 => Some(Self::FocusChange),
-            0x0A => Some(Self::ZoomToggle),
-            0x0B => Some(Self::TabSwitch),
             0x0C => Some(Self::ThemeChange),
             0x0D => Some(Self::KeyboardInput),
             0x0E => Some(Self::MouseMove),
@@ -293,6 +291,9 @@ impl EventType {
             0x15 => Some(Self::BellEvent),
             0x16 => Some(Self::SelectionEvent),
             0x17 => Some(Self::WindowMove),
+            0x18 => Some(Self::WindowLayout),
+            0x19 => Some(Self::TerminalReset),
+            0x1A => Some(Self::ScrollbackClear),
             _ => None,
         }
     }
@@ -352,74 +353,10 @@ pub enum EventPayload {
         /// New height in pixels.
         height_px: u32,
     },
-    /// New tab created.
-    TabCreate {
-        /// Parent window.
-        window_id: u32,
-        /// New tab ID.
-        tab_id: u32,
-        /// Initial pane ID.
-        pane_id: u32,
-        /// Initial columns.
-        cols: u32,
-        /// Initial rows.
-        rows: u32,
-    },
-    /// Tab closed.
-    TabClose {
-        /// Parent window.
-        window_id: u32,
-        /// Closed tab ID.
-        tab_id: u32,
-    },
-    /// Pane split.
-    PaneSplit {
-        /// Parent window.
-        window_id: u32,
-        /// Pane that was split.
-        parent_pane: u32,
-        /// Newly created pane.
-        new_pane: u32,
-        /// Split direction.
-        direction: RecordingSplitDirection,
-        /// Split ratio.
-        ratio: f32,
-        /// New pane columns.
-        cols: u32,
-        /// New pane rows.
-        rows: u32,
-    },
     /// Pane closed.
     PaneClose {
         /// Closed pane.
         pane_id: u32,
-    },
-    /// Focus moved to a different pane.
-    FocusChange {
-        /// Window containing the focused pane.
-        window_id: u32,
-        /// Tab containing the focused pane.
-        tab_id: u32,
-        /// Newly focused pane.
-        pane_id: u32,
-    },
-    /// Pane zoom state toggled.
-    ZoomToggle {
-        /// Window.
-        window_id: u32,
-        /// Tab.
-        tab_id: u32,
-        /// Pane.
-        pane_id: u32,
-        /// `true` if pane is now zoomed.
-        zoomed: bool,
-    },
-    /// Active tab switched.
-    TabSwitch {
-        /// Window.
-        window_id: u32,
-        /// Newly active tab.
-        tab_id: u32,
     },
     /// Color theme changed.
     ThemeChange {
@@ -541,6 +478,27 @@ pub enum EventPayload {
         /// New Y position.
         y: i32,
     },
+    /// The whole layout of one window after it changed. It replaces everything a
+    /// reader knew about that window's tabs and panes.
+    ///
+    /// A pane's `cwd` may be `None`: it is not read for these events. The window's
+    /// position and pixel size are the values at that moment, and a change to them
+    /// does not cause one of these events by itself.
+    WindowLayout {
+        /// The window as it now is.
+        window: WindowSnapshot,
+    },
+    /// The user reset the terminal, and the reset took place at this point in the
+    /// pane's output.
+    TerminalReset {
+        /// Target pane.
+        pane_id: u32,
+    },
+    /// The user cleared the pane's scrollback.
+    ScrollbackClear {
+        /// Target pane.
+        pane_id: u32,
+    },
 }
 
 impl EventPayload {
@@ -552,13 +510,7 @@ impl EventPayload {
             Self::PtyInput { .. } => EventType::PtyInput,
             Self::PaneResize { .. } => EventType::PaneResize,
             Self::WindowResize { .. } => EventType::WindowResize,
-            Self::TabCreate { .. } => EventType::TabCreate,
-            Self::TabClose { .. } => EventType::TabClose,
-            Self::PaneSplit { .. } => EventType::PaneSplit,
             Self::PaneClose { .. } => EventType::PaneClose,
-            Self::FocusChange { .. } => EventType::FocusChange,
-            Self::ZoomToggle { .. } => EventType::ZoomToggle,
-            Self::TabSwitch { .. } => EventType::TabSwitch,
             Self::ThemeChange { .. } => EventType::ThemeChange,
             Self::KeyboardInput { .. } => EventType::KeyboardInput,
             Self::MouseMove { .. } => EventType::MouseMove,
@@ -571,6 +523,9 @@ impl EventPayload {
             Self::BellEvent { .. } => EventType::BellEvent,
             Self::SelectionEvent { .. } => EventType::SelectionEvent,
             Self::WindowMove { .. } => EventType::WindowMove,
+            Self::WindowLayout { .. } => EventType::WindowLayout,
+            Self::TerminalReset { .. } => EventType::TerminalReset,
+            Self::ScrollbackClear { .. } => EventType::ScrollbackClear,
         }
     }
 }
@@ -704,6 +659,15 @@ pub fn redact_input_for_echo(payload: EventPayload, echo: PtyEchoState) -> Event
     }
 }
 
+/// Whether an event handed to a [`RecordingHandle`] reached the writer's queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventQueued {
+    /// The event is in the queue. The writer may still fail to store it.
+    Queued,
+    /// The queue was full or the writer is gone; the event is lost and counted.
+    Dropped,
+}
+
 /// Handle for sending recording events from any thread.
 ///
 /// Cheaply cloneable. Dropping all clones signals the writer thread to finalize
@@ -833,9 +797,19 @@ impl RecordingHandle {
     /// Events are dropped on a full channel to avoid blocking the PTY/GUI threads
     /// (uses `try_send`); each drop is counted and reported in the file's footer.
     pub fn send(&self, event: RecordingEvent) {
+        let _ = self.try_send(event);
+    }
+
+    /// [`Self::send`], saying whether the event was queued, so a caller that must
+    /// not lose one can send it again later.
+    #[must_use]
+    pub fn try_send(&self, event: RecordingEvent) -> EventQueued {
         // Best-effort: never block production threads.
         if self.tx.try_send(event).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
+            EventQueued::Dropped
+        } else {
+            EventQueued::Queued
         }
     }
 
@@ -851,10 +825,37 @@ impl RecordingHandle {
 
     /// Build and send an event with the current timestamp.
     pub fn emit(&self, payload: EventPayload) {
-        self.send(RecordingEvent {
+        let _ = self.try_emit(payload);
+    }
+
+    /// [`Self::emit`], saying whether the event was queued.
+    #[must_use]
+    pub fn try_emit(&self, payload: EventPayload) -> EventQueued {
+        self.try_send(RecordingEvent {
             timestamp_us: self.timestamp_us(),
             payload,
-        });
+        })
+    }
+
+    /// [`Self::try_emit`] for an event that no later one will make up for: if
+    /// the queue is full, wait for room until `deadline`.
+    ///
+    /// The calling thread blocks, so this is for the end of a window or of a
+    /// recording, never for the ordinary flow of events. With room in the
+    /// queue it returns at once, even past the deadline, and so it does when
+    /// the writer is gone.
+    #[must_use]
+    pub fn emit_by(&self, payload: EventPayload, deadline: std::time::Instant) -> EventQueued {
+        let event = RecordingEvent {
+            timestamp_us: self.timestamp_us(),
+            payload,
+        };
+        if self.tx.send_deadline(event, deadline).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            EventQueued::Dropped
+        } else {
+            EventQueued::Queued
+        }
     }
 
     /// Whether this recording's writer can still produce a complete file.
@@ -2166,7 +2167,9 @@ pub fn parse_recording_from_bytes(data: &[u8]) -> Result<ParsedRecording, ParseE
 /// arithmetic, and the seek index is never preallocated beyond the bytes
 /// remaining between its start and the footer.
 ///
-/// `MessagePack` payloads need no extra bound. They are decoded from a slice that
+/// The metadata and every `MessagePack` payload are decoded with nesting limited to
+/// [`MAX_NESTING_DEPTH`], which bounds the stack a pane tree can use. Their sizes
+/// need no extra bound. They are decoded from a slice that
 /// is already bounded by the file length, and `rmp_serde` reads strings and
 /// binary blobs as borrowed sub-slices (failing on a declared length past the end
 /// of the slice) while serde caps the preallocation for a declared array or map
@@ -2229,7 +2232,7 @@ pub fn parse_recording_from_bytes_with_limits(
     pos += 4;
 
     let metadata_bytes = slice_at(data, pos, meta_len, "metadata length exceeds file size")?;
-    let metadata: RecordingMetadata = rmp_serde::from_slice(metadata_bytes)?;
+    let metadata: RecordingMetadata = decode_msgpack(metadata_bytes)?;
     pos += meta_len;
 
     // --- Footer ---
@@ -2318,7 +2321,7 @@ fn parse_event_records(
         event_pos += EVENT_HEADER_SIZE;
 
         let payload_bytes = slice_at(data, event_pos, payload_len, "truncated event payload")?;
-        let payload: EventPayload = rmp_serde::from_slice(payload_bytes)?;
+        let payload: EventPayload = decode_msgpack(payload_bytes)?;
         if let TypeByteCheck::MustMatch { block_offset } = type_byte {
             let expected = payload.event_type().to_u8();
             if declared_type != expected {
@@ -2549,6 +2552,16 @@ fn parse_seek_index(
         .collect()
 }
 
+/// Decode one `MessagePack` value from the start of `bytes`, ignoring any bytes that
+/// follow it, with nesting limited to [`MAX_NESTING_DEPTH`].
+fn decode_msgpack<'de, T: Deserialize<'de>>(
+    bytes: &'de [u8],
+) -> Result<T, rmp_serde::decode::Error> {
+    let mut decoder = rmp_serde::Deserializer::from_read_ref(bytes);
+    decoder.set_max_depth(MAX_NESTING_DEPTH);
+    T::deserialize(&mut decoder)
+}
+
 /// Borrow `len` bytes of `data` starting at `start`.
 ///
 /// Fails with `ParseError::InvalidFormat(what)` if the range does not fit inside
@@ -2741,61 +2754,8 @@ mod tests {
                 },
             },
             RecordingEvent {
-                timestamp_us: 500,
-                payload: EventPayload::TabCreate {
-                    window_id: 0,
-                    tab_id: 1,
-                    pane_id: 1,
-                    cols: 80,
-                    rows: 24,
-                },
-            },
-            RecordingEvent {
-                timestamp_us: 600,
-                payload: EventPayload::TabClose {
-                    window_id: 0,
-                    tab_id: 1,
-                },
-            },
-            RecordingEvent {
-                timestamp_us: 700,
-                payload: EventPayload::PaneSplit {
-                    window_id: 0,
-                    parent_pane: 0,
-                    new_pane: 2,
-                    direction: RecordingSplitDirection::Horizontal,
-                    ratio: 0.5,
-                    cols: 40,
-                    rows: 24,
-                },
-            },
-            RecordingEvent {
                 timestamp_us: 800,
                 payload: EventPayload::PaneClose { pane_id: 2 },
-            },
-            RecordingEvent {
-                timestamp_us: 900,
-                payload: EventPayload::FocusChange {
-                    window_id: 0,
-                    tab_id: 0,
-                    pane_id: 0,
-                },
-            },
-            RecordingEvent {
-                timestamp_us: 1000,
-                payload: EventPayload::ZoomToggle {
-                    window_id: 0,
-                    tab_id: 0,
-                    pane_id: 0,
-                    zoomed: true,
-                },
-            },
-            RecordingEvent {
-                timestamp_us: 1100,
-                payload: EventPayload::TabSwitch {
-                    window_id: 0,
-                    tab_id: 1,
-                },
             },
             RecordingEvent {
                 timestamp_us: 1200,
@@ -2897,7 +2857,55 @@ mod tests {
                     y: 300,
                 },
             },
+            RecordingEvent {
+                timestamp_us: 2400,
+                payload: EventPayload::WindowLayout {
+                    window: split_zoomed_window(),
+                },
+            },
+            RecordingEvent {
+                timestamp_us: 2500,
+                payload: EventPayload::TerminalReset { pane_id: 3 },
+            },
+            RecordingEvent {
+                timestamp_us: 2600,
+                payload: EventPayload::ScrollbackClear { pane_id: 4 },
+            },
         ]
+    }
+
+    /// A window with one tab split into two panes, the second of them zoomed.
+    fn split_zoomed_window() -> WindowSnapshot {
+        let leaf = |pane_id| {
+            Box::new(PaneNodeSnapshot::Leaf {
+                pane_id,
+                cols: 40,
+                rows: 24,
+                cwd: None,
+                shell: None,
+                title: "zsh".to_string(),
+            })
+        };
+        WindowSnapshot {
+            window_id: 0,
+            position: None,
+            size: (800, 600),
+            tabs: vec![TabSnapshot {
+                tab_id: 0,
+                window_id: 0,
+                pane_tree: PaneTreeSnapshot {
+                    node: PaneNodeSnapshot::Split {
+                        direction: RecordingSplitDirection::Vertical,
+                        ratio: 0.25,
+                        first: leaf(0),
+                        second: leaf(1),
+                    },
+                },
+                active_pane: 1,
+                zoomed_pane: Some(1),
+            }],
+            active_tab: 0,
+        }
     }
 
     #[test]
@@ -2907,18 +2915,49 @@ mod tests {
         }
     }
 
+    /// Every event type with its number in the file format.
+    const EVENT_NUMBERS: [(EventType, u8); 20] = [
+        (EventType::PtyOutput, 0x01),
+        (EventType::PtyInput, 0x02),
+        (EventType::PaneResize, 0x03),
+        (EventType::WindowResize, 0x04),
+        (EventType::PaneClose, 0x08),
+        (EventType::ThemeChange, 0x0C),
+        (EventType::KeyboardInput, 0x0D),
+        (EventType::MouseMove, 0x0E),
+        (EventType::MouseButton, 0x0F),
+        (EventType::MouseScroll, 0x10),
+        (EventType::WindowCreate, 0x11),
+        (EventType::WindowClose, 0x12),
+        (EventType::WindowFocus, 0x13),
+        (EventType::ClipboardPaste, 0x14),
+        (EventType::BellEvent, 0x15),
+        (EventType::SelectionEvent, 0x16),
+        (EventType::WindowMove, 0x17),
+        (EventType::WindowLayout, 0x18),
+        (EventType::TerminalReset, 0x19),
+        (EventType::ScrollbackClear, 0x1A),
+    ];
+
     #[test]
-    fn event_type_from_u8_round_trip() {
-        for id in 0x01..=0x17u8 {
-            let et = EventType::from_u8(id).unwrap_or_else(|| panic!("unknown event type {id:#x}"));
-            assert_eq!(et.to_u8(), id);
+    fn every_event_type_keeps_its_number_in_the_file_format() {
+        for (event_type, number) in EVENT_NUMBERS {
+            assert_eq!(event_type.to_u8(), number, "{event_type:?}");
+            assert_eq!(EventType::from_u8(number), Some(event_type));
+        }
+    }
+
+    #[test]
+    fn reserved_event_numbers_are_unknown() {
+        for number in [0x05, 0x06, 0x07, 0x09, 0x0A, 0x0B] {
+            assert_eq!(EventType::from_u8(number), None, "{number:#04x}");
         }
     }
 
     #[test]
     fn event_type_from_u8_unknown() {
         assert_eq!(EventType::from_u8(0x00), None);
-        assert_eq!(EventType::from_u8(0x18), None);
+        assert_eq!(EventType::from_u8(0x1B), None);
         assert_eq!(EventType::from_u8(0xFF), None);
     }
 
@@ -2956,60 +2995,7 @@ mod tests {
                 },
                 EventType::WindowResize,
             ),
-            (
-                EventPayload::TabCreate {
-                    window_id: 0,
-                    tab_id: 0,
-                    pane_id: 0,
-                    cols: 80,
-                    rows: 24,
-                },
-                EventType::TabCreate,
-            ),
-            (
-                EventPayload::TabClose {
-                    window_id: 0,
-                    tab_id: 0,
-                },
-                EventType::TabClose,
-            ),
-            (
-                EventPayload::PaneSplit {
-                    window_id: 0,
-                    parent_pane: 0,
-                    new_pane: 1,
-                    direction: RecordingSplitDirection::Vertical,
-                    ratio: 0.5,
-                    cols: 40,
-                    rows: 24,
-                },
-                EventType::PaneSplit,
-            ),
             (EventPayload::PaneClose { pane_id: 0 }, EventType::PaneClose),
-            (
-                EventPayload::FocusChange {
-                    window_id: 0,
-                    tab_id: 0,
-                    pane_id: 0,
-                },
-                EventType::FocusChange,
-            ),
-            (
-                EventPayload::ZoomToggle {
-                    window_id: 0,
-                    tab_id: 0,
-                    pane_id: 0,
-                    zoomed: false,
-                },
-                EventType::ZoomToggle,
-            ),
-            (
-                EventPayload::TabSwitch {
-                    window_id: 0,
-                    tab_id: 0,
-                },
-                EventType::TabSwitch,
-            ),
             (
                 EventPayload::ThemeChange {
                     theme_name: String::new(),
@@ -3109,6 +3095,20 @@ mod tests {
                     y: 0,
                 },
                 EventType::WindowMove,
+            ),
+            (
+                EventPayload::WindowLayout {
+                    window: split_zoomed_window(),
+                },
+                EventType::WindowLayout,
+            ),
+            (
+                EventPayload::TerminalReset { pane_id: 0 },
+                EventType::TerminalReset,
+            ),
+            (
+                EventPayload::ScrollbackClear { pane_id: 0 },
+                EventType::ScrollbackClear,
             ),
         ];
 
@@ -3524,7 +3524,7 @@ mod tests {
         assert_eq!(parsed.events, samples);
         assert_eq!(parsed.dropped_events, 0);
         assert_eq!(parsed.total_events, samples.len() as u64);
-        assert_eq!(parsed.total_duration_us, 2300);
+        assert_eq!(parsed.total_duration_us, 2600);
     }
 
     #[test]
@@ -3700,6 +3700,122 @@ mod tests {
         assert_eq!(parsed.events.len(), 2);
         assert_eq!(parsed.total_events, 2);
         assert_eq!(parsed.dropped_events, 3);
+    }
+
+    /// A handle over a queue of one that nothing drains, so what is queued and
+    /// what is dropped does not depend on any writer.
+    fn undrained_handle() -> (RecordingHandle, crossbeam_channel::Receiver<RecordingEvent>) {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let handle = RecordingHandle {
+            tx,
+            start: std::time::Instant::now(),
+            dropped: Arc::new(AtomicU64::new(0)),
+            health: Arc::new(WriterHealth::new()),
+        };
+        (handle, rx)
+    }
+
+    /// Long enough that a test which waits for it has hung.
+    fn far_off() -> std::time::Instant {
+        std::time::Instant::now() + std::time::Duration::from_secs(3600)
+    }
+
+    #[test]
+    fn emit_by_queues_at_once_when_there_is_room_even_past_the_deadline() {
+        let (handle, rx) = undrained_handle();
+        let past = std::time::Instant::now();
+
+        let queued = handle.emit_by(output_event(1, 4).payload, past);
+
+        assert_eq!(queued, EventQueued::Queued);
+        assert_eq!(rx.len(), 1);
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn emit_by_waits_for_a_full_queue_to_be_drained() {
+        let (handle, rx) = undrained_handle();
+        handle.send(output_event(1, 4));
+        let (returned_tx, returned_rx) = crossbeam_channel::bounded(1);
+        let sender = handle.clone();
+        let waiting = std::thread::spawn(move || {
+            let queued = sender.emit_by(output_event(2, 4).payload, far_off());
+            returned_tx.send(queued).unwrap();
+        });
+
+        // It cannot have returned: the queue is full until the receive below.
+        assert!(returned_rx.try_recv().is_err());
+        rx.recv().unwrap();
+
+        assert_eq!(returned_rx.recv(), Ok(EventQueued::Queued));
+        assert_eq!(rx.len(), 1);
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 0);
+        waiting.join().unwrap();
+    }
+
+    #[test]
+    fn emit_by_drops_and_counts_once_when_the_queue_stays_full() {
+        let (handle, _rx) = undrained_handle();
+        handle.send(output_event(1, 4));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(20);
+
+        let queued = handle.emit_by(output_event(2, 4).payload, deadline);
+
+        assert_eq!(queued, EventQueued::Dropped);
+        assert!(std::time::Instant::now() >= deadline);
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn emit_by_does_not_wait_for_a_writer_that_is_gone() {
+        let (handle, rx) = undrained_handle();
+        handle.send(output_event(1, 4));
+        drop(rx);
+        let deadline = far_off();
+
+        let queued = handle.emit_by(output_event(2, 4).payload, deadline);
+
+        assert_eq!(queued, EventQueued::Dropped);
+        assert!(std::time::Instant::now() < deadline);
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn try_send_reports_an_event_the_full_queue_drops() {
+        let (handle, _rx) = undrained_handle();
+        assert_eq!(handle.try_send(output_event(1, 4)), EventQueued::Queued);
+        assert_eq!(handle.try_send(output_event(2, 4)), EventQueued::Dropped);
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn try_send_reports_an_event_dropped_when_the_writer_is_gone() {
+        let (handle, rx) = undrained_handle();
+        drop(rx);
+        assert_eq!(handle.try_send(output_event(1, 4)), EventQueued::Dropped);
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn try_emit_reports_whether_its_event_was_queued() {
+        let (handle, rx) = undrained_handle();
+        let reset = || EventPayload::TerminalReset { pane_id: 0 };
+        assert_eq!(handle.try_emit(reset()), EventQueued::Queued);
+        assert_eq!(handle.try_emit(reset()), EventQueued::Dropped);
+        assert_eq!(rx.try_recv().unwrap().payload, reset());
+        assert_eq!(handle.try_emit(reset()), EventQueued::Queued);
+        drop(rx);
+        assert_eq!(handle.try_emit(reset()), EventQueued::Dropped);
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn send_and_emit_count_the_events_they_drop() {
+        let (handle, _rx) = undrained_handle();
+        handle.send(output_event(1, 4));
+        handle.send(output_event(2, 4));
+        handle.emit(EventPayload::TerminalReset { pane_id: 0 });
+        assert_eq!(handle.dropped.load(Ordering::Relaxed), 2);
     }
 
     // ── Flush and finish at exit ────────────────────────────────────────────

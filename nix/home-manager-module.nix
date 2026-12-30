@@ -48,6 +48,88 @@ let
   '';
   isBlank = name: builtins.replaceStrings whitespace (map (_: "") whitespace) name == "";
 
+  # The slugs of the built-in themes, sorted. An xtask test compares this list
+  # with ALL_THEMES in freminal-common/src/themes.rs.
+  themeSlugs = [
+    "ayu-dark"
+    "ayu-light"
+    "catppuccin-frappe"
+    "catppuccin-latte"
+    "catppuccin-macchiato"
+    "catppuccin-mocha"
+    "dracula"
+    "everforest-dark"
+    "everforest-light"
+    "ghostty-default"
+    "gruvbox-dark"
+    "gruvbox-light"
+    "kanagawa"
+    "material-dark"
+    "monokai-pro"
+    "nord"
+    "one-dark"
+    "one-light"
+    "rose-pine"
+    "rose-pine-dawn"
+    "rose-pine-moon"
+    "solarized-dark"
+    "solarized-light"
+    "tokyo-night"
+    "tokyo-night-storm"
+    "wezterm-default"
+    "xterm-default"
+  ];
+
+  # freminal refuses to start on a theme it does not know, so the build refuses
+  # it first. A custom theme is named by exactly its attribute name.
+  knownTheme =
+    customThemes: option: value:
+    lib.assertMsg
+      (
+        value == null
+        || builtins.elem value themeSlugs
+        || (customThemes != null && builtins.hasAttr value customThemes)
+      )
+      (
+        option
+        + ": "
+        + builtins.toJSON value
+        + " is not a theme. Use the slug of a built-in theme ("
+        + lib.concatStringsSep ", " themeSlugs
+        + "), or define a theme of that name in programs.freminal.settings.custom_themes."
+      );
+
+  # A colour as freminal reads it.
+  colour = types.strMatching "#[0-9a-fA-F]{6}";
+
+  requiredColour =
+    description:
+    mkOption {
+      type = colour;
+      inherit description;
+    };
+
+  optionalColour =
+    description:
+    mkOption {
+      type = types.nullOr colour;
+      default = null;
+      inherit description;
+    };
+
+  # The custom themes as they are written to the file. TOML has no null, so
+  # colours that are not set are left out.
+  writtenCustomThemes =
+    themes:
+    let
+      blank = builtins.filter isBlank (builtins.attrNames themes);
+    in
+    assert lib.assertMsg (blank == [ ]) (
+      "programs.freminal.settings.custom_themes: a theme's name must not be empty or only spaces, but got "
+      + lib.concatMapStringsSep ", " builtins.toJSON blank
+    );
+    lib.mapAttrs (_: lib.filterAttrs (_: value: value != null)) themes;
+
   # The presets as they are written to the file. TOML has no null, so keys that
   # are not set are left out.
   writtenPresets =
@@ -249,6 +331,8 @@ let
 
       presetsSection = s.presets;
 
+      customThemesSection = s.custom_themes;
+
       shaderSection = lib.filterAttrs (_: v: v != null) {
         inherit (s.shader) path hot_reload;
       };
@@ -291,8 +375,32 @@ let
       // lib.optionalAttrs (keyboardSection != { }) { keyboard = keyboardSection; }
       // lib.optionalAttrs (selectionSection != { }) { selection = selectionSection; }
       // lib.optionalAttrs (keybindingsSection != { }) { keybindings = keybindingsSection; }
-      // lib.optionalAttrs (presetsSection != null) { presets = presetsSection; };
+      // lib.optionalAttrs (presetsSection != null) { presets = presetsSection; }
+      // lib.optionalAttrs (customThemesSection != null) { custom_themes = customThemesSection; };
+
+      knownSettingsTheme =
+        key:
+        knownTheme customThemesSection ("programs.freminal.settings.theme." + key) (
+          themeSection.${key} or null
+        );
+
+      knownPresetThemes =
+        name:
+        let
+          knownPresetTheme =
+            key:
+            knownTheme customThemesSection (
+              "programs.freminal.settings.presets." + builtins.toJSON name + "." + key
+            ) (presetsSection.${name}.${key} or null);
+        in
+        knownPresetTheme "dark_theme" && knownPresetTheme "light_theme";
     in
+    assert lib.all knownSettingsTheme [
+      "dark_name"
+      "light_name"
+      "name"
+    ];
+    assert presetsSection == null || lib.all knownPresetThemes (builtins.attrNames presetsSection);
     result;
 in
 {
@@ -389,73 +497,21 @@ in
 
       theme = {
         dark_name = mkOption {
-          # Sorted alphabetically by slug. Keep in sync with ALL_THEMES in
-          # freminal-common/src/themes.rs.
-          type = types.enum [
-            "ayu-dark"
-            "ayu-light"
-            "catppuccin-frappe"
-            "catppuccin-latte"
-            "catppuccin-macchiato"
-            "catppuccin-mocha"
-            "dracula"
-            "everforest-dark"
-            "everforest-light"
-            "ghostty-default"
-            "gruvbox-dark"
-            "gruvbox-light"
-            "kanagawa"
-            "material-dark"
-            "monokai-pro"
-            "nord"
-            "one-dark"
-            "one-light"
-            "rose-pine"
-            "rose-pine-dawn"
-            "rose-pine-moon"
-            "solarized-dark"
-            "solarized-light"
-            "tokyo-night"
-            "tokyo-night-storm"
-            "wezterm-default"
-            "xterm-default"
-          ];
+          type = types.str;
           default = "catppuccin-mocha";
-          description = "Dark theme slug (used when mode = \"dark\" or as the dark variant for \"auto\").";
+          description = ''
+            Dark theme (used when mode = "dark" or as the dark variant for
+            "auto"): the slug of a built-in theme, or a name from custom_themes.
+          '';
         };
 
         light_name = mkOption {
-          type = types.enum [
-            "ayu-dark"
-            "ayu-light"
-            "catppuccin-frappe"
-            "catppuccin-latte"
-            "catppuccin-macchiato"
-            "catppuccin-mocha"
-            "dracula"
-            "everforest-dark"
-            "everforest-light"
-            "ghostty-default"
-            "gruvbox-dark"
-            "gruvbox-light"
-            "kanagawa"
-            "material-dark"
-            "monokai-pro"
-            "nord"
-            "one-dark"
-            "one-light"
-            "rose-pine"
-            "rose-pine-dawn"
-            "rose-pine-moon"
-            "solarized-dark"
-            "solarized-light"
-            "tokyo-night"
-            "tokyo-night-storm"
-            "wezterm-default"
-            "xterm-default"
-          ];
+          type = types.str;
           default = "catppuccin-latte";
-          description = "Light theme slug (used when mode = \"light\" or as the light variant for \"auto\").";
+          description = ''
+            Light theme (used when mode = "light" or as the light variant for
+            "auto"): the slug of a built-in theme, or a name from custom_themes.
+          '';
         };
 
         mode = mkOption {
@@ -474,37 +530,7 @@ in
 
         name = mkOption {
           # Deprecated alias for dark_name.  Kept for backward compatibility.
-          type = types.nullOr (
-            types.enum [
-              "ayu-dark"
-              "ayu-light"
-              "catppuccin-frappe"
-              "catppuccin-latte"
-              "catppuccin-macchiato"
-              "catppuccin-mocha"
-              "dracula"
-              "everforest-dark"
-              "everforest-light"
-              "ghostty-default"
-              "gruvbox-dark"
-              "gruvbox-light"
-              "kanagawa"
-              "material-dark"
-              "monokai-pro"
-              "nord"
-              "one-dark"
-              "one-light"
-              "rose-pine"
-              "rose-pine-dawn"
-              "rose-pine-moon"
-              "solarized-dark"
-              "solarized-light"
-              "tokyo-night"
-              "tokyo-night-storm"
-              "wezterm-default"
-              "xterm-default"
-            ]
-          );
+          type = types.nullOr types.str;
           default = null;
           description = ''
             Deprecated. Use dark_name instead.
@@ -1688,6 +1714,67 @@ in
         '';
       };
 
+      custom_themes = mkOption {
+        type = types.nullOr (
+          types.attrsOf (
+            types.submodule {
+              options = {
+                foreground = requiredColour "The text colour, written \"#rrggbb\".";
+                background = requiredColour "The background colour, written \"#rrggbb\".";
+                ansi = mkOption {
+                  type = types.addCheck (types.listOf colour) (colours: builtins.length colours == 16);
+                  description = ''
+                    The 16 ANSI colours, each written "#rrggbb": black, red, green,
+                    yellow, blue, magenta, cyan and white, then the bright form of
+                    each in the same order.
+                  '';
+                };
+                cursor = optionalColour "The colour of the cursor. Null uses the text colour.";
+                cursor_text = optionalColour ''
+                  The colour of the text under the cursor. Null uses the background
+                  colour, or a readable one where that cannot be read on the cursor.
+                '';
+                selection_bg = optionalColour ''
+                  The background colour of selected text. Null derives one from the
+                  text and background colours.
+                '';
+                selection_fg = optionalColour ''
+                  The colour of selected text. Null uses one that can be read on
+                  the selection background.
+                '';
+              };
+            }
+          )
+        );
+        default = null;
+        apply = themes: if themes == null then null else writtenCustomThemes themes;
+        example = lib.literalExpression ''
+          {
+            my-theme = {
+              foreground = "#d8dee9";
+              background = "#1d2129";
+              ansi = [
+                "#3b4252" "#bf616a" "#a3be8c" "#ebcb8b"
+                "#81a1c1" "#b48ead" "#88c0d0" "#e5e9f0"
+                "#4c566a" "#d06f79" "#b1d196" "#f0d399"
+                "#8cafd2" "#c895bf" "#93ccdc" "#eceff4"
+              ];
+            };
+          }
+        '';
+        description = ''
+          Colour themes of your own. Each attribute name is a theme's name, which
+          must not be blank, and is used in theme.dark_name, theme.light_name or a
+          preset by exactly that spelling. A theme named as a built-in theme's
+          slug is used in place of the built-in one.
+
+          Null, the default, writes no [custom_themes] section, so themes from a
+          configuration file freminal reads before this one stay in force (though
+          they cannot be named by the options here). An empty set writes an empty
+          section, which replaces theirs: there are then no custom themes.
+        '';
+      };
+
       presets = mkOption {
         type = types.nullOr (
           types.attrsOf (
@@ -1697,9 +1784,9 @@ in
                   type = types.nullOr types.str;
                   default = null;
                   description = ''
-                    The colour theme used when the dark theme applies: the name of
-                    a built-in theme, as for theme.dark_name. Null keeps the
-                    global setting.
+                    The colour theme used when the dark theme applies: the slug of
+                    a built-in theme or a name from custom_themes, as for
+                    theme.dark_name. Null keeps the global setting.
                   '';
                 };
 
@@ -1707,9 +1794,9 @@ in
                   type = types.nullOr types.str;
                   default = null;
                   description = ''
-                    The colour theme used when the light theme applies: the name of
-                    a built-in theme, as for theme.light_name. Null keeps the
-                    global setting.
+                    The colour theme used when the light theme applies: the slug of
+                    a built-in theme or a name from custom_themes, as for
+                    theme.light_name. Null keeps the global setting.
                   '';
                 };
 

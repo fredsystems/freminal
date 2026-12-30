@@ -15,7 +15,7 @@
 //! buffers it hands back after the frame so that the next frame reuses them.
 
 use egui::Color32;
-use freminal_common::themes::ThemePalette;
+use freminal_common::themes::SharedTheme;
 
 use super::chrome_damage::{TabActivity, TabBarSample, TabBellDot};
 use super::colors::rgb_to_color32;
@@ -199,7 +199,7 @@ impl StripEntries {
     pub(super) fn build(
         tabs: &TabManager,
         look: &ProgramStatusLook,
-        palette: impl FnOnce() -> &'static ThemePalette,
+        palette: impl FnOnce() -> SharedTheme,
         spare: impl FnOnce() -> StripBuffers,
     ) -> Self {
         if tabs.groups().is_empty() {
@@ -372,7 +372,7 @@ mod tests {
         let entries = StripEntries::build(
             &tabs,
             &look,
-            || &themes::CATPPUCCIN_MOCHA,
+            || (&themes::CATPPUCCIN_MOCHA).into(),
             StripBuffers::default,
         );
         (tabs, entries)
@@ -553,7 +553,7 @@ mod tests {
         let entries = StripEntries::build(
             &tabs,
             &look,
-            || &themes::CATPPUCCIN_MOCHA,
+            || (&themes::CATPPUCCIN_MOCHA).into(),
             StripBuffers::default,
         );
         all(&entries)
@@ -691,7 +691,12 @@ mod tests {
         let capacity = buffers.entries.capacity();
         assert!(capacity > 0);
         let look = refresh_program_status(&mut manager_with(&[None]));
-        let again = StripEntries::build(&tabs, &look, || &themes::CATPPUCCIN_MOCHA, || buffers);
+        let again = StripEntries::build(
+            &tabs,
+            &look,
+            || (&themes::CATPPUCCIN_MOCHA).into(),
+            || buffers,
+        );
         let buffers = again.into_buffers().expect("still grouped");
         assert_eq!(buffers.entries.capacity(), capacity);
     }

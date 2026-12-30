@@ -14,6 +14,7 @@ use super::TabBarAction;
 use super::chrome_damage::TabBarPopup;
 use super::colors::rgb_to_color32;
 use super::hover_cursor::HoverAffordance;
+use super::pane_preset::previewing;
 use super::tab_groups::TabGroupId;
 use super::window::PerWindowState;
 
@@ -195,9 +196,12 @@ impl FreminalGui {
                 HoldsEveryTab::No
             },
         };
-        let palette = self
-            .preview_theme
-            .unwrap_or_else(|| win.effective_theme(&self.config.theme).palette);
+        let palette = previewing(
+            win.effective_theme(&self.config),
+            self.preview_theme.as_ref(),
+            win.os_color_scheme,
+        )
+        .palette;
 
         let mut action = TabBarAction::None;
         let layer = editor_layer(editor.group);
@@ -207,7 +211,7 @@ impl FreminalGui {
             .constrain(true)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    Self::show_editor_content(ui, &mut editor, &facts, palette, &mut action)
+                    Self::show_editor_content(ui, &mut editor, &facts, &palette, &mut action)
                 })
             });
         let mut exit = area.inner.inner;

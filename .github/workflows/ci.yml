@@ -99,6 +99,7 @@ jobs:
             cargo xtask changelog check
             cargo xtask lint-typos
             cargo xtask vt check
+            cargo xtask test-decoder
             cargo-machete
           '
 

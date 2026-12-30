@@ -83,7 +83,8 @@ impl Args {
 
 #[derive(Clone, Debug, Subcommand)]
 enum Command {
-    /// Run CI checks (lint, rustdoc, deny, machete, build, test, bench compile)
+    /// Run CI checks (lint, rustdoc, deny, machete, build, test, recording
+    /// decoder test, bench compile)
     ///
     /// This is the **full** CI pipeline intended for GitHub Actions.  For
     /// pre-commit hooks, use `cargo xtask precommit` instead — it skips checks
@@ -180,6 +181,12 @@ enum Command {
     /// Run doc tests
     #[command(visible_alias = "td")]
     TestDocs,
+
+    /// Run the tests of `sequence_decoder.py`, the recording decoder
+    ///
+    /// Needs `python3` with the `msgpack` module, which the dev shells provide.
+    /// Not part of `test`, which also runs where that module is missing.
+    TestDecoder,
 
     /// Run the live Wayland clipboard test on a headless sway
     ///
@@ -483,6 +490,7 @@ impl Command {
             Self::FixTypos => fix_typos(),
             Self::Test => test(),
             Self::TestDocs => test_docs(),
+            Self::TestDecoder => test_decoder(),
             Self::TestWayland { coverage } => wayland_test::test_wayland(if coverage {
                 wayland_test::CoverageMode::On
             } else {
@@ -517,7 +525,8 @@ impl Command {
     }
 }
 
-/// Run CI checks (lint, rustdoc, deny, machete, build, test, bench compile)
+/// Run CI checks (lint, rustdoc, deny, machete, build, test, recording decoder
+/// test, bench compile)
 ///
 /// ## Step ordering rationale
 ///
@@ -532,9 +541,11 @@ impl Command {
 /// 5. `build` — validates that the workspace compiles cleanly with all targets
 ///    and features; must pass before tests are meaningful.
 /// 6. `test` — runs lib + doc tests only after the build is confirmed clean.
-/// 7. `bench_compile` — compiles all benchmarks without running them;
+/// 7. `test_decoder` — runs the tests of the recording decoder, one of which
+///    reads a fixture the Rust recording writer produced.
+/// 8. `bench_compile` — compiles all benchmarks without running them;
 ///    catches benchmark compilation failures before the next manual bench run.
-/// 8. `test_default_features` — runs clippy and tests again with **no** optional
+/// 9. `test_default_features` — runs clippy and tests again with **no** optional
 ///    features enabled. This catches `#[cfg(feature = "…")]` gating errors
 ///    where code behind a feature flag accidentally leaks into the default
 ///    build. (The previous steps use `--all-features`.)
@@ -545,6 +556,7 @@ fn ci() -> Result<()> {
     machete()?;
     build()?;
     test()?;
+    test_decoder()?;
     bench_compile()?;
     test_default_features()?;
     Ok(())
@@ -1008,6 +1020,18 @@ fn test() -> Result<()> {
     Ok(())
 }
 
+/// Run the tests of `sequence_decoder.py` from the workspace root.
+fn test_decoder() -> Result<()> {
+    let metadata = MetadataCommand::new()
+        .no_deps()
+        .exec()
+        .wrap_err("cargo metadata failed")?;
+    cmd!("python3", "-m", "unittest", "test_sequence_decoder")
+        .dir(metadata.workspace_root)
+        .run_with_trace()?;
+    Ok(())
+}
+
 /// Run doc tests for [`LINT_PACKAGE_SCOPE`] (every workspace package)
 fn test_docs() -> Result<()> {
     let mut args = vec!["test"];
@@ -1092,8 +1116,10 @@ fn test_default_features() -> Result<()> {
 /// those hooks do NOT cover:
 ///
 /// 1. `changelog check` — the changelog sources and `CHANGELOG.md` (fast).
-/// 2. `test` — lib + doc tests with all features.
-/// 3. `machete` — unused dependency detection (fast).
+/// 2. `vt check` — the escape-sequence data and its generated documents (fast).
+/// 3. `test_decoder` — the tests of the recording decoder (a few seconds).
+/// 4. `test` — lib + doc tests with all features.
+/// 5. `machete` — unused dependency detection (fast).
 ///
 /// Skipped (handled by other hooks or too slow for pre-commit):
 /// - clippy (separate hook)
@@ -1112,6 +1138,8 @@ fn precommit() -> Result<()> {
     changelog::check()?;
     // Also fast: the escape-sequence data, and the documents generated from it.
     vt::check()?;
+    // A second or two, and a change to the recording format can break it.
+    test_decoder()?;
     test()?;
     machete()?;
     Ok(())

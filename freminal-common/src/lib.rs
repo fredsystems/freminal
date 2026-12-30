@@ -46,6 +46,8 @@ pub mod config_reference;
 pub(crate) mod config_write;
 /// Cursor position and visual style types.
 pub mod cursor;
+/// Custom themes: colour themes written in the configuration file.
+pub mod custom_theme;
 pub mod geometry;
 pub mod gui_theme;
 /// Registry of host-dependent capability facts the PTY thread cannot know by

@@ -54,6 +54,14 @@
 //!   it, and that test must keep passing. The toast
 //!   stack is assumed empty and no resize overlay is showing.
 //!
+//! # What [`RecordingPassFixture`] covers
+//!
+//! It builds a real `FreminalGui` holding one window and times
+//! [`RecordingPassFixture::pass`], the recording work at the end of every
+//! frame (`FreminalGui::finish_recording_pass`), with a repaint sink that does
+//! nothing. Starting and stopping a recording go through the same toggle the
+//! user's key binding requests, and are never part of the timed call.
+//!
 //! # What [`HiddenSizingFixture`] covers
 //!
 //! It builds a `TabManager` of PTY-less panes (split trees, with their input
@@ -134,19 +142,24 @@
 //! Not part of the supported API: the module is `#[doc(hidden)]` and its
 //! contents may change whenever a benchmark needs them to.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use conv2::ConvUtil;
 use crossbeam_channel::{Receiver, Sender};
+use freminal_common::args::Args;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::buffer_states::pointer_shape::PointerShape;
 use freminal_common::buffer_states::program_status::{
     MAX_PROGRAM_STATUS_RECORDS, ProgramStatusId, Progress, ReportedState,
 };
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
-use freminal_common::config::{Config, NotificationsConfig, PaneTitleBar, ProgramStatusUrgency};
+use freminal_common::config::{
+    Config, ConfigFiles, FreminalToastRouting, NotificationsConfig, PaneTitleBar,
+    ProgramStatusUrgency,
+};
 use freminal_common::geometry::{Rect, point};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand};
@@ -156,8 +169,8 @@ use freminal_windowing::WindowId;
 use super::{
     ChromeSignalInputs, TabBarVisibility, classify_selecting_panes, resolve_pointer_observations,
 };
-use crate::gui::FreminalGui;
 use crate::gui::chrome_damage::{self, ChromeSignals};
+use crate::gui::follow_up_frame::RepaintSink;
 use crate::gui::frame_damage::{self, PaneDamageInput};
 use crate::gui::frame_drain::{
     CellPixels, ViewportMemory, WindowFocus, drain_frame_window_commands,
@@ -187,6 +200,7 @@ use crate::gui::toast::ToastStack;
 use crate::gui::view_state::ViewState;
 use crate::gui::viewport_effects::{PendingViewportEffects, ViewportFacts};
 use crate::gui::window::PerWindowState;
+use crate::gui::{FreminalGui, StartupState};
 
 /// The title [`WindowFixture::swap_inactive_pane_title`] first swaps in: the
 /// same length as the `pane-<id>` title of a pane with a single-digit id, and
@@ -676,6 +690,89 @@ pub fn detached_pane(id: PaneId) -> (Pane, Receiver<InputEvent>) {
         render_cache: PaneRenderCache::new(),
     };
     (pane, input_rx)
+}
+
+/// A repaint sink that asks nobody for anything.
+struct NoRepaint;
+
+impl RepaintSink for NoRepaint {
+    fn request_repaint(&self, _window_id: WindowId) {}
+}
+
+/// An application holding one window, built once, whose end-of-frame recording
+/// pass is driven repeatedly.
+pub struct RecordingPassFixture {
+    /// The real application state the pass runs on.
+    gui: FreminalGui,
+    /// The id its one window is held under.
+    window_id: WindowId,
+}
+
+impl RecordingPassFixture {
+    /// Build an application with one window of `shape`, not recording.
+    /// `window_id` is the id the window is held under; the seam cannot make
+    /// one.
+    ///
+    /// Recording toasts are switched off, so that starting and stopping a
+    /// recording many times does not pile them up.
+    ///
+    /// `None` if the window cannot be built.
+    #[must_use]
+    pub fn new(shape: WindowShape, window_id: WindowId) -> Option<Self> {
+        let mut config = Config::default();
+        config.notifications.routing_recording = FreminalToastRouting::Disabled;
+        let mut gui = FreminalGui::with_startup_state(
+            config,
+            Args::default(),
+            Arc::default(),
+            ConfigFiles::default(),
+            Arc::new(Mutex::new(WindowPostRenderer::new())),
+            freminal_terminal_emulator::recording::empty_recording_swap(),
+            StartupState::default(),
+        );
+        gui.insert_terminal_window(window_id, WindowFixture::new(shape)?.win);
+        Some(Self { gui, window_id })
+    }
+
+    /// Start a recording in a new file in `dir` and return the file's path.
+    /// The file begins with the window's layout.
+    ///
+    /// `None` if no recording started.
+    pub fn start_recording(&mut self, dir: &Path) -> Option<PathBuf> {
+        self.gui.recording_dir_override = Some(dir.to_path_buf());
+        self.gui.request_recording_toggle();
+        self.pass();
+        self.gui
+            .is_recording()
+            .then(|| self.gui.recording_path.clone())
+            .flatten()
+    }
+
+    /// Stop the recording and wait until its file is complete.
+    pub fn stop_recording(&mut self) {
+        if self.gui.is_recording() {
+            self.gui.request_recording_toggle();
+            self.pass();
+        }
+    }
+
+    /// Zoom the active tab's active pane, or unzoom it: a layout change.
+    pub fn toggle_zoom(&mut self) {
+        if let Some(win) = self.gui.windows.get_mut(&self.window_id) {
+            let tab = win.tabs.active_tab_mut();
+            tab.zoomed_pane = match tab.zoomed_pane {
+                Some(_) => None,
+                None => Some(tab.active_pane),
+            };
+        }
+    }
+
+    /// The recording work at the end of one frame. Not inlined, so that a
+    /// profiler can count exactly this call.
+    #[inline(never)]
+    pub fn pass(&mut self) {
+        self.gui.finish_recording_pass(&NoRepaint);
+    }
 }
 
 /// Cell size, in logical points, the hidden-sizing fixture measures grids in.

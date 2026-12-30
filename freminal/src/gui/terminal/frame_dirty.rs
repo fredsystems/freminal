@@ -816,7 +816,8 @@ pub(super) fn evaluate_frame_dirty_state(
     // foreground/background colors are baked into the vertex buffers.
     let theme_changed = cache
         .previous_theme
-        .is_none_or(|prev| !std::ptr::eq(prev, snap.theme));
+        .as_ref()
+        .is_none_or(|prev| *prev != snap.theme);
     // Terminal-content colours (OSC 4 palette, OSC 10/11/17/19 dynamic
     // colours) are baked per-vertex exactly as the theme is, so a change in
     // the resolved set stales every vertex of THIS pane. Detection is by
@@ -1319,7 +1320,7 @@ pub(super) fn evaluate_frame_dirty_state(
     // first and the image scan only when the cursor colours did change.
     let indexed_image_colors_changed = cache.last_rebuild_cursor_colors
         != Some(CursorImageColors::of(
-            snap.theme,
+            &snap.theme,
             &snap.resolved_colors,
             snap.cursor_colors,
         ))
@@ -1700,7 +1701,9 @@ pub(super) fn main_cursor_color(snap: &TerminalSnapshot) -> [f32; 4] {
                 &snap.resolved_colors,
             )
         }
-        setting @ (ColorSetting::Default | ColorSetting::Fixed(_)) => cursor_f(snap.theme, setting),
+        setting @ (ColorSetting::Default | ColorSetting::Fixed(_)) => {
+            cursor_f(&snap.theme, setting)
+        }
     }
 }
 
@@ -1795,7 +1798,7 @@ mod evaluate_frame_dirty_state_tests {
         cursor_appearance: CursorAppearance,
     ) -> PaneRenderCache {
         let mut cache = PaneRenderCache::new();
-        cache.previous_theme = Some(snap.theme);
+        cache.previous_theme = Some(snap.theme.clone());
         cache.previous_resolved_colors = Some(Arc::clone(&snap.resolved_colors));
         cache.previous_transparent_background_colors = Some(ListedBackgrounds::effective_colors(
             &snap.transparent_background_colors,
@@ -1832,7 +1835,7 @@ mod evaluate_frame_dirty_state_tests {
         // The cursor colours the last full rebuild resolved indexed images
         // under, so a settled cache agrees with `snap`'s own.
         cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
-            snap.theme,
+            &snap.theme,
             &snap.resolved_colors,
             snap.cursor_colors,
         ));
@@ -3972,6 +3975,46 @@ mod evaluate_frame_dirty_state_tests {
         );
     }
 
+    /// `snap` under a theme built at run time: a copy of its own, changed by
+    /// `change`, with the same name and slug.
+    fn with_owned_theme(
+        snap: &TerminalSnapshot,
+        change: impl FnOnce(&mut freminal_common::themes::ThemePalette),
+    ) -> TerminalSnapshot {
+        let mut palette = (*snap.theme).clone();
+        change(&mut palette);
+        let mut themed = snap.clone();
+        themed.theme = Arc::new(palette).into();
+        themed
+    }
+
+    fn reports_a_content_change(snap: &TerminalSnapshot, cache: &PaneRenderCache) -> bool {
+        let mut view_state = ViewState::new();
+        let render_state = render_state_with_deco_verts(true);
+        call(snap, &mut view_state, cache, &render_state, true, solid())
+            .observations
+            .content_changed
+    }
+
+    #[test]
+    fn new_colours_under_the_same_theme_slug_are_a_content_change() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let recoloured = with_owned_theme(&snap, |palette| palette.background = (1, 2, 3));
+
+        assert_eq!(recoloured.theme.slug, snap.theme.slug);
+        assert!(reports_a_content_change(&recoloured, &cache));
+    }
+
+    #[test]
+    fn an_equal_copy_of_the_theme_is_not_a_content_change() {
+        let snap = base_snapshot();
+        let cache = settled_cache(&snap, true, solid());
+        let copied = with_owned_theme(&snap, |_| {});
+
+        assert!(!reports_a_content_change(&copied, &cache));
+    }
+
     #[test]
     fn content_change_beats_cursor_change() {
         // A theme change AND a cursor-blink change happen on the same
@@ -3979,7 +4022,7 @@ mod evaluate_frame_dirty_state_tests {
         // cursor state also changed.
         let snap = base_snapshot();
         let mut cache = settled_cache(&snap, true, solid());
-        cache.previous_theme = Some(&freminal_common::themes::DRACULA);
+        cache.previous_theme = Some((&freminal_common::themes::DRACULA).into());
         let mut view_state = ViewState::new();
         let render_state = render_state_with_deco_verts(true);
 
@@ -5887,7 +5930,7 @@ mod evaluate_frame_dirty_state_tests {
         let recoloured = with_cursor_colour(&snap);
         // What the full-rebuild block records.
         cache.last_rebuild_cursor_colors = Some(CursorImageColors::of(
-            recoloured.theme,
+            &recoloured.theme,
             &recoloured.resolved_colors,
             recoloured.cursor_colors,
         ));
@@ -5939,7 +5982,7 @@ mod evaluate_frame_dirty_state_tests {
 
         let (snap, cache) = snapshot_and_cache_with_image(ImagePixelFormat::Indexed8);
         let mut changed = snap;
-        changed.theme = &freminal_common::themes::CATPPUCCIN_LATTE;
+        changed.theme = (&freminal_common::themes::CATPPUCCIN_LATTE).into();
         let mut view_state = ViewState::new();
         let render_state = render_state_with_deco_verts(true);
 

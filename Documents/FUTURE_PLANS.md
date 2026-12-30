@@ -1619,7 +1619,7 @@ the focus, text boxes included: buttons, checkboxes, lists and boxes all stay ou
 special configuration, and every feature must work without a mouse.
 
 **Second, a read-only tab cannot be scrolled by keyboard at all.** With a managed or unwritable config,
-`show` and `show_standalone` (`settings.rs`) disable everything inside the scroll area. Nothing there can
+`show_standalone` (`settings.rs`) disables everything inside the scroll area. Nothing there can
 take the focus, and nothing handles Page Up or Page Down, so the lower part of a tall tab needs a mouse.
 
 **How far it reaches:** all 14 tabs other than Presets share that scroll area, and 6 of them are taller
@@ -1637,11 +1637,12 @@ through every control (egui 0.38.1), not yet seen on screen:
 | Tabs              | 2                                     |
 
 The same 6 tabs overflow with a managed config, where no control in them takes the focus. The Startup tab
-fits only while there are few saved layouts. The Presets tab handles both faults itself.
+fits only while there are few saved layouts. The Presets tab handles both faults itself, and since
+Task 79 so does the Theme tab, whose lists made it taller than the window. Both use `settings_scroll.rs`.
 
 **Approach:** fix both once, around the shared scroll area, not control by control. When focus moves to a
 widget inside it, scroll that widget into view; let Page Up and Page Down scroll it when no control is
-using those keys. Then remove the Presets tab's own versions. The keybindings recorder and the scrolling
+using those keys. Then remove `settings_scroll.rs` and its uses in those two tabs. The keybindings recorder and the scrolling
 list inside the Startup tab need a check of their own. Tests, by key events in a short window: Tab
 through each tab and the focused control is always visible; in a read-only config the last line of each
 tab can be reached.
@@ -2058,6 +2059,56 @@ available, and need a message instead.** They are available only because the GUI
 find nothing. A message would move them from "cannot be determined" to "explains", and that is what done looks like.
 Greying Paste would need the clipboard read on every frame.
 **Trigger:** any work on one of these actions. **Scope:** Small for each.
+
+---
+
+### B.130 — Stopping a Recording Waits Without Limit for a Stuck Disk
+
+**Severity: Low** | **Reference: Task 259 (cleanup entry 259.C12); older than that task; read, not run**
+
+`stop_recording` joins the writer thread on the GUI thread. If the writer is blocked on its file, for example on a
+network folder that has gone away, every window freezes until it returns. Quitting has a limit of 2 seconds for the same
+wait; stopping has none.
+
+**Approach:** wait on another thread, and raise the "stopped" or "failed" toast when it reports. A recording started
+in the meantime must not be confused with the one still finishing. **Trigger:** a report of a freeze on stopping, or the
+next change to how a recording is finished. **Scope:** Small to medium.
+
+---
+
+### B.129 — The Dev Shells Load `msgpack` for a Different Python
+
+**Severity: Low** | **Reference: Task 259 (cleanup entry 259.C9)**
+
+`flake.nix` takes `msgpack` from `python313Packages`, and `python3` in both the default and the `ci` shell is 3.14.
+The compiled part of the package does not load there, so `sequence_decoder.py` uses its slower Python code. The
+output is the same. `fonttools`, in the default shell, is taken from the same set.
+
+**Approach:** name the Python version once in `flake.nix`, take `python3` and both packages from it, and check that
+`msgpack` loads its compiled part. **Trigger:** the next change to `flake.nix`. **Scope:** Small.
+
+---
+
+### B.128 — A Recording Does Not Say What the Screen Looked Like
+
+**Severity: Low** | **Reference: Task 259 (`R259.3`)**
+
+Changing the theme, the cursor style or URL detection reaches a running pane's PTY thread
+(`InputEvent::ThemeChange`, `CursorConfigChange` and `AutoDetectUrls`) and writes nothing to a recording. So the
+**content** of a recorded session can be reconstructed, meaning its text and its layout, but its **appearance**
+cannot: a reader does not know which theme or cursor was in use, at the start or after a change.
+
+`ThemeChange` (0x0C) is defined in the format and never written. So are `WindowResize`, `WindowFocus`,
+`ClipboardPaste`, `BellEvent` and `WindowMove`. Task 259 removed the unwritten types that a layout replaces; nothing
+replaces these six.
+
+The names a user gives to tabs, and tab groups, are missing in the same way: a `WindowLayout` holds the tabs by number
+only.
+
+**Approach:** record the appearance when a recording starts and when it changes, as one event holding the
+resulting settings, and add tab names and groups to `TabSnapshot`, whose readers ignore fields they do not know.
+Then write or remove each of the six types. **Trigger:** a bug report that needs a recording's
+colours or cursor, or the next change to the recording format. **Scope:** Small.
 
 ---
 
@@ -2486,25 +2537,18 @@ reflow (B.10). **Scope:** Medium.
 
 **Severity: Low** | **Reference: Task 81 (cleanup entry 81.C27, `R81.49`)**
 
-A terminal is never narrower than two columns (`MIN_COLUMNS`). Three places do not use that value. None of them
-loses text.
+A terminal is never narrower than two columns (`MIN_COLUMNS`). Two places do not use that value. Neither
+loses text. A third, the width a resize is recorded with, was fixed in Task 259.
 
 - **The size shown while resizing** (`start_resize_overlay` in `freminal/src/gui/app_impl.rs`) has its own
   minimum of 1. A window under two cells wide shows 1 column while the screen has 2.
-- **Recordings** (`InputEvent::Resize` in `freminal/src/gui/pty.rs`) store the width that was asked for, before
-  `handle_resize_event` raises it. **This is harmless today:** every resize the GUI sends comes from
-  `pane_grid`, which never gives fewer than 2. Nothing at that point enforces it, so a new sender asking for
-  less would record a width the terminal never had, and nothing would fail.
-
-- **The size a new pane is recorded as starting at** (`reported_spawn_grid` and `spawn_grid` in
+- **The size a new pane is noted as starting at** (`reported_spawn_grid` and `spawn_grid` in
   `freminal/src/gui/pty.rs`) is read before `TerminalEmulator::new` raises it. A pane asked to start at 1
   column is noted as 1 while it has 2, so the next frame sends one resize that changes nothing. The comments
   there say the two sizes are the same.
 
-**Approach:** take the starting size from the emulator after it is built, use `MIN_COLUMNS` for the readout, and record the width the emulator has after the resize.
-**Home of the recording half:** Task 259 (GUI-originated changes in recordings, v0.14.0), which works in the
-same code and should take it when it runs. **Trigger for the
-other two:** the next change to the resize readout or to how a pane is spawned.
+**Approach:** take the starting size from the emulator after it is built, and use `MIN_COLUMNS` for the readout.
+**Trigger:** the next change to the resize readout or to how a pane is spawned.
 Not done in Task 81 because Task 78 was changing both files. **Scope:** Small.
 
 ---
@@ -2618,6 +2662,26 @@ says little about them. The four extra minutes were added to the plan, not taken
 
 **The change:** in `fuzz/nightly-plan.txt`, set `multicell_ops` to 4, and remove the two notes marked TEMPORARY. The total then returns from 97
 to 93 minutes. **Scope:** Small.
+
+---
+
+### B.124 — Each Preset in the Settings List Is Its Own Tab Stop
+
+**Severity: Low** | **Reference: Task 79 (`R79.18`), found by reading**
+
+The Presets tab draws its list with one `selectable_label` per preset (`show_list` in `settings_presets.rs`),
+so passing the list by keyboard takes one Tab press for each, and egui's arrow keys can run off its end to
+another control.
+
+**This is mild.** The list holds only the presets the user made. The Theme tab had the same fault with 27
+built-in themes in each of two lists, about 55 presses, which is why it was fixed there and recorded here.
+
+**Approach:** a conversion, not new capability. Task 79 built it for the Theme tab: `item_row_with_stop` in
+`chrome_paint/row.rs`, and `one_stop_list` and `keys_in_lists` in `settings_theme.rs`, which make a list one
+Tab stop with the arrow keys moving inside it and know nothing about themes. Move them somewhere both tabs can
+use them, and convert `show_list` from `selectable_label`. Decide whether moving also selects, since selecting a preset here only shows it.
+**Trigger:** the next work on that list. Task 262 may take it if it rewrites the list anyway.
+**Scope:** Small.
 
 ---
 
