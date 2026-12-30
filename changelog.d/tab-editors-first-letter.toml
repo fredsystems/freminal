@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "The first letter typed right after opening the tab rename box or the tab group editor is no longer lost."

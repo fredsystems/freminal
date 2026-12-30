@@ -3437,16 +3437,8 @@ at the end.
 
 **Known gaps. Not new faults if you meet them:**
 
-- **A held key goes on into the shell after a list closes** (Task 266, item 1). Holding Enter past the choice sends more
-  Enters. In command history that can run the command it only meant to insert. Also before.
-- **Typing in the same frame as the shortcut goes to the shell, Enter included** (Task 266, item 3). For the palette, the
-  preset list, the search bar and command history. Hardly possible by hand unless the machine stalls. The same code was
-  there before: from reading.
-- **A keypad or media key in the frame that closes the search bar or the right-click menu reaches the shell** (Task 266,
-  item 2). Rare. The same code was there before: from reading.
-- **A program that asks for key releases sees one with no press** when Escape or Enter closes a list (Task 266, item 4).
-  Also before, for a list that had been open a while.
-- **The tab group editor loses the first letter** typed right after a key closes it (Task 266). Also before.
+- **Fixed since by Task 266,** with its own steps below: a held key going on into the shell, typing in the shortcut's
+  frame, a keypad key in a closing frame, a release with no press, and the tab group editor's first letter.
 - **A dialog under a prompt answers keys too** (Task 267). If a prompt comes up over Save Layout, or over the editor of a
   tab's or a group's name, one key can act on both. With a layout name typed, Ctrl+Enter on the prompt also confirms that
   name, and by reading that replaces a layout of the same name without asking. **Try it only with a name you do not mind
@@ -5299,7 +5291,7 @@ asserted as the exact bytes, with a terminal drawn.
   `Ctrl+Shift+V` is dropped.
   **Done.** New Tab reproduced: the old pane got `ls` and Enter. All nine text fields take typing in their first
   frame. 41 breaks, each caught.
-- **266.6 — Callgrind, changelog, hands-on steps.**
+- **266.6 — Callgrind, changelog, hands-on steps.** **Done.** Six changelog entries, all for faults in v0.13.4.
   _Callgrind,_ instructions per headless pass of the terminal widget, `11dad194` against 266.5, two runs each, alike to
   within seven instructions per frame. A throwaway probe, because no benchmark covers the key path:
 
@@ -5315,6 +5307,45 @@ asserted as the exact bytes, with a terminal drawn.
 
   `resolve_key_pass`, once per window pass and outside those numbers, costs a few hundred instructions either way,
   too noisy between runs to give a change.
+
+### Task 266 hands-on steps
+
+**No one has tried any of this on a real keyboard yet** (2026-12-30). It is known from tests that draw frames without a
+window. "Before" is `main` at `11dad194`, and v0.13.4. Use the setup of Task 83's steps, with Rename Tab on a key.
+
+**A slow frame, for steps 4 to 7.** The keys have to be read together, which a hand cannot time. From a second terminal
+that is not freminal, run `sleep 3; kill -STOP PID; sleep 6; kill -CONT PID` with freminal's process id. Type while it is
+stopped. Whether the compositor keeps the keys and delivers them together is **from reading, not tried**. If they arrive one
+frame at a time, the step passes without proving anything.
+
+1. **A held Enter.** _Do:_ with `cat` running, open each of these and hold Enter for two seconds to close it: command
+   history, the layout list, Rename Tab, the tab group editor. _Expect:_ `cat` shows no empty lines, only the command
+   chosen from history. Release Enter and press it again: one empty line. _Before:_ **fails,** measured by test.
+2. **A held Escape, and keypad Enter.** _Do:_ the same with Escape, with `cat -v` running, also for the search bar and the
+   right-click menu. Then hold keypad Enter and press Escape to close the list. _Expect:_ no `^[` and no empty lines.
+   _Before:_ **fails,** measured by test.
+3. **First letters.** _Do:_ open Rename Tab and type at once; the same for the tab group editor. Close the editor with
+   Enter and type `abc` at once. _Expect:_ every letter in the name, and `abc` in the shell. _Before:_ **fails,** measured
+   by test, but only if the letter comes in the very next frame.
+4. **Text after a shortcut.** _Do:_ in a slow frame press `Ctrl+Shift+P`, type `zoom` and press Enter. The same with
+   `Ctrl+Shift+F`, `Ctrl+Shift+M` and `Ctrl+Shift+T`. _Expect:_ `zoom` is in the filter, the search bar, the history list
+   or the new tab's prompt. Nothing has run, and the old shell has nothing. _Before:_ **fails:** the old shell runs `zoom`.
+   Measured by test.
+5. **Settings and New Window.** _Do:_ in a slow frame open Settings, type `zoom` and press Enter. _Expect:_ the window
+   opens and `zoom` waits at the old prompt, not run. _Before:_ **fails:** it is run. Measured by test.
+6. **A paste after a shortcut.** _Do:_ in a slow frame press `Ctrl+Shift+T`, then paste. _Expect:_ nothing is pasted; pasting
+   again works. This is the known cost of `R266.11`.
+7. **Accents.** _Do:_ in a slow frame press `Ctrl+Shift+F`, then type `été` with a dead key, and again with the
+   Compose key. _Expect:_ `été`. **The tests imitate the events winit's source describes; no real keyboard has been
+   used.** With an input method such as fcitx or ibus the `é` may still be lost, because its events end the text.
+8. **Modifiers are let go.** _Do:_ in a program that shows key releases (`kitten show-key -m kitty`), press and release
+   `Ctrl+Shift+T`, then go back to its tab. _Expect:_ normal typing there, with no Ctrl or Shift left held. _Before:_ passes;
+   this checks that Task 266 did not break it.
+9. **Rename still cancels.** _Do:_ rename a tab, type, and click the terminal. _Expect:_ the old name is back. _Before:_
+   passes; same reason.
+
+**Left out on purpose:** the wheel with Ctrl+Super under the search bar (`266.C1`) and focus loss in the frame of a keypad
+press (`266.C3`), which tests cover. A held Paste key (`B.133`) and the missing release (`B.132`) are not fixed.
 
 ### Task 266 Cleanup
 
