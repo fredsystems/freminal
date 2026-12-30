@@ -4414,6 +4414,57 @@ sampled starts, all with the same counts.
   pull request, and subtask 265.6b is dropped. The limit of five copies is stated plainly to users.
 - **`R265.20`** (orchestrator) — the text a toast measures is limited per line, not cached: a cache
   misses on the first frame and whenever a program changes the text. `265.C7` records the fault.
+- **`R265.21`** (orchestrator) — this task adds the five variants: `MovePaneLeft`, `MovePaneDown`,
+  `MovePaneUp`, `MovePaneRight` and `StackPaneWithNeighbor`. Task 260 did not pre-allocate them. The
+  matches and count tests they touch are in scope for these five only.
+- **`R265.22`** (orchestrator) — 265.2 also covers `PaneBorderDrag` in `gui/mod.rs` and
+  `benches/pane_resolution_bench.rs`, which builds a `SplitBorder` itself.
+- **`R265.23`** (orchestrator) — a divider identifies its split by one pane from each side; the split
+  is the lowest one that holds both. It names the split itself, not a place to start searching from.
+- **`R265.24`** (orchestrator) — a pane that climbs to a run with no next item lands at that end of the
+  run: in `H(D,V(A,B))`, B right gives `H(D,A,B)`. A key that does nothing there looks like a broken
+  binding.
+- **`R265.25`** (orchestrator) — a pane that lands beside an item takes half of that item's slot. With
+  no next item it takes half of the slot it left. Other ratios do not change.
+- **`R265.26`** (orchestrator) — hovering takes focus only on a frame with a pointer-move event. The
+  event is a fact about the frame; a remembered pointer position would go stale. It needs no stored
+  state, and covers splits, closes, tab switches and closing dialogs with no extra cases.
+  **Overstated, corrected by `R265.31` and `R265.33`:** a movement still waiting to be drawn could undo a
+  focus change made by a notification or an exiting program, so it did not cover every close, and the fix
+  does need one stored value.
+- **`R265.27`** (orchestrator) — answers `R265.15`: making an empty `PaneTree` impossible was
+  considered and declined. It would change about 66 call sites for no benefit to users, and a move that
+  fails puts the tree back.
+- **`R265.28`** (orchestrator) — `265.C8` is fixed here.
+- **`R265.29`** (orchestrator) — the user documentation is a short section in `docs/tabs.md`.
+- **`R265.30`** (orchestrator) — every tie goes down or right. An exact center lands after its item, and
+  a center exactly on the edge between two items belongs to the lower or right-hand one: `H(A,V(B,C))`,
+  A right gives `V(B,A,C)` at 1/2, 1/4 and 1/4. A tolerance must not decide this. It only moves the
+  boundary, so there would be a new tie at each end of it, at the centers and at the edges. Positions
+  are compared exactly, in `f64`, where splits made by halving have no rounding. The accepted cost is
+  drift: resizing a pane and resizing it back can leave its ratio off by an invisible amount, and a tie
+  may then go the other way. Two nestings of one visible run can round differently in the same way when
+  their ratios are not made by halving. If either is ever noticed, the fix is to store ratios exactly,
+  not to add a tolerance.
+- **`R265.31`** (orchestrator) — `265.C9` is fixed here, and corrects `R265.26`. Hovering also takes no
+  focus on a frame whose active pane is not the one this window's last frame left active. That stores
+  one value per window. It is the reference for a question about now, not an old answer to it.
+- **`R265.32`** (orchestrator) — `265.C10` was to be deferred if `main` fails for the same reason. It
+  does so in one case of two; `R265.23` caused the other. Both are fixed here.
+- **`R265.33`** (orchestrator) — hovering also takes no focus on a frame whose panes are laid out
+  differently from the last frame's. Any change of layout can make it ignore one real movement: a split, a
+  close, a move, a resize, zooming, or a menu or tab bar appearing. The next one works.
+- **`R265.34`** (orchestrator) — the divider cost below is accepted although it is over the +5% gate, up to
+  +9.9%, and the fix goes to `FUTURE_PLANS.md` B.125. Two reasons: the size in instructions, and that the
+  fix is not separate from `B.123`, which is about what a drag knows of its divider. Size alone would be a
+  weak reason, since work done on every frame that only a rare event needs adds up.
+- **The conditions on hovering, considered together.** They are two questions, not three conditions.
+  _Is there a movement this frame?_ stands alone: without one there is no position to judge. _Was it
+  made over the panes as they are now?_ covers the active pane and the layout, which matter for the same
+  reason: a movement can wait while something changes, and its position then means something else. That
+  question has one name and one comparison, `PanesUnderPointer` in `hover_focus.rs`; a further way for a
+  position to change its meaning belongs there. An open overlay and a dragged tab stay separate, because
+  they decide who owns the pointer.
 
 ### Task 265 semantics
 
@@ -4427,8 +4478,9 @@ to be nested is invisible on screen and must not change what a key does.
 | The neighbor is a split                     | Enter it, one level deep, at the item level with the moving pane's center        |
 | Which side of that item                     | Before it if the center is in its first half, after it otherwise                 |
 | The parent split is in the other direction  | Climb to the nearest split on the move's axis; enter the next item or land by it |
-| The end of an inner run                     | Keep climbing                                                                    |
-| The outer edge, root run on the move's axis | Nothing                                                                          |
+| That split has no next item                 | Land at that end of it: `H(D,V(A,B))`, B right gives `H(D,A,B)`                  |
+| The end of its own run, inside another      | Climb as above, once: it lands in the run it reaches                             |
+| The outer edge, already an item of that run | Nothing                                                                          |
 | The outer edge, no split on that axis       | A new root split: `V(A,B)`, B left gives `H(B,A)`                                |
 | A split left with one child                 | The child takes its slot; that ratio is dropped and the others stay              |
 | Focus                                       | Stays on the moved pane                                                          |
@@ -4445,11 +4497,50 @@ i3 and sway climb, wrap the root and flatten the same way. They differ on enteri
 to its most recently focused child, down to a single window, and they disagree with each other about
 which side of it a move right or down lands on.
 
+Two effects on sizes were accepted with `R265.30`:
+
+- When a pane leaves a run of three or more, its space goes to its sibling in the tree, as it does when
+  a pane is closed. The arrangement never depends on how the run is nested, but which pane grows can.
+- Stacking onto a split takes half of it (`R265.25`): `H(A,V(B,C))`, stacking A gives `V(A,B,C)` with A
+  at half the height, not a third. One sizing rule applies everywhere.
+
+### Task 265 per-frame cost
+
+**Hovering, as a count.** No benchmark covers it. With _n_ visible panes in the active tab, a frame makes at
+most 5*n* + 2 number comparisons (`panes_under_pointer`): 2 for the active tab and pane, _n_ for the pane
+ids and 4*n* for the rectangles. That is 7 for one pane and 22 for four. It is O(_n_) over a flat list, not
+O(1), and allocates nothing. It runs even when the pointer is still. The frame also scans its input events
+as far as the first pointer movement, and stores two ids at its end.
+
+**Dividers, measured.** Instructions for one `split_borders` call, Callgrind on `pane_resolution_bench`,
+`main` at `280ae43a` against `a0d66c7d`. A frame with several panes, none zoomed, makes up to two calls.
+
+| Panes | Active pane | `main` | Branch | Change        | freminal's own code |
+| ----- | ----------- | ------ | ------ | ------------- | ------------------- |
+| 1     | The only    | 25     | 25     | 0             | 0                   |
+| 2     | First       | 465    | 478    | +13 (+2.8%)   | +13                 |
+| 2     | Last        | 484    | 497    | +13 (+2.7%)   | +13                 |
+| 4     | First       | 845    | 893    | +48 (+5.7%)   | +48                 |
+| 4     | Last        | 915    | 963    | +48 (+5.2%)   | +48                 |
+| 8     | First       | 2,224  | 2,393  | +169 (+7.6%)  | +127                |
+| 8     | Last        | 2,529  | 2,478  | -51 (-2.0%)   | +127                |
+| 16    | First       | 4,594  | 5,051  | +457 (+9.9%)  | +294                |
+| 16    | Last        | 5,045  | 5,516  | +471 (+9.3%)  | +294                |
+
+- _Cause:_ a pane is looked up on both sides of every divider (265.2) instead of on one.
+- _The fall at 8:_ the memory allocator. The C library's part went from 590 instructions to 412 there, and
+  up in the other rows for 8 and 16 panes. It depends on the state of the heap, not on this change, so the
+  last column leaves it out.
+- _Timings:_ three alternating passes on a heavily loaded machine contradicted each other and are not used.
+
 ### Task 265 interactions
 
 - **Damage.** A move changes the pane order or geometry, which `pane_layout_changed` already reports,
-  so the frame is a `Full` present with no new trigger. The change is BOUNDABLE-WITH-WORK (the affected
-  split's rectangle), not GLOBAL; for one key press `Full` is kept.
+  so the frame is a `Full` present with no new trigger. The change is BOUNDABLE-WITH-WORK (the smallest
+  split that contains everything that moved), not GLOBAL: none of the eight global categories, and not a
+  new one. The comment on `ChromeLayoutSample` already says so for a moved divider. For one key press
+  `Full` is kept. The test in 265.6 that finds `Full` records what the code does today; it does not
+  confirm that a full repaint is needed. `FUTURE_PLANS.md` B.122 says why a bound is not worth building.
 - **State keyed on panes.** Broadcast targets, the active pane and the zoomed pane are held by
   `PaneId` and survive a move. Tree order still decides broadcast send order and which pane is focused
   after a close.
@@ -4459,30 +4550,62 @@ which side of it a move right or down lands on.
 ### Task 265 subtasks
 
 Serial, in order. Every subtask is IMPLEMENTATION, ends with the suite green, and runs the three
-commands under "Verification" above. `cargo xtask check-windows` runs once, before the pull request.
-Only `265.C1` and `265.C5` to `265.C7` are authorized so far.
+commands under "Verification" above. `cargo xtask ci`, `cargo xtask changelog check` and
+`cargo xtask check-windows` run once, before the pull request. 265.1 is committed with 265.3: alone,
+its types have no caller and fail the dead-code lint.
 
-- **265.1 — Types.** _Files:_ new `freminal/src/gui/panes/move_pane.rs`. The direction of a move, a
-  position in a split (first or second) and the outcome (moved, at the edge, only pane), as enums.
-  _Tests:_ each direction's axis and side.
-- **265.2 — Divider identity (`265.C2`).** _Files:_ `panes/mod.rs`, the drag handler in `app_impl.rs`.
+`265.C1` and `265.C5` to `265.C7` are merged. `265.C2` and `265.C3` were still in the code at
+`f8b0f42b`.
+
+- **265.1 — Types. Done**, in one commit with 265.3. _Files:_ new `freminal/src/gui/panes/move_pane.rs`.
+  The direction of a move, a position in a split (first or second) and the outcome (moved, at the edge,
+  only pane), as enums. _Tests:_ each direction's axis and side.
+- **265.2 — Divider identity (`265.C2`). Done.** The drag wiring itself is checked only by the compiler:
+  no test harness can run the real frame. _Files:_ `panes/mod.rs`, the drag handler in `app_impl.rs`,
+  `PaneBorderDrag` in `gui/mod.rs`, `benches/pane_resolution_bench.rs`.
   A divider identifies its own split. _Tests:_ dragging the outer divider of `H(H(A,B),C)` changes the
   outer ratio only.
-- **265.3 — The tree operations.** _Files:_ `panes/move_pane.rs`, `panes/mod.rs`. The moves and the
+- **265.3 — The tree operations. Done.** _Files:_ `panes/move_pane.rs`, `panes/mod.rs`. The moves and the
   stack, as pure changes to the tree. _Tests:_ one for each row of the table; over every tree of four
   panes, no pane is lost or duplicated; a swap and the move back restore every ratio; a 2x2 grid is
   reached from a row.
-- **265.4 — Actions and bindings.** _Files:_ `keybindings.rs`, `actions.rs`,
-  `action_applicability.rs`, `config_example.toml`. Five `KeyAction` variants with their defaults (the
-  default count goes from 50 to 55) and dispatch. _Tests:_ parsing, defaults, dispatch, and
+- **265.4 — Actions and bindings. Done.** _Files:_ `keybindings.rs`, `actions.rs`,
+  `action_applicability.rs`, `config_example.toml`. Five `KeyAction` variants with their defaults and
+  dispatch, and `265.C8`. Default bindings go from 52 to 57 and `KeyAction::ALL` from 72 to 77; Task 83
+  adds one more binding, and whichever merges second updates the count. _Tests:_ parsing, defaults, dispatch, and
   no effect when zoomed or with one pane.
-- **265.5 — Hover focus (`265.C3`).** _Files:_ `app_impl.rs`, `panes/mod.rs`. After a keyboard focus
+- **265.5 — Hover focus (`265.C3`). Done.** _Files:_ `app_impl.rs`, `panes/mod.rs`. After a keyboard focus
   change or move, hovering takes focus again only once the pointer moves. _Tests:_ a still pointer
   does not take focus; a moved one does; a click always does.
-- **265.6 — Drawing and sizes.** _Files:_ tests in the existing modules. _Tests:_ a move gives a `Full`
+- **265.6 — Drawing and sizes. Done.** _Files:_ tests in the existing modules. _Tests:_ a move gives a `Full`
   present, and each pane whose grid changed is sent its new size.
-- **265.7 — User documentation and branch review.** _Files:_ `docs/`, `changelog.d/`. The changelog
+- **265.7 — User documentation and branch review. Done.** _Files:_ `docs/`, `changelog.d/`. The changelog
   covers the actions, the divider and the hover change.
+
+### Task 265 hands-on steps
+
+- **Divider drag (265.2).** No test drives a real mouse drag. Split left and right, then split the left
+  pane left and right again, and drag the right-hand divider. That divider moves, and the one between
+  the two left panes keeps its share of their space. Then run `sleep 5; exit` in the leftmost pane and
+  drag the right-hand divider while it exits: the divider goes on following the pointer.
+  Do it once more with focus-follows-mouse off, `sleep 5; exit` in the right-hand pane, and the button held
+  down past the exit: the divider goes away, and neither moving nor releasing changes the focus.
+- **Hover focus (265.5).** The tests repeat the pane loop's step instead of running it. With
+  focus-follows-mouse on, rest the pointer over a pane, split that pane from the keyboard and type. The
+  text goes to the new pane, and the pointer takes focus back only when it moves.
+- **A notification against an old movement (`265.C9`).** Needs Linux or BSD with a notification daemon that
+  supports actions. Turn on focus-follows-mouse, a steady cursor and notifications, and set
+  `routing_osc99 = "system"`, because the animation of freminal's own toast draws frames that use up the
+  movement. Run `sleep 5; printf '\033]99;;Done\033\\'` in one of two panes and focus the other. Once the
+  notification has appeared, move the pointer slightly inside the focused pane, and within a few seconds
+  activate the notification from the keyboard. The pane that sent it gets the focus and keeps it.
+- **A pane closing beside the pointer (`265.C9`).** With focus-follows-mouse and a steady cursor, split pane
+  A left and right, then split the new pane B the same way to make C. Run `sleep 5; exit` in A, focus B, and
+  move the pointer slightly in the middle of B just before A exits. B and C are now half the tab each and
+  the pointer is over C, but B keeps the focus until the pointer moves again.
+- **Pane moves (265.3, 265.4).** In a row of four panes A, B, C and D, focus C and press
+  `Ctrl+Shift+Alt+S`, then focus A and press it again. The result is a 2x2 grid, every program is still
+  running, and A still has focus.
 
 ### Task 265 cleanup entries
 
@@ -4503,11 +4626,13 @@ fixing the first, also by reading.
 - **`265.C2` — Dragging a divider can resize the wrong split** (`panes/mod.rs`, `SplitBorder`).
   _Impact:_ a divider is identified by the first pane of its first side, and the resize picks the
   nearest split in that direction above that pane, so the outer divider of `H(H(A,B),C)` moves the
-  inner one. _Home:_ 265.2.
+  inner one. **Fixed** in 265.2.
 - **`265.C3` — Hover focus undoes keyboard focus** (`app_impl.rs`, `should_focus_inactive_pane`).
   _Impact:_ with `focus_follows_mouse`, on by default, the pane under the pointer takes focus on every
   drawn frame, even if the pointer has not moved. After a keyboard focus change or move, the next key
-  goes to the wrong pane. _Home:_ 265.5.
+  goes to the wrong pane. It also took focus back from a pane just made by a split. That was reproduced in
+  a test with the real decision code and a copy of the pane loop's step, not in a running window.
+  **Fixed** in 265.5.
 - **`265.C4` — A pane that cannot start takes its layout neighbors with it** (`layout_ops.rs`).
   _Impact:_ if the first pane of a split's second side fails to spawn, that whole side is left out; if
   a tab's first pane fails, the tab is. `265.C1` narrows this, since panes further out now load, but
@@ -4574,6 +4699,42 @@ fixing the first, also by reading.
   A message that fits one line costs the same. A medium-length error costs more than before, about
   three times the chars at 200, because it is drawn on several lines instead of being cut. The cost
   no longer grows past about 2,200 chars for such text, and a test holds it under a fixed maximum.
+
+- **`265.C8` — Pane focus claims to apply while a pane is zoomed** (`action_applicability.rs`). Found
+  while reconciling this plan. _Impact:_ `FocusPane*` does nothing with a zoomed pane, but the query
+  that menus and the command palette ask says it applies. _Fix:_ it does nothing when zoomed. _Tests:_
+  each focus action, zoomed and not. **Fixed** in 265.4 (`R265.28`).
+- **`265.C9` — A pointer movement made before a focus change can still undo it** (`app_impl.rs`,
+  `hover_focus_this_frame`). Found by the branch review, by reading; on `main` the same happens with no
+  movement at all. Movement inside the active pane that needs no redraw waits for the next frame. If
+  focus moved in the meantime, that movement took it back. Two ways in: an activated notification
+  (`drain_osc99_focus_requests`, which also runs with no frame drawn and while another window draws), and
+  the active pane's program exiting. The second review found a third, by running the decision code: the
+  active pane stays, but another pane closes, moves or is resized, and a different one is then under the
+  pointer. Pane moves are a new way to cause it. _Impact:_ rare and short, longer with a cursor that does
+  not blink. _Fix:_ `R265.31` and `R265.33`. The layout compared with is the one the last frame drew,
+  already kept for chrome damage. The active pane is recorded after the last step of a frame that can
+  move focus. `previous_active_pane_key` does not serve: it also differs on the frame after hovering
+  moved focus, so a fast sweep over three panes could stop on the second. _Tests:_ focus moved between
+  frames, a pane closing, a tab switch, the sweep, a change the frame made itself, a click, and for the
+  layout another pane closing, a move, an equal swap and a window resize. They repeat the pane loop's
+  step and the place of the recording. **Fixed** (`R265.31`, `R265.33`).
+- **`265.C10` — A divider drag stops when a pane that names it exits** (`panes/mod.rs`, `SplitId`).
+  Found by the branch review. If the program in either pane that names the dragged divider exits, the
+  divider stopped following the pointer until the button was released. No other divider moved. `main`'s
+  own resize code, run on both cases:
+
+  | Dragging the outer divider        | `main`    | `R265.23` as first built |
+  | --------------------------------- | --------- | ------------------------ |
+  | `H(H(A,B),C)`, A's program exits  | Stops     | Stops                    |
+  | `H(A,V(C,D))`, C's program exits  | Continues | Stops                    |
+
+  So the second case came from this branch. _Fix:_ a drag remembers every pane on each side and names
+  the split by a survivor of each (`panes/split_drag.rs`). It resizes until a whole side is gone; the
+  split going away does not clear the drag state, so that the held button does nothing in a terminal.
+  _Tests:_ both cases, both sides at once, several closes in a row, a whole side closing. The
+  wiring in `app_impl.rs` is only compiled. **Fixed** (`R265.32`). What is left is `FUTURE_PLANS.md`
+  B.123: drag sensors are numbered by position.
 
 ### `265.C5` design: the ways a session file is destroyed
 

@@ -1,0 +1,9 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "With focus-follows-mouse on, which is the default, a pointer that is not moving no longer takes focus."
+details = """
+Before, after you changed focus from the keyboard or split a pane, the pane under the resting pointer
+took focus back, and what you typed next went to it. Now a pane takes focus when you move the pointer
+over it or click it.
+"""
+prs = [758]

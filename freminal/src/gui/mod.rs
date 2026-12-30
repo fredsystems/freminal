@@ -71,6 +71,7 @@ mod hidden_sizing;
 mod host_capabilities;
 mod hot_reload;
 mod hover_cursor;
+mod hover_focus;
 pub(crate) mod icons;
 mod kitty_clipboard;
 mod layout_ops;
@@ -213,13 +214,17 @@ struct TabBarOutput {
 /// Tracks an in-progress mouse drag on a pane split border.
 ///
 /// Created when the user starts dragging a border sensor rect and
-/// cleared when the drag ends. While active, mouse movement deltas
-/// are converted to ratio deltas and fed to [`panes::PaneTree::resize_split`].
-#[derive(Debug, Clone, Copy)]
+/// cleared when egui ends the drag: on release, or on Escape with the button
+/// still down. While active, mouse movement deltas
+/// are converted to ratio deltas and fed to
+/// [`panes::SplitMembers::resize`].
+///
+/// The split going away (a whole side of it closed) does not clear it, so that
+/// the button still held starts nothing in a terminal.
+#[derive(Debug, Clone)]
 struct PaneBorderDrag {
-    /// A pane id in the first child of the split being resized.
-    /// Used as `target_id` for `resize_split()`.
-    target_pane: panes::PaneId,
+    /// The panes on each side of the split being resized.
+    members: panes::SplitMembers,
 
     /// The direction of the split being resized.
     direction: panes::SplitDirection,
