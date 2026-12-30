@@ -2024,7 +2024,12 @@ From the review of 79.1 to 79.4 (2026-12-29):
   look the same in a list. _Fix:_ the editor trims a new name and refuses one that then matches another;
   a config that already holds both still loads. _Home:_ 79.7.
 
-Accepted from the same review: a misspelled optional key in a theme is ignored, as in presets.
+Accepted:
+
+- A misspelled optional key in a theme is ignored, as in presets.
+- Switching the mode or resetting to defaults can move the rows a little under a resting pointer, and the
+  theme now under it is then previewed. This is not a missed case of `79.C6`: it happens once, after the
+  200 ms, like pointing at any row.
 
 ---
 
