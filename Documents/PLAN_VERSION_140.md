@@ -5248,6 +5248,7 @@ asserted as the exact bytes, with a terminal drawn.
   `cfg(test)` module `gui/live_window.rs`, its `mod` line in `gui/mod.rs`. Move `Live` and its helpers; add
   key records, keypad and media keys, and saving a confirmed layout name into a library of the test's own.
   No existing assertion changes. _Verify:_ the same tests pass, by name and count.
+  **Done.** 55 palette tests before and after, by the same names; 6 new ones for what the harness gained.
 - **266.2 — Items 1 and 4, egui keys.** _Scope:_ `terminal/held_keys.rs` (new), `key_input.rs`, `input.rs`,
   `widget.rs`. One window-wide record of the keys that went down while the terminal was held back. Their
   repeats and their release are dropped, before the binding map is asked. A fresh press or the window

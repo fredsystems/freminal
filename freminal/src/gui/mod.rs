@@ -78,6 +78,8 @@ mod kitty_clipboard;
 mod layout_ops;
 mod layout_picker;
 mod link_open;
+#[cfg(test)]
+mod live_window;
 mod match_rank;
 mod menu;
 mod menu_bar_visibility;

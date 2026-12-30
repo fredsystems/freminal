@@ -2101,7 +2101,7 @@ that ends, while the pane is on screen must still hold the frame after it. Test:
 
 **Severity: Medium** | **Reference: Task 83, whole-branch review; the test harness is new in Task 83**
 
-The test harness in `command_palette.rs` (`Live`) draws a window frame by frame, terminals included, but it **copies the
+The test harness in `live_window.rs` (`Live`) draws a window frame by frame, terminals included, but it **copies the
 order of `App::update` by hand** instead of running it. Every test there inherits that. They exercise the real
 functions, joined up by the harness and not by the app.
 
@@ -2114,8 +2114,7 @@ those tests:
 - a wrong or stale value passed to `keyboard_owner`, `hold_terminals` or the terminal widget;
 - a queued or deferred action applied at another point in the frame, or never.
 
-It also has no pane-border sensors and no keypad or media keys, and drops the answers of the Save Layout and consent
-prompts. The order had already drifted once: the harness drew command history before the terminal, the reverse of the
+It also has no pane-border sensors, and drops the answers of the consent prompts. The order had already drifted once: the harness drew command history before the terminal, the reverse of the
 app. It was found by reading; no test noticed.
 
 The harness in `window_overlay.rs` sees less still: it draws no terminal, so a green run there says who has the
