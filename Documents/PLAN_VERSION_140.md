@@ -79,6 +79,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
+| 269 | Fuzz the Consumers of Stored State   | Medium | In progress   | None                  |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -5999,6 +6000,248 @@ three dialogs.
 
 **Not a security advisory.** The input is the user's own keystrokes, not terminal output, so it is not a
 trust-boundary fault — but it is data loss and that is why it is scheduled rather than deferred.
+
+---
+
+## Task 269 — Fuzz the Consumers of Stored State
+
+Nightly fuzzing ran the code behind a quadratic stall every night and never reported it. This task
+builds the instruments that would have. It fixes none of the faults it was opened for: those are
+Tasks 268, 270 and 271.
+
+**Disclosure.** Those faults are published as advisories together with their fixes. This section
+describes them, so the branch is not pushed until the fixes for Tasks 268 and 270 are on `main`.
+Task 271's trigger appears in neither this section nor a committed seed until its own fix lands.
+
+### Task 269 audit results
+
+Measured on 2026-12-30 at `37602b23` unless marked read.
+
+- **The code was covered, not stressed.** Over the pulled corpus (19,841 `terminal_state` inputs)
+  `trim_trailing` and `unbalanced` had every line covered, across 417,000 calls. The longest run ever
+  trimmed was 120 bytes; the 10-second report needs about 16,000.
+- **Input shape is the binding constraint.** Six 35-minute runs from the full corpus never passed 120
+  bytes. A working cost assertion in `terminal_state` found nothing in six 8-minute runs of about
+  350,000 executions. libFuzzer's edge counters have no bucket past 128 (read), and inputs were still
+  about 40 bytes long when those runs ended.
+- **Wall clock is not an oracle.** One input took 16.4, 6.1 and 6.2 s for instruction counts equal to
+  0.005%. One corpus file was reported slow in all six runs and takes under 4 s alone.
+- **Repeat-count inputs work.** A target that expands (token, repeat count) pairs and calls the
+  consumer directly found the fault in 16 of 16 runs, in 604 to 5,982 inputs. It was written knowing
+  the fault, so this shows the shape works, not how fast an unknown fault would be found.
+- **Nothing in the GUI crate is fuzzed** (read): no target links it.
+- **Reporting already works.** A planted slow input became a finding and reached the tracking-issue
+  text, and the job stayed green. The entry was a bare file name.
+- **A blocked counter was refused, not read as zero.** The prototype that used the CPU's instruction
+  counter ran one input twice as a transient service. It passed as is, and exited 77 with
+  `perf_event_open` blocked. 77 is the fuzz binary's exit code for any crash (systemd's label for it,
+  `NOPERM`, is a coincidence), so the evidence is the pair of runs and the prototype's assertion on
+  that call, not the code. It says nothing about the compiler counters, whose own refusal 269.2 tests.
+- **One sandbox run never reached the sandbox.** It exited 127: the wrapper script was there, but
+  `bwrap` is not on the service manager's `PATH`. The next run, ten seconds later, did not fail. Read
+  as a refusal, the 127 would have been a false result.
+
+### Task 269 counter comparison
+
+Which counter an assertion should use. The first three columns are for the three faults, each
+scaled at N, 2N and 4N; the two software counters repeated with a difference of 0 to 3 counts.
+
+| Counter                                    | Sees all three | Exact       | Hardware | Production change | Blind to                             |
+| ------------------------------------------ | -------------- | ----------- | -------- | ----------------- | ------------------------------------ |
+| In-code counter (`WorkMeter` style)        | No (read)      | Yes         | No       | Yes, per loop     | Every loop nobody instrumented       |
+| CPU instruction counter                    | Yes            | About 0.01% | Yes      | No                | Nothing in user space                |
+| Compiler counters, `-Cinstrument-coverage` | Yes            | Yes (0)     | No       | No                | Precompiled code: `memcmp`, `memcpy` |
+
+The in-code counter would have missed all three faults: none of those loops had a counter, and
+nobody suspected them. The compiler counters give the same determinism and see every loop built from
+source. Their blind spot is bulk byte operations, where an in-code counter is the right addition.
+
+### Task 269 questions
+
+- **Q269.1 — `unsafe` in the fuzz crate. Ruled `R269.1` (2026-12-30): granted**, for one module that
+  never ships, with these conditions: use a safe way if one is adequate; confirm it cannot ship; real
+  `SAFETY:` comments; an entry in `DESIGN_DECISIONS.md`; no `#[allow]`; and fail loudly rather than
+  return a doubtful number. No crate is adequate, but LLVM's mapped counter file needs no
+  `unsafe` and passed its check on Linux, so the grant was **returned unused**.
+
+### Task 269 subtasks
+
+Order: 269.1 and 269.2 are independent. 269.3 to 269.6 depend on 269.2.
+
+#### 269.1 — A slow-unit report someone can act on
+
+Scope: `xtask/src/fuzz/triage/{mod,outcome,render,select}.rs`, `xtask/src/fuzz/worker.rs`,
+`fuzz/README.md`.
+
+What:
+
+1. `select_for_replay` gives slow units the slots left after every other kind, round-robin with the
+   `first` group first, within the same cap. `Selection::slow` is removed; those past the cap go to
+   `over_cap`.
+2. `triage_one` replays a slow unit like any finding. A clean exit gives the new
+   `Outcome::Timed { millis: u64 }`, read from the last `Executed <path> in <N> ms` line of the
+   replay's output. Without that line it is `ReplayFailed("the replay printed no duration")`.
+3. `Timed` reads "ran in 3.9 s when replayed on its own" (one decimal, integer arithmetic), and in
+   the summary table "ran in 3.9 s". A slow unit that times out or crashes on replay reads
+   "reproduced as timeout (exit code 70; found as slow unit)".
+4. A fork job that ends cleanly keeps no log today, so the duration libFuzzer printed is lost. The
+   worker reads the tail of a clean job's log and, for each `Slowest unit: <N> s:` line followed by a
+   `Test unit written to <path>` line naming a `slow-unit-` artifact, writes those two lines to
+   `worker-logs/<artifact>.log`. An existing file is left alone. At most 64 per run, counted apart
+   from crash logs so that slow units never use a crash's slot. Best effort, like every kept log.
+5. The fragment of a `Timed` finding states the duration when found, or that none was kept; then
+   that wall time depends on the machine's load; then the command that runs the input again, using
+   the target's binary path from `fuzz/README.md`.
+
+Deliverable: the change with tests for each point, including a clean job with two slow units, a
+clean job with none, a slow unit past the cap, and a crash that keeps its slot when slow units fill
+their own. Existing tests that pin "slow units do not fail a replay" change with the behaviour.
+
+Verification: `cargo nextest run -p xtask`, `cargo clippy --workspace --all-targets --all-features
+-- -D warnings`, `cargo xtask lint-markdown`, and one planted slow input through `fuzz` and
+`fuzz-triage`.
+
+Prohibitions: no workflow change; no change to thresholds or finding kinds.
+
+**Done (2026-12-30, `679f32ec`).** A planted input that sleeps for 11.3 s was reported as found at 11 s and
+as running in 11.3 s on its own, with its command, in the finding's report and in the run-summary text.
+
+#### 269.2 — The work counter
+
+Scope: `fuzz/src/work.rs` (new), `fuzz/src/lib.rs`, the `cargo fuzz build` call in
+`xtask/src/fuzz/mod.rs`.
+
+What: `WorkCounter::open` and `measure` over the compiler counters, read from the file LLVM's runtime
+maps them into, and `xtask` building the fuzz crate and starting its binaries accordingly. `open`
+fails unless the layout is the known one and loops in the harness and in the parser count exactly in
+proportion; `measure` fails if a count falls. Neither ever skips.
+
+**Part done.** `fuzz/src/work.rs`, the `uncounted` feature and their tests are committed. No target uses
+them yet, and `xtask` sets neither the build flags nor the variable: that and the questions below remain.
+
+**Linux check: passed (2026-12-30, 11 minutes).** Under the sanitizer, in the sandbox, and in
+sandboxed fork jobs, 1,000, 2,000 and 4,000 parser steps counted 113,005, 222,197 and 436,197 in
+every process whose counts were read, at a load above 50. Refused with the cause named: the variable
+absent or without `%c`, both build flags missing or only the second, and an `uncounted` binary
+started for counting. With the variable absent in a sandboxed fork run, the message reached the
+finding's report and the run-summary text.
+
+Two false starts. `xtask` refused, loudly, to sandbox a binary under `/tmp`. The first planted crash
+fired in libFuzzer's opening merge, before any fork job, so it said nothing about fork jobs: a check
+that can look passed because it never ran. `xcover`'s frozen copy and the 127 in the audit results
+are the same class.
+
+**To answer before this subtask closes:** what the flags cost in fuzzing throughput, and whether a
+target that links the GUI crate behaves the same. Either could make the design unaffordable. Also not
+run yet: `fredhub`, hosted CI runners, and `cargo fuzz coverage` itself.
+
+Each refusal was paired with a run that had to succeed, and accepted on its message, not its exit
+code; later checks do the same. Nothing runs as a system or user service without the maintainer's
+go-ahead.
+
+**A check that cannot run is a failure.** Targets count through `Counting`, which panics on the first
+input if the variable is absent or any check fails. The only way to leave counting out is the
+`uncounted` build feature, for `cargo fuzz coverage`, which sets the same variable for its own use.
+No environment variable turns counting off, `xtask` never enables the feature, and an `uncounted`
+binary panics if it is started for counting, as `xtask` starts every one.
+
+Record the executions per second lost to the flags and the cost of one read, and place the reads
+accordingly.
+
+#### 269.3 — Scaling tests
+
+Each consumer at N, 2N and 4N on counted work, in the fuzz crate's tests, so the required
+`fuzz-replay` job runs them. Two checks per consumer, because each misses what the other sees:
+growth per doubling, and work per operation against a fixed multiple of the state it reads. A test
+that fails because of a fault another task owns is committed only once that fix is on `main`. A
+fault nobody owns is reported, not fixed.
+
+#### 269.4 — The direct consumer target
+
+`consumer_work`, in `fuzz/fuzz_targets/` and `fuzz/src/consumer_work/`. The fuzz crate gains a
+dependency on `freminal`.
+
+- **Input:** a header (grid size, operation mix), then three-byte (token, repeat count) operations.
+  Tokens: every printable ASCII character, URL schemes, line breaks, styles, wide and combining
+  characters, `REP`, margins, regions, and OSC 8 links with a repeated body. Counts are powers of two
+  so that one mutation doubles a size. Expanded input is capped per execution.
+- **Steps:** feed a headless emulator, build a snapshot, shape the visible lines through one
+  `ShapingCache` kept across steps and keyed as the GUI keys it, then scroll, resize, or idle with
+  compaction and compression, and repeat. Selection, extraction and search run on the same state.
+- **Oracle, after every step:** counted work at most `A + B * (cells + bytes held)` for the
+  consumer, the bytes of one large value counted once however many cells share it; serialized
+  scrollback at most a fixed multiple of the bytes that built it.
+- **Gap:** comparing two long links is a `memcmp`, which the compiler counters do not see. Bounding
+  bytes compared needs a counter in `shaping.rs`, which is Task 270's file.
+- **Seeds, from Task 270:** one link over alternating styles, two nearly identical links interleaved,
+  and one link sent twice. Committed after Task 270 is on `main`.
+- **Speed:** the full pipeline managed about 2 executions per second in the audit on 64 KB inputs,
+  and a direct call thousands. Expanded size is capped so the target stays above 100 per second.
+
+#### 269.5 — Counted assertion and growth feedback in `terminal_state`
+
+The snapshot assertion as a backstop. Then one experiment: publish the logarithm of the work done
+as one branch per power of two, which libFuzzer's edge coverage sees, so an input that does more work
+counts as new coverage. That needs no `unsafe`, unlike libFuzzer's extra counters. The audit
+found input shape to be the constraint, and this is the only item that addresses it for existing
+targets. Kept only if, over equal runs, it grows inputs the plain target does not.
+
+#### 269.6 — Seeds and dictionary
+
+URL schemes, `REP` and repeated characters for `ansi.dict` and `terminal_state`. Task 268 adds its
+own hostile benchmark and URL seed; nothing here repeats them.
+
+#### 269.7 — Seeds that no longer decode
+
+A changed encoding leaves a corpus that still replays clean and tests nothing, and nothing in the
+repository reports it. Task 270 showed that care does not replace a check. Its lane tracked the
+effect on the `compact_row` seeds and reported it three times in one day (changed, unchanged,
+changed) as its design moved; each report was right when made, and two were soon wrong. A test that
+reads the seeds and the format together cannot go stale that way.
+
+- **Committed seeds:** a test that every `compact_row` seed decodes and is consumed whole. The other
+  targets that decode a format of our own get the same test where a seed is meant to be valid.
+- **Pulled corpus:** `fuzz-report` compares each target's coverage right after loading with the
+  previous log given to it, and flags a fall of more than a tenth.
+- **Config dictionary, check and fix (`R269.2`, 2026-12-30):** a test that `config_toml.dict` and
+  `config_example.toml` hold the same sections and keys, in both directions, with keybinding actions
+  checked against `KeyAction`; and the dictionary corrected so that it passes. The file's header
+  claims every key and nothing checked it. The concern was renamed keys leaving dead entries. The
+  drift was mostly the reverse: the whole `[selection]` section and at least nine keys had never been
+  added, which a check for dead entries alone would have missed.
+- **What the omission means for security.** `kitty_file_transfer`, `kitty_file_transfer_password`
+  and `kitty_clipboard_read` are among the missing keys, so the fuzzer had no help reaching the code
+  that loads those policies, two of which gate file writes and clipboard reads. It says nothing
+  about the code behind the policies: `config_toml` only loads a configuration, and the
+  file-transfer and clipboard session targets set their policies directly.
+- **Two dead entries, `enable` and `command_finished`.** Both came from comments in
+  `config_example.toml` (a Nix example and a list of defaults). Read on 2026-12-30: no field in
+  `freminal-common` has either name, no `rename` or `alias` produces one, and nothing is flattened.
+  Only the maps that take any name accept them. Before they are deleted, a test gives each key a
+  value of the wrong type in every section: a key that is read fails to load, and an unknown one is
+  ignored. A known key in the same test must fail. If either is read anywhere, it stays, with a
+  note.
+- **Other dictionaries, out of scope by decision:** most hold tokens of outside protocols, which a rename
+  here cannot make stale. `layout_toml.dict` and `frec.dict` describe formats of our own and could go
+  stale; the coverage check above is their only guard, and it would miss a single dead token.
+
+Depends on Task 270 being on `main`: it updates one seed and adds two, one of them for
+`terminal_state`, and a test written against an unfinished corpus would itself go stale.
+
+#### 269.8 — Close-out
+
+`fuzz/README.md`, the nightly plan, a `reviewer` pass over the branch, and this section's results.
+
+### Task 269 cleanup entries
+
+- **269.C1 — A failed job's log filed under a slow unit's name.** Found in review of 269.1, in
+  `named_after_artifact` (`xtask/src/fuzz/worker.rs`); it predates the task. A failed fork job whose
+  last saved artifact was a slow unit had its whole log named after that unit. **Impact:** the log of a
+  real failure is filed as a slow input, and once slow units have reports of their own, it takes the
+  file that report belongs in. **Approach:** a slow unit never names a log; a crash, timeout,
+  out-of-memory or leak artifact does, in whatever order the lines come. **Verification:** tests for a
+  slow unit alone and for both orders, in the naming rule, the renaming and the worker. **Status:**
+  fixed in 269.1 (`679f32ec`).
 
 ---
 
