@@ -930,6 +930,43 @@ pub enum KeyAction {
     ResizePaneUp,
     /// Grow the focused pane rightward (shrink left neighbor).
     ResizePaneRight,
+    /// Move the focused pane one step to the left.
+    ///
+    /// It swaps places with the pane beside it, moves in among the panes
+    /// there, or becomes a column of its own. The moved pane keeps focus. A pane
+    /// that already fills the whole left edge of the tab, a tab's only pane
+    /// and a zoomed pane stay where they are.
+    MovePaneLeft,
+    /// Move the focused pane one step down.
+    ///
+    /// It swaps places with the pane below it, moves in among the panes
+    /// there, or becomes a row of its own. The moved pane keeps focus. A pane
+    /// that already fills the whole bottom edge of the tab, a tab's only pane
+    /// and a zoomed pane stay where they are.
+    MovePaneDown,
+    /// Move the focused pane one step up.
+    ///
+    /// It swaps places with the pane above it, moves in among the panes
+    /// there, or becomes a row of its own. The moved pane keeps focus. A pane
+    /// that already fills the whole top edge of the tab, a tab's only pane
+    /// and a zoomed pane stay where they are.
+    MovePaneUp,
+    /// Move the focused pane one step to the right.
+    ///
+    /// It swaps places with the pane beside it, moves in among the panes
+    /// there, or becomes a column of its own. The moved pane keeps focus. A pane
+    /// that already fills the whole right edge of the tab, a tab's only pane
+    /// and a zoomed pane stay where they are.
+    MovePaneRight,
+    /// Stack the focused pane with the pane next to it.
+    ///
+    /// Two panes side by side end up one above the other, and two panes one
+    /// above the other end up side by side. The neighbor is the one to the
+    /// right or below, or the one before when there is none. A pane stacked
+    /// onto an area already divided between several panes takes half of it.
+    /// The moved pane keeps focus. A tab's only pane and a zoomed pane stay
+    /// where they are.
+    StackPaneWithNeighbor,
     /// Toggle zoom on the focused pane (full-tab or restore).
     ZoomPane,
     /// Toggle broadcasting keyboard input to every pane in the active tab.
@@ -1048,6 +1085,11 @@ impl KeyAction {
             Self::ResizePaneDown => "resize_pane_down",
             Self::ResizePaneUp => "resize_pane_up",
             Self::ResizePaneRight => "resize_pane_right",
+            Self::MovePaneLeft => "move_pane_left",
+            Self::MovePaneDown => "move_pane_down",
+            Self::MovePaneUp => "move_pane_up",
+            Self::MovePaneRight => "move_pane_right",
+            Self::StackPaneWithNeighbor => "stack_pane_with_neighbor",
             Self::ZoomPane => "zoom_pane",
             Self::ToggleBroadcastInput => "toggle_broadcast_input",
             Self::LoadLayout => "load_layout",
@@ -1131,6 +1173,11 @@ impl KeyAction {
             Self::ResizePaneDown => "Resize Pane Down",
             Self::ResizePaneUp => "Resize Pane Up",
             Self::ResizePaneRight => "Resize Pane Right",
+            Self::MovePaneLeft => "Move Pane Left",
+            Self::MovePaneDown => "Move Pane Down",
+            Self::MovePaneUp => "Move Pane Up",
+            Self::MovePaneRight => "Move Pane Right",
+            Self::StackPaneWithNeighbor => "Stack Pane with Neighbor",
             Self::ZoomPane => "Zoom Pane",
             Self::ToggleBroadcastInput => "Toggle Broadcast Input",
             Self::LoadLayout => "Load Layout",
@@ -1211,6 +1258,11 @@ impl KeyAction {
         Self::ResizePaneDown,
         Self::ResizePaneUp,
         Self::ResizePaneRight,
+        Self::MovePaneLeft,
+        Self::MovePaneDown,
+        Self::MovePaneUp,
+        Self::MovePaneRight,
+        Self::StackPaneWithNeighbor,
         Self::ZoomPane,
         Self::ToggleBroadcastInput,
         Self::LoadLayout,
@@ -1303,6 +1355,11 @@ impl FromStr for KeyAction {
             "resize_pane_down" => Ok(Self::ResizePaneDown),
             "resize_pane_up" => Ok(Self::ResizePaneUp),
             "resize_pane_right" => Ok(Self::ResizePaneRight),
+            "move_pane_left" => Ok(Self::MovePaneLeft),
+            "move_pane_down" => Ok(Self::MovePaneDown),
+            "move_pane_up" => Ok(Self::MovePaneUp),
+            "move_pane_right" => Ok(Self::MovePaneRight),
+            "stack_pane_with_neighbor" => Ok(Self::StackPaneWithNeighbor),
             "zoom_pane" => Ok(Self::ZoomPane),
             "toggle_broadcast_input" => Ok(Self::ToggleBroadcastInput),
             "load_layout" => Ok(Self::LoadLayout),
@@ -1713,6 +1770,28 @@ fn register_pane_bindings(map: &mut BindingMap) {
         KeyAction::ResizePaneRight,
     );
 
+    // Moving the focused pane: the focus keys with Alt added.
+    map.bind(
+        KeyCombo::new(BindingKey::H, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::MovePaneLeft,
+    );
+    map.bind(
+        KeyCombo::new(BindingKey::J, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::MovePaneDown,
+    );
+    map.bind(
+        KeyCombo::new(BindingKey::K, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::MovePaneUp,
+    );
+    map.bind(
+        KeyCombo::new(BindingKey::L, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::MovePaneRight,
+    );
+    map.bind(
+        KeyCombo::new(BindingKey::S, BindingModifiers::CTRL_SHIFT_ALT),
+        KeyAction::StackPaneWithNeighbor,
+    );
+
     // Zoom toggle.
     map.bind(
         KeyCombo::new(BindingKey::Z, BindingModifiers::CTRL_SHIFT),
@@ -2058,7 +2137,7 @@ mod tests {
         // roundtrip test above covers ALL, and name() is exhaustive.
         assert_eq!(
             KeyAction::ALL.len(),
-            72,
+            77,
             "KeyAction::ALL should contain all variants"
         );
     }
@@ -2489,6 +2568,57 @@ mod tests {
     }
 
     #[test]
+    fn pane_move_actions_have_names_labels_and_default_keys() {
+        let expected = [
+            (
+                KeyAction::MovePaneLeft,
+                "move_pane_left",
+                "Move Pane Left",
+                BindingKey::H,
+                "Ctrl+Shift+Alt+H",
+            ),
+            (
+                KeyAction::MovePaneDown,
+                "move_pane_down",
+                "Move Pane Down",
+                BindingKey::J,
+                "Ctrl+Shift+Alt+J",
+            ),
+            (
+                KeyAction::MovePaneUp,
+                "move_pane_up",
+                "Move Pane Up",
+                BindingKey::K,
+                "Ctrl+Shift+Alt+K",
+            ),
+            (
+                KeyAction::MovePaneRight,
+                "move_pane_right",
+                "Move Pane Right",
+                BindingKey::L,
+                "Ctrl+Shift+Alt+L",
+            ),
+            (
+                KeyAction::StackPaneWithNeighbor,
+                "stack_pane_with_neighbor",
+                "Stack Pane with Neighbor",
+                BindingKey::S,
+                "Ctrl+Shift+Alt+S",
+            ),
+        ];
+        let map = BindingMap::default();
+        for (action, name, label, key, written) in expected {
+            assert_eq!(action.name(), name);
+            assert_eq!(action.display_label(), label);
+            assert_eq!(name.parse::<KeyAction>().unwrap(), action);
+            let combo = KeyCombo::new(key, BindingModifiers::CTRL_SHIFT_ALT);
+            assert_eq!(written.parse::<KeyCombo>().unwrap(), combo);
+            assert_eq!(map.all_combos_for(action), vec![combo], "{name}");
+            assert_eq!(map.lookup(&combo), Some(action), "{name}");
+        }
+    }
+
+    #[test]
     fn default_binding_total_count() {
         // The default map should have a known number of bindings.
         // This catches silent additions or removals.
@@ -2506,11 +2636,12 @@ mod tests {
         //        + CopyLastCommandOutput(1) + ShowCommandHistory(1)
         //        + ToggleBroadcastInput(1) + ResetTerminal(1)
         //        + OpenCommandPalette(1)
-        //        + NewTabWithPreset(1) + SwitchPreset(1) = 53
+        //        + NewTabWithPreset(1) + SwitchPreset(1)
+        //        + MovePaneLeft/Down/Up/Right(4) + StackPaneWithNeighbor(1) = 58
         assert_eq!(
             map.len(),
-            53,
-            "default binding map should have exactly 53 bindings"
+            58,
+            "default binding map should have exactly 58 bindings"
         );
     }
 

@@ -166,6 +166,10 @@ impl FreminalGui {
     /// Whether invoking `action` in `win` now would do something useful.
     ///
     /// The match names every action, so a new one has to say when it applies.
+    // As long as there are actions: splitting the match would need a catch-all
+    // arm, and a new action could then go without an answer unnoticed. An arm
+    // that needs more than a condition belongs in a function of its own.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn action_applicability(
         &self,
         action: KeyAction,
@@ -197,11 +201,20 @@ impl FreminalGui {
                     .group()
                     .is_some_and(|group| tabs.tab_to_show_instead_of_group(group).is_ok()),
             ),
-            KeyAction::ZoomPane
-            | KeyAction::FocusPaneLeft
+            // These act on the panes as laid out side by side, which a zoomed
+            // pane hides.
+            KeyAction::FocusPaneLeft
             | KeyAction::FocusPaneDown
             | KeyAction::FocusPaneUp
             | KeyAction::FocusPaneRight
+            | KeyAction::MovePaneLeft
+            | KeyAction::MovePaneDown
+            | KeyAction::MovePaneUp
+            | KeyAction::MovePaneRight
+            | KeyAction::StackPaneWithNeighbor => ActionApplicability::when(
+                active_tab_pane_count(win) > 1 && tabs.active_tab().zoomed_pane.is_none(),
+            ),
+            KeyAction::ZoomPane
             | KeyAction::ResizePaneLeft
             | KeyAction::ResizePaneDown
             | KeyAction::ResizePaneUp
@@ -425,6 +438,36 @@ mod tests {
         assert_all(&gui, &win, &actions, DoesNothing);
         split(&mut win);
         assert_all(&gui, &win, &actions, Applies);
+    }
+
+    #[test]
+    fn a_zoomed_pane_cannot_be_moved_or_left_but_can_be_unzoomed_and_resized() {
+        let needs_the_layout_shown = [
+            KeyAction::FocusPaneLeft,
+            KeyAction::FocusPaneDown,
+            KeyAction::FocusPaneUp,
+            KeyAction::FocusPaneRight,
+            KeyAction::MovePaneLeft,
+            KeyAction::MovePaneDown,
+            KeyAction::MovePaneUp,
+            KeyAction::MovePaneRight,
+            KeyAction::StackPaneWithNeighbor,
+        ];
+        let works_zoomed = [
+            KeyAction::ZoomPane,
+            KeyAction::ResizePaneLeft,
+            KeyAction::ResizePaneDown,
+            KeyAction::ResizePaneUp,
+            KeyAction::ResizePaneRight,
+        ];
+        let (gui, mut win) = app(1);
+        assert_all(&gui, &win, &needs_the_layout_shown, DoesNothing);
+        split(&mut win);
+        assert_all(&gui, &win, &needs_the_layout_shown, Applies);
+        let tab = win.tabs.active_tab_mut();
+        tab.zoomed_pane = Some(tab.active_pane);
+        assert_all(&gui, &win, &needs_the_layout_shown, DoesNothing);
+        assert_all(&gui, &win, &works_zoomed, Applies);
     }
 
     #[test]

@@ -14,7 +14,9 @@ use super::app_impl::TabBarVisibility;
 use super::group_editor::GroupEditor;
 use super::panes::copy_request::{CopyDestination, SelectionAfterCopy};
 use super::panes::reflow_anchors::follow_reflow;
-use super::panes::{Pane, PaneId, PaneInputGate, PaneLife};
+use super::panes::{
+    MoveDirection, MoveOutcome, Pane, PaneError, PaneId, PaneInputGate, PaneLife, PaneTree,
+};
 use super::session::{LayoutFileName, layout_file_name};
 use super::tab_groups::TabGroupId;
 use super::tab_spawning::TabPlacement;
@@ -869,6 +871,11 @@ impl super::FreminalGui {
             | KeyAction::ResizePaneDown
             | KeyAction::ResizePaneUp
             | KeyAction::ResizePaneRight
+            | KeyAction::MovePaneLeft
+            | KeyAction::MovePaneDown
+            | KeyAction::MovePaneUp
+            | KeyAction::MovePaneRight
+            | KeyAction::StackPaneWithNeighbor
             | KeyAction::ZoomPane
             | KeyAction::ToggleBroadcastInput
             | KeyAction::LoadLayout
@@ -1378,6 +1385,21 @@ impl super::FreminalGui {
                     trace!("Cannot resize pane down: {e}");
                 }
             }
+            KeyAction::MovePaneLeft => {
+                rearrange_active_pane(win, |tree, id| tree.move_pane(id, MoveDirection::Left));
+            }
+            KeyAction::MovePaneDown => {
+                rearrange_active_pane(win, |tree, id| tree.move_pane(id, MoveDirection::Down));
+            }
+            KeyAction::MovePaneUp => {
+                rearrange_active_pane(win, |tree, id| tree.move_pane(id, MoveDirection::Up));
+            }
+            KeyAction::MovePaneRight => {
+                rearrange_active_pane(win, |tree, id| tree.move_pane(id, MoveDirection::Right));
+            }
+            KeyAction::StackPaneWithNeighbor => {
+                rearrange_active_pane(win, PaneTree::stack_with_neighbor);
+            }
             KeyAction::ZoomPane => {
                 let tab = win.tabs.active_tab_mut();
                 let current = tab.active_pane;
@@ -1742,6 +1764,29 @@ impl super::FreminalGui {
 fn toggle_group_collapsed(win: &mut PerWindowState, id: TabGroupId) {
     if let Err(e) = win.tabs.toggle_group_collapse(id) {
         debug!("tab bar: toggle_group_collapse failed: {e}");
+    }
+}
+
+/// Rearrange the active tab's panes around its active pane, which keeps focus.
+///
+/// Does nothing while a pane is zoomed: the arrangement being changed is not on
+/// screen. No size is sent from here. The frame that draws the new layout sends
+/// each pane whose grid differs from the one it was last told.
+fn rearrange_active_pane(
+    win: &mut PerWindowState,
+    rearrange: impl FnOnce(&mut PaneTree, PaneId) -> Result<MoveOutcome, PaneError>,
+) {
+    let tab = win.tabs.active_tab_mut();
+    if tab.zoomed_pane.is_some() {
+        trace!("Not moving a pane while one is zoomed");
+        return;
+    }
+    match rearrange(&mut tab.pane_tree, tab.active_pane) {
+        Ok(MoveOutcome::Moved) => {}
+        Ok(outcome @ (MoveOutcome::AtEdge | MoveOutcome::OnlyPane)) => {
+            trace!("Pane not moved: {outcome:?}");
+        }
+        Err(e) => error!("Cannot move pane: {e}"),
     }
 }
 
@@ -5313,5 +5358,163 @@ mod keyless_dispatch_tests {
             };
             assert_eq!(deferred, expected, "{action:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod pane_move_tests {
+    use freminal_common::config::Config;
+    use freminal_common::geometry::{Rect, point};
+    use freminal_common::keybindings::KeyAction;
+    use freminal_windowing::WindowId;
+
+    use crate::gui::FreminalGui;
+    use crate::gui::follow_up_frame::FollowUpFrame;
+    use crate::gui::panes::{PaneId, PaneIdGenerator, SplitDirection};
+    use crate::gui::test_support::{gui_with_windows, pane_with_input_rx};
+    use crate::gui::window::PerWindowState;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+
+    const MOVES: [KeyAction; 5] = [
+        KeyAction::MovePaneLeft,
+        KeyAction::MovePaneDown,
+        KeyAction::MovePaneUp,
+        KeyAction::MovePaneRight,
+        KeyAction::StackPaneWithNeighbor,
+    ];
+
+    /// A window whose one tab holds three panes in a line along `direction`,
+    /// the middle one active, and the three ids in order.
+    fn line(direction: SplitDirection) -> (FreminalGui, PerWindowState, [PaneId; 3]) {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let first = win.tabs.active_tab().active_pane;
+        let mut ids = PaneIdGenerator::new(100);
+        let (second, third) = (ids.next_id(), ids.next_id());
+        for (target, new) in [(first, second), (second, third)] {
+            let (pane, _rx) = pane_with_input_rx(new, TerminalSnapshot::empty());
+            win.tabs
+                .active_tab_mut()
+                .pane_tree
+                .split_with_id(target, direction, pane)
+                .expect("the split succeeds");
+        }
+        win.tabs.active_tab_mut().active_pane = second;
+        (gui, win, [first, second, third])
+    }
+
+    fn layout(win: &PerWindowState) -> Vec<(PaneId, Rect)> {
+        let rect = Rect::from_min_max(point(0.0, 0.0), point(800.0, 800.0));
+        win.tabs
+            .active_tab()
+            .pane_tree
+            .layout(rect)
+            .expect("the tree is not empty")
+    }
+
+    fn order(win: &PerWindowState) -> Vec<PaneId> {
+        layout(win).into_iter().map(|(id, _)| id).collect()
+    }
+
+    fn apply(gui: &mut FreminalGui, win: &mut PerWindowState, action: KeyAction) {
+        gui.apply_deferred_action(action, win, WindowId::for_test(1));
+    }
+
+    #[test]
+    fn each_move_takes_the_active_pane_its_own_way() {
+        for (direction, action, expected) in [
+            (
+                SplitDirection::Horizontal,
+                KeyAction::MovePaneLeft,
+                [1, 0, 2],
+            ),
+            (
+                SplitDirection::Horizontal,
+                KeyAction::MovePaneRight,
+                [0, 2, 1],
+            ),
+            (SplitDirection::Vertical, KeyAction::MovePaneUp, [1, 0, 2]),
+            (SplitDirection::Vertical, KeyAction::MovePaneDown, [0, 2, 1]),
+        ] {
+            let (mut gui, mut win, ids) = line(direction);
+            apply(&mut gui, &mut win, action);
+            assert_eq!(order(&win), expected.map(|i| ids[i]), "{action:?}");
+            let line_kept = layout(&win).windows(2).all(|pair| match direction {
+                SplitDirection::Horizontal => pair[0].1.min.y.total_cmp(&pair[1].1.min.y).is_eq(),
+                SplitDirection::Vertical => pair[0].1.min.x.total_cmp(&pair[1].1.min.x).is_eq(),
+            });
+            assert!(line_kept, "{action:?} only swaps");
+            assert_eq!(win.tabs.active_tab().active_pane, ids[1], "{action:?}");
+            assert_eq!(win.follow_up, FollowUpFrame::Needed, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn stacking_puts_the_active_pane_above_the_next_one() {
+        let (mut gui, mut win, ids) = line(SplitDirection::Horizontal);
+        apply(&mut gui, &mut win, KeyAction::StackPaneWithNeighbor);
+        assert_eq!(order(&win), ids);
+        let after = layout(&win);
+        let (active, next) = (after[1].1, after[2].1);
+        assert!(active.min.x.total_cmp(&next.min.x).is_eq(), "{after:?}");
+        assert!(active.max.y <= next.min.y, "{after:?}");
+        assert_eq!(win.tabs.active_tab().active_pane, ids[1]);
+        assert_eq!(win.follow_up, FollowUpFrame::Needed);
+    }
+
+    #[test]
+    fn a_zoomed_pane_is_not_moved() {
+        for action in MOVES {
+            let (mut gui, mut win, ids) = line(SplitDirection::Horizontal);
+            win.tabs.active_tab_mut().zoomed_pane = Some(ids[1]);
+            let before = layout(&win);
+            apply(&mut gui, &mut win, action);
+            assert_eq!(layout(&win), before, "{action:?}");
+            assert_eq!(win.tabs.active_tab().active_pane, ids[1]);
+            assert_eq!(win.tabs.active_tab().zoomed_pane, Some(ids[1]));
+        }
+    }
+
+    #[test]
+    fn a_lone_pane_is_not_moved() {
+        for action in MOVES {
+            let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+            let mut win = gui
+                .windows
+                .remove(&WindowId::for_test(1))
+                .expect("window 1 exists");
+            let active = win.tabs.active_tab().active_pane;
+            let before = layout(&win);
+            apply(&mut gui, &mut win, action);
+            assert_eq!(layout(&win), before, "{action:?}");
+            assert_eq!(win.tabs.active_tab().active_pane, active);
+            assert_eq!(win.tabs.active_tab().zoomed_pane, None);
+        }
+    }
+
+    #[test]
+    fn a_move_leaves_broadcast_and_zoom_as_they_were() {
+        for action in MOVES {
+            let (mut gui, mut win, _ids) = line(SplitDirection::Horizontal);
+            assert!(win.tabs.active_tab_mut().toggle_broadcast());
+            apply(&mut gui, &mut win, action);
+            assert!(win.tabs.active_tab().broadcast_input, "{action:?}");
+            assert_eq!(win.tabs.active_tab().zoomed_pane, None, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn the_menu_route_defers_every_move() {
+        let (_gui, mut win, _ids) = line(SplitDirection::Horizontal);
+        let before = layout(&win);
+        let mut deferred = Vec::new();
+        for action in MOVES {
+            FreminalGui::dispatch_menu_action(&mut win, action, &mut deferred);
+        }
+        assert_eq!(deferred, MOVES);
+        assert_eq!(layout(&win), before);
     }
 }

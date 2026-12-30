@@ -32,6 +32,9 @@ use super::frame_drain::{
 };
 use super::geometry_interop;
 use super::hidden_sizing;
+use super::hover_focus::{
+    hover_focus_this_frame, panes_under_pointer, record_active_pane_at_frame_end, shown_pane,
+};
 use super::layout_ops::{PendingLayoutWindow, SourcedLayout};
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::osc99::WindowMinimized;
@@ -125,7 +128,7 @@ fn forget_presses_of_unshown_panes(tabs: &mut TabManager, shown: &[(panes::PaneI
 /// frameless pass both run this, so they cannot disagree about it. A tab
 /// switched later in a frame is covered by the syncs before the pane loop and at
 /// the end of the frame.
-fn close_dead_panes_and_record_visibility(
+pub(super) fn close_dead_panes_and_record_visibility(
     win: &mut PerWindowState,
     recording_swap: &RecordingSwap,
     restored_session: &mut RestoredSession,
@@ -3083,7 +3086,7 @@ impl freminal_windowing::App for FreminalGui {
                     // `dragged()` matters as much as `hovered()`: the sensor
                     // rects are built from `borders`, computed at the top of
                     // this frame and therefore one frame behind the divider
-                    // that `resize_split` is currently moving. During a drag
+                    // that the drag is currently moving. During a drag
                     // the pointer routinely runs ahead of the stale rect, so
                     // a hover-only test would drop out intermittently and let
                     // the pane underneath reclaim the icon -- the cursor
@@ -3100,11 +3103,16 @@ impl freminal_windowing::App for FreminalGui {
 
                     // On drag start, record which border we're resizing.
                     if response.drag_started() {
-                        win.border_drag = Some(PaneBorderDrag {
-                            target_pane: border.first_child_pane,
-                            direction: border.direction,
-                            parent_extent: border.parent_extent,
-                        });
+                        win.border_drag = win
+                            .tabs
+                            .active_tab()
+                            .pane_tree
+                            .split_members(border.split)
+                            .map(|members| PaneBorderDrag {
+                                members,
+                                direction: border.direction,
+                                parent_extent: border.parent_extent,
+                            });
                     }
 
                     // While dragging, convert pixel delta to ratio delta.
@@ -3122,12 +3130,13 @@ impl freminal_windowing::App for FreminalGui {
 
                         if total_px > 0.0 {
                             let delta_ratio = delta_px / total_px;
-                            if let Err(e) = win.tabs.active_tab_mut().pane_tree.resize_split(
-                                drag.target_pane,
-                                drag.direction,
-                                delta_ratio,
-                            ) {
-                                debug!("Border resize failed: {e}");
+                            let tree = &mut win.tabs.active_tab_mut().pane_tree;
+                            match drag.members.resize(tree, drag.direction, delta_ratio) {
+                                Ok(panes::DragStep::Resized) => {}
+                                Ok(panes::DragStep::SplitGone) => {
+                                    trace!("The dragged split is gone; nothing to resize");
+                                }
+                                Err(e) => debug!("Border resize failed: {e}"),
                             }
                         }
                     }
@@ -3137,8 +3146,14 @@ impl freminal_windowing::App for FreminalGui {
                         // On release, focus the pane the pointer ends in (focus
                         // was frozen during the drag). Use the
                         // release pointer position; fall back to leaving focus
-                        // unchanged if it isn't over any pane.
-                        if let Some(pos) = ui.ctx().pointer_hover_pos()
+                        // unchanged if it isn't over any pane. A drag whose
+                        // split is gone ends without focusing anything.
+                        let split_stands = win.border_drag.as_ref().is_some_and(|drag| {
+                            let tree = &win.tabs.active_tab().pane_tree;
+                            drag.members.surviving_split(tree).is_some()
+                        });
+                        if split_stands
+                            && let Some(pos) = ui.ctx().pointer_hover_pos()
                             && let Some(under_id) = panes::pane_at_pos(
                                 &pane_layout
                                     .iter()
@@ -3381,6 +3396,25 @@ impl freminal_windowing::App for FreminalGui {
                 shortest_repaint_delay =
                     Some(shortest_repaint_delay.map_or(delay, |prev| prev.min(delay)));
             }
+
+            // Whether hovering may move focus this frame: one answer for all
+            // panes. `drawn_tab_bar_drag` is `Dragging` on exactly the frames
+            // the tab bar owns the pointer.
+            let hover_focus = hover_focus_this_frame(
+                ui.ctx(),
+                if ui_overlay_open {
+                    crate::gui::panes::TerminalHold::Held
+                } else {
+                    crate::gui::panes::TerminalHold::Free
+                },
+                drawn_tab_bar_drag.into(),
+                panes_under_pointer(
+                    win.active_pane_at_frame_end,
+                    shown_pane(&win),
+                    &win.prev_chrome_tab_snapshot,
+                    &pane_layout,
+                ),
+            );
 
             for (pane_id, pane_rect) in &pane_layout {
                 // The interior of the pane rect once room is left for the
@@ -3784,14 +3818,9 @@ impl freminal_windowing::App for FreminalGui {
                 // dragged across a split pane (or a cancelled drag whose
                 // button is still down) says nothing about where the user
                 // wants keyboard focus, so only the hover arm yields; a click
-                // still focuses. `drawn_tab_bar_drag` is `Dragging` on exactly
-                // the frames the bar owns the pointer. The hover arm also
-                // yields while an overlay holds the terminals back.
-                let hover_focus = if ui_overlay_open {
-                    crate::gui::panes::HoverFocus::OverlayOpen
-                } else {
-                    crate::gui::panes::TabBarPointer::from(drawn_tab_bar_drag).into()
-                };
+                // still focuses. The hover arm also yields while an overlay
+                // holds the terminals back, and on a frame the pointer did not
+                // move (`hover_focus`).
                 let should_focus = !is_active
                     && !border_drag_active
                     && reach == PointerReach::Reaches
@@ -5008,6 +5037,13 @@ impl freminal_windowing::App for FreminalGui {
             }
         }
 
+        // Nothing after this moves focus. The two early returns above skip
+        // it, which leaves the older record: at worst hovering is held back on
+        // one more frame.
+        if let Some(win) = self.windows.get_mut(&window_id) {
+            record_active_pane_at_frame_end(win);
+        }
+
         // Every step that can raise the follow-up request has run: deliver it
         // as one repaint request. The two early returns above this point
         // (a closing window, a window with no active pane) run before any
@@ -5952,6 +5988,7 @@ impl FreminalGui {
                 freminal_windowing::PresentRegion::default(),
             )),
             previous_active_pane_key: None,
+            active_pane_at_frame_end: None,
             pending_chrome_damage: freminal_windowing::ChromeDamage::Changed,
             chrome_settle_pending: false,
             prev_dismissible_presence: chrome_damage::DismissiblePresence::default(),
@@ -7403,7 +7440,7 @@ mod tab_label_damage_tests {
 
     const SEPARATOR: &str = ": ";
 
-    fn quiet_inputs() -> ChromeSignalInputs {
+    pub(super) fn quiet_inputs() -> ChromeSignalInputs {
         ChromeSignalInputs {
             ui_overlay_open: false,
             chrome_style_changed: false,
@@ -9198,6 +9235,385 @@ mod chrome_snapshot_shortcut_tests {
                         )
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pane_move_frame_tests {
+    //! The frame drawn after a pane move: the move reaches the screen, the
+    //! next frame does not repeat it, and every pane whose character grid
+    //! changed is told its new size. Each move is
+    //! applied through `apply_deferred_action`, and the frame runs the layout,
+    //! sizing and chrome-damage functions `update()` runs, in its order.
+
+    use std::time::Instant;
+
+    use super::tab_label_damage_tests::quiet_inputs;
+    use super::{frame_damage, stage_chrome_frame};
+    use crate::gui::FreminalGui;
+    use crate::gui::chrome_damage::{self, PasswordIndicator};
+    use crate::gui::geometry_interop;
+    use crate::gui::hidden_sizing::{self, CellSizes, FontSizes, HiddenGeometry};
+    use crate::gui::hover_focus::{
+        PanesUnderPointer, panes_under_pointer, record_active_pane_at_frame_end, shown_pane,
+    };
+    use crate::gui::pane_grid::{self, PaneGridMetrics};
+    use crate::gui::panes::{PaneId, PaneIdGenerator, SplitDirection};
+    use crate::gui::program_status_watch::refresh_program_status;
+    use crate::gui::renderer::PaneFrameDamage;
+    use crate::gui::test_support::{gui_with_windows, pane_with_input_rx};
+    use crate::gui::window::PerWindowState;
+    use crossbeam_channel::Receiver;
+    use freminal_common::config::{Config, TabTitlePolicy};
+    use freminal_common::keybindings::KeyAction;
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::{FrameDamage, WindowId};
+
+    use SplitDirection::{Horizontal, Vertical};
+
+    const MOVES: [KeyAction; 5] = [
+        KeyAction::MovePaneLeft,
+        KeyAction::MovePaneDown,
+        KeyAction::MovePaneUp,
+        KeyAction::MovePaneRight,
+        KeyAction::StackPaneWithNeighbor,
+    ];
+
+    /// Three panes side by side: half the width, then a quarter each.
+    const ROW: &[(usize, SplitDirection)] = &[(0, Horizontal), (1, Horizontal)];
+    /// Three panes one above another: half the height, then a quarter each.
+    const COLUMN: &[(usize, SplitDirection)] = &[(0, Vertical), (1, Vertical)];
+    /// Two panes of the same size, side by side.
+    const PAIR: &[(usize, SplitDirection)] = &[(0, Horizontal)];
+    /// A pane beside a stack of two.
+    const BESIDE_STACK: &[(usize, SplitDirection)] = &[(0, Horizontal), (1, Vertical)];
+
+    const CELL_PX: (usize, usize) = (10, 20);
+
+    /// A grid as `(columns, rows)`, or `None` for a pane told nothing.
+    type Told = Option<(usize, usize)>;
+
+    /// The payload of an [`InputEvent::Resize`]: columns, rows, and the cell
+    /// width and height.
+    type Resize = (usize, usize, usize, usize);
+
+    /// One move on one arrangement.
+    #[derive(Debug)]
+    struct Case {
+        splits: &'static [(usize, SplitDirection)],
+        active: usize,
+        action: KeyAction,
+        /// What each pane, in the order the panes were made, is told after it.
+        told: &'static [Told],
+    }
+
+    const CASES: &[Case] = &[
+        // Swaps of unequal slots.
+        Case {
+            splits: ROW,
+            active: 1,
+            action: KeyAction::MovePaneLeft,
+            told: &[Some((19, 40)), Some((39, 40)), None],
+        },
+        Case {
+            splits: COLUMN,
+            active: 1,
+            action: KeyAction::MovePaneUp,
+            told: &[Some((80, 9)), Some((80, 19)), None],
+        },
+        // Swaps of equal slots: only the order of the panes changes.
+        Case {
+            splits: ROW,
+            active: 1,
+            action: KeyAction::MovePaneRight,
+            told: &[None, None, None],
+        },
+        Case {
+            splits: COLUMN,
+            active: 1,
+            action: KeyAction::MovePaneDown,
+            told: &[None, None, None],
+        },
+        Case {
+            splits: PAIR,
+            active: 0,
+            action: KeyAction::MovePaneRight,
+            told: &[None, None],
+        },
+        // A stack: only the rects change, not the order.
+        Case {
+            splits: ROW,
+            active: 1,
+            action: KeyAction::StackPaneWithNeighbor,
+            told: &[None, Some((39, 19)), Some((39, 19))],
+        },
+        // Into the stack beside it, level with its lower pane.
+        Case {
+            splits: BESIDE_STACK,
+            active: 0,
+            action: KeyAction::MovePaneRight,
+            told: &[Some((80, 9)), Some((80, 19)), Some((80, 9))],
+        },
+    ];
+
+    struct Fixture {
+        gui: FreminalGui,
+        win: PerWindowState,
+        /// The panes and their input channels, in the order they were made.
+        panes: Vec<(PaneId, Receiver<InputEvent>)>,
+    }
+
+    /// What one frame laid out and decided.
+    struct Frame {
+        layout: Vec<(PaneId, egui::Rect)>,
+        signals: chrome_damage::ChromeSignals,
+        damage: FrameDamage,
+        /// What hovering was told about the panes, before this frame's own
+        /// snapshot replaced the last one.
+        under_pointer: PanesUnderPointer,
+    }
+
+    impl Fixture {
+        /// One tab built by splitting: each entry of `splits` splits the pane
+        /// made at that index. The pane made at `active` has focus.
+        fn new(splits: &[(usize, SplitDirection)], active: usize) -> Self {
+            let (mut gui, mut windows) = gui_with_windows(&Config::default(), &[1]);
+            let mut win = gui
+                .windows
+                .remove(&WindowId::for_test(1))
+                .expect("window 1 exists");
+            let mut panes = windows.remove(0);
+            let mut ids = PaneIdGenerator::new(100);
+            for &(target, direction) in splits {
+                let id = ids.next_id();
+                let (pane, rx) = pane_with_input_rx(id, TerminalSnapshot::empty());
+                win.tabs
+                    .active_tab_mut()
+                    .pane_tree
+                    .split_with_id(panes[target].0, direction, pane)
+                    .expect("the split succeeds");
+                panes.push((id, rx));
+            }
+            win.tabs.active_tab_mut().active_pane = panes[active].0;
+            Self { gui, win, panes }
+        }
+
+        fn apply(&mut self, action: KeyAction) {
+            self.gui
+                .apply_deferred_action(action, &mut self.win, WindowId::for_test(1));
+        }
+
+        /// Draw one frame in which no pane has damage of its own.
+        fn frame(&mut self) -> Frame {
+            let central = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 800.0));
+            let look = refresh_program_status(&mut self.win.tabs);
+            let start = self.win.begin_chrome_snapshot(
+                TabTitlePolicy::Prefix,
+                ": ",
+                PasswordIndicator::Enabled,
+                &look,
+            );
+
+            let central_rect = geometry_interop::rect_from_egui(central);
+            let tab_layout = pane_grid::tab_pane_layout(self.win.tabs.active_tab(), central_rect);
+            let layout: Vec<(PaneId, egui::Rect)> = tab_layout
+                .panes
+                .iter()
+                .map(|(id, r)| (*id, geometry_interop::rect_to_egui(*r)))
+                .collect();
+            let _ = hidden_sizing::size_window_panes(
+                &mut self.win.tabs,
+                &mut self.win.hidden_sizing,
+                &tab_layout,
+                HiddenGeometry {
+                    central_rect,
+                    metrics: PaneGridMetrics {
+                        logical_char_w: 10.0,
+                        logical_char_h: 20.0,
+                        gutter_inset_logical: 0.0,
+                    },
+                    fonts: FontSizes {
+                        base: 14.0,
+                        active: 14.0,
+                    },
+                },
+                CellSizes::new(CELL_PX, 1.0, &|_| None),
+                Instant::now(),
+                0,
+            );
+
+            let per_pane: Vec<frame_damage::PaneDamageInput> = layout
+                .iter()
+                .map(|_| frame_damage::PaneDamageInput {
+                    bell_active: false,
+                    cursor_damage: PaneFrameDamage::Unchanged,
+                    search_overlay_rects: Vec::new(),
+                })
+                .collect();
+            let zoomed = self.win.tabs.active_tab().zoomed_pane;
+            let under_pointer = panes_under_pointer(
+                self.win.active_pane_at_frame_end,
+                shown_pane(&self.win),
+                &self.win.prev_chrome_tab_snapshot,
+                &layout,
+            );
+            let signals = stage_chrome_frame(
+                &mut self.win,
+                start,
+                &layout,
+                central,
+                zoomed,
+                &per_pane,
+                &quiet_inputs(),
+            );
+            let damage = frame_damage::compose_with_chrome_damage(
+                frame_damage::decide_frame_damage(false, false, &per_pane),
+                chrome_damage::decide_chrome_damage(&signals, false, false),
+            );
+            record_active_pane_at_frame_end(&mut self.win);
+            Frame {
+                layout,
+                signals,
+                damage,
+                under_pointer,
+            }
+        }
+
+        /// The sizes each pane has been sent since the last call.
+        fn resizes(&self) -> Vec<Vec<Resize>> {
+            self.panes
+                .iter()
+                .map(|(_, rx)| {
+                    rx.try_iter()
+                        .filter_map(|event| match event {
+                            InputEvent::Resize(cols, rows, w, h) => Some((cols, rows, w, h)),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .collect()
+        }
+    }
+
+    fn ids(frame: &Frame) -> Vec<PaneId> {
+        frame.layout.iter().map(|(id, _)| *id).collect()
+    }
+
+    fn rects(frame: &Frame) -> Vec<egui::Rect> {
+        frame.layout.iter().map(|(_, rect)| *rect).collect()
+    }
+
+    fn assert_unchanged(frame: &Frame, what: &str) {
+        assert!(!frame.signals.pane_layout_changed, "{what}");
+        assert!(
+            matches!(frame.damage, FrameDamage::None),
+            "{what}: {:?}",
+            frame.damage
+        );
+    }
+
+    #[test]
+    fn the_frame_after_a_move_is_presented_in_full_once() {
+        for case in CASES {
+            let mut f = Fixture::new(case.splits, case.active);
+            f.frame();
+            let before = f.frame();
+            assert_unchanged(&before, "the starting layout has settled");
+            assert_eq!(before.under_pointer, PanesUnderPointer::AsLastFrame);
+
+            f.apply(case.action);
+            let after = f.frame();
+            assert_ne!(after.layout, before.layout, "{case:?}");
+            assert!(after.signals.pane_layout_changed, "{case:?}");
+            // `Full` is what any layout change gives today, not a requirement:
+            // the area a move changes is known, so a repaint bounded to it
+            // would be right too.
+            assert!(matches!(after.damage, FrameDamage::Full), "{case:?}");
+            assert_eq!(after.under_pointer, PanesUnderPointer::Changed, "{case:?}");
+
+            let next = f.frame();
+            assert_unchanged(&next, &format!("the frame after, {case:?}"));
+            assert_eq!(next.under_pointer, PanesUnderPointer::AsLastFrame);
+        }
+    }
+
+    #[test]
+    fn a_swap_of_equal_panes_and_a_stack_each_change_one_half_of_the_layout() {
+        let mut swap = Fixture::new(PAIR, 0);
+        let before = swap.frame();
+        swap.apply(KeyAction::MovePaneRight);
+        let after = swap.frame();
+        assert_eq!(rects(&after), rects(&before));
+        assert_ne!(ids(&after), ids(&before));
+        assert!(after.signals.pane_layout_changed);
+
+        let mut stack = Fixture::new(ROW, 1);
+        let before = stack.frame();
+        stack.apply(KeyAction::StackPaneWithNeighbor);
+        let after = stack.frame();
+        assert_eq!(ids(&after), ids(&before));
+        assert_ne!(rects(&after), rects(&before));
+        assert!(after.signals.pane_layout_changed);
+    }
+
+    #[test]
+    fn a_press_that_moves_nothing_changes_no_layout() {
+        let at_the_edge = [
+            (ROW, 0, KeyAction::MovePaneLeft),
+            (ROW, 2, KeyAction::MovePaneRight),
+            (COLUMN, 0, KeyAction::MovePaneUp),
+            (COLUMN, 2, KeyAction::MovePaneDown),
+        ];
+        for (splits, active, action) in at_the_edge {
+            let mut f = Fixture::new(splits, active);
+            f.frame();
+            f.apply(action);
+            assert_unchanged(&f.frame(), &format!("{action:?} at the edge"));
+        }
+        for action in MOVES {
+            let mut zoomed = Fixture::new(ROW, 1);
+            zoomed.win.tabs.active_tab_mut().zoomed_pane = Some(zoomed.panes[1].0);
+            zoomed.frame();
+            zoomed.apply(action);
+            assert_unchanged(&zoomed.frame(), &format!("{action:?} while zoomed"));
+
+            let mut lone = Fixture::new(&[], 0);
+            lone.frame();
+            lone.apply(action);
+            assert_unchanged(&lone.frame(), &format!("{action:?} on a lone pane"));
+        }
+    }
+
+    #[test]
+    fn a_move_tells_each_pane_whose_grid_changed_its_new_size_once() {
+        for case in CASES {
+            let mut f = Fixture::new(case.splits, case.active);
+            f.frame();
+            assert!(
+                f.resizes().iter().all(|sent| sent.len() == 1),
+                "every pane is told its starting size, {case:?}"
+            );
+
+            f.apply(case.action);
+            f.frame();
+            let expected: Vec<Vec<Resize>> = case
+                .told
+                .iter()
+                .map(|told| {
+                    told.iter()
+                        .map(|&(cols, rows)| (cols, rows, CELL_PX.0, CELL_PX.1))
+                        .collect()
+                })
+                .collect();
+            assert_eq!(f.resizes(), expected, "{case:?}");
+
+            f.frame();
+            assert!(
+                f.resizes().iter().all(Vec::is_empty),
+                "nothing is told twice, {case:?}"
+            );
         }
     }
 }
