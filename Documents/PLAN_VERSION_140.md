@@ -3766,6 +3766,20 @@ tests themselves, because the real ones start a shell.
 
 _Scope:_ measurement; a benchmark if none covers it. Callgrind counts per frame with recording off and on.
 
+**Done.** Instructions per call (callgrind, two runs each), one window of 4 tabs with 4 panes in the active one:
+
+| Call                                | Instructions    | Against the base |
+| ----------------------------------- | --------------- | ---------------- |
+| End of a frame, not recording       | 30              | +0.50%           |
+| End of a frame, recording, no change | 814            | +13.7%           |
+| End of a frame, recording, changed  | 13,817–14,114   | +233% to +237%   |
+| A 16-byte read, before and after    | 13,291 / 13,294 | +0.02%           |
+| A 4 KiB read, before and after      | 1,041,9xx both  | under 0.001%     |
+
+The base is chrome staging plus an empty window-command drain, 5,941 instructions. It is a small part of a
+frame: it has no egui layout, shaping, drawing or GL, so the percentages overstate the share of a whole frame,
+by an amount that was not measured. _Open ruling (`R259.6`):_ the two recording cases are over 5% of that base.
+
 #### 259.6 — The decoder, and the first tests it has had
 
 _Scope:_ `sequence_decoder.py`, its new tests, and whatever runs them in CI.

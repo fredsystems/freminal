@@ -451,8 +451,8 @@ struct FreminalGui {
     recording_path: Option<std::path::PathBuf>,
 
     /// Where a new recording's file goes instead of the platform recording
-    /// library; `None` means the library. Set only by tests, which must not
-    /// write into the user's own.
+    /// library; `None` means the library. Set only by tests and benchmarks,
+    /// which must not write into the user's own.
     recording_dir_override: Option<std::path::PathBuf>,
 
     /// What the running recording already knows of each window's layout;
