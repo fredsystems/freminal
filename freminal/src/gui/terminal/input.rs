@@ -48,7 +48,7 @@ use super::alt_text::HostPlatform;
 use super::coords::{
     cursor_buffer_row, encode_egui_mouse_pos, visible_window_start, visible_window_start_for,
 };
-use super::held_keys::HeldKeys;
+use super::held_keys::{HeldKeys, RawKeyQueue};
 use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
 pub use super::key_input::{BroadcastTarget, broadcast_targets};
@@ -207,12 +207,14 @@ pub(super) fn resend_scroll_window(
 /// history or right-click menu that closed in this frame. A held-back key is
 /// discarded, not kept for later: it was pressed while something else owned
 /// the keyboard, and replaying it afterwards would type it into the terminal
-/// out of context.
+/// out of context. A key that went down while held back is remembered in the
+/// window's record ([`RawKeyQueue`]), so its repeats and its release are not
+/// sent once the terminal is free either.
 ///
-/// Returns whether any key reached the pane ([`RawKeyDrain`]); held-back keys
+/// Returns whether any key reached the pane ([`RawKeyDrain`]); dropped keys
 /// never do.
 pub(in crate::gui) fn deliver_pending_raw_keys(
-    pending: &mut Vec<freminal_windowing::RawKeyEvent>,
+    queue: RawKeyQueue<'_>,
     suppression: super::widget::InputSuppression,
     input_tx: &Sender<InputEvent>,
     snap: &TerminalSnapshot,
@@ -222,11 +224,11 @@ pub(in crate::gui) fn deliver_pending_raw_keys(
 ) -> RawKeyDrain {
     match suppression {
         super::widget::InputSuppression::Suppressed => {
-            pending.clear();
+            queue.withhold();
             RawKeyDrain::NothingSent
         }
         super::widget::InputSuppression::Accepting => drain_pending_raw_keys(
-            pending,
+            queue.admit(),
             input_tx,
             snap,
             key_broadcast_targets,
@@ -11118,7 +11120,7 @@ mod held_pane_input_tests {
             let (tx, rx) = crossbeam_channel::unbounded();
             let mut pending = vec![numlock_on_key(KeyCode::Numpad1, "1")];
             let drain = deliver_pending_raw_keys(
-                &mut pending,
+                RawKeyQueue::new(&mut pending, &mut HeldKeys::default()),
                 suppression,
                 &tx,
                 &snap,

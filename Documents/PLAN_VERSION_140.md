@@ -5230,7 +5230,7 @@ fix for another — **except items 1 and 4, which share one fix, and item 5, whi
 - **`R266.2` — the same rule for shortcuts that change tab or pane.** New Tab is reproduced before it is
   fixed, or the task says that it could not be.
 - **`R266.3` — see Task 267.** It replaces that task's rule.
-- **`R266.4` — the missing release is `FUTURE_PLANS.md` `B.130`.** A program that saw a press never gets the
+- **`R266.4` — the missing release is `FUTURE_PLANS.md` `B.132`.** A program that saw a press never gets the
   release when the key goes up under a surface. Not fixed here: it means sending input while the terminal
   is held back, which every item here is stopping.
 - **`R266.5` — file scope.** The test harness, `group_editor.rs`, `menu.rs` and `window_overlay.rs` are
@@ -5240,11 +5240,18 @@ fix for another — **except items 1 and 4, which share one fix, and item 5, whi
 - **`R266.6` — Task 267's overwrite gate is met.** See there.
 - **`R266.7` — one added argument to the `deliver_pending_raw_keys` call in `app_impl.rs`,** and nothing more
   there without asking first. It carries the window's record of withheld keys, for 266.2b.
+  _As built:_ an eighth argument trips clippy's limit, so the first argument is replaced instead of one added:
+  the queue and the window's record travel together. One line of the call, in the granted lines.
+- **`R266.9` — that replacement is within `R266.7`.**
+- **`R266.8` — `resolve_key_pass` in `window.rs` and its doc comment,** for 266.5. The comment is corrected in
+  the same change if the change makes it wrong.
 
 ### Task 266 Subtasks
 
 Every new test is proved by breaking the code it covers, one break at a time, **in a separate copy of the
-tree**, so that an interruption cannot leave a break in the worktree. One did, in 266.2. The full diff is
+tree**, so that an interruption cannot leave a break in the worktree. One did, in 266.2. The copy is
+refreshed from the worktree with new file times (`rsync -a --checksum --no-times`): with the old times cargo
+takes a restored file for unchanged and runs the last broken build again. The full diff is
 still read before each commit. What reaches the shell is
 asserted as the exact bytes, with a terminal drawn.
 
@@ -5262,6 +5269,8 @@ asserted as the exact bytes, with a terminal drawn.
   the exact bytes, with a legacy program and with one reporting event types. 11 breaks, each caught.
 - **266.2b — Items 1 and 4, keypad and media keys.** _Scope:_ as 266.2, and the one call of
   `deliver_pending_raw_keys` in `app_impl.rs`, which has to pass the same record. Same rule, other queue.
+  **Done.** Before it, a held keypad Enter leaked in all 32 cases tried: eight surfaces, down before or in the
+  closing frame, two kinds of program. History sent `ls` and then four Enters. 9 breaks, each caught.
 - **266.3 — Item 2.** _Scope:_ `widget.rs`. Keypad and media keys are held back when a surface of the pane was
   open as the pane was drawn, or is open now.
   **Done,** without `app_impl.rs`: the pane's render cache remembers it. 7 breaks, each caught. A keypad key in
@@ -5278,15 +5287,14 @@ asserted as the exact bytes, with a terminal drawn.
   table after the pane had taken it out, so it never saw Super held. _Fix:_ hand it the table that was taken.
   _Verified:_ the test fails for the search bar without the fix and passes for the plain terminal.
   **Fixed with 266.2.**
+- **`266.C3` — a keypad key pressed in the same held-back frame as a focus loss stays withheld.** _Found:_
+  266.2b's implementer; read, not run. The other keys are put in order with the focus loss; the keypad queue is
+  not, although its records carry their position. _Impact:_ very low: if the key is still down when the window
+  has focus again, its repeats are dropped until it is pressed anew. _Approach:_ skip a record queued before the
+  frame's last focus loss, as for the other keys. _Verify:_ by test, in both orders. **Home:** with 266.4.
 - **`266.C2` — a held Paste key can paste into the terminal after a surface closes.** _Found:_ 266.2's
-  implementer; read, not run. The windowing layer takes the keyboard's Paste key, macOS Cmd+V and Windows
-  Shift+Insert whole and injects a paste for each repeat, read from the clipboard asynchronously. No key
-  record is tied to that paste, so the record of withheld keys never sees it. _Impact:_ low. The key has to
-  be held while something else closes the surface, such as a click, because pressing another key ends the
-  repeat; the paste guard still applies. _Approach:_ start no paste for a repeat whose press went to a
-  different widget. _Scope:_ `freminal-windowing` (`paste.rs`, `event_loop.rs`), outside this task's files.
-  _Verify:_ a held Paste key across a closing surface pastes nothing more. **Home:** a `FUTURE_PLANS.md`
-  entry, once its number is allocated.
+  implementer; read, not run. **Home:** `FUTURE_PLANS.md` `B.133`, because the fix is in `freminal-windowing`,
+  which this task does not touch, and because the record of withheld keys cannot see it.
 
 ---
 

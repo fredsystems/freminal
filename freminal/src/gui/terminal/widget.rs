@@ -82,7 +82,7 @@ use super::{
         },
         main_cursor_color,
     },
-    held_keys::HeldKeys,
+    held_keys::{HeldKeys, RawKeyQueue},
     input::{
         InputCarryState, PaneFocus, ResetRefusal, WriteInputParams, scroll_overlay_passthrough,
         write_input_to_terminal,
@@ -3662,6 +3662,15 @@ impl FreminalTerminalWidget {
     /// is shown; the active pane takes it in `show`.
     pub(in crate::gui) fn set_key_identities(&mut self, table: KeyIdentityTable) {
         self.key_identities = table;
+    }
+
+    /// The window's queue of keys egui never sees, paired with the record of
+    /// held keys that its other keys are judged by.
+    pub(in crate::gui) const fn raw_key_queue<'a>(
+        &'a mut self,
+        pending: &'a mut Vec<freminal_windowing::RawKeyEvent>,
+    ) -> RawKeyQueue<'a> {
+        RawKeyQueue::new(pending, &mut self.held_keys)
     }
 
     /// The table installed for the current pass, so a test can check what a

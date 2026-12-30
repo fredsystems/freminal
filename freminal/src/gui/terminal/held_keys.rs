@@ -20,12 +20,16 @@
 //! which pane is active, and the rest of the keystroke then reaches a pane
 //! that never saw the press.
 //!
+//! One record covers both ways a key arrives: the keys egui sees, and those
+//! the windowing layer intercepts before it (keypad, media, print, pause and
+//! menu), which wait in a queue of their own ([`RawKeyQueue`]).
+//!
 //! Only presses that arrived while the terminal was held back are remembered.
 //! Ignoring any repeat whose press the terminal never saw would also drop a
 //! key that is already held when the window gains focus.
 
 use egui::Event;
-use freminal_windowing::{KeyRecord, KeyRepeat, KeyTransition};
+use freminal_windowing::{KeyRecord, KeyRepeat, KeyTransition, RawKeyEvent};
 use winit::keyboard::PhysicalKey;
 
 use super::key_identity::KeyIdentityTable;
@@ -162,6 +166,38 @@ impl HeldKeys {
     #[cfg(test)]
     pub(in crate::gui) fn bound_keys(&self) -> &[PhysicalKey] {
         &self.bound
+    }
+}
+
+/// The keys a window has queued past egui, with the record that decides which
+/// of them the program may be told about.
+pub(in crate::gui) struct RawKeyQueue<'a> {
+    pending: &'a mut Vec<RawKeyEvent>,
+    held_keys: &'a mut HeldKeys,
+}
+
+impl<'a> RawKeyQueue<'a> {
+    pub(in crate::gui) const fn new(
+        pending: &'a mut Vec<RawKeyEvent>,
+        held_keys: &'a mut HeldKeys,
+    ) -> Self {
+        Self { pending, held_keys }
+    }
+
+    /// Empty the queue while the terminal is held back, remembering every key
+    /// that went down in it.
+    pub(in crate::gui) fn withhold(self) {
+        for event in self.pending.drain(..) {
+            self.held_keys.withhold(&event.record);
+        }
+    }
+
+    /// Take the queue while the terminal is free: what is left in it is what
+    /// the program may be told about, in the order it arrived.
+    pub(in crate::gui) fn admit(self) -> &'a mut Vec<RawKeyEvent> {
+        let Self { pending, held_keys } = self;
+        pending.retain(|event| held_keys.admit(&event.record) == KeyAdmission::Admitted);
+        pending
     }
 }
 

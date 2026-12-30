@@ -604,7 +604,7 @@ fn draw_panes(
         deferred.extend(shown.inner.deferred_actions);
         if id == active && !win.pending_raw_keys.is_empty() {
             let _ = deliver_pending_raw_keys(
-                &mut win.pending_raw_keys,
+                win.terminal_widget.raw_key_queue(&mut win.pending_raw_keys),
                 pane.render_cache.raw_key_suppression(&pane.view_state),
                 &pane.input_tx,
                 &snap,
@@ -1251,6 +1251,202 @@ mod tests {
             live.queue_keypad_enter(KeyStroke::Press);
             live.frame(Vec::new());
             assert_eq!(live.keys_sent(), [typed(b"\r")], "{close:?}");
+        }
+    }
+
+    /// Queue keypad `Enter` going `stroke` and draw the frame that takes it.
+    fn keypad(live: &mut Live, stroke: KeyStroke) {
+        live.queue_keypad_enter(stroke);
+        live.frame(Vec::new());
+    }
+
+    /// Whether keypad `Enter` goes down before the frame that closes the
+    /// surface, or in that frame.
+    #[derive(Debug, Clone, Copy)]
+    enum KeypadDown {
+        WhileOpen,
+        AsItCloses,
+    }
+
+    #[test]
+    fn a_keypad_enter_held_as_a_surface_closes_is_never_the_programs() {
+        let [legacy, events] = PROGRAMS;
+        let mut failures = Vec::new();
+        for surface in ESCAPE_CLOSES {
+            for down in [KeypadDown::WhileOpen, KeypadDown::AsItCloses] {
+                for (program, again) in [(legacy, &b"\r"[..]), (events, &b"\x1b[57414u"[..])] {
+                    let context = format!("{surface:?}, {down:?}, program printed {program:?}");
+                    let mut live = under(surface, program);
+                    match down {
+                        KeypadDown::WhileOpen => keypad(&mut live, KeyStroke::Press),
+                        KeypadDown::AsItCloses => live.queue_keypad_enter(KeyStroke::Press),
+                    }
+                    live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+                    assert!(!is_open(&live), "setup: Escape closes it: {context}");
+                    live.stroke(TestKey::ESCAPE, KeyStroke::Release);
+                    for _ in 0..4 {
+                        keypad(&mut live, KeyStroke::Repeat);
+                    }
+                    keypad(&mut live, KeyStroke::Release);
+                    let held = live.keys_sent();
+                    if !held.is_empty() {
+                        failures.push(format!("held: {context}: {held:?}"));
+                    }
+                    keypad(&mut live, KeyStroke::Press);
+                    assert_eq!(live.keys_sent(), [typed(again)], "again: {context}");
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn a_keypad_enter_held_as_enter_closes_the_history_list_is_never_the_programs() {
+        for down in [KeypadDown::WhileOpen, KeypadDown::AsItCloses] {
+            let mut live = under(HISTORY, b"");
+            match down {
+                KeypadDown::WhileOpen => keypad(&mut live, KeyStroke::Press),
+                KeypadDown::AsItCloses => live.queue_keypad_enter(KeyStroke::Press),
+            }
+            live.stroke(TestKey::ENTER, KeyStroke::Press);
+            assert!(!is_open(&live), "setup: Enter closes the history list");
+            live.stroke(TestKey::ENTER, KeyStroke::Release);
+            for _ in 0..4 {
+                keypad(&mut live, KeyStroke::Repeat);
+            }
+            keypad(&mut live, KeyStroke::Release);
+            assert_eq!(live.keys_sent(), [typed(b"ls")], "{down:?}");
+        }
+    }
+
+    #[test]
+    fn a_keypad_press_after_a_lost_release_is_sent_with_its_repeats() {
+        for surface in ESCAPE_CLOSES {
+            let mut live = under(surface, b"");
+            keypad(&mut live, KeyStroke::Press);
+            live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+            live.stroke(TestKey::ESCAPE, KeyStroke::Release);
+            live.settle();
+            assert_eq!(live.keys_sent(), [], "{surface:?}");
+            keypad(&mut live, KeyStroke::Press);
+            keypad(&mut live, KeyStroke::Repeat);
+            assert_eq!(
+                live.keys_sent(),
+                [typed(b"\r"), typed(b"\r")],
+                "{surface:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_keypad_key_held_through_a_surface_keeps_repeating_after_it() {
+        for surface in ["about window", "command palette"] {
+            let mut live = running(b"\x1b[=10;1u");
+            keypad(&mut live, KeyStroke::Press);
+            assert_eq!(live.keys_sent(), [typed(b"\x1b[57414u")], "{surface}");
+
+            if surface == "about window" {
+                live.gui.about_window_open = true;
+            } else {
+                open_unsettled(&mut live, KeyAction::OpenCommandPalette);
+            }
+            live.settle();
+            keypad(&mut live, KeyStroke::Repeat);
+            assert_eq!(live.keys_sent(), [], "under the {surface}");
+
+            if surface == "about window" {
+                live.gui.about_window_open = false;
+            } else {
+                live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+                live.stroke(TestKey::ESCAPE, KeyStroke::Release);
+            }
+            live.settle();
+            assert!(!is_open(&live), "setup: the {surface} closed");
+            keypad(&mut live, KeyStroke::Repeat);
+            keypad(&mut live, KeyStroke::Release);
+            assert_eq!(
+                live.keys_sent(),
+                [typed(b"\x1b[57414;1:2u"), report(b"\x1b[57414;1:3u")],
+                "after the {surface}"
+            );
+        }
+    }
+
+    // A key already down when the window gains focus has no press to see.
+    #[test]
+    fn a_keypad_key_first_seen_repeating_is_sent() {
+        let mut live = running(b"\x1b[=10;1u");
+        keypad(&mut live, KeyStroke::Repeat);
+        keypad(&mut live, KeyStroke::Release);
+        assert_eq!(
+            live.keys_sent(),
+            [typed(b"\x1b[57414;1:2u"), report(b"\x1b[57414;1:3u")]
+        );
+    }
+
+    #[test]
+    fn losing_focus_forgets_a_withheld_keypad_key() {
+        for (loss, expected) in [
+            (FocusLoss::Never, Vec::new()),
+            (FocusLoss::UnderTheSurface, vec![typed(b"\r")]),
+            (FocusLoss::AfterItCloses, vec![typed(b"\r")]),
+        ] {
+            let mut live = running(b"");
+            let lose_focus = |live: &mut Live| {
+                live.frame(vec![Event::WindowFocused(false)]);
+                live.frame(vec![Event::WindowFocused(true)]);
+            };
+            live.gui.about_window_open = true;
+            live.settle();
+            keypad(&mut live, KeyStroke::Press);
+            if matches!(loss, FocusLoss::UnderTheSurface) {
+                lose_focus(&mut live);
+            }
+            live.gui.about_window_open = false;
+            live.settle();
+            if matches!(loss, FocusLoss::AfterItCloses) {
+                lose_focus(&mut live);
+            }
+            assert_eq!(live.keys_sent(), [], "setup: {loss:?}");
+            keypad(&mut live, KeyStroke::Repeat);
+            assert_eq!(live.keys_sent(), expected, "{loss:?}");
+        }
+    }
+
+    /// How the keys come to reach another program than before.
+    #[derive(Debug, Clone, Copy)]
+    enum MovedTo {
+        AnotherPane,
+        AnotherTab,
+    }
+
+    #[test]
+    fn a_withheld_keypad_key_stays_withheld_in_another_pane_or_tab() {
+        for moved in [MovedTo::AnotherPane, MovedTo::AnotherTab] {
+            let mut live = match moved {
+                MovedTo::AnotherPane => Live::split(),
+                MovedTo::AnotherTab => Live::new(2),
+            };
+            live.gui.about_window_open = true;
+            live.settle();
+            keypad(&mut live, KeyStroke::Press);
+            live.gui.about_window_open = false;
+            live.settle();
+            let before = live.focused();
+            match moved {
+                MovedTo::AnotherPane => {
+                    let other = live.panes[1].0;
+                    live.win.tabs.active_tab_mut().active_pane = other;
+                }
+                MovedTo::AnotherTab => live.win.tabs.switch_to(1).expect("a second tab"),
+            }
+            live.settle();
+            assert_ne!(live.focused(), before, "setup: {moved:?}");
+            keypad(&mut live, KeyStroke::Repeat);
+            keypad(&mut live, KeyStroke::Release);
+            assert_eq!(live.keys_sent(), [], "{moved:?}");
+            keypad(&mut live, KeyStroke::Press);
+            assert_eq!(live.keys_sent(), [typed(b"\r")], "{moved:?}");
         }
     }
 }

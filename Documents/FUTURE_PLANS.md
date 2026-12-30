@@ -2061,7 +2061,32 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
-### B.130 — A Program Never Sees a Key Released Under a Surface
+### B.133 — A Held Paste Key Can Paste Into the Terminal After a Surface Closes
+
+**Severity: Low** | **Reference: Task 266, `266.C2`; read, not run**
+
+Hold the keyboard's Paste key in a text field of a list or dialog, and close that surface with a click while the key is
+still down: each further repeat pastes into the terminal. macOS Cmd+V and Windows Shift+Insert take the same path.
+
+**Why Task 266 does not cover it, though the symptom is the same.** Task 266 drops the repeats of a key that went down
+while the terminal was held back, by recognising the key in its **key record**. A Paste key has none by the time the
+terminal sees it: the windowing layer takes the key whole (`paste_action`, `freminal-windowing/src/paste.rs`), reads the
+clipboard asynchronously, and injects the text as an `Event::Paste`. That event does not say which key made it, whether
+it was a repeat, or where the press went. So the terminal cannot tell it from a paste the user has just asked for, and
+the decision has to be made where the key is still a key.
+
+**Why it is low:** something other than the keyboard has to close the surface, because pressing another key ends the
+repeat. The paste guard still applies to what is pasted.
+
+**Approach:** in the windowing layer, remember which widget the first press of a paste key went to, and start no paste
+for a repeat once the focus is elsewhere. Task 266's rule holds here too: a repeat whose press was never seen, because
+the key was down when the window gained focus, still pastes. First reproduce it. Test: a held Paste key across a surface
+closed by a click pastes nothing more; released and pressed again, it pastes.
+**Trigger:** the next change to paste shortcuts in `freminal-windowing`. **Scope:** Small.
+
+---
+
+### B.132 — A Program Never Sees a Key Released Under a Surface
 
 **Severity: Low** | **Reference: Task 266, `R266.4`; also on `main`**
 
