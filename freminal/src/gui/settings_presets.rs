@@ -575,7 +575,7 @@ impl PresetsEditor {
             return;
         };
         let id = boxes.id;
-        show_themes_and_bell(ui, preset, custom_themes, id);
+        show_appearance(ui, preset, custom_themes, id);
         show_optional_text(ui, "Shell:", ("preset_shell", id), &mut boxes.shell);
         show_optional_text(ui, "Command:", ("preset_command", id), &mut boxes.command);
         ui.add_space(8.0);
@@ -721,14 +721,15 @@ fn show_notes(ui: &mut Ui) {
     let weak = ui.visuals().weak_text_color();
     ui.colored_label(
         weak,
-        "Changes take effect on Apply. An open pane takes a changed theme or bell at once; \
-         shell, command and environment apply to panes opened afterwards. The command is typed \
-         into new tabs and saved layouts, not into splits or a restored session.",
+        "Changes take effect on Apply. An open pane takes a changed theme, bell or ligatures \
+         setting at once; shell, command and environment apply to panes opened afterwards. The \
+         command is typed into new tabs and saved layouts, not into splits or a restored \
+         session.",
     );
     ui.colored_label(
         weak,
-        "Renaming or deleting a preset: open panes that use it go back to the global theme and \
-         bell, and saved layouts that name it open without it.",
+        "Renaming or deleting a preset: open panes that use it go back to the global theme, bell \
+         and ligatures, and saved layouts that name it open without it.",
     );
     ui.colored_label(
         weak,
@@ -745,12 +746,17 @@ const fn bell_name(mode: BellMode) -> &'static str {
     }
 }
 
-fn show_themes_and_bell(
-    ui: &mut Ui,
-    preset: &mut Preset,
-    custom_themes: &CustomThemesConfig,
-    id: u64,
-) {
+/// How a preset's `ligatures` key reads, set or not.
+const fn ligatures_name(ligatures: Option<bool>) -> &'static str {
+    match ligatures {
+        Some(true) => "On",
+        Some(false) => "Off",
+        None => GLOBAL_CHOICE,
+    }
+}
+
+/// The choices for how a pane looks and sounds: themes, bell and ligatures.
+fn show_appearance(ui: &mut Ui, preset: &mut Preset, custom_themes: &CustomThemesConfig, id: u64) {
     let choices = theme_choices(custom_themes);
     let themes = || {
         choices.iter().map(|choice| {
@@ -790,6 +796,17 @@ fn show_themes_and_bell(
         modes
             .into_iter()
             .map(|mode| (mode, Cow::from(bell_name(mode)))),
+    );
+    let shown = ligatures_name(preset.ligatures);
+    show_choice(
+        ui,
+        "Ligatures:",
+        ("preset_ligatures", id),
+        shown,
+        &mut preset.ligatures,
+        [true, false]
+            .into_iter()
+            .map(|value| (value, Cow::from(ligatures_name(Some(value))))),
     );
 }
 
@@ -920,6 +937,8 @@ fn show_read_only(ui: &mut Ui, presets: &PresetsConfig, custom_themes: &CustomTh
             ui.label(format!("Light theme: {}", theme(&preset.light_theme)));
             let bell = preset.bell.map_or(GLOBAL_CHOICE, bell_name);
             ui.label(format!("Bell: {bell}"));
+            let ligatures = ligatures_name(preset.ligatures);
+            ui.label(format!("Ligatures: {ligatures}"));
             let shell = preset.shell.as_deref().unwrap_or(GLOBAL_CHOICE);
             ui.label(format!("Shell: {shell}"));
             let command = preset.command.as_deref().unwrap_or("None");
@@ -1242,6 +1261,7 @@ mod tests {
         "dark_theme = \"dracula\"\n",
         "light_theme = \"catppuccin-latte\"\n",
         "bell = \"none\"\n",
+        "ligatures = false\n",
         "shell = \"/bin/zsh\"\n",
         "command = \"ssh build-host\"\n",
         "env = { TOKEN = \"SECRET-ENV\" }\n",
@@ -1415,7 +1435,7 @@ mod tests {
 
     #[test]
     fn escape_closes_a_list_and_nothing_else() {
-        for name in ["Dark theme:", "Light theme:", "Bell:"] {
+        for name in ["Dark theme:", "Light theme:", "Bell:", "Ligatures:"] {
             // From the box itself, and from an entry in the list.
             for tabs in [0, 3] {
                 let mut window = Window::open(WORK);
@@ -1442,7 +1462,8 @@ mod tests {
         // Past the last entry, then back out through the box.
         for (name, next, previous) in [
             ("Dark theme:", "Light theme:", "Name:"),
-            ("Bell:", "Shell:", "Light theme:"),
+            ("Bell:", "Ligatures:", "Light theme:"),
+            ("Ligatures:", "Shell:", "Bell:"),
         ] {
             let mut window = Window::open(WORK);
             window.tab_to(name);
@@ -1541,6 +1562,7 @@ mod tests {
         window.choose("Dark theme:", "Nord");
         window.choose("Light theme:", GLOBAL_CHOICE);
         window.choose("Bell:", "Both");
+        window.choose("Ligatures:", "On");
         window.set("Shell:", "/bin/fish");
         window.set("Command:", "htop");
         window.set("Variable", "KEY");
@@ -1557,6 +1579,7 @@ mod tests {
         assert_eq!(saved.dark_theme.as_deref(), Some("nord"));
         assert_eq!(saved.light_theme, None);
         assert_eq!(saved.bell, Some(BellMode::Both));
+        assert_eq!(saved.ligatures, Some(true));
         assert_eq!(saved.shell.as_deref(), Some("/bin/fish"));
         assert_eq!(saved.command.as_deref(), Some("htop"));
         assert_eq!(saved.env, env(&[("KEY", "v1"), ("SECOND", "v2")]));
@@ -1570,13 +1593,29 @@ mod tests {
         window.set("Command:", "");
         window.press("Remove");
         window.choose("Bell:", GLOBAL_CHOICE);
+        window.choose("Ligatures:", GLOBAL_CHOICE);
         window.apply();
 
         let saved = window.presets().by_name.remove("work").expect("work");
         assert_eq!(saved.shell, None);
         assert_eq!(saved.command, None);
         assert_eq!(saved.bell, None);
+        assert_eq!(saved.ligatures, None);
         assert!(saved.env.is_empty());
+    }
+
+    #[test]
+    fn unset_ligatures_can_be_turned_on_or_off() {
+        for (choice, expected) in [("On", true), ("Off", false)] {
+            let mut window = Window::open("[presets.work]\n");
+            assert_eq!(window.presets().get("work").expect("work").ligatures, None);
+
+            window.choose("Ligatures:", choice);
+            window.apply();
+
+            let work = window.presets().by_name.remove("work").expect("work");
+            assert_eq!(work.ligatures, Some(expected), "{choice}");
+        }
     }
 
     #[test]
@@ -2021,11 +2060,13 @@ mod tests {
             "Dark theme: Dracula",
             "Light theme: Catppuccin Latte",
             "Bell: None",
+            "Ligatures: Off",
             "Shell: /bin/zsh",
             "Command: ssh build-host",
             "Environment: TOKEN = ••••••",
             "zed",
             "Bell: Both",
+            "Ligatures: Use the global setting",
         ] {
             assert!(window.shows(expected), "{expected}: {:?}", window.painted);
         }
