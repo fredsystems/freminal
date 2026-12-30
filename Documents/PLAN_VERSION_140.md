@@ -75,8 +75,10 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 259 | GUI-Originated Changes in Recordings | Small  | Planned       | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
-| 264 | Insert-Mode Text Never Wraps         | Small  | In progress   | Task 263              |
+| 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | In progress   | None; before Task 96  |
+| 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
+| 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -3548,6 +3550,13 @@ own egui context that never receives the chrome fonts. v0.14.0 must not ship wit
 different fonts. Meeting this also resolves `FUTURE_PLANS.md` B.21, whose font sample is drawn in
 the wrong face for the same reason.
 
+**Condition on that, from Task 79's recon (`R79.4`): the chrome fonts must be refreshed while the
+Settings window is open, not only when it is created.** B.21's symptom is that the font tab's sample
+ignores the family the user has just drafted. Setting the fonts once at window creation gives the
+Settings window the right face but leaves the sample showing the committed family, so **B.21 would
+survive a fix that satisfies `R261.9`.** Task 79 declined to pull B.21 in for exactly this reason:
+the work is the same work, and it belongs here.
+
 Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
 
 Open for the lead (`Q262.x`): how far to go on the menu bar.
@@ -4825,6 +4834,153 @@ a complete restore, an empty file or another layout; the two copy rules; a faile
 a sixth copy removes only the oldest; the toast as drawn holds the whole file name; a session without
 windows is never written; panes that ended unused, held or closed, and a window that never opened are
 kept in a copy, made by the save and only once; the session's name is refused for a layout.
+
+---
+
+## Task 266 — Keys Reach the Shell Past a Surface
+
+**New, found by Task 83 while building the command palette (`R83.16`).** Split out rather than
+absorbed: it is a class of fault that is also on `main`, and it changes key handling for every
+terminal, which is too broad a blast radius to ride inside a palette commit.
+
+**The fault.** Once a list closes, each repeat of a held key is sent to the shell. Measured with four
+repeat frames: the palette sent 4 Enters, the preset list 4, and command history sent the chosen
+command followed by 4 Enters. A quick tap is unaffected.
+
+**Command history is the serious case.** That surface promises to insert a command _without_ running
+it, and a held Enter runs it — a command the user chose not to run, running. It predates the palette.
+
+**A held Escape is expected to leak the same way.** Established by reading, not reproduced; this task
+reproduces it or disproves it.
+
+**The fix: remember keys pressed while the terminal is held back, and drop their repeats until
+release.** The broader alternative — ignore any repeat whose press the terminal never saw — is
+**rejected**: it would also drop keys already held when the window gains focus, which is a real
+regression for anyone holding a key as they switch windows.
+
+**Files:** `terminal/key_input.rs`, `terminal/widget.rs`, and the key-handling part of
+`terminal/input.rs`.
+
+**Not to be confused with `R83.7`**, which stopped a held key _choosing_ from a list. This is the
+leak _past_ the list, into the shell, after it closes. `R83.15` separately fixed text and Enter
+arriving in the first frame after the palette opens.
+
+### Item 2 — keypad and media keys as search or the right-click menu closes (`R83.18`)
+
+**Measured by Task 83 under `R83.17`, and reproduced by test:** a keypad Enter in the closing frame
+reached the shell.
+
+**The mechanism.** These keys are delivered after the pane is drawn, by `deliver_pending_raw_keys`. By
+then the search bar or right-click menu has closed, and `raw_key_suppression` reads its state **as it
+is now, not as the frame began** — so nothing holds the key back. It needs the key and the close in one
+frame, so it is rare.
+
+**Command history does not leak here, and the reason matters:** it is drawn _after_ these keys are
+sent, so by the time they are delivered it has not yet closed.
+
+**This is not the held-key fault.** It is a per-pane surface, outside `window_overlay.rs`, which is why
+`R83.15`'s window-overlay rule does not cover it.
+
+**The same measurement pass cleared the rest:** command history, the menus, the tab-bar popup, the tab
+drag and the pane-border drag showed no leak, and **none of the three per-pane groups has the
+first-frame leak** that `R83.15` fixed for window overlays.
+
+### Item 3 — shortcut, text and Enter arriving in one frame (`R83.19`)
+
+**If the shortcut, the text and Enter all arrive in a single frame, the surface opens but the shell
+receives the text and Enter.** Reproduced by test for the palette, the preset list, the search bar and
+command history: each one opened, and the shell received `dim` and Enter. It takes a slow frame or
+scripted input, and the shell can run what was typed.
+
+**This does not break the one-owner rule, and that is why it is here rather than in Task 83.** The
+surface only opens at the end of the frame, so when those keys are read **the terminal genuinely does
+own the keyboard**. `R83.15`'s fault was the opposite case: the surface was already open at the start of
+the frame and the terminal still received the keys.
+
+**The fix is an open decision, and it carries a hazard.** Two candidates:
+
+- **Drop the rest of that frame's typing.** Simple; loses what the user typed.
+- **Pass it to the surface that opened.** Better for text — `nt⏎` to the palette is what the user
+  meant — but **passing _Enter_ on recreates this task's own headline fault**: in command history Enter
+  lands on confirm, and a dialog's Enter commits whatever default is in the field. **A command the user
+  chose not to run, running.**
+
+**Whoever takes this task decides, possibly by treating text and Enter differently. Neither candidate
+is pre-approved.**
+
+### Item 4 — a key release with no press before it (`R83.23`)
+
+**A program that asks for key releases (the kitty keyboard protocol) can see the release of the Escape
+that closed a list, with no press before it.** Enter does the same for a program asking for all keys.
+
+**On `main` for a list that had been open a while. New in Task 83 only for the first-frame case** —
+where `main` leaked the press too. **So Task 83 makes that fault cleaner rather than wider**: `main`
+sent a press and a release, Task 83's branch sends a release alone. Stated because "new here" reads as
+a regression without it.
+
+**It belongs with item 1 because one fix covers both:** remember the keys pressed while the terminal is
+held back, then drop their repeats **and their releases**. Note that the pane search bar and command
+history **have this fault on `main`; they do not have the fix.**
+
+### Item 5 — the tab group editor loses the first letter (`R83.24`)
+
+**Close the tab group editor with a key, type `abc`, and the shell receives `bc`.** Also on `main`.
+
+**Ordering constraint, not a note: this must not be fixed before item 4.** The extra held frame that
+causes this is what currently hides item 4 in that editor, **so fixing this one alone would expose item
+4 there.** Whoever takes this task will otherwise reach for this item first, precisely because it is
+the smallest.
+
+**Task 83's `R83.20` names this editor as the exception** to "only the closing frame is held".
+
+### Scope note
+
+**These items share the terminal's key-handling files but are distinct faults, not several faces of one
+bug**: repeats of a held key after a surface closes (item 1), keys delivered after the
+pane is drawn (item 2), keys read before the surface exists (item 3), a release delivered without its
+press (item 4), and one surface still holding an extra frame (item 5). A fix for one does not imply a
+fix for another — **except items 1 and 4, which share one fix, and item 5, which must follow item 4.**
+
+---
+
+## Task 267 — A Covered Dialog Still Answers Keys
+
+**New, found by Task 83's narrow review (`R83.27`). Older than that branch and present on `main`**, so
+it ships in v0.13.4. Split out because **one shared rule should cover all three dialogs**, and because
+it is not Task 266's subject: Task 266 is keys reaching the **shell** past a surface; this is **one key
+answering two dialogs**.
+
+**The fault.** When a prompt opens on top of a dialog, the dialog underneath still reads keys. Measured
+through the frame harness on Task 83's branch with `dev` already typed into Save Layout; `main` carries
+the same code, read rather than run.
+
+| With a prompt on top | What Save Layout does |
+| --- | --- |
+| `Ctrl+Enter` confirms a paste or a close | **Also saves the layout as `dev`** |
+| Enter, which most such prompts ignore | Saves the layout while the prompt stays open |
+| Escape cancels the prompt | Also cancels Save Layout, losing the name |
+| Typing, where the prompt has no text field | Goes into the name behind it |
+
+**It can destroy a file.** If a layout called `dev` already exists, saving replaces it **without
+asking**. The harness showed the name being confirmed; the overwrite itself is read from the save code
+and must be reproduced before the fix is called complete.
+
+**It reaches users.** From reading: a paste can arrive late, closing a window can ask for confirmation,
+and a program can raise a permission prompt at any moment.
+
+**It is not only Save Layout.** The tab rename and tab group editors do the same, and they also fight a
+paste prompt for focus, so typing reaches neither.
+
+**The rule to implement: a covered dialog reads no keys and gives up its text focus.** One rule, all
+three dialogs.
+
+**Two smaller faults belong with it:**
+
+- Escape closing a menu over Save Layout also cancels the prompt.
+- Text arriving in the same frame as an empty Enter is dropped.
+
+**Not a security advisory.** The input is the user's own keystrokes, not terminal output, so it is not a
+trust-boundary fault — but it is data loss and that is why it is scheduled rather than deferred.
 
 ---
 
