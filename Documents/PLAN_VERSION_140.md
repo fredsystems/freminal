@@ -77,8 +77,8 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
-| 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
-| 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
+| 266 | Keys Reach the Shell Past a Surface  | Medium | In progress   | Task 83 (found it)    |
+| 267 | A Covered Dialog Still Answers Keys  | Medium | In progress   | Task 83 (found it)    |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -5128,8 +5128,13 @@ command followed by 4 Enters. A quick tap is unaffected.
 **Command history is the serious case.** That surface promises to insert a command _without_ running
 it, and a held Enter runs it — a command the user chose not to run, running. It predates the palette.
 
-**A held Escape is expected to leak the same way.** Established by reading, not reproduced; this task
-reproduces it or disproves it.
+**A held Escape leaks the same way.** Reproduced on `11dad194` after all eight surfaces tried: palette,
+preset list, layout list, Save Layout, tab rename, tab group editor, search bar and command history.
+Held Enter leaks after the ones Enter closes: palette, preset list, rename, group editor and history.
+
+**Held keypad and media keys leak too, by another queue.** They never reach egui; they wait in
+`PerWindowState::pending_raw_keys` and are sent after the pane is drawn, so a fix of the egui path alone
+leaves a held keypad Enter leaking. Reproduced.
 
 **The fix: remember keys pressed while the terminal is held back, and drop their repeats until
 release.** The broader alternative — ignore any repeat whose press the terminal never saw — is
@@ -5146,7 +5151,8 @@ arriving in the first frame after the palette opens.
 ### Item 2 — keypad and media keys as search or the right-click menu closes (`R83.18`)
 
 **Measured by Task 83 under `R83.17`, and reproduced by test:** a keypad Enter in the closing frame
-reached the shell.
+reached the shell. Reproduced again here for the search bar, and for the right-click menu **when a click
+closes it**; Escape does not close that menu.
 
 **The mechanism.** These keys are delivered after the pane is drawn, by `deliver_pending_raw_keys`. By
 then the search bar or right-click menu has closed, and `raw_key_suppression` reads its state **as it
@@ -5166,25 +5172,21 @@ first-frame leak** that `R83.15` fixed for window overlays.
 ### Item 3 — shortcut, text and Enter arriving in one frame (`R83.19`)
 
 **If the shortcut, the text and Enter all arrive in a single frame, the surface opens but the shell
-receives the text and Enter.** Reproduced by test for the palette, the preset list, the search bar and
-command history: each one opened, and the shell received `dim` and Enter. It takes a slow frame or
-scripted input, and the shell can run what was typed.
+receives the text and Enter.** Reproduced by test for all eight surfaces: each one opened, and the shell
+received `dim` and Enter. It takes a slow frame or scripted input, and the shell can run what was typed.
+
+**Switching tab does it too, and worse.** Next Tab and then `dim⏎` in one frame runs `dim` in the **old**
+tab's shell, which the user has already navigated away from. Reproduced. New Tab is read, not run.
 
 **This does not break the one-owner rule, and that is why it is here rather than in Task 83.** The
 surface only opens at the end of the frame, so when those keys are read **the terminal genuinely does
 own the keyboard**. `R83.15`'s fault was the opposite case: the surface was already open at the start of
 the frame and the terminal still received the keys.
 
-**The fix is an open decision, and it carries a hazard.** Two candidates:
-
-- **Drop the rest of that frame's typing.** Simple; loses what the user typed.
-- **Pass it to the surface that opened.** Better for text — `nt⏎` to the palette is what the user
-  meant — but **passing _Enter_ on recreates this task's own headline fault**: in command history Enter
-  lands on confirm, and a dialog's Enter commits whatever default is in the field. **A command the user
-  chose not to run, running.**
-
-**Whoever takes this task decides, possibly by treating text and Enter differently. Neither candidate
-is pre-approved.**
+**The fix, ruled (`R266.1`, `R266.2`): pass text, never Enter.** See the rulings below. Dropping the
+frame's typing would lose what the user meant; passing _Enter_ on would recreate this task's own
+headline fault, since in command history Enter lands on confirm and a dialog's Enter commits whatever
+default is in the field.
 
 ### Item 4 — a key release with no press before it (`R83.23`)
 
@@ -5219,6 +5221,47 @@ pane is drawn (item 2), keys read before the surface exists (item 3), a release 
 press (item 4), and one surface still holding an extra frame (item 5). A fix for one does not imply a
 fix for another — **except items 1 and 4, which share one fix, and item 5, which must follow item 4.**
 
+### Rulings (2026-12-30)
+
+- **`R266.1` — item 3 passes text, never Enter.** Text after the shortcut, up to the first key that is not
+  text, goes to the surface that opened. That key and everything after it in the frame are dropped: `dim⏎`
+  leaves `dim` in the filter, waiting for a deliberate Enter. If nothing opened, the text goes to whatever
+  has the keyboard next, still without Enter.
+- **`R266.2` — the same rule for shortcuts that change tab or pane.** New Tab is reproduced before it is
+  fixed, or the task says that it could not be.
+- **`R266.3` — see Task 267.** It replaces that task's rule.
+- **`R266.4` — the missing release is `FUTURE_PLANS.md` `B.130`.** A program that saw a press never gets the
+  release when the key goes up under a surface. Not fixed here: it means sending input while the terminal
+  is held back, which every item here is stopping.
+- **`R266.5` — file scope.** The test harness, `group_editor.rs`, `menu.rs` and `window_overlay.rs` are
+  added. `app_impl.rs` and `window.rs` are added on condition that the exact regions are reported before
+  either is edited, because Tasks 96 and 259 need `app_impl.rs` too. Whoever merges second re-runs the
+  whole check set.
+- **`R266.6` — Task 267's overwrite gate is met.** See there.
+
+### Task 266 Subtasks
+
+Every new test is proved by breaking the code it covers, one break at a time. What reaches the shell is
+asserted as the exact bytes, with a terminal drawn.
+
+- **266.1 — The frame harness as its own test module.** _Scope:_ `gui/command_palette.rs` (tests only), a new
+  `cfg(test)` module `gui/live_window.rs`, its `mod` line in `gui/mod.rs`. Move `Live` and its helpers; add
+  key records, keypad and media keys, and saving a confirmed layout name into a library of the test's own.
+  No existing assertion changes. _Verify:_ the same tests pass, by name and count.
+- **266.2 — Items 1 and 4, egui keys.** _Scope:_ `terminal/held_keys.rs` (new), `key_input.rs`, `input.rs`,
+  `widget.rs`. One window-wide record of the keys that went down while the terminal was held back. Their
+  repeats and their release are dropped, before the binding map is asked. A fresh press or the window
+  losing focus clears an entry. A key the program saw pressed keeps repeating. A bound key's release stays
+  dropped when a surface was open in between.
+- **266.2b — Items 1 and 4, keypad and media keys.** _Scope:_ as 266.2, and the one call of
+  `deliver_pending_raw_keys` in `app_impl.rs`, which has to pass the same record. Same rule, other queue.
+- **266.3 — Item 2.** _Scope:_ `widget.rs`. Keypad and media keys are held back when a surface of the pane was
+  open as the pane was drawn, or is open now.
+- **266.4 — Item 5, only after 266.2 and 266.2b.** _Scope:_ `group_editor.rs`, and `window_overlay.rs` if the
+  hold needs it. `abc` after the editor closes is `abc`.
+- **266.5 — Item 3, by `R266.1` and `R266.2`,** once the `app_impl.rs` regions are reported.
+- **266.6 — Callgrind, changelog, hands-on steps.**
+
 ---
 
 ## Task 267 — A Covered Dialog Still Answers Keys
@@ -5240,17 +5283,22 @@ the same code, read rather than run.
 | Typing, where the prompt has no text field | Goes into the name behind it |
 
 **It can destroy a file.** If a layout called `dev` already exists, saving replaces it **without
-asking**. The harness showed the name being confirmed; the overwrite itself is read from the save code
-and must be reproduced before the fix is called complete.
+asking**. **Reproduced (`R266.6`):** an existing `dev.toml` was replaced, by `Ctrl+Enter` and also by plain
+Enter with the prompt still open. The harness passed the confirmed name to the real save function, as the
+app does; `App::update` itself was not run (`FUTURE_PLANS.md` `B.126`).
 
 **It reaches users.** From reading: a paste can arrive late, closing a window can ask for confirmation,
 and a program can raise a permission prompt at any moment.
 
-**It is not only Save Layout.** The tab rename and tab group editors do the same, and they also fight a
-paste prompt for focus, so typing reaches neither.
+**It is not only Save Layout.** The tab rename and tab group editors answer keys under a prompt too.
+`Ctrl+Enter` commits the group name; it leaves a rename open. That they fight a paste prompt for focus so
+that typing reaches neither was **not reproduced**: clicking the prompt had already closed the editor, and
+the typing reached the paste. About and Welcome ignored every key tried while covered, so three dialogs is
+the whole list.
 
-**The rule to implement: a covered dialog reads no keys and gives up its text focus.** One rule, all
-three dialogs.
+**The rule (`R266.3`): a covered dialog reads no keys, ignores clicks, and does not treat being covered as
+losing focus.** One rule, all three dialogs. The first wording, "reads no keys and gives up its text
+focus", would have made rename discard the name, because rename treats lost focus as cancel.
 
 **Two smaller faults belong with it:**
 
@@ -5259,6 +5307,13 @@ three dialogs.
 
 **Not a security advisory.** The input is the user's own keystrokes, not terminal output, so it is not a
 trust-boundary fault — but it is data loss and that is why it is scheduled rather than deferred.
+
+### Task 267 Subtasks
+
+- **267.1 — The rule, for all three dialogs.** _Scope:_ `menu.rs`, `group_editor.rs`, `window_overlay.rs`. The
+  overwrite of an existing layout is a regression test, against a library of the test's own.
+- **267.2 — The two smaller faults.** _Scope:_ `menu.rs`.
+- **267.3 — Changelog, hands-on steps, whole-branch review, full verification.**
 
 ---
 

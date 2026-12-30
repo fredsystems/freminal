@@ -376,8 +376,8 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 263 | Stale Soft-Wrap Marks After an Erase        | `PLAN_VERSION_140.md` (Task 263)              | Complete    | None                          |
 | 264 | Insert-Mode Text Never Wraps                | `PLAN_VERSION_140.md` (Task 264)              | Complete    | Task 263                      |
 | 265 | Keyboard Pane Moves                         | `PLAN_VERSION_140.md` (Task 265)              | Complete    | None; before Task 96          |
-| 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | Planned     | Task 83 (found it)            |
-| 267 | A Covered Dialog Still Answers Keys         | `PLAN_VERSION_140.md` (Task 267)              | Planned     | Task 83 (found it)            |
+| 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | In progress | Task 83 (found it)            |
+| 267 | A Covered Dialog Still Answers Keys         | `PLAN_VERSION_140.md` (Task 267)              | In progress | Task 83 (found it)            |
 
 ---
 
@@ -1105,6 +1105,8 @@ Update this section as tasks complete:
 | 78   | 2026-12-28 | 2026-12-29 | 78.1-78.11, C1-C14 (C15/C16 B.108/B.109), R78.1-R78.42; merged via PR #756 (`f8b0f42b`)                   |
 | 264  | 2026-12-28 | 2026-12-29 | 264.1-264.10, C1, R264.1-R264.23; B.113, B.117, B.118; merged via PR #757 (`280ae43a`)                    |
 | 83   | 2026-12-29 | 2026-12-29 | 83.1-83.6, R83.1-R83.29; B.126/B.127, Tasks 266/267; merged via PR #759 (`53977fac`)                      |
+| 266  | 2026-12-30 |            |                                                                                                           |
+| 267  | 2026-12-30 |            |                                                                                                           |
 
 ---
 

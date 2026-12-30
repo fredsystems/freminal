@@ -2061,6 +2061,28 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.130 — A Program Never Sees a Key Released Under a Surface
+
+**Severity: Low** | **Reference: Task 266, `R266.4`; also on `main`**
+
+A program can ask for key releases (the kitty keyboard protocol's event types). Press a key into it, open a surface
+(a list, a dialog, the search bar) while the key is down, and let the key go: the program saw the press and never gets
+the release, so for it the key is still down. Reproduced by test with Enter and the command palette.
+
+**The tension, which is the reason this is its own entry.** Sending the release means sending input while the terminal
+is held back, and stopping exactly that is what Task 266 and the hold itself are for. Any fix has to be narrow enough
+that it cannot become a way past the hold: a release only, only for a key whose press that same program was sent, and
+never a press, a repeat or text. Task 266 remembers the opposite set, the keys whose press the program did **not** see.
+
+**Approach, not ruled:** remember which keys each program was sent a press for. Either send the release when the key
+goes up, or send it as the hold begins, as `release_forgotten_presses` already does for mouse buttons. The second keeps
+the held frames silent, but tells the program a key is up that the user still holds, and its repeats would then follow
+the release if the surface closes first. A program that did not ask for releases must see no difference.
+**Trigger:** a report of a stuck key in a program using event types, or the next change to what is held back.
+**Scope:** Small to Medium.
+
+---
+
 ### B.127 — A Tab Left With a List Open Loses the First Letter Typed on Return
 
 **Severity: Low** | **Reference: Task 83, `R83.25`; also on `main`, with the layout list**
