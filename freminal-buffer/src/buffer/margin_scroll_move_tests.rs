@@ -8,7 +8,7 @@
 //! scroll did, which is kept here as the reference and run on a second buffer
 //! built the same way.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use freminal_common::{
     buffer_states::{
@@ -23,9 +23,16 @@ use freminal_common::{
     colors::TerminalColor,
 };
 
+use freminal_common::buffer_states::kitty_graphics::ImageUsageHint;
+
 use crate::{
-    buffer::{Buffer, MulticellBlock, images::TouchedCells},
+    buffer::{
+        Buffer, MulticellBlock,
+        images::{TouchedCells, native_size},
+    },
     cell::Cell,
+    image_store::{AnimationControl, ImagePixelFormat, ImageProtocol, InlineImage},
+    placement_store::{Placement, PlacementsGeneration},
     row::{LineWidth, RowBlocks, RowJoin, RowOrigin, WrapRecord},
 };
 
@@ -251,6 +258,64 @@ fn random_margins(rng: &mut Rng, width: usize) -> (usize, usize) {
     }
 }
 
+/// Put up to three images on the buffer, of every protocol, anywhere across
+/// the screen. The ids are fixed, so that two builds of one seed agree.
+fn place_images(buf: &mut Buffer, rng: &mut Rng, width: usize, height: usize) {
+    if rng.one_in(2) {
+        return;
+    }
+    for id in 1..=1 + u64::try_from(rng.below(3)).unwrap() {
+        buf.image_store_mut().insert(InlineImage {
+            id,
+            pixels: Arc::from(vec![0_u8; 4]),
+            pixel_format: ImagePixelFormat::Rgba8,
+            width_px: 8,
+            height_px: 16,
+            frames: Vec::new(),
+            root_gap_ms: 0,
+            animation: AnimationControl::default(),
+            usage_hint: ImageUsageHint::Persistent,
+        });
+        let protocol = match rng.below(3) {
+            0 => ImageProtocol::Sixel,
+            1 => ImageProtocol::ITerm2,
+            _ => ImageProtocol::Kitty,
+        };
+        let col = rng.below(width);
+        let size = native_size(1 + rng.below((width - col).min(5)), 1 + rng.below(3));
+        buf.place_image_at(
+            id,
+            rng.below(height),
+            col,
+            size,
+            protocol,
+            None,
+            None,
+            0,
+            None,
+            id,
+            None,
+        );
+    }
+}
+
+/// The placements in image order. Their revisions are blanked: they come from
+/// one counter for the whole process, so two buffers never agree on them.
+fn placements(buf: &Buffer) -> Vec<Placement> {
+    // Every call of `default` mints a new revision, so one is shared.
+    static BLANK: LazyLock<PlacementsGeneration> = LazyLock::new(PlacementsGeneration::default);
+    let mut all: Vec<Placement> = buf
+        .placements()
+        .iter()
+        .map(|placement| Placement {
+            revision: *BLANK,
+            ..*placement
+        })
+        .collect();
+    all.sort_by_key(|placement| placement.key.image_id);
+    all
+}
+
 /// Build the buffer and the scroll of `seed`. The same seed always builds
 /// the same thing.
 fn build(seed: u64) -> (Buffer, Scroll) {
@@ -259,6 +324,9 @@ fn build(seed: u64) -> (Buffer, Scroll) {
     let height = 2 + rng.below(8);
     let mut buf = Buffer::new(width, height);
     buf.set_cursor_pos(Some(0), Some(height - 1));
+    // Before the text: placing blanks the cells a sixel or iTerm2 image
+    // covers, and writing through the rows leaves the placement in place.
+    place_images(&mut buf, &mut rng, width, height);
 
     for row in 0..height {
         for _ in 0..rng.below(4) {
@@ -359,6 +427,7 @@ fn build(seed: u64) -> (Buffer, Scroll) {
 #[derive(Debug, PartialEq)]
 struct RowState {
     cells: Vec<Cell>,
+    width: usize,
     stored: usize,
     compact: bool,
     blocks: RowBlocks,
@@ -376,6 +445,7 @@ fn state(buf: &Buffer) -> Vec<RowState> {
         .zip(buf.rows.cache())
         .map(|(row, cache)| RowState {
             compact: row.is_compact(),
+            width: row.width(),
             stored: row.stored_cell_count(),
             cells: row.cells().to_vec(),
             blocks: row.blocks(),
@@ -392,8 +462,12 @@ fn state(buf: &Buffer) -> Vec<RowState> {
 /// How often the generated cases reached each thing worth reaching.
 #[derive(Debug, Default)]
 struct Reach {
+    /// This and `vectors_swapped` show which cases were generated, worked out
+    /// here from the row lengths, not which path the code took.
     cells_swapped: usize,
     vectors_swapped: usize,
+    placement_present: usize,
+    placement_deleted: usize,
     upper_tail_longer: usize,
     lower_tail_longer: usize,
     straddler: usize,
@@ -413,7 +487,7 @@ struct Reach {
 
 impl Reach {
     /// Note what the scroll of `seed` starts from.
-    fn note(&mut self, seed: u64, way: Way, after: &[RowState]) {
+    fn note(&mut self, seed: u64, after: &[RowState], placements_left: usize) {
         let (mut probe, scroll) = build(seed);
         let ((first, last), (left, right)) = (scroll.rows, scroll.cols);
         if scroll.n == 0 {
@@ -422,6 +496,9 @@ impl Reach {
         let height = last - first + 1;
         self.one_row_region += usize::from(height == 1);
         self.past_the_region += usize::from(scroll.n > height);
+        let placed = placements(&probe).len();
+        self.placement_present += usize::from(placed > 0);
+        self.placement_deleted += usize::from(placements_left < placed);
         let before = state(&probe);
         for (row, after) in before[first..=last].iter().zip(&after[first..=last]) {
             self.straddler += usize::from(
@@ -461,10 +538,6 @@ impl Reach {
                 continue;
             }
             self.vectors_swapped += 1;
-            let (above, below) = match way {
-                Way::Up => (above, below),
-                Way::Down => (below, above),
-            };
             self.upper_tail_longer += usize::from(above > below);
             self.lower_tail_longer += usize::from(below > above);
         }
@@ -475,6 +548,11 @@ fn check(seed: u64, way: Way, reach: &mut Reach) {
     let (mut moved, scroll) = build(seed);
     let (mut copied, _) = build(seed);
     assert_eq!(state(&moved), state(&copied), "seed {seed} builds two ways");
+    assert_eq!(
+        placements(&moved),
+        placements(&copied),
+        "seed {seed} places two ways"
+    );
     match way {
         Way::Up => {
             moved.scroll_slice_up_columns(scroll.rows, scroll.cols, scroll.n);
@@ -490,7 +568,9 @@ fn check(seed: u64, way: Way, reach: &mut Reach) {
     for (row, (got, want)) in got.iter().zip(&want).enumerate() {
         assert_eq!(got, want, "seed {seed} {way:?} row {row} {scroll:?}");
     }
-    reach.note(seed, way, &got);
+    let left = placements(&moved);
+    assert_eq!(left, placements(&copied), "seed {seed} {way:?} {scroll:?}");
+    reach.note(seed, &got, left.len());
 }
 
 fn run(way: Way) {
@@ -501,6 +581,8 @@ fn run(way: Way) {
     let counts = [
         reach.cells_swapped,
         reach.vectors_swapped,
+        reach.placement_present,
+        reach.placement_deleted,
         reach.upper_tail_longer,
         reach.lower_tail_longer,
         reach.straddler,

@@ -562,8 +562,7 @@ impl Row {
 
     /// Internal seam: ensure storage is `Live` and return a mutable reference
     /// to the backing `Vec<Cell>`. Every cell-mutating method in this file
-    /// funnels through this (directly, or via [`Row::ensure_live`] /
-    /// [`Row::put_cell`]).
+    /// funnels through this, directly or via [`Row::ensure_live`].
     ///
     /// This is the accessor the text insert path runs for every cell it
     /// writes, so it stays tiny and `#[inline]`: the decompaction is a call to
@@ -1009,7 +1008,8 @@ impl Row {
     /// `cell` needs, and no further: a row that only ever receives plain cells
     /// stays `Absent` and keeps off the block paths. Returns `false`, changing
     /// nothing, when no cell is stored at `col`.
-    pub fn put_cell(&mut self, col: usize, cell: Cell) -> bool {
+    #[cfg(test)]
+    pub(crate) fn put_cell(&mut self, col: usize, cell: Cell) -> bool {
         let needed = RowBlocks::of_cells(std::slice::from_ref(&cell));
         let Some(slot) = self.cells_vec_mut().get_mut(col) else {
             return false;
@@ -1025,8 +1025,9 @@ impl Row {
         self.width
     }
 
-    /// Push a single cell onto the backing store (used internally by column-
-    /// selective scroll helpers which need to extend a row without a full clear).
+    /// Append a cell after the last stored one, raising the row's block mark to
+    /// what it needs. Restoring saved rows uses this to refill a cleared row
+    /// cell by cell.
     pub fn cells_mut_push(&mut self, cell: Cell) {
         self.blocks = self
             .blocks
@@ -2019,10 +2020,12 @@ impl Row {
     /// first padded with default blanks to the end of `cols`. No cell is
     /// cloned.
     ///
-    /// Nothing else of either row changes apart from both being marked dirty.
+    /// Both rows must have the same width. Nothing else of either row changes
+    /// apart from both being marked dirty.
     /// In particular the block marks stay where they are: the caller must
     /// raise them for any block cell it moves onto another row.
     pub(crate) fn swap_columns(&mut self, other: &mut Self, cols: Range<usize>) {
+        debug_assert_eq!(self.width, other.width, "rows of one screen are one width");
         let end = cols.end.min(self.width).min(other.width);
         let start = cols.start.min(end);
         let own = self.cells_padded_to(end);

@@ -1010,7 +1010,7 @@ impl Buffer {
     /// is itself replaced, which taking the rows in the direction the cells
     /// come from guarantees. The wrap marks (`join`) do not move in such a
     /// scroll.
-    pub(super) fn move_wrap_record(
+    pub(in crate::buffer) fn move_wrap_record(
         &mut self,
         dst: usize,
         source: Option<usize>,
@@ -1039,7 +1039,7 @@ impl Buffer {
     /// deleted too, one cell at a time: the move changes only that cell there,
     /// so a placement beside it on any other row is left alone. A row with no
     /// straddler costs two cell lookups.
-    pub(super) fn blank_margin_straddlers(
+    pub(in crate::buffer) fn blank_margin_straddlers(
         &mut self,
         (first, last): (usize, usize),
         (left_col, right_col): (usize, usize),
