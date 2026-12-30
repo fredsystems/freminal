@@ -3704,12 +3704,14 @@ _Scope:_ `freminal-terminal-emulator/src/recording.rs`, `freminal-terminal-emula
 
 - Add `WindowLayout { window: WindowSnapshot }` (0x18), `TerminalReset { pane_id: u32 }` (0x19) and
   `ScrollbackClear { pane_id: u32 }` (0x1A). Remove the six types of `R259.2`; no other number changes.
-- `RecordingHandle::send` and `emit` return `EventQueued::{Queued, Dropped}`. It is not `#[must_use]`: most
-  callers have nothing to do about a drop, and the footer still counts it.
+- `RecordingHandle::try_send` and `try_emit` return `EventQueued::{Queued, Dropped}`. `send` and `emit` keep
+  returning nothing: most callers have nothing to do about a drop, and the footer still counts it.
 - Tests: the new types round-trip; the removed numbers are unknown; the surviving numbers are pinned; a full
   queue reports `Dropped`; a layout nested too deep to parse is an error and not a crash.
 - Fuzz: the harness stops using the removed types, a `WindowLayout` with a NaN ratio takes the place of the
   `PaneSplit` one, and the seed that held removed types is rebuilt with the new ones.
+
+**Done.** Includes `259.C1`. A layout is accepted up to 121 nested splits and a header up to 119.
 
 #### 259.2 — PTY thread: reset, clear, and sizes the terminal really had
 
@@ -3768,6 +3770,21 @@ hands-on checklist in this section.
 
 A `reviewer` over the whole branch, every finding fixed or scheduled, then `cargo xtask ci`,
 `cargo xtask changelog check` and `cargo xtask check-windows`.
+
+### Task 259 cleanup entries
+
+- **`259.C1` — a deeply nested pane tree in a recording overflows the parser's stack.** _Surface:_ 259.1, by the
+  test for a layout nested too deep. It predates this task: the file header holds the same tree. _Impact:_ in a
+  debug build on a 2 MiB thread, 351 nested splits crash the process, in the header and in a `WindowLayout`
+  alike (run). `rmp_serde` stops only at 1,024 levels, and a level costs about 6 KiB of stack. Only tests and
+  fuzzing call the parser. _Fix:_ `MAX_NESTING_DEPTH`, 128, for the header and for every event; a layout that
+  reached it would need about 120 panes nested in one tab. _Verification:_ boundary tests for both, and a fuzz
+  reproducer for each. _Fixed_ in 259.1.
+- **`259.C2` — `sequence_decoder.py` crashes on a file whose header is written as arrays.** _Surface:_ 259.1, on the
+  seed `v3_nan_float_event`; it did the same before the seed was rebuilt. _Impact:_ a traceback in place of a
+  message. Freminal always writes the header with field names, so no recording it made is affected. _Fix:_ say
+  that the header is not in the named form and exit 1. _Verification:_ a decoder test over that seed.
+  _Scheduled:_ 259.6.
 
 ---
 
