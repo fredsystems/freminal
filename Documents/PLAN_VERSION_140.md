@@ -6127,7 +6127,7 @@ change under the pointer, so a lazy design must keep its result out of the forma
   `MAX_DECLARED_URL_BYTES` in **Task 270** are both 8,192. _Impact:_ two constants for one rule can drift apart.
   _Fix:_ one constant in `freminal-common`, used by both. _Verified by:_ both tasks' limit tests. _Scheduled:_
   whichever of Tasks 268 and 270 merges second does it. Task 270 has the same entry. _Status:_ fixed in Task 270
-  (`270.C1`).
+  (`270.C1`): the one constant is `MAX_URL_BYTES`.
 - **`268.C3` — The tooltip of a link lays out the whole address.** _Surface:_ the hover code in
   `freminal/src/gui/terminal/widget.rs`, shared by detected and declared links. _Impact:_ a 410 KB address took 71 to
   86 ms to lay out (measured). The limits of this task and Task 270 stop that; what is left is a tooltip of up to 8 KB
@@ -6208,6 +6208,10 @@ sender chooses both the number of runs and the length of the link (up to the 1 M
 - **`R270.11` — `R270.6` covers more than the test file:** also the construction in `flatten.rs`, and any other
   direct one the compiler finds when `main` is merged.
 - **`R270.12` (maintainer) — the +11.0% resize cost is accepted.** Recorded with the others under `R270.10`.
+- **`R270.13` — the shared limit is named `MAX_URL_BYTES`,** because it covers declared links as well as detected
+  ones.
+- **`R270.14` — the control for merging `main` into a task branch** is accepted as written under "Task 270 merge with
+  Task 268".
 
 ### Task 270: links in scrollback
 
@@ -6379,16 +6383,17 @@ The merge of `main` (`3544f9ca`) did not compile, and its CI run failed: `url_wo
 added a test that builds one directly. Git reported no conflict in that file. The break was predicted (`R270.6`) and
 its fix agreed for after the merge, so the merge commit could not pass by itself.
 
-For the next merge of `main` into a task branch: run `cargo check --workspace --all-targets --all-features
+For the next merge of `main` into a task branch (`R270.14`): run `cargo check --workspace --all-targets --all-features
 --keep-going` before pushing it (this error was only in test code), and if a fix is already agreed for after the
-merge, do not push until it is committed.
+merge, do not push until it is committed. The shared `parallel-work-isolation` skill is outside this repository; the
+orchestrator will propose the control there.
 
 ### Task 270 cleanup entries
 
 - **270.C1 — one limit for detected and declared links.** `MAX_DECLARED_URL_BYTES` (here) and
   `MAX_DETECTED_URL_BYTES` (Task 268) are the same number for the same reason. Move one constant to
   `freminal-common`. Scheduled: whichever of the two tasks merges second (`268.C2` is the same entry).
-  _Status:_ fixed here. Both now use `MAX_DETECTED_URL_BYTES`, in `freminal-common`'s `url.rs`. Both limits counted
+  _Status:_ fixed here. Both now use `MAX_URL_BYTES`, in `freminal-common`'s `url.rs` (`R270.13`). Both limits counted
   the URL's bytes and allowed exactly 8,192, so nothing changes in behavior; each task's limit tests still pass.
 - **270.C2 — writing a link's `id` or `url` would leave its digest stale.** Link equality would then be wrong.
   Every use today is a read. _Scheduled:_ `FUTURE_PLANS.md` B.137 (`R270.7`).

@@ -27,7 +27,7 @@
 //! - OSC 8 precedence is enforced by the caller (flatten merge step), not
 //!   here.
 
-use freminal_common::buffer_states::url::MAX_DETECTED_URL_BYTES;
+use freminal_common::buffer_states::url::MAX_URL_BYTES;
 use regex::bytes::Regex;
 use std::sync::LazyLock;
 
@@ -167,7 +167,7 @@ pub fn row_tail_could_be_wrapped_scheme(bytes: &[u8]) -> bool {
 /// `(see https://example.com)` yields `https://example.com` (without the
 /// closing paren).
 ///
-/// A URL longer than [`MAX_DETECTED_URL_BYTES`] is left out.
+/// A URL longer than [`MAX_URL_BYTES`] is left out.
 #[must_use]
 pub fn find_urls_bytes(bytes: &[u8]) -> Vec<UrlMatch> {
     let mut out = Vec::new();
@@ -175,7 +175,7 @@ pub fn find_urls_bytes(bytes: &[u8]) -> Vec<UrlMatch> {
         let start = m.start();
         let raw_end = m.end();
         let end = trim_trailing(bytes, start, raw_end);
-        if end > start && end - start <= MAX_DETECTED_URL_BYTES {
+        if end > start && end - start <= MAX_URL_BYTES {
             out.push(UrlMatch {
                 byte_start: start,
                 byte_end: end,

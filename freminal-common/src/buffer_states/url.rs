@@ -18,7 +18,7 @@ use std::{
 /// OSC 8 specification reports 2083 for VTE and iTerm2, which a signed login
 /// URL can exceed. A longer URL gets no link. It is never shortened to fit: a
 /// shortened URL is a different address, which is worse to open than nothing.
-pub const MAX_DETECTED_URL_BYTES: usize = 8192;
+pub const MAX_URL_BYTES: usize = 8192;
 
 /// The most bytes the `id=` value of an OSC 8 hyperlink may have, as in VTE
 /// (the OSC 8 specification, "Length limits"). A longer id is ignored and the
@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn hashing_a_link_does_not_depend_on_its_length() {
-        for len in [1, MAX_DETECTED_URL_BYTES, 1_000_000] {
+        for len in [1, MAX_URL_BYTES, 1_000_000] {
             let mut hasher = CountingHasher::default();
             link(None, &"a".repeat(len)).hash(&mut hasher);
             assert_eq!(hasher.0, 8, "a {len}-byte link");
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn different_links_are_told_apart_without_reading_their_text() {
-        let prefix = "a".repeat(MAX_DETECTED_URL_BYTES - 1);
+        let prefix = "a".repeat(MAX_URL_BYTES - 1);
         let x = link(None, &format!("{prefix}x"));
         let y = link(None, &format!("{prefix}y"));
         let _ = text_comparisons::take();

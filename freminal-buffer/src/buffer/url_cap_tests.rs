@@ -11,7 +11,7 @@
 
 use freminal_common::buffer_states::{
     cell_width::WidthSource, modes::irm::Irm, tchar::TChar, text_sizing::TextSizing,
-    url::MAX_DETECTED_URL_BYTES,
+    url::MAX_URL_BYTES,
 };
 
 use crate::buffer::{Buffer, MulticellBlock};
@@ -53,23 +53,17 @@ fn write_blocks(buf: &mut Buffer, s: &str, per_block: usize) {
 
 #[test]
 fn a_url_at_the_limit_is_found_and_one_byte_more_is_not() {
-    let at = url_of(MAX_DETECTED_URL_BYTES);
+    let at = url_of(MAX_URL_BYTES);
     let found = find_urls_bytes(at.as_bytes());
     assert_eq!(found.len(), 1);
-    assert_eq!(
-        found[0].byte_end - found[0].byte_start,
-        MAX_DETECTED_URL_BYTES
-    );
+    assert_eq!(found[0].byte_end - found[0].byte_start, MAX_URL_BYTES);
 
-    assert_eq!(
-        find_urls_bytes(url_of(MAX_DETECTED_URL_BYTES + 1).as_bytes()),
-        []
-    );
+    assert_eq!(find_urls_bytes(url_of(MAX_URL_BYTES + 1).as_bytes()), []);
 }
 
 #[test]
 fn a_url_over_the_limit_does_not_hide_the_next_one() {
-    let line = format!("{} https://example.com", url_of(MAX_DETECTED_URL_BYTES + 1));
+    let line = format!("{} https://example.com", url_of(MAX_URL_BYTES + 1));
     let found = find_urls_bytes(line.as_bytes());
     assert_eq!(found.len(), 1);
     assert_eq!(
@@ -82,11 +76,11 @@ fn a_url_over_the_limit_does_not_hide_the_next_one() {
 fn a_wrapped_url_over_the_limit_has_no_link_on_any_row() {
     let width = 200;
     let mut buf = Buffer::new(width, 60);
-    buf.insert_text(&text(&url_of(MAX_DETECTED_URL_BYTES)));
-    assert_eq!(links(&mut buf), vec![url_of(MAX_DETECTED_URL_BYTES)]);
+    buf.insert_text(&text(&url_of(MAX_URL_BYTES)));
+    assert_eq!(links(&mut buf), vec![url_of(MAX_URL_BYTES)]);
 
     let mut buf = Buffer::new(width, 60);
-    buf.insert_text(&text(&url_of(MAX_DETECTED_URL_BYTES + 1)));
+    buf.insert_text(&text(&url_of(MAX_URL_BYTES + 1)));
     assert_eq!(links(&mut buf), Vec::<String>::new());
 }
 

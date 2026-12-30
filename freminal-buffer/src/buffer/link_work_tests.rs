@@ -15,7 +15,7 @@ use std::sync::Arc;
 use freminal_common::{
     buffer_states::{
         tchar::TChar,
-        url::{MAX_DETECTED_URL_BYTES, Url, text_comparisons},
+        url::{MAX_URL_BYTES, Url, text_comparisons},
     },
     colors::TerminalColor,
 };
@@ -26,7 +26,7 @@ use crate::buffer::Buffer;
 /// compress.
 fn longest_link(seed: u32) -> Arc<Url> {
     let mut state = seed;
-    let text = (0..MAX_DETECTED_URL_BYTES)
+    let text = (0..MAX_URL_BYTES)
         .map(|_| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             char::from(b'0' + u8::try_from((state >> 24) % 75).unwrap())
@@ -79,7 +79,7 @@ fn scrollback_holds_a_link_once_however_the_rows_are_cut_into_blocks() {
 
     let bounded = |buf: &Buffer, when: &str| {
         let heap = buf.heap_bytes();
-        assert_eq!(heap.url_bytes, MAX_DETECTED_URL_BYTES, "{when}");
+        assert_eq!(heap.url_bytes, MAX_URL_BYTES, "{when}");
         assert!(
             heap.blocks_bytes < ROWS * COLUMNS * 32,
             "{when}: {} bytes of blocks",
