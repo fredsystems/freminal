@@ -2857,8 +2857,7 @@ impl freminal_windowing::App for FreminalGui {
             // Borders are hidden during zoom since there is only one visible pane.
             let central_rect = geometry_interop::rect_from_egui(available_rect);
             let tab_layout = pane_grid::tab_pane_layout(win.tabs.active_tab(), central_rect);
-            let border_width = tab_layout.border_width;
-            let pane_multiplicity = tab_layout.multiplicity;
+            let border_width = tab_layout.borders.width();
             // `tab_pane_layout` works in the toolkit-neutral `geometry::Rect`;
             // `pane_layout` below is consumed by many egui-painting loops
             // further down, so convert once here (eagerly) rather than at
@@ -2875,6 +2874,7 @@ impl freminal_windowing::App for FreminalGui {
                 logical_char_w,
                 logical_char_h,
                 gutter_inset_logical,
+                pane_title_bar: self.config.tabs.pane_title_bar,
             };
 
             let mut all_deferred_actions = Vec::new();
@@ -3414,13 +3414,16 @@ impl freminal_windowing::App for FreminalGui {
 
             for (pane_id, pane_rect) in &pane_layout {
                 // The interior of the pane rect once room is left for the
-                // borders: what the pane draws into.
-                let content_rect = geometry_interop::rect_to_egui(pane_grid::pane_content_rect(
-                    geometry_interop::rect_from_egui(*pane_rect),
-                    central_rect,
-                    pane_multiplicity,
-                    border_width,
-                ));
+                // borders and any title bar: what the terminal draws into.
+                let content_rect = geometry_interop::rect_to_egui(
+                    pane_grid::pane_rects(
+                        geometry_interop::rect_from_egui(*pane_rect),
+                        central_rect,
+                        tab_layout.borders,
+                        &grid_metrics,
+                    )
+                    .content,
+                );
 
                 // Look up the pane mutably for render.
                 let pane_id = *pane_id;
@@ -3921,9 +3924,10 @@ impl freminal_windowing::App for FreminalGui {
             forget_presses_of_unshown_panes(&mut win.tabs, &pane_layout);
 
             // Resize overlay: show a transient cols×rows HUD only
-            // on a genuine OS-window resize, not the last_sent_size churn from
-            // pane-close and zoom toggles (which reset last_sent_size to
-            // (0, 0)) nor the first geometry observation on window creation.
+            // on a genuine OS-window resize, not the grid changes from a pane
+            // close (which resets the survivors' last_sent_size to (0, 0)) or
+            // a zoom toggle (which changes the grid of the panes shown), nor
+            // the first geometry observation on window creation.
             // New tabs and splits do not reset it: a pane starts with its
             // spawn grid recorded as sent.
             // Split-border drags are excluded: the whole-window readout does
@@ -3933,29 +3937,20 @@ impl freminal_windowing::App for FreminalGui {
             // `grid_size_changed` is only a TRIGGER (did any pane's char
             // grid change this frame); the displayed dimensions are the
             // WHOLE terminal content area, not one pane's — the overlay is
-            // window-scoped. Compute cols×rows from `available_rect` (the
-            // central content rect the overlay centers in) using the same
-            // cell size and gutter inset the per-pane sizing uses. For a
-            // single-pane window this is exact; for a split layout it is an
+            // window-scoped. It is the grid of the whole central rect (which
+            // the overlay centers in), counted as a pane's grid is, so it has
+            // no title bar taken off it. For a single-pane window this is the
+            // size the program is told; for a split layout it is an
             // approximate whole-window reading (each pane pays the gutter
-            // individually), which is acceptable for a transient readout.
+            // and title bar individually), which is acceptable for a
+            // transient readout.
             if self.config.notifications.show_resize_overlay
                 && super::window::resize_is_genuine(grid_size_changed, window_genuinely_resized)
             {
-                let window_content_width = (available_rect.width() - gutter_inset_logical).max(0.0);
-                let window_cols = (window_content_width / logical_char_w)
-                    .floor()
-                    .approx_as::<usize>()
-                    .unwrap_or(0)
-                    .max(1);
-                let window_rows = (available_rect.height() / logical_char_h)
-                    .floor()
-                    .approx_as::<usize>()
-                    .unwrap_or(0)
-                    .max(1);
+                let window_grid = pane_grid::pane_grid(central_rect, &grid_metrics);
                 win.published
                     .start_resize_overlay(super::window::ResizeOverlayState {
-                        size: (window_cols, window_rows),
+                        size: (window_grid.cols, window_grid.rows),
                         last_update: now,
                     });
             }
@@ -9429,6 +9424,9 @@ mod pane_move_frame_tests {
                         logical_char_w: 10.0,
                         logical_char_h: 20.0,
                         gutter_inset_logical: 0.0,
+                        // The expected grids are those of the moved panes
+                        // alone.
+                        pane_title_bar: freminal_common::config::PaneTitleBar::Never,
                     },
                     fonts: FontSizes {
                         base: 14.0,

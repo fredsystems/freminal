@@ -2061,7 +2061,7 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
-### B.129 — Show the Running Command in a Pane's Title Bar
+### B.131 — Show the Running Command in a Pane's Title Bar
 
 **Severity: Medium** | **Reference: Task 96, `R96.6`. From reading the code, not run**
 

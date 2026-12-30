@@ -5,8 +5,9 @@
 
 use std::sync::Arc;
 
-use conv2::ConvUtil as _;
+use conv2::{ApproxFrom as _, ConvUtil as _};
 use freminal_common::buffer_states::modes::theme::ColorScheme;
+use freminal_common::config::PaneTitleBar;
 use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_common::terminal_size::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
@@ -14,7 +15,9 @@ use freminal_terminal_emulator::io::InputEvent;
 use tracing::{error, warn};
 
 use super::effective_theme::EffectiveTheme;
+use super::geometry_interop;
 use super::layout_ops::{LayoutPaneSpawn, send_startup_command};
+use super::pane_grid::{PaneGridMetrics, TitleBarPresence, focused_pane_title_bar};
 use super::pane_preset::{PresetForPane, previewing};
 use super::pane_spawn_site::{PaneSpawnSite, pane_spawn_choice};
 use super::restored_session::LayoutOpening;
@@ -66,6 +69,62 @@ pub(super) fn spawn_size_for_grid(
             cell_height.value_as::<usize>().unwrap_or(0),
         ),
     }
+}
+
+/// Whether the focused pane of `win` has a title bar now, as the last frame
+/// laid it out under `setting`. Before a frame has been drawn it has none.
+fn current_title_bar(win: &PerWindowState, setting: PaneTitleBar) -> TitleBarPresence {
+    let tab = win.tabs.active_tab();
+    let (Some(central_rect), Some(inputs)) = (
+        win.published.cached_central_rect(),
+        win.published.pane_pointer_report_inputs(tab.active_pane),
+    ) else {
+        return TitleBarPresence::Absent;
+    };
+    let ppp = inputs.pixels_per_point;
+    let (cell_w, cell_h) = win.terminal_widget.cell_size();
+    let logical = |physical: u32| f32::approx_from(physical).unwrap_or(0.0) / ppp;
+    focused_pane_title_bar(
+        tab,
+        geometry_interop::rect_from_egui(central_rect),
+        &PaneGridMetrics {
+            logical_char_w: logical(cell_w),
+            logical_char_h: logical(cell_h),
+            // The gutter narrows the grid, not the bar.
+            gutter_inset_logical: 0.0,
+            pane_title_bar: setting,
+        },
+    )
+}
+
+/// The columns and rows to start a split's new pane at, from the focused
+/// pane's last sent grid `last`, when that pane has `current` of a title bar.
+///
+/// The new pane gets half of the split axis. Its rows are those it will have
+/// under the title bar `setting` gives a pane of a split tab; a bar is not
+/// taken off when that would leave less than one row. Never smaller than 1x1.
+fn split_grid_estimate(
+    last: (usize, usize),
+    direction: panes::SplitDirection,
+    setting: PaneTitleBar,
+    current: TitleBarPresence,
+) -> (usize, usize) {
+    let (cols, rows) = last;
+    let bar_now = match current {
+        TitleBarPresence::Shown => 1,
+        TitleBarPresence::Absent => 0,
+    };
+    let new_bar = match setting {
+        PaneTitleBar::Split => 1,
+        PaneTitleBar::Never => 0,
+    };
+    let focused_rows = rows.saturating_add(bar_now);
+    let (new_cols, new_rows) = match direction {
+        panes::SplitDirection::Horizontal => (cols / 2, focused_rows),
+        panes::SplitDirection::Vertical => (cols, focused_rows / 2),
+    };
+    // A pane too short for a bar and a row has no bar, and keeps one row.
+    (new_cols.max(1), new_rows.saturating_sub(new_bar).max(1))
 }
 
 /// Where a newly spawned tab is put in the tab strip.
@@ -281,10 +340,12 @@ impl FreminalGui {
     }
 
     /// Compute the initial PTY size for a new split pane, halving along the
-    /// split axis based on the active pane's current dimensions.
+    /// split axis based on the active pane's current dimensions and allowing
+    /// for the title bar the new pane will have.
     pub(super) fn initial_size_for_split(
         win: &PerWindowState,
         direction: panes::SplitDirection,
+        setting: PaneTitleBar,
     ) -> pty::SpawnSize {
         let (cell_w, cell_h) = win.terminal_widget.cell_size();
         let (last_cols, last_rows) = win
@@ -293,15 +354,10 @@ impl FreminalGui {
             .active_pane()
             .map_or((0, 0), |p| p.view_state.last_sent_size);
         if last_cols > 0 && last_rows > 0 {
-            let cols = match direction {
-                panes::SplitDirection::Horizontal => last_cols / 2,
-                panes::SplitDirection::Vertical => last_cols,
-            };
-            let rows = match direction {
-                panes::SplitDirection::Horizontal => last_rows,
-                panes::SplitDirection::Vertical => last_rows / 2,
-            };
-            spawn_size_for_grid(cols.max(1), rows.max(1), cell_w, cell_h)
+            let current = current_title_bar(win, setting);
+            let (cols, rows) =
+                split_grid_estimate((last_cols, last_rows), direction, setting, current);
+            spawn_size_for_grid(cols, rows, cell_w, cell_h)
         } else {
             spawn_size_for_grid(
                 usize::from(DEFAULT_WIDTH),
@@ -343,7 +399,8 @@ impl FreminalGui {
             PresetForPane::look_up(preset_name, &self.config.presets, None);
         let theme = preset.theme(self.shown_theme(win.os_color_scheme));
 
-        let initial_size = Self::initial_size_for_split(win, direction);
+        let initial_size =
+            Self::initial_size_for_split(win, direction, self.config.tabs.pane_title_bar);
 
         // Pre-allocate pane id so it can be threaded into recording.
         let new_pane_id = self
@@ -660,6 +717,88 @@ mod tests {
         let size = terminal_size_for_grid(usize::MAX, 1, 2, 1);
         assert_eq!(size.pixel_width, usize::MAX);
     }
+
+    // ── the size a split's new pane starts at ────────
+
+    use super::{TitleBarPresence, split_grid_estimate};
+    use crate::gui::panes::SplitDirection::{Horizontal, Vertical};
+    use freminal_common::config::PaneTitleBar::{Never, Split};
+
+    #[test]
+    fn a_split_without_title_bars_halves_the_split_axis() {
+        let absent = TitleBarPresence::Absent;
+        assert_eq!(
+            split_grid_estimate((81, 31), Horizontal, Never, absent),
+            (40, 31)
+        );
+        assert_eq!(
+            split_grid_estimate((81, 31), Vertical, Never, absent),
+            (81, 15)
+        );
+    }
+
+    /// A lone pane of 30 rows: beside it the new pane has 30 rows, one of them
+    /// its bar; below it, 15 rows, one of them its bar.
+    #[test]
+    fn the_first_split_allows_for_the_new_title_bar() {
+        let absent = TitleBarPresence::Absent;
+        assert_eq!(
+            split_grid_estimate((80, 30), Horizontal, Split, absent),
+            (40, 29)
+        );
+        assert_eq!(
+            split_grid_estimate((80, 30), Vertical, Split, absent),
+            (80, 14)
+        );
+    }
+
+    /// A pane with a bar over 29 rows is 30 rows high.
+    #[test]
+    fn splitting_a_pane_that_has_a_bar_counts_the_bar_as_room() {
+        let shown = TitleBarPresence::Shown;
+        assert_eq!(
+            split_grid_estimate((80, 29), Horizontal, Split, shown),
+            (40, 29)
+        );
+        assert_eq!(
+            split_grid_estimate((80, 29), Vertical, Split, shown),
+            (80, 14)
+        );
+        // The bar goes away with the setting, so its row is terminal again.
+        assert_eq!(
+            split_grid_estimate((80, 29), Horizontal, Never, shown),
+            (40, 30)
+        );
+        assert_eq!(
+            split_grid_estimate((80, 29), Vertical, Never, shown),
+            (80, 15)
+        );
+    }
+
+    #[test]
+    fn a_tiny_split_is_never_below_one_by_one() {
+        let absent = TitleBarPresence::Absent;
+        for direction in [Horizontal, Vertical] {
+            assert_eq!(
+                split_grid_estimate((1, 1), direction, Split, absent),
+                (1, 1)
+            );
+        }
+        // Two rows stacked: one each, which has no room for a bar.
+        assert_eq!(
+            split_grid_estimate((80, 2), Vertical, Split, absent),
+            (80, 1)
+        );
+        // Four rows stacked: two each, the bar and one row.
+        assert_eq!(
+            split_grid_estimate((80, 4), Vertical, Split, absent),
+            (80, 1)
+        );
+        assert_eq!(
+            split_grid_estimate((80, 6), Vertical, Split, absent),
+            (80, 2)
+        );
+    }
 }
 
 /// The spawn sites each entry point passes, observed through the spawns the
@@ -672,7 +811,10 @@ mod tests {
 #[cfg(test)]
 #[cfg(unix)]
 mod spawn_site_tests {
-    use super::{PaneSpawnSite, panes, spawn_size_for_grid};
+    use super::{
+        PaneSpawnSite, PaneTitleBar, TitleBarPresence, current_title_bar, panes,
+        spawn_size_for_grid,
+    };
     use crate::gui::FreminalGui;
     use crate::gui::effective_theme::EffectiveTheme;
     use crate::gui::layout_ops::{LayoutPaneSpawn, PendingLayoutWindow};
@@ -680,6 +822,7 @@ mod spawn_site_tests {
     use crate::gui::pane_preset::PanePreset;
     use crate::gui::pane_preset::test_support::{ask_shell, private_shell, with_presets};
     use crate::gui::pty::spawn_recorder::{self, RecordedProgram, RecordedSpawn};
+    use crate::gui::published_frame_state::PanePointerReportInputs;
     use crate::gui::renderer::WindowPostRenderer;
     use crate::gui::restored_session::{LayoutOpening, LayoutSource};
     use crate::gui::test_support::{RecordingSink, gui_with_windows};
@@ -971,6 +1114,79 @@ mod spawn_site_tests {
         let tab = win.tabs.active_tab();
         assert_ne!(tab.active_pane, old);
         assert_eq!(tab.zoomed_pane, None);
+    }
+
+    /// Publish what a drawn frame publishes for the focused pane: a central
+    /// area `rows` cells high at a scale of 1, and a last sent grid.
+    fn drawn(win: &mut PerWindowState, rows: u16, last_sent: (usize, usize)) {
+        let (_, cell_h) = win.terminal_widget.cell_size();
+        let height = f32::from(u16::try_from(cell_h).expect("a small cell")) * f32::from(rows);
+        win.published
+            .publish_cached_central_rect(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, height),
+            ));
+        let focused = win.tabs.active_tab().active_pane;
+        win.published.publish_pane_pointer_report_inputs(
+            focused,
+            PanePointerReportInputs {
+                pixels_per_point: 1.0,
+                ..PanePointerReportInputs::default()
+            },
+        );
+        if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(focused) {
+            pane.view_state.last_sent_size = last_sent;
+        }
+    }
+
+    /// The estimate reads whether the focused pane has a bar from the last
+    /// frame's layout. With 29 rows sent, a pane without one gives 29 / 2 - 1
+    /// = 13 rows and a pane with one (29 + 1) / 2 - 1 = 14.
+    #[test]
+    fn a_splits_starting_rows_follow_the_focused_panes_title_bar() {
+        let (gui, mut win) = gui_with_one_window();
+        let split = panes::SplitDirection::Vertical;
+        let rows = |win: &PerWindowState| {
+            FreminalGui::initial_size_for_split(win, split, PaneTitleBar::Split)
+                .terminal
+                .height
+        };
+
+        assert_eq!(
+            current_title_bar(&win, PaneTitleBar::Split),
+            TitleBarPresence::Absent,
+            "nothing drawn yet"
+        );
+        drawn(&mut win, 30, (80, 29));
+        assert_eq!(rows(&win), 13, "a lone pane has no bar");
+
+        gui.spawn_split_pane(&mut win, panes::SplitDirection::Horizontal);
+        drawn(&mut win, 30, (40, 29));
+        assert_eq!(rows(&win), 14, "a split pane has one");
+
+        win.tabs.active_tab_mut().zoomed_pane = Some(win.tabs.active_tab().active_pane);
+        drawn(&mut win, 30, (80, 29));
+        assert_eq!(rows(&win), 13, "a zoomed pane has none");
+    }
+
+    /// The new pane starts at the estimate made with the configured setting,
+    /// which is the grid it records as sent: half of 30 rows, less its bar
+    /// when panes have one.
+    #[test]
+    fn a_split_starts_its_pane_at_the_configured_title_bar_setting() {
+        for (setting, rows) in [(PaneTitleBar::Split, 14), (PaneTitleBar::Never, 15)] {
+            let (mut gui, mut win) = gui_with_one_window();
+            gui.config.tabs.pane_title_bar = setting;
+            drawn(&mut win, 30, (80, 30));
+
+            gui.spawn_split_pane(&mut win, panes::SplitDirection::Vertical);
+
+            assert_eq!(
+                split_of(&win).view_state.last_sent_size,
+                (80, rows),
+                "{setting:?}"
+            );
+        }
     }
 
     #[test]

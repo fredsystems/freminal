@@ -29,7 +29,7 @@
 //!   and it does not decide `FrameDamage`.
 //! * [`WindowFixture::decide_pane_frame`] is one frame's pane geometry and
 //!   damage decisions, calling the real functions in the order `update()`
-//!   does: `tab_pane_layout` for the active tab, `pane_content_rect` and
+//!   does: `tab_pane_layout` for the active tab, `pane_rects` and
 //!   `pane_grid` for each pane, the chrome staging above, then
 //!   `decide_frame_damage` and `decide_chrome_damage` composed by
 //!   `compose_with_chrome_damage`. It draws nothing, and its pane damage is the
@@ -143,7 +143,7 @@ use freminal_common::buffer_states::program_status::{
     MAX_PROGRAM_STATUS_RECORDS, ProgramStatusId, Progress, ReportedState,
 };
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
-use freminal_common::config::{Config, NotificationsConfig, ProgramStatusUrgency};
+use freminal_common::config::{Config, NotificationsConfig, PaneTitleBar, ProgramStatusUrgency};
 use freminal_common::geometry::{Rect, point};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand};
@@ -161,7 +161,7 @@ use crate::gui::geometry_interop;
 use crate::gui::hidden_resize::SETTLE_DELAY;
 use crate::gui::hidden_sizing::{CellSizes, FontSizes, HiddenGeometry, HiddenSizing};
 use crate::gui::osc99::WindowMinimized;
-use crate::gui::pane_grid::{PaneGridMetrics, pane_content_rect, pane_grid, tab_pane_layout};
+use crate::gui::pane_grid::{PaneGridMetrics, pane_grid, pane_rects, tab_pane_layout};
 use crate::gui::pane_visibility::PaneVisibilityHandle;
 use crate::gui::panes::reflow_anchors::follow_reflows_in_tabs;
 use crate::gui::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
@@ -453,15 +453,11 @@ impl WindowFixture {
             logical_char_w: CELL_WIDTH,
             logical_char_h: CELL_HEIGHT,
             gutter_inset_logical: 0.0,
+            pane_title_bar: PaneTitleBar::Split,
         };
         for (_, pane_rect) in &layout.panes {
-            let content = pane_content_rect(
-                *pane_rect,
-                central,
-                layout.multiplicity,
-                layout.border_width,
-            );
-            std::hint::black_box(pane_grid(content, &metrics));
+            let rects = pane_rects(*pane_rect, central, layout.borders, &metrics);
+            std::hint::black_box(pane_grid(rects.content, &metrics));
         }
 
         let signals = self.stage_signals();
@@ -800,6 +796,7 @@ impl HiddenSizingFixture {
             logical_char_w: HIDDEN_CELL_LOGICAL.0,
             logical_char_h: HIDDEN_CELL_LOGICAL.1,
             gutter_inset_logical: 0.0,
+            pane_title_bar: PaneTitleBar::Split,
         }
     }
 
@@ -934,13 +931,8 @@ impl HiddenSizingFixture {
             .panes
             .iter()
             .map(|(_, pane_rect)| {
-                let content = pane_content_rect(
-                    *pane_rect,
-                    central,
-                    layout.multiplicity,
-                    layout.border_width,
-                );
-                let grid = pane_grid(content, &metrics);
+                let rects = pane_rects(*pane_rect, central, layout.borders, &metrics);
+                let grid = pane_grid(rects.content, &metrics);
                 grid.cols.saturating_mul(grid.rows)
             })
             .fold(0, usize::saturating_add)

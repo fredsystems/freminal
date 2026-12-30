@@ -3500,7 +3500,7 @@ name of its folder. The titles of inactive panes are invisible without it.
 title, a program that sets its own title, and any pane by its folder. It does **not** show the command a
 pane is running. The motivation written at activation named `htop` and `cargo watch`; unless something
 sets a title for them, such a pane shows what the shell last set, or its folder. Showing the running
-command is a task of its own, `FUTURE_PLANS.md` B.129.
+command is a task of its own, `FUTURE_PLANS.md` B.131.
 
 ### Task 96 recon, checked against the code
 
@@ -3538,7 +3538,7 @@ All by the orchestrator, 2026-12-30.
   typed by the user, and a program's title is already capped.
 - **`R96.5`** — the bar shows the title; if that is empty or `Terminal`, the last part of the OSC 7 folder;
   else `Terminal`. No PID, which is missing on some platforms and for a held pane.
-- **`R96.6`** — the running command is B.129, not this task.
+- **`R96.6`** — the running command is B.131, not this task.
 - **`R96.7`** — a tab bar that is not drawn must not force a full present (`96.C2`), or the damage rule
   would hold only for inactive panes.
 - **`R96.8`** — one shared zoom function, without the `forget_sent_size` step.
@@ -3552,6 +3552,14 @@ All by the orchestrator, 2026-12-30.
   nothing reports it. It happened in 96.3: a restart left the default as `never`. That would have
   shipped the feature turned off, noticed only by a test that asserts the default.
   Break checks therefore run in a copy of the tree, never in the worktree.
+- **`R96.12`** — the instruction cost of the geometry is accepted, on the absolute figures and because it
+  grows with the number of panes only ("Task 96 cost of the geometry", below).
+- **`R96.13`** — a break check needs a control. Cargo can treat a restored file as unchanged and run the last
+  broken build again, which falsifies a result in either direction. Before each break the unbroken code is
+  built with new file times and must pass; whether cargo recompiled is recorded; a compile error is not a
+  caught break. All 68 breaks of 96.1 to 96.4 were run again this way and all were caught. One had not been
+  the first time, in 96.3: it replaced the option with its default, and the default was then the leftover
+  `never` of `R96.11`, which is the value its test expects.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -3573,7 +3581,7 @@ Each new test is shown to fail with the code it covers broken.
    | --------------------------------------- | ------------ |
    | `pane_frame/steady/4`                   | 2,379        |
    | `pane_frame/inactive_title_change/4`    | 2,379        |
-   | `hidden_sizing` `steady/16x4`, both IDs | 17,329       |
+   | `hidden_sizing/steady/16x4`             | 17,329       |
    | `hidden_sizing/active_grid/4`           | 1,251        |
    | `hidden_sizing/drag/16x4`               | 6,105,520    |
    | `stage_chrome_steady_frame`             | 1,518        |
@@ -3590,12 +3598,63 @@ Each new test is shown to fail with the code it covers broken.
    uses it, the split estimate included. Bar and content tile the pane. Row counts are checked against
    values computed by hand for shown, hidden, zoomed-font and too-short panes. The first switch to a hidden
    tab sends no resize. The resize overlay reports the shared function's rows, checked against a value
-   computed by hand (`R96.10`). Includes `96.C1`.
+   computed by hand (`R96.10`). Includes `96.C1`. **Done.** Until 96.6 draws the bar, its row is empty.
+   What a later reader will doubt, each pinned by a test:
+   - Rows 20 px high: a 39 px pane keeps its single row and gets no bar; a 40 px pane gets the bar and one
+     row. Neither falls back to 10 rows.
+   - A hidden tab at another font size has a bar of its own cell height: 21 rows, where the shown tab's cell
+     height would give 22. Getting that wrong is the first-switch flash Task 158 fixed.
+   - The tolerance that fixes `96.C1` does not just hide rounding: at all six display scales tested, a pane
+     one physical pixel short of a row still loses it.
+
+   **Not covered by a test: that the resize overlay uses the shared function.** The overlay now calls that
+   function, but it does so inside `update()`, which this test doesn't run. If someone later put separate
+   arithmetic back there, no test would fail. This is `FUTURE_PLANS.md` B.126: `App::update` has 1,396
+   measured lines and no test runs any of them. The hands-on step "the resize overlay against `stty size`"
+   is what checks it.
 5. **96.5 — Damage (gate).** `PaneBarSample`. An inactive title change gives `Partial` with that bar's
    rectangle and nothing else; an unchanged frame gives `None`. Includes `96.C2`.
 6. **96.6 — Painting.** The bar, its text cut before layout, a click that focuses, and the broadcast label
    below the bar.
 7. **96.7 — Close-out.** Callgrind comparison, `docs/`, changelog, hands-on steps, whole-branch review.
+
+### Task 96 cost of the geometry
+
+**A user who sets `never` pays about 20 instructions per pane per frame, three quarters of it the rounding
+bug fix.** **The bar's own cost, about 31 instructions per hidden pane, is paid only with `split`.**
+
+Instructions added to one pass of each benchmark, over the code before the bar:
+
+| Part                    | `steady/16x4` (60 hidden panes) | `active_grid/4` (4 shown panes) | Paid by      |
+| ----------------------- | ------------------------------- | ------------------------------- | ------------ |
+| `96.C1`, the rounding   | 900                             | 60                              | everyone     |
+| The restructured code   | 270                             | 4                               | everyone     |
+| **Total with `never`**  | **1,170** (17,329 to 18,499)    | **64** (1,251 to 1,315)         |              |
+| The bar                 | 1,861                           | 85                              | `split` only |
+| **Total with `split`**  | **3,031** (17,329 to 20,360)    | **149** (1,251 to 1,400)        |              |
+
+These are narrow benchmarks of pane geometry. **No whole-frame instruction count exists**, so none of this
+says what share of a frame it is.
+
+The cost is **per pane**. It does not grow with a program's output or with the window's size, so nothing a
+program running in the terminal does can raise it. The worst case measured adds about 3,000 instructions to a
+frame of a window with 64 panes.
+
+The other benchmarks, with `split`: `pane_frame`, both cases, 2,379 to 2,559; a whole drag of over 120 frames,
+414,593 more on 6.1 million; `stage_chrome_steady_frame` within 17 of its 1,518. In `damage_decision`,
+`unchanged_frame` (231) and `cursor_only_*` (297) are identical. The other two vary between runs of one
+binary: **the baseline binary, run again, gave 5,979 to 6,463** for `bounded_*`, against 6,056 to 6,468 now,
+and its measured functions have the same counts in both builds; the difference is inside the allocator.
+
+### Task 96 hands-on steps
+
+Nobody has seen any of this on screen. Completed in 96.7.
+
+- **The resize overlay against `stty size`.** In a window with one tab and one pane, at a display scale of
+  1.25 or 1.5, resize the window by its edge to several heights, one pixel at a time if the window manager
+  allows it. After each, run `stty size`. _Expect:_ the overlay's rows and columns equal the shell's every
+  time. _On `main`:_ equal as well, since both copies of the arithmetic rounded alike; this step guards
+  against the two separating again.
 
 ### Task 96 cleanup entries
 
@@ -3604,7 +3663,7 @@ Each new test is shown to fail with the code it covers broken.
   divided by the scale, so a pane that holds an exact number of rows can divide to just under it and lose
   one: 110 px of 11 px cells at scale 1.25. _Impact:_ one unused row, or with the bar two rows lost where
   one is meant. _Scope:_ `pane_grid`. _Verify:_ exact multiples at the common scales against whole-number
-  arithmetic on physical pixels. **Home: 96.4.**
+  arithmetic on physical pixels. **Fixed in 96.4.**
 - **`96.C2` — A tab bar that is not drawn still forces a full present** (`begin_chrome_snapshot`,
   `window.rs`; called from `app_impl.rs`). Found while classifying the bar's damage. With one tab the tab
   bar is hidden by default, yet a new title of the active pane presents the whole window. _Impact:_ cost

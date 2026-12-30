@@ -735,6 +735,9 @@ impl FreminalGui {
                     logical_char_w: f32::approx_from(cell_w).unwrap_or(0.0) / ppp,
                     logical_char_h: f32::approx_from(cell_h).unwrap_or(0.0) / ppp,
                     gutter_inset_logical,
+                    // This grid is the whole window's, which holds no pane
+                    // title bar.
+                    pane_title_bar: freminal_common::config::PaneTitleBar::Never,
                 },
             );
             return super::tab_spawning::spawn_size_for_grid(grid.cols, grid.rows, cell_w, cell_h);
@@ -2166,6 +2169,7 @@ mod spawn_site_tests {
                         logical_char_w: 10.0,
                         logical_char_h: 20.0,
                         gutter_inset_logical: 0.0,
+                        pane_title_bar: freminal_common::config::PaneTitleBar::Never,
                     },
                     fonts: FontSizes {
                         base: 14.0,
