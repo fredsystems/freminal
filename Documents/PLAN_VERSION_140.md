@@ -1975,6 +1975,61 @@ frame late. That is never seen, because egui asks for another frame at once afte
 events (`InputState::wants_repaint_after`). Only appearance rests on it. If anything that must be correct
 comes to rely on it, it belongs in `EGUI_UPGRADE_ASSUMPTIONS.md`.
 
+### Task 79 hands-on steps
+
+For the maintainer's one validation run of v0.14.0. **Nobody has seen any of this on screen yet**: it has
+been checked only by automated tests. The steps cover 79.1 to 79.2; the theme editor's are added with 79.8.
+
+_Setup._ Put this in a file, for example `/tmp/theme-test.toml`:
+
+```toml
+[theme]
+mode = "dark"
+```
+
+Start freminal with it, a state directory of its own so the real saved session is not touched, and no
+restored session:
+
+```sh
+XDG_STATE_HOME=/tmp/theme-test-state freminal --config /tmp/theme-test.toml --working-directory ~
+```
+
+Press Ctrl+Shift+Comma, open the Theme tab, and place Settings so that the terminal stays in view. Do the
+steps in order. Everything said about `main` comes from reading its code; the steps were not run there.
+`main` means the code before Task 79, whose Theme tab has two dropdowns and previews only a chosen theme.
+
+1. **Do:** rest the pointer on Dracula in the dark list. **Expect:** after a short pause the terminal turns
+   Dracula. **On `main`:** fails; pointing at a theme previews nothing.
+2. **Do:** sweep the pointer quickly down the list and off it. **Expect:** the terminal does not flash
+   through the themes. **On `main`:** passes, because nothing is previewed. Only this task can break it.
+3. **Do:** keep the pointer off the lists. **Expect:** the terminal is Catppuccin Mocha again.
+   **On `main`:** passes, for the same reason.
+4. **Do:** press Tab until a theme in the dark list is highlighted (Catppuccin Mocha, the current one), then
+   press Down once. **Expect:** the next theme is highlighted and, after the pause, previewed.
+   **On `main`:** fails; arrows move through an open dropdown and preview nothing.
+5. **Do:** press Enter. **Expect:** the highlighted theme becomes the selected one. **On `main`:** passes;
+   Enter chooses in an open dropdown too.
+6. **Do:** press Cancel, then Discard. **Expect:** the terminal is Catppuccin Mocha again. **On `main`:**
+   passes.
+7. **Do:** open Settings again, point at a few themes without clicking, then press Cancel. **Expect:**
+   Settings closes without asking about unsaved changes. **On `main`:** passes; pointing does nothing there.
+
+_A question only the maintainer can answer:_ does the 200 ms pause before a preview feel right? It is there
+so that crossing the list cannot flash the terminals (`79.C6`), and it bounds the changes pointing causes to
+five a second. A shorter pause weakens that bound.
+
+_Accepted, not a flash:_ switching the mode or resetting to defaults can move the rows a little under a
+resting pointer, and the theme now under it is previewed. It happens once, after the pause, like pointing at
+any row.
+
+_Left out on purpose,_ because automated tests cover them:
+
+- A pane whose preset sets the theme it shows keeps it while others preview.
+- The old `[theme] name` key: Settings shows that theme, and another can be chosen (`79.C1`, `79.C8`).
+- A config managed by another tool: nothing can be chosen or previewed, and Page Up and Page Down scroll.
+- Two windows with different light or dark preferences in `auto` mode (`79.C2`).
+- Enter or Space held on a button while the pointer rests on a theme (`79.C6`).
+
 ### Task 79 cleanup entries
 
 - **`79.C1` — With the old `[theme] name` key set, Settings shows the wrong dark theme** (`settings.rs`,
