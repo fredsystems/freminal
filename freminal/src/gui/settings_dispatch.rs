@@ -1793,6 +1793,7 @@ mod tests {
     use crate::gui::ligature_shaping::LigatureShaping;
     use crate::gui::pane_preset::test_support::{give_preset, looks, theme_events, with_presets};
     use crate::gui::settings::{SettingsAction, SettingsModal, SettingsTab};
+    use crate::gui::settings_theme::tests::{prompt_button, the_control};
     use crate::gui::test_support::RecordingSink;
     use freminal_common::config::ConfigLayerCandidates;
     use freminal_common::config::CursorShapeConfig;
@@ -2469,7 +2470,10 @@ mod tests {
         gui: crate::gui::FreminalGui,
         panes: Vec<crossbeam_channel::Receiver<InputEvent>>,
         ctx: egui::Context,
+        /// The time on the clock of the Settings window that is open.
         clock: f64,
+        /// When that window was opened: its clock starts at 0.
+        opened: f64,
         /// How high the Settings window is.
         height: f32,
         tree: egui::accesskit::TreeUpdate,
@@ -2504,24 +2508,57 @@ mod tests {
                 panes,
                 ctx,
                 clock,
+                opened: 0.0,
                 height: 4000.0,
                 tree: tree.expect("an accessibility tree"),
                 _dir: dir,
             }
         }
 
+        /// The time across every Settings window the session has had.
+        fn now(&self) -> f64 {
+            self.opened + self.clock
+        }
+
+        /// End the session if Settings has closed, as the app does.
+        fn end_if_closed(&mut self) {
+            if !self.gui.settings_modal.is_open {
+                self.gui
+                    .end_settings_session(&RecordingSink::default(), None);
+            }
+        }
+
+        /// Open Settings on the Theme tab in a new window, `away` seconds
+        /// after the last frame, and draw its first frame.
+        fn reopen(&mut self, away: f64) {
+            self.opened += self.clock + away;
+            self.clock = 0.0;
+            self.ctx = egui::Context::default();
+            self.ctx.enable_accesskit();
+            let config = self.gui.config.clone();
+            self.gui
+                .settings_modal
+                .open_to_tab(&config, Vec::new(), SettingsTab::Theme);
+            self.gui.applied_preview = self.gui.settings_modal.committed_preview().clone();
+            self.frame_after(0.0, Vec::new());
+        }
+
         fn node(&self, label: &str) -> (egui::accesskit::NodeId, egui::Pos2) {
+            let id = the_control(&self.tree, label);
+            let place = self.place(id).expect("the control has bounds");
+            (id, place)
+        }
+
+        /// The middle of the control `id`, if it has a place.
+        fn place(&self, id: egui::accesskit::NodeId) -> Option<egui::Pos2> {
             use conv2::ConvUtil;
-            let (id, node) = self
-                .tree
-                .nodes
-                .iter()
-                .find(|(_, node)| node.label() == Some(label))
-                .expect("the control is in the tree");
-            let bounds = node.bounds().expect("the control has bounds");
+            let (_, node) = self.tree.nodes.iter().find(|(node_id, _)| *node_id == id)?;
+            let bounds = node.bounds()?;
             let mid = |a: f64, b: f64| a.midpoint(b).approx_as::<f32>().expect("finite");
-            let center = egui::pos2(mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1));
-            (*id, center)
+            Some(egui::pos2(
+                mid(bounds.x0, bounds.x1),
+                mid(bounds.y0, bounds.y1),
+            ))
         }
 
         fn frame_after(&mut self, seconds: f64, events: Vec<egui::Event>) {
@@ -2771,12 +2808,7 @@ mod tests {
         for _ in 0..3 {
             tree = settings_frame(&mut gui, &ctx, &mut clock, Vec::new()).or(tree);
         }
-        let ok = tree
-            .expect("an accessibility tree")
-            .nodes
-            .iter()
-            .find_map(|(id, node)| (node.label() == Some("OK")).then_some(*id))
-            .expect("the OK button");
+        let ok = the_control(&tree.expect("an accessibility tree"), "OK");
         let press = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
             action: egui::accesskit::Action::Click,
             target_tree: egui::accesskit::TreeId::ROOT,
@@ -3644,7 +3676,7 @@ mod tests {
                     if *last != seen {
                         *last = seen;
                         if count == Count::Yes {
-                            at.push(session.clock);
+                            at.push(session.now());
                         }
                     }
                 }
@@ -3773,6 +3805,64 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_held_move_at_the_end_and_a_trembling_pointer_stay_under_the_flash_limit() {
+        // Each is left long enough to settle, so the two take turns.
+        for gap in [0.25, 0.45] {
+            let mut session = flash_session(ThemeMode::Dark);
+            session.request(egui::accesskit::Action::Focus, "mine (custom), light theme");
+            let rest = session.node("Dracula, dark theme").1;
+            session.hover(rest);
+            let mut changes = Changes::default();
+            changes.take(&session, Count::No);
+
+            for n in 0..8 {
+                let off = if n % 2 == 0 { 1.0 } else { 0.0 };
+                let moved = egui::Event::PointerMoved(rest + egui::vec2(off, 0.0));
+                for event in [repeated(egui::Key::ArrowDown), moved] {
+                    counted_frame(&mut session, &mut changes, 0.001, vec![event]);
+                    for _ in 0..10 {
+                        counted_frame(&mut session, &mut changes, gap / 10.0, Vec::new());
+                    }
+                }
+            }
+
+            let worst = changes.worst();
+            assert!(worst <= MOST_PER_SECOND, "every {gap}: {worst} in a second");
+            assert!(worst >= 2, "every {gap}: nothing was previewed");
+        }
+    }
+
+    #[test]
+    fn closing_and_reopening_settings_stays_under_the_flash_limit() {
+        let mut session = flash_session(ThemeMode::Dark);
+        let mut changes = Changes::default();
+        changes.take(&session, Count::No);
+        for _ in 0..12 {
+            session.reopen(0.0);
+            changes.take(&session, Count::Yes);
+            let row = session.node("Dracula, dark theme").1;
+            // Point at a row and wait for it to be previewed.
+            for events in [row - egui::vec2(1.0, 0.0), row].map(egui::Event::PointerMoved) {
+                counted_frame(&mut session, &mut changes, 0.001, vec![events]);
+            }
+            for _ in 0..30 {
+                counted_frame(&mut session, &mut changes, 0.025, Vec::new());
+                if session.gui.settings_modal.theme_pointed().is_some() {
+                    break;
+                }
+            }
+            assert_eq!(session.gui.settings_modal.theme_pointed(), Some("dracula"));
+            assert!(session.gui.settings_modal.request_close());
+            session.end_if_closed();
+            changes.take(&session, Count::Yes);
+        }
+
+        let worst = changes.worst();
+
+        assert!(worst <= MOST_PER_SECOND, "{worst} in a second");
+    }
+
     /// A repeatable sequence of numbers (xorshift).
     struct Random(u64);
 
@@ -3802,7 +3892,24 @@ mod tests {
         os: ColorScheme,
         os_ctx: egui::Context,
         changes: Changes,
+        pace: Pace,
     }
+
+    /// How fast the user of a [`Monkey`] is.
+    #[derive(Clone, Copy)]
+    enum Pace {
+        Easy,
+        /// Frames close together, and Settings closed and opened often.
+        Hurried,
+    }
+
+    /// Whether a control of this name is a row of the theme lists.
+    fn is_row(label: &str) -> bool {
+        label.ends_with(" theme") && label.contains(", ")
+    }
+
+    /// A control of a [`ThemeSession`], and where it is.
+    type Control = (egui::accesskit::NodeId, egui::Pos2);
 
     impl Monkey {
         fn new(seed: u64) -> Self {
@@ -3821,6 +3928,11 @@ mod tests {
                 os: ColorScheme::Dark,
                 os_ctx: egui::Context::default(),
                 changes,
+                pace: if seed % 2 == 0 {
+                    Pace::Easy
+                } else {
+                    Pace::Hurried
+                },
             }
         }
 
@@ -3841,39 +3953,99 @@ mod tests {
             modal.theme_pointed().map(str::to_owned)
         }
 
-        /// The names and places of the controls on screen that `wanted` takes.
-        fn on_screen(&self, wanted: impl Fn(&str) -> bool) -> Vec<(String, egui::Pos2)> {
-            self.session
+        /// The controls on screen whose name `wanted` takes, from the top.
+        /// The tree's own order differs between toolchains.
+        fn on_screen(&self, wanted: impl Fn(&str) -> bool) -> Vec<Control> {
+            let mut found: Vec<Control> = self
+                .session
                 .tree
                 .nodes
                 .iter()
-                .filter_map(|(_, node)| node.label())
-                .filter(|label| wanted(label))
-                .map(|label| (label.to_owned(), self.session.node(label).1))
+                .filter(|(_, node)| node.label().is_some_and(&wanted))
+                .filter_map(|&(id, _)| Some((id, self.session.place(id)?)))
                 .filter(|(_, at)| (0.0..self.session.height).contains(&at.y))
-                .collect()
+                .collect();
+            found.sort_by(|(_, a), (_, b)| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+            found
         }
 
-        fn some_control(&mut self, wanted: impl Fn(&str) -> bool) -> Option<(String, egui::Pos2)> {
+        /// One of them, at random.
+        fn some_control(&mut self, wanted: impl Fn(&str) -> bool) -> Option<Control> {
             let found = self.on_screen(wanted);
-            (!found.is_empty()).then(|| found[self.random.below(found.len())].clone())
+            (!found.is_empty()).then(|| found[self.random.below(found.len())])
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) {
-            let wait = self
-                .random
-                .of(&[0.008, 0.016, 0.05, 0.1, 0.19, 0.21, 0.25, 0.3, 0.5]);
+            let wait = match self.pace {
+                Pace::Easy => self
+                    .random
+                    .of(&[0.008, 0.016, 0.05, 0.1, 0.19, 0.21, 0.25, 0.3, 0.5]),
+                Pace::Hurried => self.random.of(&[0.001, 0.008, 0.016, 0.05, 0.21]),
+            };
             let before = self.drafted();
             let pointed = self.pointed();
             self.session.frame_after(wait, events);
-            // The same theme pointed at before and after is an edit of it.
-            let edited = pointed.is_some() && pointed == self.pointed();
+            // The same theme pointed at before and after is an edit of it,
+            // unless the window has closed, which reverts the preview.
+            let open = self.session.gui.settings_modal.is_open;
+            let edited = open && pointed.is_some() && pointed == self.pointed();
             let count = if edited || before != self.drafted() {
                 Count::No
             } else {
                 Count::Yes
             };
             self.changes.take(&self.session, count);
+            self.end_if_closed();
+        }
+
+        fn end_if_closed(&mut self) {
+            self.session.end_if_closed();
+            self.changes.take(&self.session, Count::Yes);
+        }
+
+        fn reopen(&mut self) {
+            let away = self.random.of(&[0.0, 0.008, 0.05, 0.3, 0.6, 2.0]);
+            self.session.reopen(away);
+            self.changes.take(&self.session, Count::Yes);
+            // Often the user goes straight back to a theme.
+            if self.random.below(2) == 0
+                && let Some((_, at)) = self.some_control(is_row)
+            {
+                self.move_to(at);
+                self.move_to(at + egui::vec2(1.0, 0.0));
+            }
+        }
+
+        /// The terminal window that owns Settings closes, discarding what was
+        /// not applied.
+        fn discard_from_owner(&mut self) {
+            let window_id = WindowId::for_test(1);
+            let gui = &mut self.session.gui;
+            let mut win = gui.windows.remove(&window_id).expect("the window");
+            gui.settings_modal.is_open = false;
+            gui.discard_settings_from(&mut win, &RecordingSink::default());
+            gui.windows.insert(window_id, win);
+            self.changes.take(&self.session, Count::Yes);
+        }
+
+        /// Close the window one of the ways a user can.
+        fn close(&mut self) {
+            use egui::accesskit::Action::Click;
+            match self.random.below(5) {
+                0 => self.click("OK", Click),
+                1 => self.click("Cancel", Click),
+                // The window's own close button.
+                2 => {
+                    let _ = self.session.gui.settings_modal.request_close();
+                    self.frame(Vec::new());
+                }
+                // The owning window closes, with nothing to ask about.
+                3 => {
+                    self.session.gui.settings_modal.is_open = false;
+                    self.end_if_closed();
+                }
+                _ => self.discard_from_owner(),
+            }
         }
 
         fn move_to(&mut self, at: egui::Pos2) {
@@ -3881,16 +4053,23 @@ mod tests {
             self.frame(vec![egui::Event::PointerMoved(at)]);
         }
 
+        /// Ask `action` of a control called `label`, if one is on screen:
+        /// any one of them, as there are two called Cancel while the prompt
+        /// is up.
         fn click(&mut self, label: &str, action: egui::accesskit::Action) {
-            if !self.on_screen(|found| found == label).is_empty() {
-                let request = egui::accesskit::ActionRequest {
-                    action,
-                    target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node: self.session.node(label).0,
-                    data: None,
-                };
-                self.frame(vec![egui::Event::AccessKitActionRequest(request)]);
+            if let Some((id, _)) = self.some_control(|found| found == label) {
+                self.request(id, action);
             }
+        }
+
+        fn request(&mut self, id: egui::accesskit::NodeId, action: egui::accesskit::Action) {
+            let request = egui::accesskit::ActionRequest {
+                action,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: id,
+                data: None,
+            };
+            self.frame(vec![egui::Event::AccessKitActionRequest(request)]);
         }
 
         fn wheel(&mut self) {
@@ -3973,8 +4152,15 @@ mod tests {
 
         fn step(&mut self) {
             use egui::accesskit::Action::{Click, Focus};
-            let is_row = |label: &str| label.ends_with(" theme") && label.contains(", ");
-            match self.random.below(16) {
+            if !self.session.gui.settings_modal.is_open {
+                self.reopen();
+                return;
+            }
+            if matches!(self.pace, Pace::Hurried) && self.random.below(8) == 0 {
+                self.close();
+                return;
+            }
+            match self.random.below(21) {
                 // A pointer that trembles.
                 0 | 1 => {
                     let off = self.random.of(&[-1.0, 1.0]);
@@ -4001,13 +4187,34 @@ mod tests {
                         egui::Key::Home,
                         egui::Key::End,
                         egui::Key::Escape,
+                        egui::Key::PageUp,
+                        egui::Key::PageDown,
                     ]);
                 }
+                // Assistive technology moves the focus: to a row, or a button,
+                // box, mode or tab.
                 9 => {
-                    if let Some((label, _)) = self.some_control(|label| {
-                        is_row(label) || ["Apply", "Theme name"].contains(&label)
+                    let rows = self.random.below(2) == 0;
+                    if let Some((id, _)) = self.some_control(|label| {
+                        if rows {
+                            is_row(label)
+                        } else {
+                            [
+                                "Apply",
+                                "OK",
+                                "Cancel",
+                                "Reset to Defaults",
+                                "Theme name",
+                                "Theme",
+                                "Font",
+                                "Dark",
+                                "Light",
+                                "Auto (follow OS)",
+                            ]
+                            .contains(&label)
+                        }
                     }) {
-                        self.click(&label, Focus);
+                        self.request(id, Focus);
                     }
                 }
                 10 => self.type_in_a_box(),
@@ -4024,6 +4231,21 @@ mod tests {
                     self.click(label, Click);
                 }
                 14 => self.change_os_scheme(),
+                15 => self.close(),
+                // What the prompt to close offers, while it is up.
+                16 => {
+                    let label = self.random.of(&["Save", "Discard", "Cancel"]);
+                    if let Some(id) = prompt_button(&self.session.tree, label) {
+                        self.request(id, Click);
+                    }
+                }
+                // Another tab, and back.
+                17 => {
+                    let label = self.random.of(&["Font", "Cursor", "UI", "Keybindings"]);
+                    self.click(label, Click);
+                }
+                18 => self.click("Theme", Click),
+                19 => self.click("Reset to Defaults", Click),
                 _ => self.frame(Vec::new()),
             }
         }
@@ -4035,18 +4257,33 @@ mod tests {
     /// the operating system changing its scheme. Everything else a pane is sent
     /// comes from a preview starting, moving or ending. Choosing the theme
     /// already chosen changes nothing, so what it sends is counted.
-    #[test]
-    fn no_sequence_of_input_passes_the_flash_limit() {
-        for seed in 1..=3 {
-            let mut monkey = Monkey::new(seed);
-            for _ in 0..250 {
-                monkey.step();
-            }
-
-            let worst = monkey.changes.worst();
-
-            assert!(worst <= MOST_PER_SECOND, "seed {seed}: {worst} in a second");
+    ///
+    /// `seed` picks the mode by its remainder by three, and the pace by whether
+    /// it is even.
+    fn random_input_stays_under_the_flash_limit(seed: u64) {
+        let mut monkey = Monkey::new(seed);
+        for _ in 0..250 {
+            monkey.step();
         }
+
+        let worst = monkey.changes.worst();
+
+        assert!(worst <= MOST_PER_SECOND, "seed {seed}: {worst} in a second");
+    }
+
+    #[test]
+    fn no_input_of_a_hurried_user_in_light_mode_passes_the_flash_limit() {
+        random_input_stays_under_the_flash_limit(1);
+    }
+
+    #[test]
+    fn no_input_of_an_easy_user_in_auto_mode_passes_the_flash_limit() {
+        random_input_stays_under_the_flash_limit(2);
+    }
+
+    #[test]
+    fn no_input_of_a_hurried_user_in_dark_mode_passes_the_flash_limit() {
+        random_input_stays_under_the_flash_limit(3);
     }
 }
 

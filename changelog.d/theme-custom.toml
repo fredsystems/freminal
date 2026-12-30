@@ -4,7 +4,8 @@ summary = "Make colour themes of your own, in the Settings window or in `config.
 prs = [764]
 details = """
 On the Theme tab of Settings, copy any theme and change its 22 colours by hex value or by hue,
-saturation and value. Open terminals that use the theme show each change as you make it.
+saturation and value. Open terminals that use the theme show each change as you make it. A
+pane whose preset sets the theme changes when you click Apply.
 
 In the config file each theme is a `[custom_themes.NAME]` table with `foreground`, `background` and 16
 `ansi` colours; the cursor and selection colours are optional. Name one in `[theme]` or in a preset, or

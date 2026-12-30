@@ -2234,6 +2234,22 @@ otherwise, and all are fixed. The first eight are in one commit (`ae95b9ea`):
   _Fixed:_ two earlier frames of input count, not one.
 - **`79.C23` — Some tests passed with the behaviour removed**, Enter behind "Save before closing?" among them.
   _Fixed:_ tests added, and three pieces of code nothing needed removed.
+- **`79.C24` — Reopening Settings forgot when the last preview changed** (`settings.rs`), so the next one could
+  start 200 ms later and not 500. Found by the pull request's review. _Fixed:_ the first frame of a new
+  session counts as the last change. The old time cannot be kept, as the review proposed: each Settings window
+  has a clock of its own that starts at 0, so it would have kept previews off for as long as the last window
+  was open. The random test now closes and reopens Settings, on one time line. Over 960 runs of 1,500 steps
+  its worst second had six changes before the fix and has five, the limit, after.
+- **`79.C25` — An arrow key at the end of a list did not take the preview back from the pointer**
+  (`settings_theme.rs`), nor did Home, End, Left, Right or an assistive focus request that moves nothing.
+  _Fixed:_ an attempted move counts as using the keyboard. If the pointer is used in the same frame, it wins.
+- **`79.C26` — A test pressed the wrong Cancel on nightly** and failed CI's coverage job (test harness only).
+  While "Save before closing?" is up there are two, and the harness took the first in egui's map of nodes,
+  whose order follows a hash that differs on nightly. _Fixed:_ a lookup by name fails if two controls have it,
+  and the prompt's buttons are looked up inside the prompt. The test was weak too: its focus was on the theme
+  already chosen, so Enter getting through would not have shown.
+- The changelog and the user docs said that every terminal shows an edit live. One whose preset sets the theme
+  changes on Apply. _Fixed._
 - Wording in the documentation, the design note and the hands-on steps. _Fixed._
 
 Accepted:

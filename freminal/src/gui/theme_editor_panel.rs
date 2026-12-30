@@ -610,6 +610,29 @@ mod tests {
             .to_owned()
     }
 
+    /// The only text box that the text `name` names. Such a box has no label
+    /// of its own, and the tree's order differs between toolchains.
+    fn box_called(window: &Window, name: &str) -> NodeId {
+        let tree = window.tree.as_ref().expect("an accessibility tree");
+        let names: Vec<NodeId> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Label && node.value() == Some(name))
+            .map(|(id, _)| *id)
+            .collect();
+        let boxes: Vec<NodeId> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.role() == Role::TextInput
+                    && node.labelled_by().iter().any(|id| names.contains(id))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(boxes.len(), 1, "one text box called {name:?}");
+        boxes[0]
+    }
+
     /// Press Tab until the focus is on a control `wanted` accepts.
     fn tab_until(window: &mut Window, wanted: impl Fn(&str) -> bool) {
         for _ in 0..90 {
@@ -1050,15 +1073,7 @@ mod tests {
         retype(&mut window, "bad");
         window.modal.set_active_tab(SettingsTab::Presets);
         window.settle();
-        let name_box = window
-            .tree
-            .as_ref()
-            .and_then(|tree| {
-                tree.nodes
-                    .iter()
-                    .find_map(|(id, node)| (node.role() == Role::TextInput).then_some(*id))
-            })
-            .expect("the name box");
+        let name_box = box_called(&window, "Name:");
         let request = ActionRequest {
             action: Action::Focus,
             target_tree: TreeId::ROOT,

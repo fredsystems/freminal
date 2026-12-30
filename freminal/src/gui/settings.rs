@@ -6134,7 +6134,7 @@ mod tests {
         assert!(!window.modal.request_close(), "closing asks");
         window.settle();
 
-        window.activate("Save");
+        window.answer("Save");
 
         assert_refused(&window, &later, &on_disk);
     }
@@ -6438,7 +6438,7 @@ mod tests {
         let mut window = over_broken_files();
         assert!(!window.modal.request_close(), "closing asks");
         window.settle();
-        window.activate("Save");
+        window.answer("Save");
         assert!(window.modal.take_closing_warning().is_some(), "the prompt");
 
         // A sound save closes without one.

@@ -201,11 +201,15 @@ enum Chosen<'a> {
 }
 
 /// When what is previewed last changed, on egui's clock.
+///
+/// The clock is that of one Settings window, which counts from when it was
+/// opened, so no time is carried from one window to the next. A new session
+/// starts [`Self::Unstamped`]: whatever last changed did so before the first
+/// frame, so counting that frame as the change waits at least long enough.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum LastChange {
-    #[default]
-    Never,
     /// Outside a frame, or since the last one was drawn.
+    #[default]
     Unstamped,
     At(Duration),
 }
@@ -301,13 +305,15 @@ impl ThemePointing {
         }
     }
 
-    /// `input` is what was used in this frame, and `custom` the themes the
-    /// lists were drawn from.
+    /// `moved` is whether a move in a list was asked for in this frame,
+    /// `input` what the pointer did, and `custom` the themes the lists were
+    /// drawn from.
     fn update(
         &mut self,
         ui: &Ui,
         lists: [&ListUse<'_, ThemeChoice>; 2],
         chosen: Chosen<'_>,
+        moved: Use,
         input: InputUse,
         custom: &CustomThemesConfig,
     ) {
@@ -333,6 +339,12 @@ impl ThemePointing {
             } else if by_user || self.follows == Follows::Keyboard {
                 self.follows = Follows::Neither;
             }
+        }
+        // A move in a list is the keyboard's, though at an end of the list the
+        // focus stays where it was. A pointer used in the same frame wins, as
+        // it does over a move that changes the focus.
+        if moved == Use::Used {
+            self.follows = Follows::Keyboard;
         }
         if hovered.is_some() && input.pointer == Use::Used {
             self.follows = Follows::Pointer;
@@ -385,7 +397,7 @@ impl ThemePointing {
             LastChange::At(changed) if target.is_some() => changed
                 .saturating_add(POINTING_COOLDOWN)
                 .saturating_sub(now),
-            LastChange::At(_) | LastChange::Never | LastChange::Unstamped => Duration::ZERO,
+            LastChange::At(_) | LastChange::Unstamped => Duration::ZERO,
         };
         // No wait is long enough while cooling: the time the theme was first
         // pointed at is kept, and nothing is applied.
@@ -516,6 +528,7 @@ pub(super) fn show(
         ui,
         [&dark_list, &light_list],
         chosen,
+        keys.moved,
         input,
         draft.custom_themes,
     );
@@ -751,6 +764,9 @@ struct ListKeys<const N: usize> {
     focus: Option<(usize, usize)>,
     /// The row each list had the focus on at an Enter or Space handled here.
     chose: [Option<usize>; N],
+    /// Whether the keyboard, or assistive technology, was used to move in a
+    /// list: also when the focus was already where it was asked to go.
+    moved: Use,
     /// Events acted on here, which egui must not act on as well.
     handled: Vec<usize>,
     /// Presses left to egui so far, each with the way of the Tab it came
@@ -769,6 +785,7 @@ impl<const N: usize> ListKeys<N> {
             listening,
             focus,
             chose: [None; N],
+            moved: Use::Idle,
             handled: Vec::new(),
             left: Vec::new(),
             tab: None,
@@ -780,6 +797,9 @@ impl<const N: usize> ListKeys<N> {
     /// to egui before it would click that row, so egui does not get it.
     fn request(&mut self, index: usize, row: (usize, usize)) {
         self.focus = Some(row);
+        if self.listening == Listening::Choosing {
+            self.moved = Use::Used;
+        }
         self.handled.push(index);
         self.handled
             .extend(self.left.drain(..).map(|(index, _)| index));
@@ -819,6 +839,7 @@ impl<const N: usize> ListKeys<N> {
                 if let (Some((list, row)), None, Listening::Choosing) =
                     (&mut self.focus, self.tab, self.listening)
                 {
+                    self.moved = Use::Used;
                     let last = lengths[*list].saturating_sub(1);
                     *row = match key {
                         Key::ArrowUp => row.saturating_sub(1),
@@ -997,6 +1018,58 @@ pub(in crate::gui) mod tests {
         pub(in crate::gui) text: String,
         pub(in crate::gui) place: egui::Rect,
         pub(in crate::gui) clip: egui::Rect,
+    }
+
+    // ── Finding a control by its name ────────────────────────────────
+    //
+    // The nodes of a tree come in the order of a hash map, which differs
+    // between toolchains. So a name never picks one of several.
+
+    /// The node called `label` among `ids`, if there is one and no other.
+    fn only_one(
+        tree: &TreeUpdate,
+        label: &str,
+        ids: impl Iterator<Item = NodeId>,
+    ) -> Option<NodeId> {
+        let found: Vec<NodeId> = ids
+            .filter(|&id| node_of(tree, id).label() == Some(label))
+            .collect();
+        assert!(
+            found.len() <= 1,
+            "{} controls are called {label:?}, so the name picks none",
+            found.len()
+        );
+        found.first().copied()
+    }
+
+    fn node_of(tree: &TreeUpdate, id: NodeId) -> &Node {
+        tree.nodes
+            .iter()
+            .find_map(|(node_id, node)| (*node_id == id).then_some(node))
+            .expect("the node is in the tree")
+    }
+
+    /// The only control called `label`.
+    pub(in crate::gui) fn the_control(tree: &TreeUpdate, label: &str) -> NodeId {
+        only_one(tree, label, tree.nodes.iter().map(|(id, _)| *id))
+            .unwrap_or_else(|| panic!("no control is called {label:?}"))
+    }
+
+    /// The button called `label` of the prompt about unsaved changes, if the
+    /// prompt is up. The bottom row has a Cancel of its own.
+    pub(in crate::gui) fn prompt_button(tree: &TreeUpdate, label: &str) -> Option<NodeId> {
+        let prompt = only_one(
+            tree,
+            "Unsaved changes",
+            tree.nodes.iter().map(|(id, _)| *id),
+        )?;
+        let mut inside = vec![prompt];
+        let mut next = 0;
+        while let Some(&id) = inside.get(next) {
+            inside.extend_from_slice(node_of(tree, id).children());
+            next += 1;
+        }
+        only_one(tree, label, inside.into_iter())
     }
 
     pub(in crate::gui) struct Window {
@@ -1266,11 +1339,7 @@ pub(in crate::gui) mod tests {
 
         /// The control called `name`.
         pub(in crate::gui) fn control(&self, name: &str) -> NodeId {
-            let tree = self.tree.as_ref().expect("an accessibility tree");
-            tree.nodes
-                .iter()
-                .find_map(|(id, node)| (node.label() == Some(name)).then_some(*id))
-                .expect("the control is in the tree")
+            the_control(self.tree.as_ref().expect("an accessibility tree"), name)
         }
 
         /// One frame holding `keys`, pressed in turn.
@@ -1321,12 +1390,29 @@ pub(in crate::gui) mod tests {
             self.hover(self.painted("Theme Mode:", 0).place.center());
         }
 
+        /// Whether the prompt about unsaved changes is up.
+        pub(in crate::gui) fn is_asking(&self) -> bool {
+            let tree = self.tree.as_ref().expect("an accessibility tree");
+            prompt_button(tree, "Discard").is_some()
+        }
+
         /// Press `control` without moving the pointer or the focus.
         pub(in crate::gui) fn activate(&mut self, control: &str) {
+            self.press_node(self.control(control));
+        }
+
+        /// Press the prompt's `button`.
+        pub(in crate::gui) fn answer(&mut self, button: &str) {
+            let tree = self.tree.as_ref().expect("an accessibility tree");
+            let id = prompt_button(tree, button).expect("the prompt is up");
+            self.press_node(id);
+        }
+
+        fn press_node(&mut self, id: NodeId) {
             let request = egui::accesskit::ActionRequest {
                 action: egui::accesskit::Action::Click,
                 target_tree: egui::accesskit::TreeId::ROOT,
-                target_node: self.control(control),
+                target_node: id,
                 data: None,
             };
             self.frame(vec![Event::AccessKitActionRequest(request)]);
@@ -1553,7 +1639,7 @@ pub(in crate::gui) mod tests {
             } else {
                 window.activate("Cancel");
             }
-            window.activate("Discard");
+            window.answer("Discard");
 
             assert!(!window.modal.is_open);
             let (preview, trigger) = window.preview().expect("a preview");
@@ -2062,11 +2148,7 @@ pub(in crate::gui) mod tests {
         for suffix in ["dark theme", "light theme"] {
             for theme in themes::all_themes() {
                 let name = format!("{}, {suffix}", theme.name);
-                let (_, node) = tree
-                    .nodes
-                    .iter()
-                    .find(|(_, node)| node.label() == Some(name.as_str()))
-                    .unwrap_or_else(|| panic!("{name} is not in the tree"));
+                let node = window.node(the_control(tree, &name));
                 assert!(node.supports_action(Action::Focus), "{name}");
                 assert!(node.supports_action(Action::Click), "{name}");
                 assert_eq!(node.role(), Role::Button, "{name}");
@@ -2961,8 +3043,11 @@ pub(in crate::gui) mod tests {
         let mut window = Window::open("");
         focus_named(&mut window, MACCHIATO);
         window.key(Key::Enter);
+        // Not the chosen row, so that Enter or Space getting through shows.
+        focus_named(&mut window, "Nord, dark theme");
         assert!(!window.modal.request_close(), "closing asks");
         window.settle();
+        assert!(window.is_asking());
         let row = window.focus();
 
         for key in [
@@ -2987,9 +3072,10 @@ pub(in crate::gui) mod tests {
 
         assert_eq!(window.theme().dark_name, "catppuccin-macchiato");
         assert_eq!(window.focus(), row);
-        assert!(window.shows("Save before closing?"));
+        assert!(window.is_asking());
 
-        window.activate("Cancel");
+        window.answer("Cancel");
+        assert!(!window.is_asking(), "the prompt is gone");
         focus_named(&mut window, MACCHIATO);
         window.key(Key::ArrowDown);
         window.key(Key::Enter);
@@ -3149,6 +3235,7 @@ pub(in crate::gui) mod tests {
         focus_named(&mut window, "Nord, dark theme");
         assert!(!window.modal.request_close(), "closing asks");
         window.settle();
+        assert!(window.is_asking());
 
         for key in [Key::Enter, Key::Space] {
             window.key(key);
@@ -3189,5 +3276,239 @@ pub(in crate::gui) mod tests {
 
         window.settle();
         assert_eq!(window.modal.theme_pointed(), Some("solarized-light"));
+    }
+
+    // ── A new window ─────────────────────────────────────────────────
+
+    /// Close Settings and open it again in a new window, whose clock starts at
+    /// 0, or in the same one.
+    fn reopen(window: &mut Window, new_window: bool, tab: Option<SettingsTab>) {
+        assert!(window.modal.request_close(), "nothing to ask about");
+        let config = window.modal.applied_config().clone();
+        if new_window {
+            window.ctx = egui::Context::default();
+            window.ctx.enable_accesskit();
+            window.clock = 0.0;
+        }
+        match tab {
+            Some(tab) => window.modal.open_to_tab(&config, Vec::new(), tab),
+            None => window.modal.open(&config, Vec::new()),
+        }
+        window.frame_after(0.0, Vec::new());
+    }
+
+    /// The seconds after reopening until Dracula, pointed at from the first
+    /// frame on the Theme tab, is previewed.
+    fn seconds_until_dracula(window: &mut Window) -> f64 {
+        let opened = window.clock;
+        window.frame_after(0.001, Vec::new());
+        // A new window takes the pointer's arrival for no movement.
+        let at = window.bounds(window.row(DARK, "Dracula")).center();
+        for at in [at - egui::vec2(1.0, 0.0), at] {
+            window.frame_after(0.001, vec![Event::PointerMoved(at)]);
+        }
+        while window.modal.theme_pointed() != Some("dracula") {
+            window.frame_after(0.01, Vec::new());
+            assert!(window.clock - opened < 2.0, "never previewed");
+        }
+        window.clock - opened
+    }
+
+    #[test]
+    fn a_new_session_waits_from_its_first_frame_on_its_own_clock() {
+        for new_window in [true, false] {
+            for tab in [Some(SettingsTab::Theme), None] {
+                // Closed with a preview up or already ended, which leaves a
+                // time of the old clock behind, and at once or much later.
+                for (ended, after) in [(false, 30.0), (true, 0.0)] {
+                    let mut window = Window::open("");
+                    window.frame_after(600.0, Vec::new());
+                    window.hover_row(DARK, "Nord");
+                    if ended {
+                        window.leave();
+                    }
+                    window.frame_after(after, Vec::new());
+
+                    reopen(&mut window, new_window, tab);
+                    if tab.is_none() {
+                        // Opened on another tab, whose first frame counts.
+                        window.activate("Theme");
+                    }
+                    let waited = seconds_until_dracula(&mut window);
+
+                    let what =
+                        format!("new window {new_window}, {tab:?}, ended {ended}, after {after}");
+                    assert!(waited < 0.7, "{what}: {waited}");
+                    if tab.is_some() {
+                        assert!(waited >= 0.5, "{what}: {waited}");
+                    }
+                }
+            }
+        }
+    }
+
+    // ── A move the end of a list stops ───────────────────────────────
+
+    /// A window where the focus is on the first or last row of `list` and the
+    /// pointer, moved since, previews another row.
+    fn pointing_away_from_the_end(list: usize, end: Key) -> (Window, String) {
+        let mut window = Window::open("");
+        let themes = themes::all_themes();
+        let at = if end == Key::Home {
+            0
+        } else {
+            themes.len() - 1
+        };
+        let row = window.rows(list)[at];
+        request(&mut window, egui::accesskit::Action::Focus, row);
+        window.settle();
+        assert_eq!(window.focus(), row, "setup");
+        point_at_dracula(&mut window, list);
+        (window, themes[at].slug.to_string())
+    }
+
+    fn point_at_dracula(window: &mut Window, list: usize) {
+        window.hover_row(list, "Dracula");
+        window.frame_after(1.0, Vec::new());
+        assert_eq!(window.modal.theme_pointed(), Some("dracula"), "setup");
+    }
+
+    #[test]
+    fn a_move_stopped_at_the_end_of_a_list_takes_the_preview_from_the_pointer() {
+        for list in [DARK, LIGHT] {
+            for (end, keys) in [
+                (
+                    Key::Home,
+                    [Key::ArrowUp, Key::Home, Key::ArrowLeft, Key::ArrowRight],
+                ),
+                (
+                    Key::End,
+                    [Key::ArrowDown, Key::End, Key::ArrowLeft, Key::ArrowRight],
+                ),
+            ] {
+                let (mut window, focused) = pointing_away_from_the_end(list, end);
+                let row = window.focus();
+                for key in keys {
+                    point_at_dracula(&mut window, list);
+
+                    window.key(key);
+
+                    assert_eq!(window.focus(), row, "{list} {key:?}");
+                    assert_eq!(
+                        window.modal.theme_pointed(),
+                        Some(focused.as_str()),
+                        "{list} {key:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn asking_for_the_focus_a_row_has_takes_the_preview_from_the_pointer() {
+        let (mut window, focused) = pointing_away_from_the_end(DARK, Key::End);
+        let row = window.focus();
+
+        request(&mut window, egui::accesskit::Action::Focus, row);
+        window.settle();
+
+        assert_eq!(window.modal.theme_pointed(), Some(focused.as_str()));
+    }
+
+    #[test]
+    fn the_pointer_wins_over_a_stopped_move_in_the_same_frame() {
+        let (mut window, _) = pointing_away_from_the_end(DARK, Key::End);
+        let row = window.row(DARK, "Nord");
+        let at = window.bounds(row).center();
+
+        window.frame(vec![
+            Event::PointerMoved(at),
+            Event::Key {
+                key: Key::ArrowDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        window.settle();
+
+        assert_eq!(window.modal.theme_pointed(), Some("nord"));
+    }
+
+    #[test]
+    fn a_stopped_move_after_a_tab_or_behind_the_prompt_counts_for_nothing() {
+        let (mut window, _) = pointing_away_from_the_end(LIGHT, Key::End);
+        // The Tab leaves the last list, so the arrow is not for it.
+        window.press(&[(Key::Tab, Modifiers::NONE), (Key::End, Modifiers::NONE)]);
+        assert_ne!(window.modal.theme_pointed(), Some("zenburn"));
+
+        let (mut window, focused) = pointing_away_from_the_end(DARK, Key::End);
+        let row = window.focus();
+        window.press(&[
+            (Key::Tab, Modifiers::SHIFT),
+            (Key::ArrowDown, Modifiers::NONE),
+        ]);
+        assert_ne!(window.modal.theme_pointed(), Some(focused.as_str()));
+
+        let (mut window, _) = pointing_away_from_the_end(DARK, Key::End);
+        focus_named(&mut window, MACCHIATO);
+        window.key(Key::Enter);
+        window.key(Key::End);
+        window.hover_row(DARK, "Dracula");
+        window.frame_after(1.0, Vec::new());
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+        for key in [Key::ArrowDown, Key::End] {
+            window.key(key);
+            assert_eq!(window.modal.theme_pointed(), Some("dracula"), "{key:?}");
+        }
+        request(&mut window, egui::accesskit::Action::Focus, row);
+        window.settle();
+        assert_eq!(window.modal.theme_pointed(), Some("dracula"), "request");
+    }
+
+    #[test]
+    fn the_pointer_takes_the_preview_back_by_a_click_or_a_wheel_that_moves_nothing() {
+        let (mut window, focused) = pointing_away_from_the_end(DARK, Key::End);
+        let row = window.row(DARK, "Dracula");
+        let at = window.bounds(row).center();
+        window.key(Key::End);
+        assert_eq!(
+            window.modal.theme_pointed(),
+            Some(focused.as_str()),
+            "setup"
+        );
+
+        // A click on the row the pointer is already on, with no movement.
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        window.frame(vec![button(true)]);
+        window.frame(vec![button(false)]);
+        window.frame_after(1.0, Vec::new());
+        window.settle();
+        assert_eq!(window.modal.theme_pointed(), Some("dracula"));
+
+        // A wheel at the top of the window, which cannot scroll further up.
+        let mut window = Window::open("");
+        let first = window.rows(DARK)[0];
+        window.size = SHORT;
+        window.settle();
+        window.hover_row(DARK, "Dracula");
+        request(&mut window, egui::accesskit::Action::Focus, first);
+        window.key(Key::Home);
+        window.frame_after(1.0, Vec::new());
+        let before = window.bounds(first);
+        assert_ne!(window.modal.theme_pointed(), Some("dracula"), "setup");
+
+        window.frame(vec![wheel(egui::TouchPhase::Move, -40.0)]);
+        window.settle();
+
+        assert_eq!(window.bounds(first), before, "setup: nothing scrolled");
+        assert_eq!(window.modal.theme_pointed(), Some("dracula"));
     }
 }

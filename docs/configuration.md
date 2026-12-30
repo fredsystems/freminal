@@ -198,6 +198,7 @@ Your themes, below the two lists.
 1. In the dark or the light list, choose the theme to start from. Then choose Copy the dark theme or
    Copy the light theme, to match. The copy takes the place of the theme it was
    copied from, so open terminals that use it show your changes as you make them.
+   A terminal whose [preset](#presets) sets the theme changes when you click Apply.
 2. Type a name for it.
 3. Choose one of the 22 colours in the list and change it, either as a hex value such as `#1d2129` or
    by hue, saturation and value. A sample shows all of them together.
