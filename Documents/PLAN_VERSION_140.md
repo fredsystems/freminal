@@ -6044,6 +6044,8 @@ sender chooses both the number of runs and the length of the link (up to the 1 M
     without a break.
   - The +11.0% to resize the same rows is over the line too. It was reported (1,189,323 instructions for 301
     rows), but the ruling does not name it.
+- **`R270.11` — `R270.6` covers more than the test file:** also the construction in `flatten.rs`, and any other
+  direct one the compiler finds when `main` is merged.
 
 ### Task 270: links in scrollback
 
