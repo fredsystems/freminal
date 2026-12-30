@@ -406,12 +406,15 @@ impl PasswordIndicator {
 pub struct TabBarSample {
     /// Whether the bar was drawn.
     pub(super) visibility: TabBarVisibility,
-    /// For a hidden bar, the password lock the **menu** bar draws for the
-    /// active pane. A menu-bar value lives in the tab bar's sample because the
-    /// menu bar draws the same lock a tab does ([`Self::lock_of`]) and this
-    /// sample is its only damage signal: with the bar shown the active tab's
-    /// badge carries it, and with the bar hidden this does. Always
-    /// [`EchoState::Normal`] for a shown bar.
+    /// The password lock the **menu** bar drew for the active pane, as read
+    /// before it drew. A menu-bar value lives in the tab bar's sample because
+    /// the menu bar draws the same lock a tab does ([`Self::lock_of`]) and
+    /// this sample is its only damage signal.
+    ///
+    /// It is never read again for the sample. The menu bar draws first, so a
+    /// later read could record a lock it did not draw, and no later frame
+    /// would report the difference. With the tab bar shown this can therefore
+    /// differ from the active tab's badge for a frame.
     pub(super) menu_bar_lock: EchoState,
     /// Tab ids in display order — captures add/remove/reorder.
     pub tab_ids: Vec<TabId>,
@@ -485,7 +488,15 @@ impl TabBarSample {
         look: &ProgramStatusLook,
     ) -> Self {
         let mut sample = Self::default();
-        sample.refill(tabs, title_policy, title_separator, indicator, look);
+        let menu_bar_lock = Self::lock_of(tabs.active_tab(), indicator);
+        sample.refill(
+            tabs,
+            title_policy,
+            title_separator,
+            indicator,
+            look,
+            menu_bar_lock,
+        );
         sample
     }
 
@@ -495,7 +506,8 @@ impl TabBarSample {
     /// sample of the same tabs.
     ///
     /// The program-status badges are read from the records `look` proves were
-    /// loaded this frame.
+    /// loaded this frame. `menu_bar_lock` is recorded as given (see
+    /// [`Self::menu_bar_lock`]).
     pub fn refill(
         &mut self,
         tabs: &TabManager,
@@ -503,9 +515,10 @@ impl TabBarSample {
         title_separator: &str,
         indicator: PasswordIndicator,
         look: &ProgramStatusLook,
+        menu_bar_lock: EchoState,
     ) {
         self.visibility = TabBarVisibility::Shown;
-        self.menu_bar_lock = EchoState::Normal;
+        self.menu_bar_lock = menu_bar_lock;
         let active_index = tabs.active_index();
         self.active_tab_id = Some(tabs.active_tab().id);
         self.tab_ids.clear();
@@ -545,10 +558,10 @@ impl TabBarSample {
     }
 
     /// Overwrite this sample with that of a bar that is not drawn: no tabs,
-    /// and the lock the menu bar draws for the active pane of `tabs`.
-    pub fn refill_hidden(&mut self, tabs: &TabManager, indicator: PasswordIndicator) {
+    /// and `menu_bar_lock`, the lock the menu bar drew.
+    pub fn refill_hidden(&mut self, menu_bar_lock: EchoState) {
         self.visibility = TabBarVisibility::Hidden;
-        self.menu_bar_lock = Self::lock_of(tabs.active_tab(), indicator);
+        self.menu_bar_lock = menu_bar_lock;
         self.active_tab_id = None;
         self.tab_ids.clear();
         self.tab_titles.clear();
@@ -602,7 +615,9 @@ impl TabBarSample {
     /// title is only composed into a new string when a tab has both a custom
     /// name and a shell title under a combining policy.
     ///
-    /// A hidden bar's sample is compared on the menu bar's lock alone.
+    /// The recorded menu bar lock is compared with the live one too, so a lock
+    /// that changed after the menu bar drew is not shown still. It is all a
+    /// hidden bar's sample is compared on.
     #[must_use]
     pub fn still_shows(
         &self,
@@ -618,6 +633,12 @@ impl TabBarSample {
         self.groups.len() == tabs.groups().len()
             && (self.groups.is_empty() || self.groups_still_shown(tabs))
             && self.tabs_still_shown(tabs, title_policy, title_separator, indicator, look)
+            // The active tab's badge was just found to hold the live lock, so
+            // the menu bar's is compared with it and the pane is read once.
+            && self
+                .tab_badges
+                .get(tabs.active_index())
+                .is_some_and(|badge| badge.lock == self.menu_bar_lock)
     }
 
     /// The tab set, active tab, titles and badges half of [`Self::still_shows`].
@@ -2596,7 +2617,14 @@ mod tests {
             PasswordIndicator::Enabled,
             &look_three,
         );
-        sample.refill(&one, policy, ": ", PasswordIndicator::Enabled, &look_one);
+        sample.refill(
+            &one,
+            policy,
+            ": ",
+            PasswordIndicator::Enabled,
+            &look_one,
+            EchoState::Normal,
+        );
         assert_eq!(
             sample,
             TabBarSample::sample(&one, policy, ": ", PasswordIndicator::Enabled, &look_one)
@@ -2609,6 +2637,7 @@ mod tests {
             ": ",
             PasswordIndicator::Enabled,
             &look_three,
+            EchoState::Normal,
         );
         assert_eq!(
             sample,
@@ -2755,6 +2784,7 @@ mod tests {
             ": ",
             PasswordIndicator::Enabled,
             &look_single,
+            EchoState::Normal,
         );
         assert_eq!(sample, fresh(&single, &look_single));
         sample.refill(
@@ -2763,6 +2793,7 @@ mod tests {
             ": ",
             PasswordIndicator::Enabled,
             &look_plain,
+            EchoState::Normal,
         );
         assert_eq!(sample, fresh(&plain, &look_plain));
         sample.refill(
@@ -2771,6 +2802,7 @@ mod tests {
             ": ",
             PasswordIndicator::Enabled,
             &look_grouped,
+            EchoState::Normal,
         );
         assert_eq!(sample, fresh(&grouped, &look_grouped));
         assert_eq!(sample.groups.len(), 2);
@@ -2812,7 +2844,14 @@ mod tests {
         tabs.ungroup(group).expect("the group exists");
         let look = refresh_program_status(&mut tabs);
         assert!(!sample.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
-        sample.refill(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
+        sample.refill(
+            &tabs,
+            policy,
+            ": ",
+            PasswordIndicator::Enabled,
+            &look,
+            EchoState::Normal,
+        );
         assert_eq!(sample.groups.len(), 0);
         assert_eq!(sample.tab_groups.len(), 0);
         assert!(sample.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));

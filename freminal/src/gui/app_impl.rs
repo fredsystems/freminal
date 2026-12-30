@@ -2506,6 +2506,14 @@ impl freminal_windowing::App for FreminalGui {
         // records until then.
         let status_look = refresh_program_status(&mut win.tabs);
 
+        // The password lock of the active pane, read before the menu bar draws
+        // it: the chrome-damage sample records this value, so a change from
+        // here on differs from the sample and is presented by a later frame.
+        let password_indicator =
+            chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator);
+        let menu_bar_lock =
+            chrome_damage::TabBarSample::lock_of(win.tabs.active_tab(), password_indicator);
+
         // Menu bar at the top of the window.
         let menu_bar_hidden = self.menu_bar_visibility() == MenuBarVisibility::Hidden;
         let any_menu_open = if menu_bar_hidden {
@@ -2542,9 +2550,10 @@ impl freminal_windowing::App for FreminalGui {
         let chrome_snapshot = win.begin_chrome_snapshot(
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
-            chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator),
+            password_indicator,
             &status_look,
             tab_bar_visibility,
+            menu_bar_lock,
         );
 
         let show_tab_bar = tab_bar_visibility == TabBarVisibility::Shown;
@@ -7639,6 +7648,10 @@ mod tab_label_damage_tests {
             SEPARATOR,
             chrome_damage::PasswordIndicator::Enabled,
             &look,
+            chrome_damage::TabBarSample::lock_of(
+                win.tabs.active_tab(),
+                chrome_damage::PasswordIndicator::Enabled,
+            ),
         );
         snapshot.layout.refill(
             None,
@@ -8595,7 +8608,7 @@ mod pane_title_bar_damage_tests {
     use super::{ChromeSignalInputs, FrameDamageInputs, stage_chrome_frame, stage_frame_damage};
     use crate::gui::FreminalGui;
     use crate::gui::app_impl::window_bench::detached_pane;
-    use crate::gui::chrome_damage::{self, ChromeSignals, PasswordIndicator};
+    use crate::gui::chrome_damage::{self, ChromeSignals, PasswordIndicator, TabBarSample};
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::frame_damage::compose_with_chrome_damage;
     use crate::gui::geometry_interop;
@@ -8603,6 +8616,7 @@ mod pane_title_bar_damage_tests {
     use crate::gui::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
     use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::renderer::PaneFrameDamage;
+    use crate::gui::terminal::cursor_appearance::EchoState;
     use crate::gui::test_support::{RecordingSink, feed_window_commands, gui_with_windows};
     use crate::gui::viewport_effects::ViewportFacts;
     use crate::gui::window::PerWindowState;
@@ -8712,6 +8726,20 @@ mod pane_title_bar_damage_tests {
         /// One frame, with `drain` applied where the window-command drain
         /// writes: after the chrome snapshot began.
         fn frame_draining(&mut self, drain: impl FnOnce(&mut PerWindowState)) -> Staged {
+            self.frame_with(|_| {}, drain)
+        }
+
+        /// One frame, with `between` applied after the menu bar drew and before
+        /// the chrome snapshot begins.
+        fn frame_after_menu_bar(&mut self, between: impl FnOnce(&PerWindowState)) -> Staged {
+            self.frame_with(between, |_| {})
+        }
+
+        fn frame_with(
+            &mut self,
+            between: impl FnOnce(&PerWindowState),
+            drain: impl FnOnce(&mut PerWindowState),
+        ) -> Staged {
             let mut raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -8730,12 +8758,16 @@ mod pane_title_bar_damage_tests {
                 PasswordIndicator::from_config(self.gui.config.security.password_indicator);
             let look = refresh_program_status(&mut win.tabs);
             let visibility = self.gui.tab_bar_visibility(&win);
+            // What the menu bar draws, read as `update()` reads it.
+            let menu_bar_lock = TabBarSample::lock_of(win.tabs.active_tab(), indicator);
+            between(&win);
             let start = win.begin_chrome_snapshot(
                 TabTitlePolicy::Prefix,
                 ": ",
                 indicator,
                 &look,
                 visibility,
+                menu_bar_lock,
             );
             drain(&mut win);
             let check = if win.chrome_tab_bar_sample(start).still_shows(
@@ -9012,6 +9044,106 @@ mod pane_title_bar_damage_tests {
         }
     }
 
+    /// Set whether the active pane of `win` is in echo-off mode.
+    fn set_active_echo_off(win: &PerWindowState, echo_off: bool) {
+        let pane = win.tabs.active_tab().active_pane();
+        pane.expect("the active pane")
+            .echo_off
+            .store(echo_off, Ordering::Relaxed);
+    }
+
+    /// The menu bar's lock as the window's last drawn frame recorded it.
+    fn recorded_lock(rig: &mut Rig) -> EchoState {
+        rig.win().prev_chrome_tab_snapshot.tab_bar.menu_bar_lock
+    }
+
+    /// Echo turns from `before` to its opposite after the menu bar drew and
+    /// before the damage sample is taken.
+    fn a_lock_changes_behind_the_menu_bar(before: EchoState) {
+        let after = match before {
+            EchoState::Normal => EchoState::EchoOff,
+            EchoState::EchoOff => EchoState::Normal,
+        };
+        for tabs in [Tabs::One, Tabs::Two] {
+            let what = format!("{before:?} then {after:?}, {tabs:?}");
+            let mut rig = Rig::new(&Config::default(), tabs, 1.0);
+            rig.set_echo_off(before == EchoState::EchoOff);
+            rig.frame();
+            assert_none(&rig.frame(), &what);
+
+            let during = rig.frame_after_menu_bar(|win| {
+                set_active_echo_off(win, after == EchoState::EchoOff);
+            });
+            let recorded = recorded_lock(&mut rig);
+            let next = rig.frame();
+            assert_full(&next, &format!("{what}: the frame that draws it"));
+            assert_eq!(recorded, before, "{what}: what the menu bar drew");
+            assert_eq!(during.check, Check::FollowUp, "{what}");
+            assert_eq!(next.check, Check::Quiet, "{what}");
+            assert_eq!(recorded_lock(&mut rig), after, "{what}");
+            let later = rig.frame();
+            assert_eq!(later.check, Check::Quiet, "{what}");
+            assert_none(&later, &what);
+        }
+    }
+
+    #[test]
+    fn a_lock_that_appears_after_the_menu_bar_drew_is_presented_by_the_next_frame() {
+        a_lock_changes_behind_the_menu_bar(EchoState::Normal);
+    }
+
+    #[test]
+    fn a_lock_that_goes_after_the_menu_bar_drew_is_presented_by_the_next_frame() {
+        a_lock_changes_behind_the_menu_bar(EchoState::EchoOff);
+    }
+
+    #[test]
+    fn a_lock_only_the_menu_bar_saw_is_presented_and_then_removed() {
+        for tabs in [Tabs::One, Tabs::Two] {
+            let mut rig = Rig::new(&Config::default(), tabs, 1.0);
+            rig.set_echo_off(true);
+            let during = rig.frame_after_menu_bar(|win| set_active_echo_off(win, false));
+            assert_full(&during, &format!("{tabs:?}: the menu bar drew the lock"));
+            assert_eq!(during.check, Check::FollowUp, "{tabs:?}");
+            let next = rig.frame();
+            assert_full(&next, &format!("{tabs:?}: the lock goes"));
+            assert_eq!(next.check, Check::Quiet, "{tabs:?}");
+            assert_none(&rig.frame(), &format!("{tabs:?}: the frame after"));
+        }
+    }
+
+    #[test]
+    fn a_lock_that_does_not_change_presents_nothing() {
+        for tabs in [Tabs::One, Tabs::Two] {
+            for echo_off in [false, true] {
+                let mut rig = Rig::new(&Config::default(), tabs, 1.0);
+                rig.set_echo_off(echo_off);
+                rig.frame();
+                for _ in 0..3 {
+                    let idle = rig.frame();
+                    assert_eq!(idle.check, Check::Quiet, "{tabs:?} {echo_off}");
+                    assert_none(&idle, &format!("{tabs:?} {echo_off}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_disabled_indicator_ignores_echo_changing_behind_the_menu_bar() {
+        let mut config = Config::default();
+        config.security.password_indicator = false;
+        for tabs in [Tabs::One, Tabs::Two] {
+            let mut rig = Rig::new(&config, tabs, 1.0);
+            for echo_off in [true, false] {
+                let during = rig.frame_after_menu_bar(|win| set_active_echo_off(win, echo_off));
+                assert_eq!(during.check, Check::Quiet, "{tabs:?}");
+                assert_eq!(during.signals, ChromeSignals::default(), "{tabs:?}");
+                assert_none(&during, "no lock is drawn");
+                assert_none(&rig.frame(), "the frame after");
+            }
+        }
+    }
+
     #[test]
     fn a_disabled_password_indicator_reports_no_lock() {
         let mut config = Config::default();
@@ -9224,12 +9356,14 @@ mod chrome_snapshot_shortcut_tests {
                 &inputs,
             );
 
+            let menu_bar_lock = TabBarSample::lock_of(self.win.tabs.active_tab(), self.indicator);
             let start = self.win.begin_chrome_snapshot(
                 self.policy,
                 &self.separator,
                 self.indicator,
                 &look,
                 super::TabBarVisibility::Shown,
+                menu_bar_lock,
             );
             let staging = if matches!(start, ChromeSnapshotStart::TabBarUnchanged)
                 && chrome_snapshot_unchanged(
@@ -9773,6 +9907,7 @@ mod pane_move_frame_tests {
     use super::tab_label_damage_tests::quiet_inputs;
     use super::{frame_damage, stage_chrome_frame};
     use crate::gui::FreminalGui;
+    use crate::gui::chrome_damage::TabBarSample;
     use crate::gui::chrome_damage::{self, PasswordIndicator};
     use crate::gui::geometry_interop;
     use crate::gui::hidden_sizing::{self, CellSizes, FontSizes, HiddenGeometry};
@@ -9936,6 +10071,7 @@ mod pane_move_frame_tests {
                 PasswordIndicator::Enabled,
                 &look,
                 super::TabBarVisibility::Shown,
+                TabBarSample::lock_of(self.win.tabs.active_tab(), PasswordIndicator::Enabled),
             );
 
             let central_rect = geometry_interop::rect_from_egui(central);

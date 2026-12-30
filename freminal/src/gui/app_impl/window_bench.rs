@@ -510,12 +510,16 @@ impl WindowFixture {
     /// The staging step of [`Self::stage_chrome_frame`], returning the signals.
     fn stage_signals(&mut self) -> ChromeSignals {
         let win = &mut self.win;
+        let indicator =
+            chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator);
+        let menu_bar_lock = chrome_damage::TabBarSample::lock_of(win.tabs.active_tab(), indicator);
         let start = win.begin_chrome_snapshot(
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
-            chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator),
+            indicator,
             &self.status_look,
             TabBarVisibility::Shown,
+            menu_bar_lock,
         );
         let signals = super::stage_chrome_frame(
             win,

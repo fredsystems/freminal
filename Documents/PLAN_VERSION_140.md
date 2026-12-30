@@ -3689,6 +3689,10 @@ A pane without a title of its own costs more, because its folder is looked up; n
 case. For this, a title change presents one row of one pane where the active pane's title used to present the
 whole window.
 
+`96.C3` adds about 70 instructions to every frame, whatever the number of panes: 2,514 to 2,584 with `never`,
+which does not vary between runs, and 3,353 to 3,519 with `split`. `stage_chrome_steady_frame`, which holds
+that comparison, is at 1,497 to 1,505, against 1,518 before Task 96.
+
 **Hidden panes.** `steady/16x4` moved by 416 with `split` (20,360 to 20,776) and by 656 with `never` (18,499
 to 19,155), although 96.5 changes no code that runs there. For `split` the profile shows the compiler
 inlining the same functions differently. `never` was not profiled.
@@ -3727,20 +3731,27 @@ Nobody has seen any of this on screen. Completed in 96.7.
   The sample cannot simply be emptied while the bar is hidden: the menu bar draws the active pane's password
   lock, and that sample is the lock's only damage signal. A hidden sample therefore keeps the lock.
 - **`96.C3` — The menu bar's password lock can stay out of date** (`show_menu_bar`, `menu.rs`, and
-  `begin_chrome_snapshot`, `window.rs`). Found by reading while fixing `96.C2`; not reproduced. The menu bar
-  reads whether the pane's echo is off when it draws, and the damage sample reads it again a moment later. A
-  change between the two reads is recorded as drawn when it was not, so no later frame reports it. _Impact:_
-  the lock is missing at a password prompt, or stays after it, until something else redraws the window; the
-  gap between the reads is very short. On `main` too. _Scope:_ read the lock once, before the menu bar
-  draws, and give that value to the sample. A later change then differs from the sample and is reported.
-  _Verify:_ change the echo state between the two and expect a full present on the next frame.
-  **Home: this task, as its own commit after 96.5.** It needs a line in `app_impl.rs` just before the menu
-  bar is drawn, outside this task's agreed regions.
+  `begin_chrome_snapshot`, `window.rs`). Found by reading while fixing `96.C2`. The menu bar read whether the
+  pane's echo is off when it drew, and the damage sample read it again a moment later. A change between the
+  two reads was recorded as drawn when it was not, so no later frame reported it. **On `main` too, with and
+  without a tab bar.** _Impact:_ the lock is missing at a password prompt, or stays after it, until something
+  else redraws the window. **Reproduced by a test that changes the state between the two reads: on the code
+  of 96.5 the next frame presented nothing. Nobody has seen it on screen.** The state is now read once,
+  before the menu bar draws, and that value is what the sample records. **Fixed in its own commit after
+  96.5.**
 - **`96.C4` — The framebuffer height is worked out in two places** (`framebuffer_height`, `app_impl.rs`, and
   `viewport_framebuffer_geometry`, `terminal/widget.rs`). Found reviewing 96.5. The two are the same formula
   today; if one changed alone, a title bar's damage would be presented at the wrong height. _Scope:_ the
   widget calls the shared function. _Verify:_ the existing damage tests of both. **Home: this task, 96.7, if
   Tasks 266 and 267 have released `terminal/widget.rs` by then; otherwise Task 267.**
+- **`96.C5` — A lock that changes twice within one frame can still be missed** (`show_menu_bar` and the tab
+  strip, `menu.rs`). Found reviewing `96.C3`; from reading. Both bars still read the echo state themselves,
+  just after the value that is recorded. If it changes and changes back before the end-of-drain check, and a
+  bar drew in between, the drawn lock differs from the recorded one and nothing reports it. The state is
+  updated after each burst of a program's output, so this needs two bursts within one frame. _Impact:_ as
+  `96.C3`, far less likely. _Scope:_ hand both bars the recorded value instead of letting them read it.
+  _Verify:_ change the state between recording and drawing and expect the recorded lock to be drawn.
+  **Home: 96.7.** It needs the call of `show_menu_bar` in `app_impl.rs`, outside this task's agreed regions.
 
 ---
 

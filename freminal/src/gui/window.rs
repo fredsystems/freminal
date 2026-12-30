@@ -1023,6 +1023,11 @@ impl PerWindowState {
     ///
     /// `visibility` says whether the bar is about to be drawn. A bar that
     /// appears or disappears is always sampled, so that it is reported.
+    ///
+    /// `menu_bar_lock` is the password lock of the active pane as read before
+    /// the menu bar drew, and is what the sample records for it. A value the
+    /// previous sample does not hold is sampled even when the live state is
+    /// already back to the recorded one: the menu bar drew something else.
     pub(super) fn begin_chrome_snapshot(
         &mut self,
         title_policy: freminal_common::config::TabTitlePolicy,
@@ -1030,11 +1035,13 @@ impl PerWindowState {
         indicator: super::chrome_damage::PasswordIndicator,
         look: &super::program_status_watch::ProgramStatusLook,
         visibility: super::app_impl::TabBarVisibility,
+        menu_bar_lock: super::terminal::cursor_appearance::EchoState,
     ) -> ChromeSnapshotStart {
         use super::app_impl::TabBarVisibility;
 
         let previous = &self.prev_chrome_tab_snapshot.tab_bar;
         if previous.visibility == visibility
+            && previous.menu_bar_lock == menu_bar_lock
             && previous.still_shows(&self.tabs, title_policy, title_separator, indicator, look)
         {
             return ChromeSnapshotStart::TabBarUnchanged;
@@ -1046,11 +1053,12 @@ impl PerWindowState {
                 title_separator,
                 indicator,
                 look,
+                menu_bar_lock,
             ),
             TabBarVisibility::Hidden => self
                 .chrome_snapshot_spare
                 .tab_bar
-                .refill_hidden(&self.tabs, indicator),
+                .refill_hidden(menu_bar_lock),
         }
         ChromeSnapshotStart::TabBarSampledIntoSpare
     }
