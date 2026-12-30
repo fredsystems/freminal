@@ -22,8 +22,9 @@ use super::visual_preview::DebouncedPreview;
 /// How long what is pointed at has to stay the same before it is previewed.
 ///
 /// A preview repaints whole terminals, and the two lists alternate dark and
-/// light themes. This allows at most five changes a second, which is under the
-/// usual limit of three flashes (pairs of opposite changes) a second.
+/// light themes. This bounds the changes that come from pointing to five a
+/// second, which is under the usual limit of three flashes (pairs of opposite
+/// changes) a second. Each deliberate action, such as a choice, shows at once.
 const POINTING_SETTLE: Duration = Duration::from_millis(200);
 
 /// Whether the theme may be changed.
@@ -77,14 +78,6 @@ enum Follows {
     Keyboard,
 }
 
-/// When the next frame of the tab previews what it finds pointed at.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Timing {
-    #[default]
-    WhenSettled,
-    AtOnce,
-}
-
 /// What the user chose in this frame. A choice is shown at once, and ends any
 /// wait for what is pointed at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +96,6 @@ pub(super) struct ThemePointing {
     focused_row: Option<Id>,
     /// The pointed theme that is previewed, and the one waiting to be.
     preview: DebouncedPreview<Option<&'static str>>,
-    timing: Timing,
     /// Where the seconds of egui's clock are counted from.
     epoch: Instant,
 }
@@ -114,7 +106,6 @@ impl Default for ThemePointing {
             follows: Follows::default(),
             focused_row: None,
             preview: DebouncedPreview::new(None),
-            timing: Timing::default(),
             epoch: Instant::now(),
         }
     }
@@ -126,12 +117,10 @@ impl ThemePointing {
         *self.preview.applied()
     }
 
-    /// Stop previewing until the next frame of the tab, which previews again
-    /// at once whatever is still pointed at. For when what is previewed was
-    /// replaced.
+    /// Stop previewing. What is still pointed at has to settle again. For when
+    /// what is previewed was replaced.
     pub(super) fn withdraw(&mut self) {
         self.preview.apply_immediately(None);
-        self.timing = Timing::AtOnce;
     }
 
     fn update(
@@ -176,7 +165,7 @@ impl ThemePointing {
                 .preview
                 .apply_immediately(target.filter(|&target| target == slug)),
         }
-        if std::mem::take(&mut self.timing) == Timing::AtOnce || target == *self.preview.applied() {
+        if target == *self.preview.applied() {
             self.preview.apply_immediately(target);
             return;
         }
@@ -221,10 +210,22 @@ pub(super) fn show(
     };
     ui.add_space(8.0);
 
+    // A row's id is known once it is drawn, so the last frame's are kept.
+    let memories = [ThemeList::Dark, ThemeList::Light]
+        .map(|list| ui.scope_id().with(("one_stop_list", list.id_salt())));
+    let ids: [Vec<Id>; 2] =
+        memories.map(|memory| ui.data(|data| data.get_temp(memory)).unwrap_or_default());
+    let keys = keys_in_lists(ui, [&ids[0], &ids[1]]);
+    let [dark_keys, light_keys] = [0, 1].map(|list| ListInput {
+        memory: memories[list],
+        focus: keys.focus.and_then(|(at, row)| (at == list).then_some(row)),
+        chose: keys.chose[list],
+    });
+
     // Not `dark_name`: the deprecated `name` key wins over its default.
     let dark = themes::by_slug(theme.effective_dark_name());
     let sample = dark.filter(|_| theme.mode != ThemeMode::Light);
-    let dark_list = show_list(ui, shape, ThemeList::Dark, dark, sample);
+    let dark_list = show_list(ui, shape, ThemeList::Dark, dark_keys, dark, sample);
     if let Some(picked) = dark_list.picked() {
         chosen = Chosen::Theme(picked.slug);
         // Choosing the theme in use changes nothing, however it is named.
@@ -238,7 +239,7 @@ pub(super) fn show(
 
     let light = themes::by_slug(&theme.light_name);
     let sample = light.filter(|_| theme.mode == ThemeMode::Light);
-    let light_list = show_list(ui, shape, ThemeList::Light, light, sample);
+    let light_list = show_list(ui, shape, ThemeList::Light, light_keys, light, sample);
     if let Some(picked) = light_list.picked() {
         chosen = Chosen::Theme(picked.slug);
         if light.is_none_or(|light| light.slug != picked.slug) {
@@ -276,6 +277,7 @@ fn show_list(
     ui: &mut Ui,
     shape: ChromeShape,
     list: ThemeList,
+    input: ListInput,
     chosen: Option<&ThemePalette>,
     sample: Option<&ThemePalette>,
 ) -> ListUse<'static, &'static ThemePalette> {
@@ -289,7 +291,8 @@ fn show_list(
     let chosen_at =
         chosen.and_then(|chosen| themes.iter().position(|theme| theme.slug == chosen.slug));
     ui.push_id(list.id_salt(), |ui| {
-        one_stop_list(ui, themes, chosen_at.unwrap_or(0), |ui, at, theme, stop| {
+        let chosen_row = chosen_at.unwrap_or(0);
+        one_stop_list(ui, themes, chosen_row, input, |ui, at, theme, stop| {
             let state = if chosen_at == Some(at) {
                 RowState::Selected
             } else {
@@ -322,48 +325,34 @@ impl<'a, T> ListUse<'a, T> {
     }
 }
 
+/// What the keys of the frame left for one list.
+#[derive(Debug, Clone, Copy)]
+struct ListInput {
+    /// Where the ids of the list's rows are kept for the next frame.
+    memory: Id,
+    /// The row of this list that has the focus.
+    focus: Option<usize>,
+    /// The row an Enter or Space chose.
+    chose: Option<usize>,
+}
+
 /// Draw a list that Tab enters and leaves in one press each way.
 ///
-/// Tab reaches the row that has the focus, or else the one at `chosen`. Up,
-/// Down, Home and End move the focus within the list and choose nothing, and
-/// no arrow takes it out of the list. Enter and Space choose. A request from
-/// assistive technology to focus any row moves the focus there.
+/// Tab reaches the row that has the focus, or else the one at `chosen`. The
+/// keys themselves are acted on by [`keys_in_lists`].
 /// `row` draws the row of one item, given its position.
 fn one_stop_list<'a, T>(
     ui: &mut Ui,
     items: &'a [T],
     chosen: usize,
+    input: ListInput,
     mut row: impl FnMut(&mut Ui, usize, &'a T, TabStop) -> Response,
 ) -> ListUse<'a, T> {
-    // A row's id is known once it is drawn, so the last frame's are kept.
-    let memory = ui.scope_id().with("one_stop_list");
-    let ids: Vec<Id> = ui.data(|data| data.get_temp(memory)).unwrap_or_default();
-    let focused = ui
-        .memory(egui::Memory::focused)
-        .and_then(|focused| ids.iter().position(|id| *id == focused));
-    let requested = if ui.is_enabled() {
-        ui.input(|input| {
-            ids.iter()
-                .position(|id| input.has_accesskit_action_request(*id, Action::Focus))
-        })
-    } else {
-        None
-    };
-    // Moved before the rows are drawn: the row given the focus must be the
-    // stop when it is next drawn, or it gives the focus up.
-    let mut keyed = None;
-    if let Some(&id) = requested.and_then(|at| ids.get(at)) {
-        ui.memory_mut(|memory| memory.request_focus(id));
-    }
-    let stop = requested
-        .or_else(|| {
-            focused.map(|from| {
-                let keys = keys_in_list(ui, &ids, from);
-                keyed = keys.chose.and_then(|at| items.get(at));
-                keys.to
-            })
-        })
-        .unwrap_or(chosen);
+    // The row given the focus must be the stop when it is next drawn, or it
+    // gives the focus up.
+    let stop = input.focus.unwrap_or(chosen);
+    let keyed = input.chose.and_then(|at| items.get(at));
+    let focused = input.focus;
 
     let mut drawn = Vec::with_capacity(items.len());
     let mut clicked = None;
@@ -398,7 +387,7 @@ fn one_stop_list<'a, T>(
         let at = drawn.iter().position(|id| *id == focused)?;
         items.get(at).map(|item| (focused, item))
     });
-    ui.data_mut(|data| data.insert_temp(memory, drawn));
+    ui.data_mut(|data| data.insert_temp(input.memory, drawn));
     ListUse {
         clicked,
         keyed,
@@ -407,87 +396,170 @@ fn one_stop_list<'a, T>(
     }
 }
 
-/// What the keys of one frame did to a focused list.
-struct ListKeys {
-    /// The position of the row that has the focus afterwards.
-    to: usize,
-    /// The position of the row that had it at the last Enter or Space.
-    chose: Option<usize>,
+/// What the keys of one frame did to the lists, built up one event at a time.
+#[derive(Debug)]
+struct ListKeys<const N: usize> {
+    /// The list, and the row in it, that have the focus afterwards.
+    focus: Option<(usize, usize)>,
+    /// The row each list had the focus on at an Enter or Space handled here.
+    chose: [Option<usize>; N],
+    /// Events acted on here, which egui must not act on as well.
+    handled: Vec<usize>,
+    /// Presses left to egui so far, each with the way of the Tab it came
+    /// after, if any.
+    left: Vec<(usize, Option<FocusDirection>)>,
+    /// The way egui moves the focus for the last Tab, while it still stands.
+    tab: Option<FocusDirection>,
+    /// egui acts on the last arrow or Tab of a frame, and on no other. Set
+    /// when that is not where the focus should go.
+    replace_move: bool,
 }
 
-/// Act in order on the keys of a frame that began with the focus on the row at
-/// `from`. A Tab ends it: what follows is not for this list.
-fn keys_in_list(ui: &Ui, ids: &[Id], from: usize) -> ListKeys {
-    let last = ids.len().saturating_sub(1);
-    let mut keys = ListKeys {
-        to: from,
-        chose: None,
+impl<const N: usize> ListKeys<N> {
+    const fn new(focus: Option<(usize, usize)>) -> Self {
+        Self {
+            focus,
+            chose: [None; N],
+            handled: Vec::new(),
+            left: Vec::new(),
+            tab: None,
+            replace_move: false,
+        }
+    }
+
+    /// A request to focus `row`, which undoes any Tab before it. A press left
+    /// to egui before it would click that row, so egui does not get it.
+    fn request(&mut self, index: usize, row: (usize, usize)) {
+        self.focus = Some(row);
+        self.handled.push(index);
+        self.handled
+            .extend(self.left.drain(..).map(|(index, _)| index));
+        self.tab = None;
+        self.replace_move = true;
+    }
+
+    /// One key press. `lengths` holds the number of rows of each list.
+    fn press(&mut self, index: usize, key: Key, modifiers: egui::Modifiers, lengths: [usize; N]) {
+        match key {
+            Key::Tab if !modifiers.any() || modifiers.shift_only() => {
+                self.tab = Some(if modifiers.shift {
+                    FocusDirection::Previous
+                } else {
+                    FocusDirection::Next
+                });
+                self.replace_move = false;
+            }
+            // Whatever the modifiers, as egui's own click from a key.
+            Key::Enter | Key::Space => match (self.focus, self.tab) {
+                (Some((list, row)), None) => {
+                    self.chose[list] = Some(row);
+                    self.handled.push(index);
+                }
+                (_, tab) => self.left.push((index, tab)),
+            },
+            Key::ArrowUp
+            | Key::ArrowDown
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::Home
+            | Key::End
+                if !modifiers.any() =>
+            {
+                self.replace_move |= !matches!(key, Key::Home | Key::End);
+                if let (Some((list, row)), None) = (&mut self.focus, self.tab) {
+                    let last = lengths[*list].saturating_sub(1);
+                    *row = match key {
+                        Key::ArrowUp => row.saturating_sub(1),
+                        Key::ArrowDown => row.saturating_add(1).min(last),
+                        Key::Home => 0,
+                        Key::End => last,
+                        _ => *row,
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The events egui must not see.
+    fn swallowed(&self) -> Vec<usize> {
+        // egui moves the focus backwards only on the next frame, so a press
+        // left to it would click the row being left.
+        let goes_back = |tab| tab == FocusDirection::Previous;
+        let at_the_end = self.tab.is_some_and(goes_back);
+        let backwards = self
+            .left
+            .iter()
+            .filter(|&&(_, tab)| {
+                // Without a list's focus, a Tab is not leaving a list.
+                self.focus.is_some() && tab.is_some_and(|tab| at_the_end || goes_back(tab))
+            })
+            .map(|&(index, _)| index);
+        self.handled.iter().copied().chain(backwards).collect()
+    }
+}
+
+/// Act in order on the keys, and on the requests to focus a row, of one frame.
+/// `lists` holds the ids of each list's rows.
+///
+/// Up, Down, Home and End move the focus within its list and stop at the ends,
+/// and no arrow takes it out. Enter and Space choose. A request from assistive
+/// technology moves the focus to any row of any list. After a Tab the other
+/// keys are not for the list being left: movement is ignored, and Enter and
+/// Space stay with egui. egui moves the focus once however many Tabs a frame
+/// holds, the way the last one went.
+fn keys_in_lists<const N: usize>(ui: &Ui, lists: [&[Id]; N]) -> ListKeys<N> {
+    if !ui.is_enabled() {
+        return ListKeys::new(None);
+    }
+    let row_of = |wanted: &dyn Fn(Id) -> bool| {
+        lists.iter().enumerate().find_map(|(list, ids)| {
+            let row = ids.iter().position(|&id| wanted(id))?;
+            Some((list, row))
+        })
     };
-    let mut handled = Vec::new();
-    let mut tab = None;
-    // egui acts on the last arrow or Tab of a frame, and on no other.
-    let mut arrow_is_last = false;
+    let had = ui
+        .memory(egui::Memory::focused)
+        .and_then(|focused| row_of(&|id| id == focused));
+    let lengths = lists.map(<[Id]>::len);
+
+    let mut keys = ListKeys::new(had);
     ui.input(|input| {
         for (index, event) in input.events.iter().enumerate() {
-            let Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = event
-            else {
-                continue;
-            };
-            match key {
-                Key::Tab if !modifiers.any() || modifiers.shift_only() => {
-                    tab = Some(if modifiers.shift {
-                        FocusDirection::Previous
-                    } else {
-                        FocusDirection::Next
-                    });
-                    arrow_is_last = false;
-                }
-                // Whatever the modifiers, as egui's own click from a key.
-                Key::Enter | Key::Space if tab.is_none() => {
-                    keys.chose = Some(keys.to);
-                    handled.push(index);
-                }
-                Key::ArrowUp
-                | Key::ArrowDown
-                | Key::ArrowLeft
-                | Key::ArrowRight
-                | Key::Home
-                | Key::End
-                    if !modifiers.any() =>
-                {
-                    arrow_is_last |= !matches!(key, Key::Home | Key::End);
-                    if tab.is_none() {
-                        keys.to = match key {
-                            Key::ArrowUp => keys.to.saturating_sub(1),
-                            Key::ArrowDown => keys.to.saturating_add(1).min(last),
-                            Key::Home => 0,
-                            Key::End => last,
-                            _ => keys.to,
-                        };
+            match event {
+                Event::AccessKitActionRequest(request) if request.action == Action::Focus => {
+                    let target = request.target_node;
+                    if let Some(row) = row_of(&|id| id.accesskit_id() == target) {
+                        keys.request(index, row);
                     }
                 }
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => keys.press(index, *key, *modifiers, lengths),
                 _ => {}
             }
         }
     });
-    // A press handled here must not also click the row the focus moves to.
-    if !handled.is_empty() {
+
+    let swallowed = keys.swallowed();
+    if !swallowed.is_empty() {
         ui.input_mut(|input| {
             let mut index = 0;
             input.events.retain(|_| {
-                let keep = !handled.contains(&index);
+                let keep = !swallowed.contains(&index);
                 index += 1;
                 keep
             });
         });
     }
-    if keys.to != from
-        && let Some(&id) = ids.get(keys.to)
+    let Some((list, row)) = keys.focus else {
+        return keys;
+    };
+    if keys.focus != had
+        && let Some(&id) = lists[list].get(row)
     {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
@@ -496,8 +568,8 @@ fn keys_in_list(ui: &Ui, ids: &[Id], from: usize) -> ListKeys {
     // in the frame after it gains the focus, because the filter is not in
     // force yet, so the move is replaced instead: by none, or by that of a Tab
     // the arrow came after.
-    if arrow_is_last {
-        ui.memory_mut(|memory| memory.move_focus(tab.unwrap_or(FocusDirection::None)));
+    if keys.replace_move {
+        ui.memory_mut(|memory| memory.move_focus(keys.tab.unwrap_or(FocusDirection::None)));
     }
     keys
 }
@@ -1309,14 +1381,22 @@ mod tests {
             let events = moved(&window, DARK, 3);
             window.frame(vec![Event::PointerMoved(egui::pos2(1.0, 1.0))]);
             window.frame(events);
+            // Back again later, the pointer still resting where it was.
             if cancel {
-                assert!(window.modal.request_close());
+                window.activate("Cancel");
+                assert!(!window.modal.is_open);
+                window
+                    .modal
+                    .open(&Config::default(), Vec::new(), ColorScheme::Dark);
             } else {
                 window.modal.set_active_tab(SettingsTab::Cursor);
+                window.settle();
             }
+            window.actions.clear();
+            window.modal.set_active_tab(SettingsTab::Theme);
             window.settle();
 
-            assert_eq!(pointed_previews(&window), Vec::<&str>::new(), "{cancel}");
+            assert_eq!(window.actions, [], "cancel: {cancel}");
         }
     }
 
@@ -1377,30 +1457,167 @@ mod tests {
     #[test]
     fn keys_after_a_tab_in_one_frame_do_not_move_in_the_list_left() {
         const NONE: Modifiers = Modifiers::NONE;
+        // A move in the list being left would scroll to the row moved to.
+        let after_shift_tab = |then: &[Key]| {
+            let mut window = Window::open("");
+            let auto = window.control("Auto (follow OS)");
+            let rows = window.rows(DARK);
+            window.size = SHORT;
+            window.settle();
+            window.enter_dark_list_at_the_top(rows[0]);
+            let mut keys = vec![(Key::Tab, Modifiers::SHIFT)];
+            keys.extend(then.iter().map(|&key| (key, NONE)));
+            window.press(&keys);
+            window.settle();
+            assert_eq!(window.focus(), auto);
+            window.bounds(rows[0]).top()
+        };
+        let unmoved = after_shift_tab(&[]);
+        for key in [Key::End, Key::ArrowDown] {
+            let top = after_shift_tab(&[key]);
+            assert!((top - unmoved).abs() < 0.5, "{key:?}: {top} {unmoved}");
+        }
+
         let mut window = Window::open(CHOSEN);
-        let auto = window.control("Auto (follow OS)");
         let dark = window.row(DARK, "Nord");
         let light = window.row(LIGHT, "Gruvbox Light");
-
         for key in [Key::ArrowDown, Key::End] {
             window.focus_row(DARK, dark);
             window.press(&[(Key::Tab, NONE), (key, NONE)]);
             window.settle();
             assert_eq!(window.focus(), light, "forwards, {key:?}");
-            // The dark list was not moved in: Shift+Tab goes back to its
-            // chosen row.
-            window.key_with(Key::Tab, Modifiers::SHIFT);
-            assert_eq!(window.focus(), dark, "{key:?}");
         }
-
-        window.press(&[(Key::Tab, Modifiers::SHIFT), (Key::ArrowUp, NONE)]);
-        window.settle();
-        assert_eq!(window.focus(), auto, "backwards");
-
-        window.focus_row(LIGHT, light);
         window.press(&[(Key::Tab, Modifiers::SHIFT), (Key::ArrowUp, NONE)]);
         window.settle();
         assert_eq!(window.focus(), dark, "light list backwards");
+    }
+
+    #[test]
+    fn a_press_after_a_tab_that_goes_back_chooses_nothing() {
+        for list in [DARK, LIGHT] {
+            for (modifiers, key) in [
+                (Modifiers::NONE, Key::Enter),
+                (Modifiers::SHIFT, Key::Enter),
+                (Modifiers::SHIFT, Key::Space),
+            ] {
+                let mut window = Window::open("");
+                let rows = window.rows(list);
+                window.focus_row(list, rows[3]);
+
+                window.press(&[(Key::Tab, modifiers), (key, Modifiers::NONE)]);
+                window.settle();
+
+                let case = format!("list {list} {modifiers:?} {key:?}");
+                assert_eq!(window.theme().dark_name, DEFAULT, "{case}");
+                assert_eq!(window.theme().light_name, "catppuccin-latte", "{case}");
+                assert!(!rows.contains(&window.focus()), "{case}");
+            }
+        }
+    }
+
+    /// What one press of `key` sends in a frame.
+    fn keypress(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn focus_request(node: NodeId) -> Event {
+        Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: node,
+            data: None,
+        })
+    }
+
+    #[test]
+    fn a_focus_request_takes_its_place_among_the_keys_of_a_frame() {
+        for list in [DARK, LIGHT] {
+            let rows = Window::open("").rows(list);
+            let ten = focus_request(rows[10]);
+            // The events, the row chosen from and the row focused, from row 3.
+            let cases = [
+                (vec![keypress(Key::Enter), ten.clone()], Some(3), 10),
+                (vec![ten.clone(), keypress(Key::Enter)], Some(10), 10),
+                (vec![ten.clone(), keypress(Key::ArrowDown)], None, 11),
+                (vec![ten.clone(), keypress(Key::ArrowUp)], None, 9),
+                (vec![keypress(Key::Tab), ten], None, 10),
+            ];
+            for (events, chosen, focused) in cases {
+                let mut window = Window::open("");
+                let rows = window.rows(list);
+                window.focus_row(list, rows[3]);
+                let case = format!("list {list} {events:?}");
+
+                window.frame(events);
+                window.settle();
+
+                assert_eq!(focused_at(&window, &rows), Some(focused), "{case}");
+                let slug = match list {
+                    DARK => &window.theme().dark_name,
+                    _ => &window.theme().light_name,
+                };
+                let default = [DEFAULT, "catppuccin-latte"][list];
+                let expected = chosen.map_or(default, |at| themes::all_themes()[at].slug);
+                assert_eq!(slug, expected, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_focus_request_works_when_no_row_has_the_focus() {
+        let mut window = Window::open("");
+        let rows = window.rows(DARK);
+        window.tab_to(window.control("Auto (follow OS)"));
+
+        // The arrow before the request is not the list's.
+        window.frame(vec![
+            keypress(Key::ArrowDown),
+            focus_request(rows[10]),
+            keypress(Key::ArrowDown),
+        ]);
+        window.settle();
+
+        assert_eq!(focused_at(&window, &rows), Some(11));
+        assert!(!window.modal.has_unsaved_changes());
+
+        // Nor is a press: it goes to the button that had the focus, here the
+        // mode already in use.
+        let mut window = Window::open("[theme]\nmode = \"auto\"\n");
+        let rows = window.rows(DARK);
+        window.tab_to(window.control("Auto (follow OS)"));
+        window.frame(vec![keypress(Key::Enter), focus_request(rows[10])]);
+        window.settle();
+
+        assert_eq!(focused_at(&window, &rows), Some(10));
+        assert_eq!(window.theme().dark_name, DEFAULT);
+        assert!(!window.modal.has_unsaved_changes());
+    }
+
+    #[test]
+    fn a_focus_request_for_the_other_list_takes_the_keys_after_it() {
+        let mut window = Window::open("");
+        let dark = window.rows(DARK);
+        let light = window.rows(LIGHT);
+        window.focus_row(DARK, dark[3]);
+
+        window.frame(vec![
+            keypress(Key::Enter),
+            focus_request(light[10]),
+            keypress(Key::ArrowDown),
+            keypress(Key::Enter),
+        ]);
+        window.settle();
+
+        let themes = themes::all_themes();
+        assert_eq!(window.theme().dark_name, themes[3].slug);
+        assert_eq!(window.theme().light_name, themes[11].slug);
+        assert_eq!(focused_at(&window, &light), Some(11));
     }
 
     fn request(window: &mut Window, action: egui::accesskit::Action, node: NodeId) {
@@ -1526,6 +1743,8 @@ mod tests {
         window.modal.sync_from_config(&Config::default());
         window.actions.clear();
         window.frame(Vec::new());
+        assert_eq!(window.actions, [], "it has to settle again");
+        window.settle();
 
         let (_, trigger) = window.preview().expect("a preview");
         assert_eq!(trigger, PreviewTrigger::Edit);

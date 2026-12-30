@@ -2184,7 +2184,18 @@ mod tests {
         clock: &mut f64,
         events: Vec<egui::Event>,
     ) -> Option<egui::accesskit::TreeUpdate> {
-        *clock += 0.1;
+        settings_frame_after(gui, ctx, clock, 0.1, events)
+    }
+
+    /// [`settings_frame`], `seconds` after the last one.
+    fn settings_frame_after(
+        gui: &mut crate::gui::FreminalGui,
+        ctx: &egui::Context,
+        clock: &mut f64,
+        seconds: f64,
+        events: Vec<egui::Event>,
+    ) -> Option<egui::accesskit::TreeUpdate> {
+        *clock += seconds;
         let input = egui::RawInput {
             time: Some(*clock),
             events,
@@ -2223,43 +2234,72 @@ mod tests {
         })
     }
 
-    #[test]
-    fn pointing_in_settings_reaches_every_pane_and_window_and_leaving_undoes_it() {
-        let dir = freminal_common::test_temp::tempdir().expect("tempdir");
-        let config = preset_config(ThemeMode::Auto, &[]);
-        let (mut gui, windows) = gui_with_windows(&config, &[1, 1]);
-        if let Some(win) = gui.windows.get_mut(&WindowId::for_test(2)) {
-            win.os_color_scheme = ColorScheme::Dark;
-        }
-        let panes: Vec<_> = windows.into_iter().flatten().map(|(_, rx)| rx).collect();
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let mut clock = 0.0;
-        gui.settings_modal = SettingsModal::new(Some(dir.path().join("config.toml")));
-        gui.settings_modal
-            .open(&config, Vec::new(), ColorScheme::Light);
-        gui.settings_modal.set_active_tab(SettingsTab::Theme);
-        gui.applied_preview = gui.settings_modal.committed_preview().clone();
+    /// A Settings window open on the Theme tab over two windows in `auto`
+    /// mode, the first preferring light and the second dark.
+    struct ThemeSession {
+        gui: crate::gui::FreminalGui,
+        panes: Vec<crossbeam_channel::Receiver<InputEvent>>,
+        ctx: egui::Context,
+        clock: f64,
+        tree: egui::accesskit::TreeUpdate,
+        _dir: tempfile::TempDir,
+    }
 
-        let mut tree = None;
-        for _ in 0..3 {
-            tree = settings_frame(&mut gui, &ctx, &mut clock, Vec::new()).or(tree);
+    impl ThemeSession {
+        fn open() -> Self {
+            let dir = freminal_common::test_temp::tempdir().expect("tempdir");
+            let config = preset_config(ThemeMode::Auto, &[]);
+            let (mut gui, windows) = gui_with_windows(&config, &[1, 1]);
+            if let Some(win) = gui.windows.get_mut(&WindowId::for_test(2)) {
+                win.os_color_scheme = ColorScheme::Dark;
+            }
+            let panes: Vec<_> = windows.into_iter().flatten().map(|(_, rx)| rx).collect();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut clock = 0.0;
+            gui.settings_modal = SettingsModal::new(Some(dir.path().join("config.toml")));
+            gui.settings_modal
+                .open(&config, Vec::new(), ColorScheme::Light);
+            gui.settings_modal.set_active_tab(SettingsTab::Theme);
+            gui.applied_preview = gui.settings_modal.committed_preview().clone();
+            let mut tree = None;
+            for _ in 0..3 {
+                tree = settings_frame(&mut gui, &ctx, &mut clock, Vec::new()).or(tree);
+            }
+            Self {
+                gui,
+                panes,
+                ctx,
+                clock,
+                tree: tree.expect("an accessibility tree"),
+                _dir: dir,
+            }
         }
-        let tree = tree.expect("an accessibility tree");
-        let center = |label: &str| {
+
+        fn node(&self, label: &str) -> (egui::accesskit::NodeId, egui::Pos2) {
             use conv2::ConvUtil;
-            let bounds = tree
+            let (id, node) = self
+                .tree
                 .nodes
                 .iter()
-                .find_map(|(_, node)| (node.label() == Some(label)).then(|| node.bounds()))
-                .flatten()
-                .expect("the row has bounds");
+                .find(|(_, node)| node.label() == Some(label))
+                .expect("the control is in the tree");
+            let bounds = node.bounds().expect("the control has bounds");
             let mid = |a: f64, b: f64| a.midpoint(b).approx_as::<f32>().expect("finite");
-            egui::pos2(mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1))
-        };
-        let nord = center("Nord, dark theme");
-        let outside = egui::pos2(1.0, 1.0);
-        let mut hover = |gui: &mut crate::gui::FreminalGui, at: egui::Pos2| {
+            let center = egui::pos2(mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1));
+            (*id, center)
+        }
+
+        fn frame_after(&mut self, seconds: f64, events: Vec<egui::Event>) {
+            let tree =
+                settings_frame_after(&mut self.gui, &self.ctx, &mut self.clock, seconds, events);
+            if let Some(tree) = tree {
+                self.tree = tree;
+            }
+        }
+
+        /// Move the pointer to `at` and stay there.
+        fn hover(&mut self, at: egui::Pos2) {
             for events in [
                 vec![egui::Event::PointerMoved(at - egui::vec2(1.0, 0.0))],
                 vec![egui::Event::PointerMoved(at)],
@@ -2267,54 +2307,141 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
             ] {
-                let _ = settings_frame(gui, &ctx, &mut clock, events);
+                self.frame_after(0.1, events);
             }
-        };
-        let both = |name: &str| vec![vec![format!("theme {name}")]; 2];
+        }
+
+        fn request(&mut self, action: egui::accesskit::Action, label: &str) {
+            let request = egui::accesskit::ActionRequest {
+                action,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: self.node(label).0,
+                data: None,
+            };
+            self.frame_after(0.1, vec![egui::Event::AccessKitActionRequest(request)]);
+        }
+
+        fn sent(&self) -> Vec<Vec<String>> {
+            seen(&self.panes)
+        }
+    }
+
+    /// What the two windows of a [`ThemeSession`] are sent for Nord.
+    fn nord_everywhere() -> Vec<Vec<String>> {
+        vec![vec!["theme Nord".to_owned()]; 2]
+    }
+
+    /// Point at a theme, then do `again` thirty times, 33 ms apart. No pane is
+    /// sent the theme pointed at until 200 ms after the last.
+    fn repeated_replacements_keep_the_preview_waiting(
+        session: &mut ThemeSession,
+        again: impl Fn(&mut ThemeSession),
+    ) {
+        let nord = "theme Nord".to_owned();
+        for n in 0..30 {
+            again(session);
+            let sent = session.sent();
+            assert!(
+                !sent.iter().flatten().any(|theme| *theme == nord),
+                "{n}: {sent:?}"
+            );
+        }
+        for n in 0..6 {
+            session.frame_after(0.033, Vec::new());
+            assert_eq!(session.sent(), vec![Vec::<String>::new(); 2], "{n}");
+        }
+        session.frame_after(0.033, Vec::new());
+        session.frame_after(0.033, Vec::new());
+        assert_eq!(session.sent(), nord_everywhere());
+    }
+
+    #[test]
+    fn a_held_apply_does_not_alternate_with_the_theme_pointed_at() {
+        let mut session = ThemeSession::open();
+        session.hover(session.node("Nord, dark theme").1);
+        assert_eq!(session.sent(), nord_everywhere());
+        // The first Apply adds the status line, which moves the buttons to
+        // new ids and so takes the focus from the one pressed. From then on a
+        // held key stays on it.
+        session.request(egui::accesskit::Action::Click, "Apply");
+        session.frame_after(0.3, Vec::new());
+        session.frame_after(0.3, Vec::new());
+        drop(session.sent());
+        session.request(egui::accesskit::Action::Focus, "Apply");
+        let apply = session.node("Apply").0;
+
+        repeated_replacements_keep_the_preview_waiting(&mut session, |session| {
+            let press = egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: egui::Modifiers::NONE,
+            };
+            session.frame_after(0.033, vec![press]);
+        });
+        assert_eq!(session.tree.focus, apply, "every press was on Apply");
+    }
+
+    #[test]
+    fn a_held_reload_does_not_alternate_with_the_theme_pointed_at() {
+        let mut session = ThemeSession::open();
+        session.hover(session.node("Nord, dark theme").1);
+        assert_eq!(session.sent(), nord_everywhere());
+
+        repeated_replacements_keep_the_preview_waiting(&mut session, |session| {
+            // What Reload Config does to the app and to Settings.
+            session
+                .gui
+                .apply_config_state(session.gui.config.clone(), None);
+            session
+                .gui
+                .settings_modal
+                .sync_from_config(&session.gui.config);
+            session.frame_after(0.033, Vec::new());
+        });
+    }
+
+    #[test]
+    fn pointing_in_settings_reaches_every_pane_and_window_and_leaving_undoes_it() {
+        let mut session = ThemeSession::open();
+        let nord = session.node("Nord, dark theme").1;
+        let outside = egui::pos2(1.0, 1.0);
         let own = vec![
             vec!["theme Catppuccin Latte".to_owned()],
             vec!["theme Catppuccin Mocha".to_owned()],
         ];
-        assert_eq!(seen(&panes), vec![Vec::<String>::new(); 2]);
+        assert_eq!(session.sent(), vec![Vec::<String>::new(); 2]);
 
-        hover(&mut gui, nord);
-        assert_eq!(seen(&panes), both("Nord"));
-        assert_eq!(chrome(&gui), ["Nord", "Nord"]);
+        session.hover(nord);
+        assert_eq!(session.sent(), nord_everywhere());
+        assert_eq!(chrome(&session.gui), ["Nord", "Nord"]);
 
-        hover(&mut gui, outside);
-        assert_eq!(seen(&panes), own);
-        assert_eq!(chrome(&gui), ["Catppuccin Latte", "Catppuccin Mocha"]);
-
-        hover(&mut gui, nord);
-        assert_eq!(seen(&panes), both("Nord"));
-        // Apply, without moving the pointer from the row.
-        let apply = tree
-            .nodes
-            .iter()
-            .find_map(|(id, node)| (node.label() == Some("Apply")).then_some(*id))
-            .expect("an Apply button");
-        let request = egui::accesskit::ActionRequest {
-            action: egui::accesskit::Action::Click,
-            target_tree: egui::accesskit::TreeId::ROOT,
-            target_node: apply,
-            data: None,
-        };
-        let _ = settings_frame(
-            &mut gui,
-            &ctx,
-            &mut clock,
-            vec![egui::Event::AccessKitActionRequest(request)],
+        session.hover(outside);
+        assert_eq!(session.sent(), own);
+        assert_eq!(
+            chrome(&session.gui),
+            ["Catppuccin Latte", "Catppuccin Mocha"]
         );
+
+        session.hover(nord);
+        assert_eq!(session.sent(), nord_everywhere());
+        // Apply, without moving the pointer from the row.
+        session.request(egui::accesskit::Action::Click, "Apply");
         // Applying gives each pane its own theme.
-        let applied: Vec<Vec<String>> = panes.iter().map(theme_events).collect();
-        for (pane, own) in applied.iter().zip(&own) {
+        for (pane, own) in session.sent().iter().zip(&own) {
             assert_eq!(pane.first(), own.first());
         }
-        assert_eq!(chrome(&gui), ["Catppuccin Latte", "Catppuccin Mocha"]);
-        // The row is still pointed at.
-        let _ = settings_frame(&mut gui, &ctx, &mut clock, Vec::new());
-        assert_eq!(seen(&panes), both("Nord"));
-        assert_eq!(chrome(&gui), ["Nord", "Nord"]);
+        assert_eq!(
+            chrome(&session.gui),
+            ["Catppuccin Latte", "Catppuccin Mocha"]
+        );
+        // The row is still pointed at, and has to settle again.
+        session.frame_after(0.1, Vec::new());
+        assert_eq!(session.sent(), vec![Vec::<String>::new(); 2]);
+        session.frame_after(0.25, Vec::new());
+        assert_eq!(session.sent(), nord_everywhere());
+        assert_eq!(chrome(&session.gui), ["Nord", "Nord"]);
     }
 
     #[test]

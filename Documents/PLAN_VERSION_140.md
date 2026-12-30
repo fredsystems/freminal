@@ -1997,13 +1997,18 @@ From the review of 79.1 to 79.4 (2026-12-29):
 
 - **`79.C5` — Keys sharing one frame could choose the wrong theme** (`settings_theme.rs`). Enter then an
   arrow chose the row the arrow moved to, and a Tab then an arrow lost the Tab and moved in the list
-  being left. _Fixed:_ the list acts on the keys in order.
+  being left. A second review found that Shift+Tab then Enter still chose from the list being left.
+  _Fixed:_ the keys are acted on in order up to a Tab. After it, movement is ignored, and Enter or Space
+  chooses nothing if the Tab went back. egui moves once for two Tabs in a frame.
 - **`79.C6` — Moving across the lists flashed every terminal** (`settings_theme.rs`). Each row crossed sent
-  its theme to every pane, and the lists alternate dark and light themes, a photosensitivity risk.
-  _Fixed:_ what is pointed at is previewed after staying the same for 200 ms, which allows at most five
-  changes a second. Choosing still shows at once.
+  its theme to every pane without a preset theme of its own, and the lists alternate dark and light themes, a photosensitivity risk.
+  _Fixed:_ what is pointed at is previewed after staying the same for 200 ms, so pointing causes at most
+  five changes a second. Choosing still shows at once. A second review found that holding Enter on Apply
+  with the pointer on a row still flashed, because the preview returned at once after each Apply. It now
+  settles again after Apply and Reload. Enter and Space held on each button were tried, and none alternates.
 - **`79.C7` — A focus request on a row Tab skips did nothing** (`row.rs`, `settings_theme.rs`). It would
-  have met Task 89's screen reader users. _Fixed:_ each row offers the focus and the list obeys.
+  have met Task 89's screen reader users. _Fixed:_ each row offers the focus and the
+  lists obey, in order with any keys of the same frame.
 - **`79.C8` — Choosing the theme already in use made Settings look unsaved** with the old `[theme] name`
   key set (`settings_theme.rs`). _Fixed:_ it writes nothing.
 - **`79.C9` — Three older tests could not fail for what they claim** (`settings.rs`), and a comment said

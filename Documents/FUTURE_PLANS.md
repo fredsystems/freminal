@@ -2378,9 +2378,9 @@ another control.
 built-in themes in each of two lists, about 55 presses, which is why it was fixed there and recorded here.
 
 **Approach:** a conversion, not new capability. Task 79 built it for the Theme tab: `item_row_with_stop` in
-`chrome_paint/row.rs`, and `one_stop_list` in `settings_theme.rs`, which makes a list one Tab stop with the
-arrow keys moving inside it and knows nothing about themes. Move `one_stop_list` somewhere both tabs can use
-it, and convert `show_list` from `selectable_label`. Decide whether moving also selects, since selecting a preset here only shows it.
+`chrome_paint/row.rs`, and `one_stop_list` and `keys_in_lists` in `settings_theme.rs`, which make a list one
+Tab stop with the arrow keys moving inside it and know nothing about themes. Move them somewhere both tabs can
+use them, and convert `show_list` from `selectable_label`. Decide whether moving also selects, since selecting a preset here only shows it.
 **Trigger:** the next work on that list. Task 262 may take it if it rewrites the list anyway.
 **Scope:** Small.
 

@@ -656,7 +656,7 @@ impl SettingsModal {
 
         let result = self.resolve_frame_action(action, &preview_before);
         if result == SettingsAction::Applied && self.is_open {
-            // The next frame previews again what is still pointed at.
+            // The next frame starts the wait for what is still pointed at.
             ctx.request_repaint();
         }
         if self.has_pending_click() {
@@ -716,12 +716,10 @@ impl SettingsModal {
         preview_before: &VisualPreview,
     ) -> SettingsAction {
         if action == SettingsAction::Applied {
-            if self.is_open {
-                // Applying replaced what was previewed.
-                self.theme_pointing.withdraw();
-            } else {
+            // Applying replaced what was previewed.
+            self.theme_pointing.withdraw();
+            if !self.is_open {
                 self.clear_pending_clicks();
-                self.theme_pointing = ThemePointing::default();
             }
             return action;
         }
@@ -767,7 +765,6 @@ impl SettingsModal {
         // again), so losing it leaves nothing behind.
         if !self.is_open {
             self.clear_pending_clicks();
-            self.theme_pointing = ThemePointing::default();
             return SettingsAction::Preview(self.committed_preview.clone(), PreviewTrigger::Revert);
         }
 

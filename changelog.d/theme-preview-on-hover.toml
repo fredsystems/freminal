@@ -4,5 +4,5 @@ summary = "Pointing at a theme in Settings, or moving to it with the arrow keys,
 details = """
 The Theme tab of the Settings window now lists the themes, in place of the two dropdowns. Enter,
 Space or a click chooses one. The preview appears after a short pause, so that moving across the list
-does not flash your terminals. A terminal whose preset sets its own theme keeps it.
+does not flash your terminals. A terminal whose preset sets the theme it shows keeps it.
 """
