@@ -5993,6 +5993,22 @@ fix for another — **except items 1 and 4, which share one fix, and item 5, whi
 - **`R266.13` — tab rename and the tab group editor ask for focus before their field is drawn.** They were the two
   that lost their first frame of typing, with or without a shortcut, so it gets its own changelog entry. Rename
   asks early in its first frame only: something else taking the focus still cancels it.
+- **`R266.14` — on macOS, text composed with Option is kept after a shortcut.** With the default
+  `macos_option_as_alt = "none"`, Option+B types `∫`. The terminal would send that as plain text, so it is kept and
+  no Alt chord ends anything. Ending the text there would lose `∫c` from `a∫c` typed right after a shortcut. With the
+  option set to `both`, Option+B is Alt+B and ends the text, as Alt+B does on every other platform.
+  _What CI found:_ on PR #770 `a_letter_typed_with_alt_ends_what_is_kept` failed in the macOS jobs only
+  (`Test macos-latest` 163606197511, `Nix package macos-latest` 163606197368), with `"abc"` against `"a"`. **The behaviour
+  was always correct.** The test had assumed the other platforms' rule. The rule itself was already covered for both
+  settings by `a_key_is_text_when_the_terminal_would_send_its_text`, which passes everywhere.
+  _Evidence, reproduced on Linux:_ the platform rule is a plain value (`HostPlatform::CURRENT`), so it was forced to
+  macOS in a separate copy. The same single test failed with the same `"abc"` against `"a"`, and the other 6,806 `freminal`
+  tests passed. The new test covers both settings and is skipped nowhere. Its prototype passed as built and with macOS
+  forced, and failed for each rule broken in turn: composed text no longer kept on macOS (`a` for `a∫c`), and Alt no longer
+  ending the text elsewhere (`abc` for `a`).
+  _What this does not prove:_ the test builds its key events by hand. That a Mac sends `∫`, or `b` with Option as Alt,
+  comes from our own documentation of winit, not from a Mac: hands-on step 8. No local check runs this code on macOS.
+  `cargo xtask check-macos` leaves out the `freminal` crate and only runs clippy. Only the macOS CI jobs run it.
 
 ### Task 266 Subtasks
 
@@ -6028,8 +6044,8 @@ asserted as the exact bytes, with a terminal drawn.
   **Done** in `window_overlay.rs`: the closing frame alone is held, and the redraw report is untouched. With the
   extra frame gone and `HeldKeys` disabled, the group editor leaks releases and repeats; with it, none.
 - **266.5 — Item 3, by `R266.1` and `R266.2`,** once the `app_impl.rs` regions are reported.
-  _As built, beyond `R266.1`:_ the release of a key the program saw pressed is still sent. Alt+letter and a second
-  shortcut end the text; dead keys and Compose do not (from winit's source, not a real keyboard). An input
+  _As built, beyond `R266.1`:_ the release of a key the program saw pressed is still sent. Alt+letter (on macOS
+  only when Option acts as Alt, `R266.14`) and a second shortcut end the text; dead keys and Compose do not (from winit's source, not a real keyboard). An input
   method's event ends it. Paste is itself such a shortcut, as its prompt may open: an Enter in the same frame as
   `Ctrl+Shift+V` is dropped.
   **Done.** New Tab reproduced: the old pane got `ls` and Enter. All nine text fields take typing in their first
@@ -6056,7 +6072,7 @@ asserted as the exact bytes, with a terminal drawn.
 **No one has tried any of this on a real keyboard yet** (2026-12-30). It is known from tests that draw frames without a
 window. "Before" is `main` at `11dad194`, and v0.13.4. Use the setup of Task 83's steps, with Rename Tab on a key.
 
-**A slow frame, for steps 4 to 7.** The keys have to be read together, which a hand cannot time. From a second terminal
+**A slow frame, for steps 4 to 8.** The keys have to be read together, which a hand cannot time. From a second terminal
 that is not freminal, run `sleep 3; kill -STOP PID; sleep 6; kill -CONT PID` with freminal's process id. Type while it is
 stopped. Whether the compositor keeps the keys and delivers them together is **from reading, not tried**. If they arrive one
 frame at a time, the step passes without proving anything.
@@ -6082,10 +6098,15 @@ frame at a time, the step passes without proving anything.
 7. **Accents.** _Do:_ in a slow frame press `Ctrl+Shift+F`, then type `été` with a dead key, and again with the
    Compose key. _Expect:_ `été`. **The tests imitate the events winit's source describes; no real keyboard has been
    used.** With an input method such as fcitx or ibus the `é` may still be lost, because its events end the text.
-8. **Modifiers are let go.** _Do:_ in a program that shows key releases (`kitten show-key -m kitty`), press and release
+8. **Option on a Mac.** _Do:_ on macOS, in a slow frame open search by its shortcut and type `a`, Option+B, `c`. Do it with
+   `macos_option_as_alt` set to `none` and then to `both`. Then, with `none`, open search the same way and type Option+E
+   followed by `e`. _Expect:_ `a∫c` with `none`, `a` with `both`, and `é` for the dead key; nothing in the shell.
+   **The test builds its key events by hand, and no Mac has been used.** That a Mac sends `∫` comes from our own
+   documentation of winit. The test does not cover Option+E at all.
+9. **Modifiers are let go.** _Do:_ in a program that shows key releases (`kitten show-key -m kitty`), press and release
    `Ctrl+Shift+T`, then go back to its tab. _Expect:_ normal typing there, with no Ctrl or Shift left held. _Before:_ passes;
    this checks that Task 266 did not break it.
-9. **Rename still cancels.** _Do:_ rename a tab, type, and click the terminal. _Expect:_ the old name is back. _Before:_
+10. **Rename still cancels.** _Do:_ rename a tab, type, and click the terminal. _Expect:_ the old name is back. _Before:_
    passes; same reason.
 
 **Left out on purpose:** the wheel with Ctrl+Super under the search bar (`266.C1`) and focus loss in the frame of a keypad

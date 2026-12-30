@@ -759,6 +759,7 @@ pub(super) fn sent_to_panes(live: &Live) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_common::config::MacosOptionAsAlt;
     use freminal_common::keybindings::{BindingKey, BindingModifiers, KeyCombo};
 
     /// A window with nothing open whose program printed `output`.
@@ -1960,11 +1961,18 @@ mod tests {
             self
         }
 
-        /// A press of `key` with `alt` held: egui-winit still makes its text.
-        fn alted(mut self, key: TestKey) -> Self {
+        /// A press of `key` with Alt (Option on macOS) held, which types
+        /// `typed`: egui-winit still makes the text.
+        fn alted(mut self, key: TestKey, typed: &str) -> Self {
             let at = self.events.len();
             let mut record = key.push_events(KeyStroke::Press, &mut self.events);
             record.sides.alt = freminal_windowing::ModifierSide::Left;
+            record.text = Some(SmolStr::new(typed));
+            record.text_with_all_modifiers = record.text.clone();
+            record.logical_key = WinitKey::Character(SmolStr::new(typed));
+            if let Some(Event::Text(text)) = self.events.last_mut() {
+                typed.clone_into(text);
+            }
             if let Some(Event::Key { modifiers, .. }) = self.events.get_mut(at) {
                 *modifiers = Modifiers::ALT;
             }
@@ -2660,18 +2668,36 @@ mod tests {
         assert_eq!(sent[1], (live.focused(), "l".to_owned()));
     }
 
+    // On macOS Option composes text unless `macos_option_as_alt` makes it Alt:
+    // Option+B types `∫`, which the terminal would send as text, so it is kept.
+    // Everywhere else the option is ignored and Alt+B is a chord.
     #[test]
-    fn a_letter_typed_with_alt_ends_what_is_kept() {
-        let mut live = with_shortcut(1, KeyAction::OpenSearch);
-        frame()
-            .shortcut()
-            .word("a")
-            .alted(TestKey::letter('b'))
-            .word("c")
-            .run(&mut live);
-        live.settle();
-        assert_eq!(search_query(&live), "a");
-        assert_eq!(per_pane(&live), nothing());
+    fn a_letter_typed_with_alt_ends_what_is_kept_unless_option_composed_it() {
+        let (composed, kept) = if cfg!(target_os = "macos") {
+            ("\u{222b}", "a\u{222b}c")
+        } else {
+            ("b", "a")
+        };
+        for (policy, typed, expected) in [
+            (MacosOptionAsAlt::None, composed, kept),
+            (MacosOptionAsAlt::Both, "b", "a"),
+        ] {
+            let mut live = with_shortcut(1, KeyAction::OpenSearch);
+            let old = live.gui.config.clone();
+            live.gui.config.keyboard.macos_option_as_alt = policy;
+            live.win
+                .terminal_widget
+                .apply_config_changes_no_ctx(&old, &live.gui.config);
+            frame()
+                .shortcut()
+                .word("a")
+                .alted(TestKey::letter('b'), typed)
+                .word("c")
+                .run(&mut live);
+            live.settle();
+            assert_eq!(search_query(&live), expected, "{policy:?}");
+            assert_eq!(per_pane(&live), nothing(), "{policy:?}");
+        }
     }
 
     #[test]
