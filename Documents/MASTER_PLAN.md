@@ -29,7 +29,7 @@ and plan document maintenance rules.
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 258–267                                                                            | In progress |
+| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 258–272                                                                            | In progress |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                                                            | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
@@ -65,7 +65,14 @@ plus Task 19's freminal-side phases: Tasks 141 and 103 moved to v0.13.3, and 142
 v0.14.0 was activated on 2026-12-26: its
 version-level breakdown, the six rulings taken at activation (`R140.1`–`R140.6`) and the
 ownership map for its contended files are in `PLAN_VERSION_140.md`; each task's own subtasks are
-written by that task's lead when it starts. Every version not yet activated (v0.15.0 onward) is an
+written by that task's lead when it starts. **Tasks 268–272 were added to v0.14.0 on
+2026-12-30**, after a read-only audit of URL detection (commissioned to answer whether Task 83a's
+expanded detection was worth doing) found unbounded work on untrusted terminal output. Task 268 fixes
+two quadratics and adds caps; Task 269 builds the fuzzing that should have found them and did not;
+Task 270 fixes OSC 8 hyperlink hashing and comparison, and absorbed Task 272's
+scrollback-memory fix when the caps alone proved insufficient (`R270.5`; Task 272 keeps its number); Task 271 fixes line
+feeds inside left/right margins. Three carry security advisories, drafted and published with their
+fixes. The audit's own answer to the Task 83a question is still open. Every version not yet activated (v0.15.0 onward) is an
 **enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
 decomposition** — that happens in a dedicated session when the version is activated, against
 the code as it then exists. Capturing a durable decision in a far-term stub is expected;
@@ -378,6 +385,11 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 265 | Keyboard Pane Moves                         | `PLAN_VERSION_140.md` (Task 265)              | Complete    | None; before Task 96          |
 | 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | Planned     | Task 83 (found it)            |
 | 267 | A Covered Dialog Still Answers Keys         | `PLAN_VERSION_140.md` (Task 267)              | Planned     | Task 83 (found it)            |
+| 268 | URL Detection Cost and Caps                 | `PLAN_VERSION_140.md` (Task 268)              | In progress | None (from the 83a audit)     |
+| 269 | Fuzz Coverage of Buffer Consumers           | `PLAN_VERSION_140.md` (Task 269)              | In progress | None (from Task 268)          |
+| 270 | OSC 8 Link Hashing and Comparison           | `PLAN_VERSION_140.md` (Task 270)              | In progress | None (from Task 269)          |
+| 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | Stub        | Task 213; from Task 269       |
+| 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | In progress | Lands in Task 270 (R270.5)    |
 
 ---
 
@@ -1107,6 +1119,7 @@ Update this section as tasks complete:
 | 83   | 2026-12-29 | 2026-12-29 | 83.1-83.6, R83.1-R83.29; B.126/B.127, Tasks 266/267; merged via PR #759 (`53977fac`)                      |
 | 79   | 2026-12-28 | 2026-12-30 | 79.1-79.9, C1-C23, R79.1-R79.20; four flash routes, save refusal; PR #764 (`3a7da37e`)                    |
 | 259  | 2026-12-30 | 2026-12-30 | 259.1-259.8, C1-C13, R259.1-R259.8; layout events, FREC stays v3; PR #765 (`37602b23`)                    |
+| 268  | 2026-12-30 |            | linear URL detection, limits; C1-C6 (C2 with Task 270, C3/C4 own items), R268.1-R268.6                    |
 
 ---
 

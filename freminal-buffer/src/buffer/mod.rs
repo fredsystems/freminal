@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use conv2::ValueFrom;
+use freminal_common::buffer_states::url_detection::UrlDetection;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     cell_width::CellWidth,
@@ -35,7 +36,7 @@ pub use command_block_log::CommandBlocksGeneration;
 use compression::BlockSlot;
 pub use cursor::WrapState;
 pub(in crate::buffer) use flatten::MergeCache;
-pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry};
+pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry, RowUrlScan};
 pub use history_epoch::HistoryEpoch;
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
 pub use multicell::MulticellBlock;
@@ -164,6 +165,10 @@ mod tabs;
 mod test_support;
 #[cfg(test)]
 mod unscroll_tests;
+#[cfg(test)]
+mod url_cap_tests;
+#[cfg(test)]
+mod url_work_tests;
 #[cfg(test)]
 mod wrap_progress_tests;
 #[cfg(test)]
@@ -326,7 +331,7 @@ pub struct Buffer {
     /// 1. **Window fingerprint** ([`flatten::MergeCache::fp`]): the logical
     ///    [`RowNumber`]
     ///    of the window's first row, the window's length, and
-    ///    `auto_detect_urls`. A row keeps its number for as long as it is
+    ///    `url_detection`. A row keeps its number for as long as it is
     ///    retained, so an equal fingerprint means window position `r` holds
     ///    the same row as when the merge was cached, whatever was evicted
     ///    from the front in between. A resize, a scroll of the window onto
@@ -453,18 +458,18 @@ pub struct Buffer {
     ///    Means `rows.len()` will be at most 1040.
     pub(in crate::buffer) scrollback_limit: usize,
 
-    /// When `true`, plain URLs are auto-detected in terminal output and
+    /// Whether plain URLs are detected in terminal output. Detected URLs are
     /// surfaced through the same `FormatTag.url` machinery used by OSC 8
     /// hyperlinks. OSC 8 links always take precedence where ranges overlap.
     ///
     /// Driven by `UiConfig.auto_detect_urls`. Hot-reloadable via
-    /// [`Buffer::set_auto_detect_urls`], which invalidates the flatten cache
+    /// [`Buffer::set_url_detection`], which invalidates the flatten cache
     /// so subsequent snapshots reflect the new setting.
-    pub(in crate::buffer) auto_detect_urls: bool,
+    pub(in crate::buffer) url_detection: UrlDetection,
 
     /// What a double-click counts as a word character.
     ///
-    /// Configuration, like `auto_detect_urls`: a full reset keeps it and a
+    /// Configuration, like `url_detection`: a full reset keeps it and a
     /// screen switch does not touch it. Only the on-demand word walk reads it,
     /// so replacing it changes no row and invalidates no cache. Shared so the
     /// snapshot can carry the same value to the GUI's walk.
@@ -969,12 +974,12 @@ impl Buffer {
         self.scrollback_limit
     }
 
-    /// Return a new buffer with `auto_detect_urls` set to the given value.
+    /// Return a new buffer with URL detection set to the given value.
     /// Builder-style method intended to flow a value from `UiConfig` at
     /// buffer construction time.
     #[must_use]
-    pub const fn with_auto_detect_urls(mut self, enabled: bool) -> Self {
-        self.auto_detect_urls = enabled;
+    pub const fn with_url_detection(mut self, detection: UrlDetection) -> Self {
+        self.url_detection = detection;
         self
     }
 
@@ -992,22 +997,22 @@ impl Buffer {
 
     /// Return whether plain URLs are auto-detected in terminal output.
     #[must_use]
-    pub const fn auto_detect_urls(&self) -> bool {
-        self.auto_detect_urls
+    pub const fn url_detection(&self) -> UrlDetection {
+        self.url_detection
     }
 
-    /// Update the auto-URL-detection flag at runtime and invalidate the
+    /// Set URL detection at runtime and invalidate the
     /// per-row flatten cache so the next snapshot reflects the new setting.
     ///
     /// Called by the PTY thread in response to a config hot-reload. The
     /// invalidation is O(rows) — we set every `Some(_)` cache entry to
     /// `None` and mark the corresponding row dirty so the next flatten pass
-    /// rebuilds it with the correct `auto_detect` mode.
-    pub fn set_auto_detect_urls(&mut self, enabled: bool) {
-        if self.auto_detect_urls == enabled {
+    /// rebuilds it with the new setting.
+    pub fn set_url_detection(&mut self, detection: UrlDetection) {
+        if self.url_detection == detection {
             return;
         }
-        self.auto_detect_urls = enabled;
+        self.url_detection = detection;
         self.rows.cache_mut().fill(None);
         for row in &mut self.rows {
             row.mark_dirty();
