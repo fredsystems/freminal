@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use freminal_common::buffer_states::url_detection::UrlDetection;
 use freminal_common::buffer_states::{
     buffer_type::BufferType,
     cluster_table::ClusterTable,
@@ -68,7 +69,7 @@ impl Buffer {
             // in sync with `ScrollbackConfig::default` (both were raised
             // from 4000 to 10000 — see that impl for the data-backed rationale).
             scrollback_limit: 10_000,
-            auto_detect_urls: true,
+            url_detection: UrlDetection::Enabled,
             word_characters: Arc::new(WordCharacters::default()),
             kind: BufferType::Primary,
             parked_primary: None,

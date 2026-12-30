@@ -638,3 +638,9 @@ csi_decrqtsr="\x1b[1$u"
 dcs_decrsps_cursor="\x1bP1$t"
 dcs_decrsps_tabs="\x1bP2$t"
 decrsps_deccir_data="1;1;1;@;@;@;0;2;@;BBBB"
+
+# --- Plain-text URLs (detected in the text of a row or a wrapped line) ---
+url_https="https://"
+url_mailto="mailto:a "
+url_closers=")))]}>"
+url_partial_scheme="htt"
