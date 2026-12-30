@@ -17,20 +17,15 @@
 //!
 //! The record holds each bar's pane, rectangle and text, the text as it came
 //! and as it is shown, and nothing else.
-//! Most of what else changes how a bar looks presents the whole window:
+//! Everything else that changes how a bar looks presents the whole window:
 //!
 //! * which pane is focused (`active_pane_changed` forces the frame's damage to
 //!   full);
-//! * the theme and chrome style (the `style_changed` chrome signal);
+//! * the theme, the chrome style and the user's font (the `style_changed`
+//!   chrome signal);
 //! * the display scale (`ppp_changed`);
 //! * broadcast input (`broadcast_state_changed`);
 //! * the window's focus (`focus_changed`).
-//!
-//! The chrome font family is not among them. A new family, previewed or
-//! applied, redraws the chrome's text in the new face without a signal of its
-//! own, as it does for the menu bar and the tab labels, so a bar whose
-//! rectangle and text stay the same is presented when something else next
-//! damages it.
 
 use freminal_common::geometry::Rect;
 

@@ -4029,12 +4029,21 @@ All by the orchestrator, 2026-12-30.
 - **`R96.18`** — `96.C5` may change the call that draws the menu bar. Both bars are fixed or neither: a torn
   read fixed in one of them reads as done to whoever comes next.
 - **`R96.19`** — `96.C4` becomes `FUTURE_PLANS.md` B.136. Task 266 owns `terminal/widget.rs`, and Task 267, on
-  the same branch, is too near its end to take an entry. If Task 266 merges before this task opens its pull
-  request, it may be fixed here and B.136 closed.
+  the same branch, is too near its end to take an entry. It stays there
+  even after Task 266 merges (`R96.25`).
 - **`R96.20`** — `96.C6` is fixed here for the menu bar, the tab labels and the title bars alike, because this
   task adds the third of them. If it needs `terminal/widget.rs` it becomes B.137 instead.
 - **`R96.21`** — the look of the focused bar is the maintainer's to judge in the hands-on run. The pull request
   says that nobody has seen the bars on screen and that no test runs the drawing code in `update()`.
+- **`R96.22`** — `96.C6` is granted as scoped: `style_window_chrome` and the window's construction in
+  `app_impl.rs`, a field in `window.rs`, a lookup in `fonts.rs`. The change is in `style_window_chrome` and not
+  in `update()` because tests call the first and none runs the second (`FUTURE_PLANS.md` B.126). The font egui
+  holds is compared, not its family name: a file that could not be read keeps its name when it loads.
+- **`R96.23`** — `96.C8` is a fault of 96.6, not one it inherited, so it is fixed before this task merges.
+- **`R96.24`** — `main` is merged in once Task 266's pull request (#770) lands, and before the instruction counts,
+  the whole-branch review and the final checks, so that all of them run on the code that ships.
+- **`R96.25`** — `96.C4` does not come back into this task because the file came free. Only copies that already
+  disagree would reopen it, and they agree.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -4255,12 +4264,14 @@ Nobody has seen any of this on screen. Completed in 96.7.
   `flush_egui_fonts_if_dirty`, `terminal/widget.rs`; `ChromeSignals`, `chrome_damage.rs`). Found reviewing
   96.6; from reading, not reproduced. When the font family changes, the panes present their own content and
   nothing reports that the chrome's text changed too. _Impact:_ the menu bar, the tab labels and the pane
-  title bars may keep the old typeface until something presents the whole window. **The menu bar and tab
-  labels are the same on `main`.** Usually hidden, because leaving the Settings window gives the terminal
+  title bars may keep the old typeface until something presents the whole window. This is their text in the
+  `retro` style; in `modern` it is the built-in chrome font, and only icons and the broadcast label use the
+  user's. **The menu bar and tab labels are the same on `main`.** Usually hidden, because leaving the Settings window gives the terminal
   window the focus, which presents everything. _Scope:_ a chrome signal on the frame that first draws in the
-  new typeface, which egui makes the one after the fonts are set. _Verify:_ reproduce first: change the
-  family with the focus unchanged and expect a full present. **Home: 96.7, if it does not
-  need `terminal/widget.rs`; otherwise B.137** (`R96.20`).
+  new typeface, normally the frame that sets the fonts. _Verify:_ reproduce first: change the
+  family with the focus unchanged and expect a full present. **Fixed in 96.7**
+  (`R96.20`, `R96.22`): a change of the loaded user font counts as a style change. A changed family with the
+  focus unchanged failed to present the window before the fix.
 - **`96.C7` — A press on a bar can be lost if the pointer reaches a divider in the same frame**
   (`title_bar_press`, `hover_focus.rs`). Found reviewing 96.6; from reading. The press is judged where it was
   made, but whether a divider has it is judged by where the pointer is now. _Impact:_ one click that does not

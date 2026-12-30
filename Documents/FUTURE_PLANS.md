@@ -2149,9 +2149,7 @@ snapshot benchmark, three shell scripts, bar, docs, changelog, fuzz seeds).
 later, a pane title bar's redraw would land at the wrong height.
 
 **Approach:** the widget calls the shared function. Verify with the existing damage tests of both.
-**Trigger:** near. Task 96 left it only because Task 266 owned `terminal/widget.rs`. If Task 266 merges before
-Task 96 opens its pull request, Task 96 may fix it and close this entry; otherwise the next change to either
-function. **Scope:** Small.
+**Trigger:** the next change to either function. **Scope:** Small.
 
 ---
 

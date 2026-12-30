@@ -318,6 +318,10 @@ pub(super) struct PerWindowState {
     /// is done manually in `app_impl::update`.
     pub(super) style_cache: Option<(SharedTheme, f32, freminal_common::gui_theme::GuiTheme)>,
 
+    /// The user font the last frame drew its chrome with. Holding it keeps its
+    /// address from being reused, so a different address is a different font.
+    pub(super) chrome_user_font: Option<std::sync::Arc<egui::FontData>>,
+
     /// Set to `true` by the `ClosePane` key action dispatch; consumed at the
     /// end of the frame.
     pub(super) pending_close_pane: bool,

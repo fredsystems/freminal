@@ -5365,7 +5365,9 @@ impl FreminalGui {
         win.follow_os_color_scheme(scheme, &self.config, self.preview_theme.as_ref());
     }
 
-    /// Bring the egui style of `win` up to the theme its chrome is drawn in.
+    /// Bring the egui style of `win` up to the theme its chrome is drawn in,
+    /// and report whether the chrome's appearance changed: its style, or the
+    /// user font egui draws it with.
     /// Must run before any chrome is drawn in the frame. This is the one
     /// place that restyles an open terminal window, so the cache it gates on
     /// always describes what egui holds.
@@ -5375,6 +5377,9 @@ impl FreminalGui {
     /// ([`Self::chrome_palette`]), never a pane's snapshot: a pane may have a
     /// theme of its own, which must not recolour the window as focus moves,
     /// and the snapshot may not yet carry a theme that was just sent.
+    ///
+    /// A new font leaves the style alone, but the chrome's text has to be
+    /// presented again, which the panes' own damage does not cover.
     pub(super) fn style_window_chrome(
         &self,
         ctx: &egui::Context,
@@ -5387,6 +5392,13 @@ impl FreminalGui {
             color: chrome_theme.background,
             opacity: bg_opacity,
         };
+        // Sampled on every call: the next one compares against it.
+        let user_font = crate::gui::fonts::loaded_user_font(ctx);
+        let same_font = match (&win.chrome_user_font, &user_font) {
+            (Some(was), Some(now)) => Arc::ptr_eq(was, now),
+            (was, now) => was.is_none() && now.is_none(),
+        };
+        win.chrome_user_font = user_font;
         let changed = match &win.style_cache {
             Some((prev_theme, prev_opacity, prev_gui_theme)) => {
                 *prev_theme != chrome_theme
@@ -5399,8 +5411,10 @@ impl FreminalGui {
             rendering::update_egui_theme(ctx, &chrome_theme, bg_opacity, &gui_theme);
             win.style_cache = Some((chrome_theme, bg_opacity, gui_theme));
             ChromeRestyle::Restyled
-        } else {
+        } else if same_font {
             ChromeRestyle::Unchanged
+        } else {
+            ChromeRestyle::Restyled
         };
         ChromeStyleFrame {
             window_fill,
@@ -6021,6 +6035,7 @@ impl FreminalGui {
             last_window_title: String::from("Freminal"),
             os_color_scheme,
             style_cache: None,
+            chrome_user_font: None,
             pending_close_pane: false,
             pending_focus_direction: None,
             border_drag: None,
@@ -8647,6 +8662,7 @@ mod pane_title_bar_damage_tests {
     use crate::gui::app_impl::window_bench::detached_pane;
     use crate::gui::chrome_damage::{self, ChromeSignals, PasswordIndicator, TabBarSample};
     use crate::gui::follow_up_frame::FollowUpFrame;
+    use crate::gui::fonts::ChromeFonts;
     use crate::gui::frame_damage::compose_with_chrome_damage;
     use crate::gui::geometry_interop;
     use crate::gui::pane_grid::{self, PaneGridMetrics};
@@ -8703,6 +8719,8 @@ mod pane_title_bar_damage_tests {
     }
 
     const WINDOW: u64 = 1;
+
+    const CHROME_FACE: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Bold.ttf");
 
     fn window_id() -> WindowId {
         WindowId::for_test(WINDOW)
@@ -8781,6 +8799,25 @@ mod pane_title_bar_damage_tests {
             self.frame_with(between, |_| {})
         }
 
+        /// Draw the tab bar where `update()` does, if this rig draws one.
+        fn draw_tab_bar(
+            &self,
+            win: &mut PerWindowState,
+            look: &crate::gui::program_status_watch::ProgramStatusLook,
+            sampled: chrome_damage::ChromeSnapshotStart,
+        ) {
+            if matches!(self.tab_bar, TabBarDraw::Skipped) {
+                return;
+            }
+            self.ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    egui::Panel::top("tab_bar").show(ui, |ui| {
+                        self.gui.show_tab_bar(win, ui, look, sampled);
+                    });
+                })
+                .drop_without_applying_deltas();
+        }
+
         fn frame_with(
             &mut self,
             between: impl FnOnce(&PerWindowState),
@@ -8800,6 +8837,7 @@ mod pane_title_bar_damage_tests {
             self.ctx.run_ui(raw, |_| {}).drop_without_applying_deltas();
 
             let mut win = self.gui.windows.remove(&window_id()).expect("the window");
+            let restyle = self.gui.style_window_chrome(&self.ctx, &mut win).restyle;
             let indicator =
                 PasswordIndicator::from_config(self.gui.config.security.password_indicator);
             let look = refresh_program_status(&mut win.tabs);
@@ -8815,15 +8853,7 @@ mod pane_title_bar_damage_tests {
                 visibility,
                 menu_bar_lock,
             );
-            if matches!(self.tab_bar, TabBarDraw::Drawn) {
-                self.ctx
-                    .run_ui(egui::RawInput::default(), |ui| {
-                        egui::Panel::top("tab_bar").show(ui, |ui| {
-                            self.gui.show_tab_bar(&mut win, ui, &look, start);
-                        });
-                    })
-                    .drop_without_applying_deltas();
-            }
+            self.draw_tab_bar(&mut win, &look, start);
             drain(&mut win);
             let check = if win.chrome_tab_bar_sample(start).still_shows(
                 &win.tabs,
@@ -8863,7 +8893,7 @@ mod pane_title_bar_damage_tests {
                 &observed.per_pane_damage,
                 &ChromeSignalInputs {
                     ui_overlay_open: false,
-                    chrome_style_changed: false,
+                    chrome_style_changed: restyle == super::ChromeRestyle::Restyled,
                     active_pane_changed: false,
                     shader_recomposites: observed.shader_recomposites,
                     toast_active: observed.toast_active,
@@ -9077,6 +9107,28 @@ mod pane_title_bar_damage_tests {
         }
     }
 
+    /// The panes present only their own content, so a new chrome typeface has
+    /// to present the chrome, the title bars with it.
+    #[test]
+    fn a_new_chrome_font_presents_the_whole_window_once() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let path = dir.path().join("Chosen.ttf");
+        std::fs::write(&path, CHROME_FACE).expect("write temp font");
+
+        let mut rig = Rig::new(&Config::default(), Tabs::Two, 1.0);
+        let mut fonts = ChromeFonts::without_system_fonts(&rig.ctx, None);
+        rig.frame();
+        rig.frame();
+        assert_none(&rig.frame(), "setup: steady under the default family");
+
+        fonts.update(&rig.ctx, path.to_str());
+        let changed = rig.frame();
+        assert!(changed.signals.style_changed);
+        assert!(!changed.signals.active_pane_changed);
+        assert_full(&changed, "the typeface changed");
+        assert_none(&rig.frame(), "the frame after");
+    }
+
     /// The tab bar borrows the sample's badges to draw from them. They are the
     /// next frame's record of what was shown.
     #[test]
@@ -9271,6 +9323,231 @@ mod pane_title_bar_damage_tests {
                 assert_none(&rig.frame(), "the frame after");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod chrome_font_restyle_tests {
+    //! A change of the chrome's typeface has to be reported as a restyle, over
+    //! passes of a real `egui::Context` with real `ChromeFonts`.
+
+    use freminal_windowing::WindowId;
+
+    use super::{ChromeRestyle, FreminalGui};
+    use crate::gui::fonts::ChromeFonts;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::window::PerWindowState;
+    use freminal_common::config::Config;
+
+    const REGULAR: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Regular.ttf");
+    const BOLD: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Bold.ttf");
+
+    /// What a pass does to the chrome fonts before it styles the chrome.
+    #[derive(Clone, Copy)]
+    enum Fonts<'a> {
+        /// Leaves them alone.
+        Kept,
+        /// Asks for this family, `None` being the bundled one.
+        Set(Option<&'a str>),
+    }
+
+    struct Window {
+        gui: FreminalGui,
+        win: PerWindowState,
+        ctx: egui::Context,
+        fonts: ChromeFonts,
+    }
+
+    impl Window {
+        /// A window that has styled no frame yet.
+        fn unstyled() -> Self {
+            let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+            let win = gui
+                .windows
+                .remove(&WindowId::for_test(1))
+                .expect("the window");
+            let ctx = egui::Context::default();
+            let fonts = ChromeFonts::without_system_fonts(&ctx, None);
+            Self {
+                gui,
+                win,
+                ctx,
+                fonts,
+            }
+        }
+
+        /// A window whose first frame has been styled.
+        fn new() -> Self {
+            let mut window = Self::unstyled();
+            assert_eq!(
+                window.frame(Fonts::Kept),
+                ChromeRestyle::Restyled,
+                "the first"
+            );
+            assert_eq!(window.frame(Fonts::Kept), ChromeRestyle::Unchanged);
+            window
+        }
+
+        /// One pass in `update()`'s order: the fonts are brought up to
+        /// date as `fonts` says, then the chrome is styled.
+        fn frame(&mut self, fonts: Fonts<'_>) -> ChromeRestyle {
+            let mut restyle = None;
+            self.ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    if let Fonts::Set(family) = fonts {
+                        self.fonts.update(ui.ctx(), family);
+                    }
+                    restyle = Some(
+                        self.gui
+                            .style_window_chrome(ui.ctx(), &mut self.win)
+                            .restyle,
+                    );
+                })
+                .drop_without_applying_deltas();
+            restyle.expect("the pass ran")
+        }
+    }
+
+    fn font_file(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> String {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).expect("write temp font");
+        path.to_str().expect("utf-8 temp path").to_owned()
+    }
+
+    #[test]
+    fn each_new_family_restyles_once_and_so_does_the_default_again() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let one = font_file(&dir, "One.ttf", REGULAR);
+        let two = font_file(&dir, "Two.ttf", BOLD);
+        let mut window = Window::new();
+
+        for family in [Some(one.as_str()), Some(two.as_str()), None] {
+            assert_eq!(
+                window.frame(Fonts::Set(family)),
+                ChromeRestyle::Restyled,
+                "{family:?}"
+            );
+            assert_eq!(
+                window.frame(Fonts::Kept),
+                ChromeRestyle::Unchanged,
+                "{family:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_family_again_or_a_new_size_restyles_nothing() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let one = font_file(&dir, "One.ttf", REGULAR);
+        let mut window = Window::new();
+        window.frame(Fonts::Set(Some(&one)));
+
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&one))),
+            ChromeRestyle::Unchanged
+        );
+        window.gui.config.font.size += 3.0;
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&one))),
+            ChromeRestyle::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_window_that_opens_with_a_user_font_restyles_only_its_first_frame() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let one = font_file(&dir, "One.ttf", REGULAR);
+        let mut window = Window::unstyled();
+
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&one))),
+            ChromeRestyle::Restyled
+        );
+        assert_eq!(window.frame(Fonts::Kept), ChromeRestyle::Unchanged);
+    }
+
+    /// The typeface is not part of the egui style, so a new one leaves the
+    /// style as it is rather than building it again.
+    #[test]
+    fn a_new_family_alone_does_not_rebuild_the_style() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let one = font_file(&dir, "One.ttf", REGULAR);
+        let mut window = Window::new();
+        window
+            .ctx
+            .global_style_mut(|style| style.spacing.item_spacing.x = 123.0);
+
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&one))),
+            ChromeRestyle::Restyled
+        );
+        let spacing = window.ctx.global_style().spacing.item_spacing.x;
+        assert!((spacing - 123.0).abs() < f32::EPSILON, "{spacing}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_read_at_last_under_the_same_name_restyles_the_frame_that_draws_with_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let locked = font_file(&dir, "Locked.ttf", REGULAR);
+        let allow = |mode| {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode))
+                .expect("set the temp font's mode");
+        };
+        allow(0o000);
+        if std::fs::read(&locked).is_ok() {
+            // Running as a user for whom no file is unreadable.
+            return;
+        }
+        let mut window = Window::new();
+        // The default face stands in, so there is nothing new to present.
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&locked))),
+            ChromeRestyle::Unchanged
+        );
+
+        allow(0o644);
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&locked))),
+            ChromeRestyle::Restyled
+        );
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&locked))),
+            ChromeRestyle::Unchanged
+        );
+    }
+
+    /// Once text has been laid out in a pass, egui keeps the old fonts until
+    /// the next one, and that is the frame to report.
+    #[test]
+    fn a_font_applied_at_the_next_pass_is_reported_then() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let one = font_file(&dir, "One.ttf", REGULAR);
+        let mut window = Window::new();
+
+        let mut restyle = None;
+        window
+            .ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                ui.label("laid out first");
+                window.fonts.update(ui.ctx(), Some(&one));
+                let held = ui
+                    .ctx()
+                    .fonts(|fonts| fonts.definitions().font_data.contains_key("user-primary"));
+                assert!(!held, "setup: the new font waits for the next pass");
+                restyle = Some(
+                    window
+                        .gui
+                        .style_window_chrome(ui.ctx(), &mut window.win)
+                        .restyle,
+                );
+            })
+            .drop_without_applying_deltas();
+        assert_eq!(restyle, Some(ChromeRestyle::Unchanged), "the earlier frame");
+        assert_eq!(window.frame(Fonts::Kept), ChromeRestyle::Restyled);
+        assert_eq!(window.frame(Fonts::Kept), ChromeRestyle::Unchanged);
     }
 }
 
