@@ -102,15 +102,13 @@ jobs:
               return 0
             fi
 
-            # *.md at the repository root only -- no directory separator.
-            # (This also covers agents.md and ATTRIBUTIONS.md below; they
-            # are listed explicitly because the allowlist names them.)
-            if [[ "${f}" == *.md && "${f}" != */* ]]; then
-              return 0
-            fi
-
+            # Root-level files are named one by one rather than matched with
+            # a `*.md` glob: CHANGELOG.md also lives at the root and is read
+            # by `cargo xtask changelog check` and by `site-data`, so a glob
+            # would put it on the fast path. Naming them keeps a future
+            # root-level file on the full suite until someone checks it.
             case "${f}" in
-              agents.md | ATTRIBUTIONS.md | LICENSE)
+              README.md | agents.md | ATTRIBUTIONS.md | LICENSE)
                 return 0
                 ;;
               .opencode/*)
