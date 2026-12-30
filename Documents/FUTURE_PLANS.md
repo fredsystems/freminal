@@ -2061,6 +2061,25 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.128 — A Recording Does Not Say What the Screen Looked Like
+
+**Severity: Low** | **Reference: Task 259 (`R259.3`)**
+
+Changing the theme, the cursor style or URL detection reaches a running pane's PTY thread
+(`InputEvent::ThemeChange`, `CursorConfigChange` and `AutoDetectUrls`) and writes nothing to a recording. So the
+**content** of a recorded session can be reconstructed, meaning its text and its layout, but its **appearance**
+cannot: a reader does not know which theme or cursor was in use, at the start or after a change.
+
+`ThemeChange` (0x0C) is defined in the format and never written. So are `WindowResize`, `WindowFocus`,
+`ClipboardPaste`, `BellEvent` and `WindowMove`. Task 259 removed the unwritten types that a layout replaces; nothing
+replaces these six.
+
+**Approach:** record the appearance when a recording starts and when it changes, as one event holding the
+resulting settings. Then write or remove each of the six types. **Trigger:** a bug report that needs a recording's
+colours or cursor, or the next change to the recording format. **Scope:** Small.
+
+---
+
 ### B.127 — A Tab Left With a List Open Loses the First Letter Typed on Return
 
 **Severity: Low** | **Reference: Task 83, `R83.25`; also on `main`, with the layout list**

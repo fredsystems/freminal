@@ -72,7 +72,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
-| 259 | GUI-Originated Changes in Recordings | Small  | Planned       | Task 210 (was B.36)   |
+| 259 | GUI-Originated Changes in Recordings | Medium | In progress   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
@@ -3648,6 +3648,126 @@ Task 265 adds no event of its own. Its recon found these gaps, by reading the co
   it never does. A move event is only useful once those are recorded too.
 
 Task 265 adds a second kind of change to cover besides the four moves: "stack with neighbor".
+
+### Task 259 decisions
+
+- **`R259.1` — record the resulting tree, not each action.** One event, `WindowLayout`, carries a whole
+  window: its tabs in order, each tab's split tree with ratios, the focused and the zoomed pane. The GUI
+  compares the live tree with the last one it recorded and writes the event when they differ; a reader
+  replaces that window's tree with it.
+  - _A move recorded as an action would make every reader reimplement `move_pane.rs`_, and a test that did
+    the same would share its faults and never see them.
+  - _The recorder drops events when its queue is full._ A lost action corrupts the tree from then on; a lost
+    layout is repaired by the next one. One that could not be queued is tried again.
+  - _New code that changes the tree is recorded without a call of its own._ The gaps this task closes are
+    event types that were defined and that no code ever wrote.
+- **What `R259.1` gives up, on purpose.** Someone debugging a recording will want the cause of a change, and
+  it is not in the file:
+  - the file shows what the layout became, not which action caused it;
+  - a change undone within one frame is not seen;
+  - a new pane's output can come before the layout that names the pane, by up to a frame.
+- **Three requirements come with it.** The last recorded layout must equal the tree the GUI has, tested and
+  proved by breaking the comparison. The decoder must accept output for a pane it has not been told about,
+  tested. With recording off the comparison must be structurally free: the recorder is an `Option` that is
+  `Some` only while a recording runs, so there is nothing to compare with and no tree is read. What remains
+  is one branch on that field.
+- **`R259.2` — one source of truth.** `PaneSplit`, `FocusChange`, `ZoomToggle`, `TabCreate`, `TabClose` and
+  `TabSwitch` are removed from the Rust types and their numbers (0x05, 0x06, 0x07, 0x09, 0x0A, 0x0B) are
+  reserved in `FREC_FORMAT.md`. Nothing is renumbered: every type has an explicit number, and a payload is
+  tagged by name. No recording is lost either: a search of the history of the `freminal` crate finds no
+  code that ever wrote one, and the same search does find the types that were written. `PaneClose` stays
+  and is written for every pane that leaves the tree while its window stays open.
+- **`R259.3` — theme and settings changes are out of scope.** They alter neither the text nor the layout.
+  Home: `FUTURE_PLANS.md` B.128.
+- **`R259.4` — FREC stays at version 3**, and `FREC_FORMAT.md` says that new event types may be added
+  without a version change. Run against two hand-built files, the decoder as it was before this task read
+  the one marked 3, showing the new events as `Unknown(0x18)` with their contents, and refused the whole of
+  the one marked 4. _The cost:_ an older Rust `parse_recording` rejects a file holding an event it does not
+  know (read, not run). In this repository only tests and fuzzing call it.
+- **`R259.5` — five gaps the recon above missed are in scope.**
+  - Divider ratios, tab order, and the roughly 25 places that change the tree, some outside a normal frame.
+    `R259.1` absorbs all three: they are differences between two trees, so none needs an event of its own.
+  - A pane that starts at its final size sends no resize, so its size was never recorded. Each pane's PTY
+    thread now records the size it starts at (259.2).
+  - Reset Terminal does nothing to a pane whose child has ended. The event is written only when the reset
+    happens: a recording that claims a reset that did not happen misleads, which is worse than lacking it.
+
+### Task 259 subtasks
+
+They run in order, each committed before the next starts. Every new test is proved by breaking the code it
+covers.
+
+#### 259.1 — Format: the new event types
+
+_Scope:_ `freminal-terminal-emulator/src/recording.rs`, `freminal-terminal-emulator/tests/recording_parse_bounds.rs`,
+`fuzz/src/frec_blocks.rs`, `fuzz/dict/frec.dict`, `fuzz/seeds/frec_parse/`.
+
+- Add `WindowLayout { window: WindowSnapshot }` (0x18), `TerminalReset { pane_id: u32 }` (0x19) and
+  `ScrollbackClear { pane_id: u32 }` (0x1A). Remove the six types of `R259.2`; no other number changes.
+- `RecordingHandle::send` and `emit` return `EventQueued::{Queued, Dropped}`. It is not `#[must_use]`: most
+  callers have nothing to do about a drop, and the footer still counts it.
+- Tests: the new types round-trip; the removed numbers are unknown; the surviving numbers are pinned; a full
+  queue reports `Dropped`; a layout nested too deep to parse is an error and not a crash.
+- Fuzz: the harness stops using the removed types, a `WindowLayout` with a NaN ratio takes the place of the
+  `PaneSplit` one, and the seed that held removed types is rebuilt with the new ones.
+
+#### 259.2 — PTY thread: reset, clear, and sizes the terminal really had
+
+_Scope:_ `freminal/src/gui/pty.rs`, `Documents/FUTURE_PLANS.md` (B.101 only).
+
+- `TerminalReset` when the reset happens, `ScrollbackClear` when the scrollback is cleared, each at its place
+  in the pane's output. A held pane writes no `TerminalReset`; that case has its own test.
+- `PaneResize` is written after the resize, with the size the emulator then has, and once when the pane's
+  thread starts, before any of its output.
+- This fixes the recording half of B.101 here and not in a cleanup sweep, as `R81.49` intended. The other
+  two places B.101 names keep their triggers.
+
+#### 259.3 — The layout recorder
+
+_Scope:_ a new `freminal/src/gui/layout_recorder.rs`, `freminal/src/gui/mod.rs` (the module line),
+`freminal/src/gui/panes/mod.rs`.
+
+- `LayoutRecorder` remembers the last layout written for each window, compares it with the live one without
+  building a snapshot, and writes `WindowLayout`, then `PaneClose` for each pane that left. It remembers a
+  layout only once it was queued.
+- Titles, sizes, directories and the window's pixel geometry do not cause an event. A pane's size in a layout
+  is the one it was last told, not the one in a snapshot that may not have been published yet.
+
+#### 259.4 — Wiring
+
+_Scope:_ `freminal/src/gui/app_impl.rs`, `recording.rs`, `frame_drain.rs`, `mod.rs` and `layout_ops.rs` in
+`freminal/src/gui/`.
+
+- Record at the end of every frame and of every pass without one, for every window, and when a window is
+  created or closed and a recording starts. A new recording begins with a layout of every window, so a
+  file whose layouts are complete can be told from one written before this task.
+- The recorder never holds a recording handle: stopping a recording waits until every handle is gone.
+- The `PaneClose` written in `frame_drain.rs` goes; the recorder writes it.
+- Tests drive each action (split, close by key, menu and child exit, focus, zoom, divider, the four moves,
+  stack, and tab open, close, switch and reorder) and require the last recorded layout to equal the live
+  tree.
+
+#### 259.5 — Cost
+
+_Scope:_ measurement; a benchmark if none covers it. Callgrind counts per frame with recording off and on.
+
+#### 259.6 — The decoder, and the first tests it has had
+
+_Scope:_ `sequence_decoder.py`, its new tests, and whatever runs them in CI.
+
+- Layouts printed readably, the two new pane events, `--pane` over layouts, the removed types dropped.
+- Tests, among them output for a pane no layout has named yet. The `freminal-frec-decoder` skill makes this
+  tool mandatory and it had no tests; the pull request says so.
+
+#### 259.7 — Documents
+
+_Scope:_ `Documents/FREC_FORMAT.md`, `Documents/DESIGN_DECISIONS.md`, `docs/recording.md`, `changelog.d/`, and the
+hands-on checklist in this section.
+
+#### 259.8 — Final review and full verification
+
+A `reviewer` over the whole branch, every finding fixed or scheduled, then `cargo xtask ci`,
+`cargo xtask changelog check` and `cargo xtask check-windows`.
 
 ---
 
