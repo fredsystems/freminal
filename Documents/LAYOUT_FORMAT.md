@@ -374,6 +374,10 @@ independently before the pane is spawned. This lets one layout target many
 projects while still exporting project-scoped environment variables:
 
 ```toml
+[[windows]]
+
+[[windows.tabs]]
+
 [[windows.tabs.panes]]
 id = "main"
 directory = "$1"

@@ -85,6 +85,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 273 | Held-Writer Recording Test Hang      | Small  | In progress   | Task 259 (its tests)  |
 | 274 | A Time Limit for a Batch of Output   | Small  | In progress   | None (from 271.C1)    |
 | 275 | Pane Freeze When a Program Ends      | Medium | Stub          | Task 274              |
+| 276 | Copy and Resize Packed Scrollback    | Small  | Stub          | Task 269 (its tests)  |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -6464,8 +6465,16 @@ builds the instruments that would have. It fixes none of the faults it was opene
 Tasks 268, 270 and 271.
 
 **Disclosure.** The advisories for Tasks 268 and 270 are published and their fixes are on `main`
-(2026-12-30). Task 271's trigger appears in neither this section nor a committed seed until its own fix
-lands.
+(2026-12-30). Task 271 is not an advisory (`R271.1`); its trigger was kept out of this section and the
+seeds until its fix was on `main`, which it has been since 2026-12-30.
+
+**Two rules this task ends with.**
+
+1. **A seed is not evidence until something asserts that the input took effect.** Every token and every
+   seed is checked against the state the terminal ends up in, not against the bytes that were sent.
+   Without that, this task found 25 dead seeds and then committed a 26th of its own (269.C2, 269.C3).
+2. **A green replay is not coverage.** A seed the decoder refuses returns early and passes. `fuzz-replay`
+   was green over dead seeds for between 8 and 78 days (269.C2).
 
 ### Task 269 audit results
 
@@ -6570,6 +6579,16 @@ source. Their blind spot is bulk byte operations, where an in-code counter is th
   that target alone fails and names the missing feature. With `--features gui` it builds. The lock file
   lists the GUI's dependencies either way. Linting with every feature on checks the GUI crate too.
 
+- **`R269.4` (orchestrator, 2026-12-31) — the two faults 269.3 found get a task of their own**, Task 276,
+  with the two scaling checks held back for it. This task asks whether fuzzing reaches these consumers, and
+  a task that also fixes what it finds can no longer answer that.
+- **`R269.5` (orchestrator, 2026-12-31) — the slow copy is not an advisory.** A program can choose the costly
+  content, but **a user has to make the selection**, so output alone cannot reach it. The faults of Tasks
+  268 and 270 are on the other side of that line: they fire on benign output with no action by the user. It
+  is still more than cosmetic. The copy runs on the pane's PTY thread, so the pane stands still for up to
+  4.2 s: a freeze, not a slow menu. It is documented here and not published.
+- **`R269.6` (orchestrator, 2026-12-31) — the layout document's example is fixed here**, as 269.C5.
+
 ### Task 269 subtasks
 
 Order: 269.1 and 269.2 are independent. 269.3 to 269.6 depend on 269.2.
@@ -6645,8 +6664,10 @@ to within 0.01%, which times taken there did not:
 | One snapshot counted per input | 2.12 times          | 1.45 times          |
 | Every snapshot counted         | 6.61 times          | 2.02 times          |
 
-In real fuzzing runs from the same two corpora (16:45 to 17:21, wall clock, so rougher), counting one
-snapshot left 63% to 87% of a plain build's executions per second, and counting every snapshot 28% to 36%.
+**Correction.** The cost of counting one snapshot was first given as 13% to 37%, as if it came from
+processor time. It came from real fuzzing runs on the same two corpora (16:45 to 17:21), so it is **wall
+clock**, on a loaded machine: 63% to 87% of a plain build's executions per second were left, against 28% to
+36% when counting every snapshot. The table replaces it. The choice below rests on the table and stands.
 
 **So only the last snapshot is counted:** counting them all gave 1.8 to 2.5 times fewer executions than
 counting one. Once the flags are on, the one measurement costs 3% on pulled inputs; the seeds are small,
@@ -6696,6 +6717,12 @@ growth per doubling, and work per operation against a fixed multiple of the stat
 that fails because of a fault another task owns is committed only once that fix is on `main`. A
 fault nobody owns is reported, not fixed.
 
+**Done (2026-12-30, `cffae873`), with two checks held back.** 16 consumers over 15 shapes of content, outside
+the GUI crate. The tests found two faults in reading compressed scrollback that nobody had reported: copying
+a selection unpacks a whole block for every row, and a resize looks through every row once for each block.
+Both belong to **Task 276** (`R269.4`), and the two checks that fail because of them land with its fix, so
+this suite says nothing yet about copying from, or resizing, compressed scrollback.
+
 #### 269.4 — The direct consumer target
 
 `consumer_work`, in `fuzz/fuzz_targets/` and `fuzz/src/consumer_work/`. The fuzz crate gains an
@@ -6728,7 +6755,7 @@ cost.
 - **Speed:** the full pipeline managed about 2 executions per second in the audit on 64 KB inputs,
   and a direct call thousands. Expanded size is capped so the target stays above 100 per second.
 
-**Done (2026-12-30), with two things it does not do.** Three runs, 25 minutes in all, found nothing.
+**Done (2026-12-31), with two things it does not do.** Four runs, 35 minutes in all, found nothing.
 Every oracle was seen to fail on a planted fault, next to a control that passed: a stale line, a search
 missing a cell, quadratic work in shaping and in search, and link text counted once per row. The target
 refuses to start when the GUI crate is not counted, which was tried by building only that crate without
@@ -6741,7 +6768,12 @@ the flags: a known shaping call then counts 35,710 instead of 111,980, so a test
   under a load of 29 to 36 gave 28. An empty input costs 4 ms, mostly reading the counters. The two ways to
   100 were counting only some steps, or a low expansion cap; the checks were kept.
 
-The memory oracle catches the old copies of link text in scrollback. Bytes held in compressed blocks, with
+**Two earlier claims about the memory oracle were wrong.** It was said to catch the old copies of link text;
+as first written it did so only for a link of full length with varied text. A repeated letter, or a link of
+half the length, passed. And the figures given for it, 821,583 bytes against 1,115 today, did not show
+shared storage at work: today's was low because the seed's link was refused and **there was no link at all**.
+
+With the limits since lowered, it catches all four shapes tried, the last by only 1.24 times. Bytes held in compressed blocks, with
 the code from before Task 270 and today's (which also holds the link once, outside the blocks):
 
 | Link across the blocks        | Old code | Allowed | Today |
@@ -6753,6 +6785,36 @@ the code from before Task 270 and today's (which also holds the link once, outsi
 
 It misses fewer than about eight copies of the longest link, copies that compress to almost nothing, and
 link text in rows that are compacted but not yet in a block, which the buffer's own count leaves out.
+
+**Line feeds between left and right margins (2026-12-31).** Added once Task 271's fix was on `main`. An input
+that sets margins was not enough: that stall was in applying output, which this target did not count. A limit
+for each byte sent could not work either, since one erase may cost as much as many line feeds. So after the
+last step the target sends 64 line feeds of its own, from the bottom margin, and counts only those against the
+cells of the grid. An input that sent sized text has a higher limit, because each scroll then reads every cell
+between the margins of a row that holds or held it.
+
+**It catches Task 271's old fault, and finds it alone.** On a copy with only that fix taken out (`55ebbfa3`, then
+`89360fbb`, reversed), three runs that started from an empty corpus, without the new seed, found it after about
+800, 491 and 301 inputs. All three inputs pass on today's code. The seed, through the built target:
+
+| Grid and margins              | Today   | Without the fix | Limit     |
+| ----------------------------- | ------- | --------------- | --------- |
+| 132x40, half the width        | 210,904 | 3,036,760       | 1,037,920 |
+| 132x40, all but one column    | 321,445 | 5,920,357       | 1,037,920 |
+| 80x24, half the width         | 98,328  | 1,106,712       | 822,880   |
+| 80x24, all but one column     | 194,789 | 2,195,877       | 822,880   |
+
+- **How the limits were set.** Three times or more over the largest legitimate count among 41,308 inputs and two
+  searches for worse ones. The search with sized text tried only 3,972 changes, against 18,432 without.
+- **With sized text it is weak.** The fault is over that limit by 1.22 times at 80x24, and only when most of the
+  screen has held sized text and the margins are nearly the full width. At half the width it is missed.
+- **Not covered:** grids of about 10 columns, the screen not in use, and the other scrolls (reverse index, insert
+  and delete line, scroll up and down, wrap).
+- **Cost:** 6.6% more instructions on 600 fixed inputs, about 6 points of it the one extra reading of the counter.
+
+A ten-minute run on today's code (08:16 to 08:26, load about 10) found nothing in 20,044 inputs, 33 a second, with
+at most 979 MB in use of the 2,048 allowed. A run the night before was cut off when the machine froze, and counts
+for nothing.
 
 Nothing in the GUI crate was made more visible or changed. No other target compiles it, but the
 required `fuzz-replay` job now does, three times: for clippy, for the unit tests and for the target.
@@ -6869,6 +6931,21 @@ Depends on Task 270 being on `main`: it updates one seed and adds two, one of th
   hash now end with one, and a missing hash and a wrong one each have a seed.
   **Verification:** a test for each target runs every seed through the target's own decoder; seeds refused
   on purpose are listed with the error expected. **Status:** fixed in 269.7.
+
+  **How long they were dead**, from the history of the files. Nobody noticed any of them.
+
+  | Seeds                                                       | Dead since | Days |
+  | ----------------------------------------------------------- | ---------- | ---- |
+  | `config_toml` 1 and `layout_toml` 1, from the first day     | 2026-10-13 | 78   |
+  | `compact_row`, the one that held two rows                   | 2026-11-23 | 37   |
+  | `kitty_graphics_parse`, 3 of 12                             | 2026-12-07 | 23   |
+  | `kitty_graphics_parse`, 9 of 12                             | 2026-12-12 | 18   |
+  | `rsync_delta` 1                                             | 2026-12-19 | 11   |
+  | `compact_row`, 9 with the narrow decoration field           | 2026-12-22 | 8    |
+
+  The last row is certain: a dated change to the format killed them. The others were not edited after the day
+  they were added, so they were dead from that day if the parser of that day refused them as today's does.
+  The old code was not run to check.
 - **269.C3 — A new `consumer_work` seed tested nothing.** Found by the review of the branch, in the seed
   meant to hold one link across scrollback blocks. It sent 16 KiB, the terminal refuses a link over
   8,192 bytes, and its test checked only what was sent and an upper bound on memory. One link argument in
@@ -6881,8 +6958,12 @@ Depends on Task 270 being on `main`: it updates one seed and adds two, one of th
   about an hour of processor time, on a job limited to 30 minutes, and only a run that succeeds saves the
   cache. **Impact:** a changed lock file could fail the required job on every retry. **Approach:** 60 minutes, for
   `fuzz-smoke` too. **Verification:** the first cold run on a hosted runner, for time and for disk space (the
-  builds left 11 GB here). **Status:** limit raised in 269.8; that run is to be watched when the branch is
-  pushed.
+  builds left 11 GB here). **Status:** limit raised in 269.8; the orchestrator watches that run when the
+  branch is pushed.
+- **269.C5 — An example in `LAYOUT_FORMAT.md` did not load.** Found through the dead `layout_toml` seed, which
+  was copied from it: the environment example had no parent `[[windows]]` and `[[windows.tabs]]`. **Impact:** a
+  user who copies it gets an error. **Approach:** both parents added. **Verification:** the example is now the
+  text of the seed `documented_env_substitution`, which a test loads. **Status:** fixed in 269.8 (`R269.6`).
 
 ---
 
@@ -7656,6 +7737,45 @@ pane does not look ended before its last output is in.
 the queue drains, the existing exit tests unchanged, and a test that a held pane keeps its last line.
 
 **Dependencies:** Task 274. **Scope:** Small to Medium.
+
+---
+
+## Task 276 — Copying From and Resizing Compressed Scrollback
+
+**In v0.14.0 (`R276.1`, maintainer, 2026-12-31).** From 269.3 (`R269.4`). Stub: not decomposed. Not a security
+advisory (`R269.5`).
+
+**The faults.** Scrollback is compressed in blocks of up to 256 rows once a terminal is idle.
+
+1. **Copying a selection.** `extract_text` and `extract_block_text` (`freminal-buffer/src/buffer/flatten.rs`) read
+   each row through `row_cells_for_read` (`compression.rs`), which unpacks the row's whole block and throws it away
+   again. A block of 256 rows is unpacked 256 times. The copy runs on the pane's PTY thread, so the pane does not
+   update until it is done.
+2. **Resizing (minor).** `ensure_decompressed` (`compression.rs`) unpacks each block once, but goes through every
+   row of the buffer for each block to find the rows that belong to it.
+
+**How long.** Each cause was confirmed by changing it in a scratch copy and timing both.
+
+| What                                                  | Today  | Changed |
+| ----------------------------------------------------- | ------ | ------- |
+| Select and copy 10,000 lines, a colour on every cell  | 2.8 s  | 26 ms   |
+| Select and copy 10,000 lines of plain text            | 420 ms | 15 ms   |
+| Select and copy 100,000 lines of plain text           | 4.2 s  | 148 ms  |
+| Resize with 100,000 short lines                       | 76 ms  | 48 ms   |
+
+**These are single timings on a loaded machine** (2026-12-30, load average 30 to 50 on 32 threads). The large
+differences are real; a small one, such as the resize, is within what the noise could produce. For the resize the
+evidence is the code and the scaling check that fails on it, not the timing.
+
+**Approach, not ruled.** One reader for each walk that keeps the block it last unpacked, and the rows of a resize
+grouped by block once.
+
+**Verification.** The two scaling checks 269.3 held back, "selection text of packed scrollback" and "resize of
+packed scrollback", added to `fuzz/tests/scaling/consumers.rs` beside the fix: they fail without it. The copied
+text is the same before and after, for linear and block selections. The timings are taken again on a quiet machine,
+several runs each.
+
+**Dependencies:** Task 269 (its scaling tests). **Scope:** Small. **Owner:** Task 269's lead, once 269 is merged.
 
 ---
 
