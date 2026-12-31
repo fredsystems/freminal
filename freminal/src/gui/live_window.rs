@@ -45,6 +45,7 @@ use super::renderer::gpu::WindowFill;
 use super::tab_bar_bench::sample_tab_bar;
 use super::terminal::SplitBorderHover;
 use super::terminal::input::deliver_pending_raw_keys;
+use super::terminal::input::{BroadcastTarget, broadcast_targets};
 use super::test_support::{
     ShowHarness, WindowPanes, gui_with_layout_library, pane_with_input_rx, tap,
 };
@@ -250,6 +251,12 @@ pub(super) struct Ran {
     pub(super) consent: ConsentOutcome,
     /// Every text painted, and where its middle is.
     pub(super) texts: Vec<(String, Pos2)>,
+    /// The addresses a pane asked to have opened. Nothing opens them here.
+    pub(super) opened: Vec<String>,
+    /// What was put on the clipboard, which is egui's output only.
+    pub(super) copied: Vec<String>,
+    /// The pointer's shape.
+    pub(super) cursor: egui::CursorIcon,
 }
 
 impl Ran {
@@ -288,8 +295,12 @@ pub(super) struct Live {
 
 impl Live {
     pub(super) fn new(tabs: u64) -> Self {
-        let (mut gui, mut panes, layout_library) =
-            gui_with_layout_library(&Config::default(), &[tabs]);
+        Self::configured(tabs, &Config::default())
+    }
+
+    /// [`Self::new`] with the app started on `config`.
+    pub(super) fn configured(tabs: u64, config: &Config) -> Self {
+        let (mut gui, mut panes, layout_library) = gui_with_layout_library(config, &[tabs]);
         let _ = gui.welcome.dismiss();
         let mut win = gui.windows.remove(&window_id()).expect("window 1 exists");
         for (tab, title) in win.tabs.iter_mut().zip(["tab-a", "tab-b", "tab-c"]) {
@@ -317,15 +328,20 @@ impl Live {
     /// A window of one tab split into two panes, the first focused.
     pub(super) fn split() -> Self {
         let mut live = Self::new(1);
+        live.split_in_two();
+        live
+    }
+
+    /// Split the focused pane, which stays focused.
+    fn split_in_two(&mut self) {
         let id = PaneIdGenerator::new(100).next_id();
         let (pane, rx) = pane_with_input_rx(id, TerminalSnapshot::empty());
-        let tab = live.win.tabs.active_tab_mut();
+        let tab = self.win.tabs.active_tab_mut();
         tab.pane_tree
             .split_with_id(tab.active_pane, SplitDirection::Horizontal, pane)
             .expect("the split succeeds");
-        live.panes.push((id, rx));
-        live.settle();
-        live
+        self.panes.push((id, rx));
+        self.settle();
     }
 
     /// The window `win` of an app a test has already set up, drawn from here
@@ -398,6 +414,7 @@ impl Live {
         let mut deferred = Vec::new();
         let mut preset = PresetPickerOutcome::Idle;
         let mut consent = ConsentOutcome::Idle;
+        let mut opened = Vec::new();
         let mut output = ctx.run_ui(raw, |ui| {
             win.resolve_key_pass(ui.ctx());
             let layout_cover = gui.picker_cover(win);
@@ -447,36 +464,37 @@ impl Live {
                     },
                 );
                 let terminal_hold = gui.hold_terminals(win, keyboard, at_start);
-                deferred.extend(draw_panes(ui, gui, win, keyboard, terminal_hold));
+                deferred.extend(draw_panes(
+                    ui,
+                    gui,
+                    win,
+                    keyboard,
+                    terminal_hold,
+                    &mut opened,
+                ));
             });
             if let Some(name) = confirmed_layout_name {
                 gui.save_layout_to_library(&name, win);
             }
-            for action in std::mem::take(&mut deferred) {
-                gui.apply_deferred_action(action, win, window_id());
-            }
-            if win.take_pending_close_pane() == PendingClosePane::Pending {
-                gui.guarded_close_pane(ui, win);
-            }
-            if let Some(direction) = win.take_pending_focus_direction() {
-                FreminalGui::focus_pane_in_direction(direction, area, win);
-            }
-            draw_toasts(ui.ctx(), gui, win);
+            apply_after_panels(ui, gui, win, std::mem::take(&mut deferred), area);
             gui.raise_keyboard_owner(ui.ctx(), win, menu, popup, drag.drawn);
         });
-        let texts = painted_texts(&mut output);
         *paste_requests += output
             .viewport_output
             .values()
             .flat_map(|viewport| &viewport.commands)
             .filter(|command| matches!(command, egui::ViewportCommand::RequestPaste))
             .count();
+        let seen = seen_in(&mut output);
         output.drop_without_applying_deltas();
         Ran {
             queued,
             preset,
             consent,
-            texts,
+            texts: seen.texts,
+            opened,
+            copied: seen.copied,
+            cursor: seen.cursor,
         }
     }
 
@@ -644,6 +662,71 @@ fn painted_texts(output: &mut egui::FullOutput) -> Vec<(String, Pos2)> {
         .collect()
 }
 
+/// What `App::update` does with the actions and requests of a frame once its
+/// central panel is drawn, and then the toasts.
+fn apply_after_panels(
+    ui: &egui::Ui,
+    gui: &mut FreminalGui,
+    win: &mut PerWindowState,
+    deferred: Vec<KeyAction>,
+    area: Rect,
+) {
+    for action in deferred {
+        gui.apply_deferred_action(action, win, window_id());
+    }
+    if win.take_pending_close_pane() == PendingClosePane::Pending {
+        gui.guarded_close_pane(ui, win);
+    }
+    if let Some(direction) = win.take_pending_focus_direction() {
+        FreminalGui::focus_pane_in_direction(direction, area, win);
+    }
+    draw_toasts(ui.ctx(), gui, win);
+}
+
+/// What a frame's output shows of it.
+struct Seen {
+    texts: Vec<(String, Pos2)>,
+    copied: Vec<String>,
+    cursor: egui::CursorIcon,
+}
+
+fn seen_in(output: &mut egui::FullOutput) -> Seen {
+    Seen {
+        copied: copied_texts(output),
+        cursor: output.platform_output.cursor_icon,
+        texts: painted_texts(output),
+    }
+}
+
+/// What a frame put on the clipboard.
+fn copied_texts(output: &egui::FullOutput) -> Vec<String> {
+    output
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The panes the keys typed in pane `id` are broadcast to.
+fn peers(
+    broadcast: &[(PaneId, BroadcastTarget)],
+    id: PaneId,
+    active: PaneId,
+) -> Vec<BroadcastTarget> {
+    if id != active {
+        return Vec::new();
+    }
+    broadcast
+        .iter()
+        .filter(|(other, _)| *other != id)
+        .map(|(_, target)| target.clone())
+        .collect()
+}
+
 /// The panes of the active tab, laid out as the app lays them out but for the
 /// row a title bar takes from each pane of a split tab: each one's terminal,
 /// which draws its search bar, then its history list. Returns what the
@@ -654,6 +737,7 @@ fn draw_panes(
     win: &mut PerWindowState,
     keyboard: KeyboardOwner,
     hold: TerminalHold,
+    opened: &mut Vec<String>,
 ) -> Vec<KeyAction> {
     let active = win.tabs.active_tab().active_pane;
     let area = ui.available_rect_before_wrap();
@@ -668,6 +752,7 @@ fn draw_panes(
     );
     let present = std::sync::Arc::default();
     let mut deferred = Vec::new();
+    let broadcast = broadcast_targets(win.tabs.active_tab());
     for (id, rect) in layout.panes {
         let rect = geometry_interop::rect_to_egui(rect);
         let pane = win
@@ -678,6 +763,7 @@ fn draw_panes(
             .expect("the pane is in the tree");
         let snap = pane.arc_swap.load_full();
         let ligatures = gui.pane_ligatures(pane);
+        let other_panes = peers(&broadcast, id, active);
         let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             win.terminal_widget.show(
                 ui,
@@ -704,21 +790,23 @@ fn draw_panes(
                 WindowFocus::Focused,
                 id,
                 None,
-                &[],
+                &other_panes,
                 &present,
                 SplitBorderHover::Clear,
                 &mut pane.life,
-                keyboard.input_of(id, PaneSurface::SearchBar),
+                keyboard,
             )
         });
         deferred.extend(shown.inner.deferred_actions);
+        gui.raise_copy_toast(shown.inner.copy_notice, window_id(), id);
+        opened.extend(shown.inner.open_address);
         if id == active && !win.pending_raw_keys.is_empty() {
             let _ = deliver_pending_raw_keys(
                 win.terminal_widget.raw_key_queue(&mut win.pending_raw_keys),
                 pane.render_cache.raw_key_suppression(&pane.view_state),
                 &pane.input_tx,
                 &snap,
-                &[],
+                &other_panes,
                 gui.config.keyboard.macos_option_as_alt,
                 &mut pane.life,
             );
@@ -995,9 +1083,10 @@ mod tests {
     const GROUP: Surface = Surface::Action(KeyAction::AddTabToNewGroup);
     const SEARCH: Surface = Surface::Pane(PaneSurface::SearchBar);
     const HISTORY: Surface = Surface::Pane(PaneSurface::CommandHistory);
+    const HINTS: Surface = Surface::Pane(PaneSurface::Hints);
 
     /// Every surface `Escape` closes.
-    const ESCAPE_CLOSES: [Surface; 8] = [
+    const ESCAPE_CLOSES: [Surface; 9] = [
         PALETTE,
         PRESETS,
         LAYOUTS,
@@ -1006,9 +1095,11 @@ mod tests {
         GROUP,
         SEARCH,
         HISTORY,
+        HINTS,
     ];
 
-    /// Every surface `Enter` closes.
+    /// Every surface `Enter` closes as soon as it is open. Hints mode closes on
+    /// it only while it asks about an address, which its own tests cover.
     const ENTER_CLOSES: [Surface; 5] = [PALETTE, PRESETS, RENAME, GROUP, HISTORY];
 
     /// No event types, and every key as an escape code with event types.
@@ -1017,7 +1108,10 @@ mod tests {
     fn is_open(live: &Live) -> bool {
         let tab = live.win.tabs.active_tab();
         let view = &tab.active_pane().expect("an active pane").view_state;
-        live.gui.modal_open(&live.win) || view.search_state.is_open || view.command_history.is_open
+        live.gui.modal_open(&live.win)
+            || view.search_state.is_open
+            || view.command_history.is_open
+            || view.hints.is_open()
     }
 
     /// A window whose program printed `output`, with `surface` open.
@@ -1943,6 +2037,26 @@ mod tests {
                 repeat: stroke == KeyStroke::Repeat,
                 modifiers,
             });
+            self.records.push(record);
+            self
+        }
+
+        /// A press of `letter` with Shift held, which types it in capitals.
+        fn shifted(mut self, letter: char) -> Self {
+            let at = self.events.len();
+            let mut record =
+                TestKey::letter(letter).push_events(KeyStroke::Press, &mut self.events);
+            record.sides.shift = freminal_windowing::ModifierSide::Left;
+            let typed = letter.to_ascii_uppercase().to_string();
+            record.text = Some(SmolStr::new(&typed));
+            record.text_with_all_modifiers = record.text.clone();
+            record.logical_key = WinitKey::Character(SmolStr::new(&typed));
+            if let Some(Event::Key { modifiers, .. }) = self.events.get_mut(at) {
+                *modifiers = Modifiers::SHIFT;
+            }
+            if let Some(Event::Text(text)) = self.events.last_mut() {
+                *text = typed;
+            }
             self.records.push(record);
             self
         }
@@ -4916,5 +5030,194 @@ mod tests {
                 assert_eq!(per_pane(&live), only(shell, "abc"), "{list:?}");
             }
         }
+    }
+
+    // ── Hints mode, from key presses to what is copied or opened ────
+
+    const ADDRESS: &str = "https://a.example/";
+
+    /// The app's configuration as the loader reads it from a file whose
+    /// `[keybindings]` hold `bindings`.
+    fn loaded(bindings: &str) -> Config {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, format!("[keybindings]\n{bindings}\n")).expect("written");
+        freminal_common::config::load_config(Some(&path)).expect("the config loads")
+    }
+
+    /// Two panes with every key broadcast to both, the focused one running a
+    /// program that printed `program` and a link.
+    fn showing_a_link(config: &Config, program: &[u8]) -> Live {
+        let mut live = Live::configured(1, config);
+        live.split_in_two();
+        let link = format!("\x1b]8;;{ADDRESS}\x1b\\{ADDRESS}\x1b]8;;\x1b\\");
+        live.program_prints([program, link.as_bytes()].concat().as_slice());
+        live.win.tabs.active_tab_mut().broadcast_input = true;
+        live.settle();
+        live.keys_sent();
+        live
+    }
+
+    /// What some frames asked to have copied and opened.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Picked {
+        copied: Vec<String>,
+        opened: Vec<String>,
+    }
+
+    impl Picked {
+        fn add(&mut self, ran: Ran) {
+            self.copied.extend(ran.copied);
+            self.opened.extend(ran.opened);
+        }
+
+        fn copy() -> Self {
+            Self {
+                copied: vec![ADDRESS.to_owned()],
+                opened: Vec::new(),
+            }
+        }
+
+        fn open() -> Self {
+            Self {
+                copied: Vec::new(),
+                opened: vec![ADDRESS.to_owned()],
+            }
+        }
+    }
+
+    /// How the second letter of a tag is typed.
+    #[derive(Debug, Clone, Copy)]
+    enum Second {
+        Plain,
+        Shifted,
+    }
+
+    impl Second {
+        fn picks(self) -> Picked {
+            match self {
+                Self::Plain => Picked::copy(),
+                Self::Shifted => Picked::open(),
+            }
+        }
+
+        fn press(self, keys: OneFrame) -> OneFrame {
+            match self {
+                Self::Plain => keys.press(TestKey::letter('a')),
+                Self::Shifted => keys.shifted('a'),
+            }
+        }
+    }
+
+    /// Press and release Control+Shift and `letter`, each in a frame.
+    fn type_chord(live: &mut Live, letter: char) {
+        for stroke in [KeyStroke::Press, KeyStroke::Release] {
+            frame()
+                .chord(TestKey::letter(letter), stroke, CTRL_SHIFT)
+                .run(live);
+        }
+    }
+
+    /// Type the tag `aa`, a letter to a frame, and see the frames out.
+    fn type_tag(live: &mut Live, second: Second) -> Picked {
+        let a = TestKey::letter('a');
+        let mut picked = Picked::default();
+        picked.add(frame().press(a).release(a).run(live));
+        picked.add(second.press(frame()).run(live));
+        picked.add(frame().release(a).run(live));
+        picked.add(live.frame(Vec::new()));
+        picked
+    }
+
+    /// No pane has been sent anything, and a key typed now is.
+    fn assert_the_programs_got_only_what_is_typed_now(live: &mut Live, context: &str) {
+        assert_eq!(per_pane(live), [], "{context}");
+        frame().press(TestKey::letter('q')).run(live);
+        assert_eq!(per_pane(live).len(), 2, "a key arrives again: {context}");
+    }
+
+    #[test]
+    fn a_shortcut_from_a_config_file_picks_a_link() {
+        let config = loaded(r#"enter_hints_mode = "Ctrl+Shift+J""#);
+        for program in PROGRAMS {
+            // The loader adds the binding and leaves the default one.
+            for shortcut in ['j', 'e'] {
+                for second in [Second::Plain, Second::Shifted] {
+                    let context = format!("{program:?}, {shortcut}, {second:?}");
+                    let mut live = showing_a_link(&config, program);
+                    type_chord(&mut live, shortcut);
+                    assert_eq!(type_tag(&mut live, second), second.picks(), "{context}");
+                    assert_the_programs_got_only_what_is_typed_now(&mut live, &context);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hints_mode_is_picked_from_the_palette_with_nothing_bound_to_it() {
+        let config = loaded(r#"enter_hints_mode = "none""#);
+        for program in PROGRAMS {
+            for second in [Second::Plain, Second::Shifted] {
+                let context = format!("{program:?}, {second:?}");
+                let mut live = showing_a_link(&config, program);
+                assert_eq!(
+                    live.gui.binding_map.combo_for(KeyAction::EnterHintsMode),
+                    None,
+                    "setup"
+                );
+                type_chord(&mut live, 'p');
+                frame().event(text("hints")).run(&mut live);
+                for stroke in [KeyStroke::Press, KeyStroke::Release] {
+                    frame().stroke(TestKey::ENTER, stroke).run(&mut live);
+                }
+                assert_eq!(type_tag(&mut live, second), second.picks(), "{context}");
+                assert_the_programs_got_only_what_is_typed_now(&mut live, &context);
+            }
+        }
+    }
+
+    // Shift is not carried out of the frame of the shortcut, so a link typed
+    // ahead is copied and never opened.
+    #[test]
+    fn a_tag_typed_in_the_frame_of_the_shortcut_copies_its_target() {
+        let a = TestKey::letter('a');
+        let e = TestKey::letter('e');
+        for program in PROGRAMS {
+            for second in [Second::Plain, Second::Shifted] {
+                let context = format!("{program:?}, {second:?}");
+                let mut live = showing_a_link(&Config::default(), program);
+                let keys = frame()
+                    .chord(e, KeyStroke::Press, CTRL_SHIFT)
+                    .chord(e, KeyStroke::Release, CTRL_SHIFT)
+                    .press(a)
+                    .release(a);
+                let mut picked = Picked::default();
+                picked.add(second.press(keys).release(a).run(&mut live));
+                picked.add(live.frame(Vec::new()));
+                picked.add(live.frame(Vec::new()));
+                assert_eq!(picked, Picked::copy(), "{context}");
+                assert_the_programs_got_only_what_is_typed_now(&mut live, &context);
+            }
+        }
+    }
+
+    #[test]
+    fn a_letter_typed_before_the_shortcut_is_the_programs_and_no_part_of_a_tag() {
+        let a = TestKey::letter('a');
+        let e = TestKey::letter('e');
+        let mut live = showing_a_link(&Config::default(), b"");
+        let mut picked = Picked::default();
+        let keys = frame()
+            .press(a)
+            .release(a)
+            .chord(e, KeyStroke::Press, CTRL_SHIFT)
+            .chord(e, KeyStroke::Release, CTRL_SHIFT)
+            .press(a)
+            .release(a);
+        picked.add(keys.run(&mut live));
+        picked.add(live.frame(Vec::new()));
+        assert_eq!(picked, Picked::default(), "one letter of the tag");
+        let sent: Vec<String> = per_pane(&live).into_iter().map(|(_, sent)| sent).collect();
+        assert_eq!(sent, ["a", "a"], "the first, to both panes");
     }
 }

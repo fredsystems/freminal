@@ -999,6 +999,13 @@ limit = 10000
 #     open_command_palette = "Ctrl+Shift+P"  (search the actions and run one;
 #                                             Enter runs it, Escape closes)
 #
+#   Hints mode:
+#     enter_hints_mode = "Ctrl+Shift+E"      (label the links, IP addresses,
+#                                             hashes and numbers on screen;
+#                                             type a label to copy it, with Shift
+#                                             on the second letter to open a link;
+#                                             Escape leaves)
+#
 #   Pane management:
 #     split_vertical   = "Ctrl+Shift+Pipe"   (split focused pane left | right)
 #     split_horizontal = "Ctrl+Shift+Minus"  (split focused pane top / bottom)

@@ -891,11 +891,17 @@ pub enum KeyAction {
     ///
     /// Default binding: `Ctrl+Shift+P`.
     OpenCommandPalette,
-    /// Label the links and other patterns on screen so one can be picked by
-    /// typing its label.
+    /// Pick a link, or other text worth copying, off the screen by typing its
+    /// label.
     ///
-    /// Not available yet: the action is accepted in `[keybindings]` but does
-    /// nothing. No default binding; `Ctrl+Shift+E` is reserved for it.
+    /// Links, IP addresses, hashes and numbers on the focused pane's screen
+    /// get a two-letter label each. Type a label to copy what it marks. To
+    /// open a link instead, hold Shift for the second letter; if the text on
+    /// screen does not show where the link goes, the address is shown first
+    /// and `Enter` opens it. `Escape`, a mouse click or the mouse wheel leaves
+    /// the mode.
+    ///
+    /// Default binding: `Ctrl+Shift+E`.
     EnterHintsMode,
     /// Turn font ligatures on or off in the focused pane.
     ///
@@ -1709,10 +1715,11 @@ fn register_misc_bindings(map: &mut BindingMap) {
         KeyAction::OpenCommandPalette,
     );
 
-    // `EnterHintsMode` does nothing yet and is deliberately unbound: a bound
-    // key is always consumed, so binding it now would take the key from the
-    // running program and give nothing back. Ctrl+Shift+E is reserved for
-    // hints mode, as in kitty.
+    map.bind(
+        KeyCombo::new(BindingKey::E, BindingModifiers::CTRL_SHIFT),
+        KeyAction::EnterHintsMode,
+    );
+
     // `ToggleLigatures` stays unbound, like the fold actions above.
 }
 
@@ -2640,11 +2647,12 @@ mod tests {
         //        + ToggleBroadcastInput(1) + ResetTerminal(1)
         //        + OpenCommandPalette(1)
         //        + NewTabWithPreset(1) + SwitchPreset(1)
-        //        + MovePaneLeft/Down/Up/Right(4) + StackPaneWithNeighbor(1) = 58
+        //        + MovePaneLeft/Down/Up/Right(4) + StackPaneWithNeighbor(1)
+        //        + EnterHintsMode(1) = 59
         assert_eq!(
             map.len(),
-            58,
-            "default binding map should have exactly 58 bindings"
+            59,
+            "default binding map should have exactly 59 bindings"
         );
     }
 
@@ -2712,21 +2720,16 @@ mod tests {
     }
 
     #[test]
-    fn actions_without_behaviour_yet_round_trip_and_take_no_key() {
-        let cases = [(KeyAction::EnterHintsMode, "enter_hints_mode", "Hints Mode")];
+    fn hints_mode_round_trips_and_is_on_ctrl_shift_e() {
+        let action = KeyAction::EnterHintsMode;
+        assert_eq!(action.name(), "enter_hints_mode");
+        assert_eq!(action.display_label(), "Hints Mode");
+        assert_eq!("enter_hints_mode".parse::<KeyAction>().unwrap(), action);
+        assert!(KeyAction::ALL.contains(&action));
         let map = BindingMap::default();
-        for (action, name, label) in cases {
-            assert_eq!(action.name(), name);
-            assert_eq!(action.display_label(), label);
-            assert_eq!(name.parse::<KeyAction>().unwrap(), action);
-            assert!(KeyAction::ALL.contains(&action));
-            assert!(map.combo_for(action).is_none(), "{action:?} is bound");
-        }
-        // The combo kept for hints mode still reaches the running program.
-        assert_eq!(
-            map.lookup(&KeyCombo::new(BindingKey::E, BindingModifiers::CTRL_SHIFT)),
-            None
-        );
+        let combo = KeyCombo::new(BindingKey::E, BindingModifiers::CTRL_SHIFT);
+        assert_eq!(map.all_combos_for(action), [combo]);
+        assert_eq!(map.lookup(&combo), Some(action));
     }
 
     #[test]

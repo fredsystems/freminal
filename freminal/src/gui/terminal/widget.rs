@@ -5,8 +5,10 @@
 
 //! The `FreminalTerminalWidget` egui widget and GPU render state.
 
+use crate::gui::hints::{HintsGeometry, HintsMode, PointerClaim, PointerDismissal};
 use crate::gui::renderer::gpu::WindowFill;
-use crate::gui::window_overlay::TerminalHold;
+use crate::gui::select_list::ListInput;
+use crate::gui::window_overlay::{KeyboardOwner, OverlayState, PaneSurface, TerminalHold};
 use crate::gui::{
     folding::{RenderedRow, RowMap, compute_fold_ranges},
     font_fallback_index::FallbackIndexHandle,
@@ -291,9 +293,9 @@ pub fn hit_test_placeholder(
 /// - **screen row** `[0, term_height)`: rendered rows with the top
 ///   `render_skip` rows scrolled off (bottom-anchored so the live bottom is
 ///   pinned).
-pub(super) struct FoldLayout {
+pub(in crate::gui) struct FoldLayout {
     /// Buffer-absolute index of the first snapshot row.
-    pub(super) flat_window_start: usize,
+    pub(in crate::gui) flat_window_start: usize,
     /// Snapshot → rendered row mapping with folds collapsed.
     pub(super) row_map: RowMap,
     /// Rendered rows scrolled off the top so the bottom `term_height` rendered
@@ -395,7 +397,7 @@ impl FoldLayout {
     /// many rendered rows above the first rendered row. Anything positioned
     /// from a row (an image whose top is above the screen) needs where the row
     /// is even when it is not visible.
-    pub(super) fn snapshot_to_screen(&self, snap_row: i64) -> Option<i64> {
+    pub(in crate::gui) fn snapshot_to_screen(&self, snap_row: i64) -> Option<i64> {
         let rendered = if snap_row < 0 {
             snap_row
         } else {
@@ -2010,6 +2012,8 @@ pub struct PaneRenderCache {
     /// The egui frame the pane was last drawn in. See
     /// [`Self::note_drawn_in`].
     drawn_in_frame: Option<u64>,
+    /// The button press that left hints mode, while it lasts.
+    hints_dismissal: PointerDismissal,
     /// Whether terminal input was held back on the most recent frame `show`
     /// ran, as `show` decided it (including the one-frame tail).
     ///
@@ -2262,6 +2266,7 @@ impl OwnSurfaces {
     const fn of(view_state: &ViewState) -> Self {
         if view_state.search_state.is_open
             || view_state.command_history.is_open
+            || view_state.hints.is_open()
             || view_state.context_menu_pos.is_some()
         {
             Self::Open
@@ -2290,21 +2295,26 @@ impl PaneRenderCache {
         self.input_suppression
     }
 
-    /// Note that the pane is drawn in the egui frame numbered `frame`.
+    /// Note that the pane is drawn in the egui frame numbered `frame`, and
+    /// say whether it was off screen before it.
     ///
     /// The release tail is for the frame straight after the one that held
     /// input back. A pane that was not drawn in the frame before this one (it
     /// was on another tab, or behind a zoomed pane) has no release left to
     /// settle, and would lose the first key typed back in it. Every pass of
     /// one frame has the same number.
-    fn note_drawn_in(&mut self, frame: u64) {
-        if self
+    fn note_drawn_in(&mut self, frame: u64) -> PaneAbsence {
+        let absence = if self
             .drawn_in_frame
             .is_some_and(|last| frame > last.saturating_add(1))
         {
             self.previous_live_suppression = InputSuppression::Accepting;
-        }
+            PaneAbsence::Returned
+        } else {
+            PaneAbsence::Continuous
+        };
         self.drawn_in_frame = Some(frame);
+        absence
     }
 
     /// Hold terminal input back in this frame alone, for an overlay that has
@@ -2363,6 +2373,7 @@ impl PaneRenderCache {
             previous_text_blink_fast_visible: true,
             previous_live_suppression: InputSuppression::Accepting,
             drawn_in_frame: None,
+            hints_dismissal: PointerDismissal::Idle,
             input_suppression: InputSuppression::Accepting,
             surfaces_at_input: OwnSurfaces::Closed,
             previous_search_epoch: 0,
@@ -3459,7 +3470,7 @@ fn build_bounded_damage(
 /// Per-pane GPU state (`RenderState`) and render cache state
 /// (`PaneRenderCache`, including dirty tracking and per-line shaped glyph
 /// runs) live on each [`Pane`](super::super::panes::Pane) instance. On each
-/// call to [`show`](Self::show), the widget:
+/// call to `show`, the widget:
 ///
 /// 1. Detects content changes via `Arc` pointer comparison (per-pane cache).
 /// 2. Re-shapes only dirty lines using the pane's shaping cache.
@@ -3598,6 +3609,8 @@ pub struct PaneShowOutcome {
     /// Whether a Reset Terminal key was pressed after the pane's program had
     /// exited, so nothing was sent.
     pub reset_refused: ResetRefusal,
+    /// The address hints mode asks to have opened.
+    pub open_address: Option<String>,
 }
 
 impl FreminalTerminalWidget {
@@ -3854,7 +3867,7 @@ impl FreminalTerminalWidget {
     // All parameters are required: each pane needs its own render state, cache, channels, and
     // view state; there is no sensible grouping that reduces the count without hiding the intent.
     #[allow(clippy::too_many_arguments)]
-    pub fn show(
+    pub(in crate::gui) fn show(
         &mut self,
         ui: &mut Ui,
         snap: &TerminalSnapshot,
@@ -3881,7 +3894,7 @@ impl FreminalTerminalWidget {
         present_region: &Arc<Mutex<freminal_windowing::PresentRegion>>,
         split_border_hover: SplitBorderHover,
         pane_life: &mut crate::gui::panes::PaneLife,
-        search_input: crate::gui::select_list::ListInput,
+        keyboard: KeyboardOwner,
     ) -> PaneShowOutcome {
         // `sync_pixels_per_point()` has already been called by
         // `FreminalGui::ui()` before this method, so font metrics are
@@ -3905,8 +3918,34 @@ impl FreminalTerminalWidget {
         // dismissed it (a click, a key) does not reach the terminal, and for
         // one extra frame after a menu closes or a pane-border drag-to-resize
         // ends, so that the drag-release-click does not leak through.
-        cache.note_drawn_in(ui.ctx().cumulative_frame_nr());
-        let suppression = match (hold, border_drag_active) {
+        let absence = cache.note_drawn_in(ui.ctx().cumulative_frame_nr());
+        // A pane that is not the focused one, or was off screen, has left
+        // hints mode. A mode still opening was asked for since it was drawn.
+        if !is_active_pane
+            || absence == PaneAbsence::Returned && matches!(view_state.hints, HintsMode::Open(_))
+        {
+            view_state.hints.close();
+        }
+        let search_input = keyboard.input_of(pane_id, PaneSurface::SearchBar);
+        let hints_input = keyboard.input_of(pane_id, PaneSurface::Hints);
+        // The pointer leaves hints mode, and that gesture does nothing else.
+        let pointer_claim = cache.hints_dismissal.read(
+            ui.ctx(),
+            &mut view_state.hints,
+            ui.available_rect_before_wrap(),
+            pane_id,
+            hints_input,
+        );
+        // A turn of the wheel is over in its frame; a press holds the pane
+        // until it is released.
+        let hold_now = match (pointer_claim, hold) {
+            (PointerClaim::Wheel, TerminalHold::Free) => TerminalHold::HeldForThisFrame,
+            _ => hold,
+        };
+        let suppression = match (
+            hold_now,
+            border_drag_active || pointer_claim == PointerClaim::Pressed,
+        ) {
             (TerminalHold::Free, false) => {
                 cache.advance_input_suppression(InputSuppression::Accepting)
             }
@@ -3935,14 +3974,13 @@ impl FreminalTerminalWidget {
         let context_menu_open = view_state.context_menu_pos.is_some();
         let search_open = view_state.search_state.is_open;
         let command_history_open = view_state.command_history.is_open;
+        // Hints mode has no widget of its own to focus. The terminal's focus
+        // keeps egui from moving focus with Tab or the arrows under it.
+        let surface_has_focus =
+            (search_open || command_history_open) && hints_input == ListInput::Leaves;
         // Recorded before anything below can close one of them.
         cache.surfaces_at_input = OwnSurfaces::of(view_state);
-        if !suppress_input
-            && !context_menu_open
-            && !search_open
-            && !command_history_open
-            && is_active_pane
-        {
+        if !suppress_input && !context_menu_open && !surface_has_focus && is_active_pane {
             let terminal_id = ui.scope_id().with("terminal_focus");
             let focus_rect = ui.available_rect_before_wrap();
             let response = ui.interact(
@@ -4087,7 +4125,7 @@ impl FreminalTerminalWidget {
                 ptr.interact_pos()
                     .is_some_and(|pos| scrollbar_hit_rect(ui.max_rect()).contains(pos))
             });
-            if scrollbar_hit && snap.scroll_offset > 0 {
+            if scrollbar_hit && snap.scroll_offset > 0 && pointer_claim == PointerClaim::Free {
                 cache.scrollbar_dragging = true;
             }
         }
@@ -4110,6 +4148,7 @@ impl FreminalTerminalWidget {
             && !context_menu_open
             && !view_state.search_state.is_open
             && !view_state.command_history.is_open
+            && !view_state.hints.is_open()
         {
             let gutter_press_pos = ui.input(|i| {
                 let ptr = &i.pointer;
@@ -4177,6 +4216,7 @@ impl FreminalTerminalWidget {
             context_menu: context_menu_open,
             search_overlay: view_state.search_state.is_open,
             command_history: view_state.command_history.is_open,
+            hints: PaneSurface::Hints.state(view_state),
             scrollbar_drag: cache.scrollbar_dragging,
         };
 
@@ -4454,6 +4494,15 @@ impl FreminalTerminalWidget {
         let flat_window_start = layout.flat_window_start;
         let render_skip = layout.render_skip;
         let row_map = &layout.row_map;
+        // Hints mode searches, follows the screen and reads its keys here,
+        // where the frame's row layout is known.
+        let mut hints_frame =
+            crate::gui::hints::advance(ui, &mut view_state.hints, snap, &layout, hints_input);
+        if let Some(text) = hints_frame.copy.take() {
+            ui.ctx().copy_text(text);
+            copied_to_clipboard = true;
+        }
+        let open_address = hints_frame.open.take();
         // Per-frame epoch: a stable hash of the sorted, non-overlapping ranges
         // list (plus the bottom-anchor skip).  When the user folds or unfolds a
         // block — or scrolls such that the visible fold span changes — this
@@ -5807,7 +5856,12 @@ impl FreminalTerminalWidget {
             ui,
             &mut cache.scrollbar_dragging,
         );
-        if let Some(new_offset) = scrollbar_outcome.new_offset {
+        if pointer_claim != PointerClaim::Free {
+            cache.scrollbar_dragging = false;
+        }
+        if let Some(new_offset) = scrollbar_outcome.new_offset
+            && pointer_claim == PointerClaim::Free
+        {
             view_state.scroll_offset = new_offset;
             let _ = input_tx.try_send(super::input::scroll_event(
                 snap,
@@ -5855,7 +5909,8 @@ impl FreminalTerminalWidget {
             terminal_rect,
             cell_size: egui::vec2(logical_cell_w, logical_cell_h),
             pixels_per_point: ppp,
-            modal_or_drag: suppressors.modal_or_drag,
+            // Hints mode holds the whole pane, as a modal does.
+            modal_or_drag: suppressors.modal_or_drag || suppressors.hints == OverlayState::Open,
             context_menu: suppressors.context_menu,
             search_overlay: suppressors.search_overlay,
             command_history: suppressors.command_history,
@@ -6291,6 +6346,19 @@ impl FreminalTerminalWidget {
             );
         }
 
+        crate::gui::hints::draw(
+            ui,
+            &mut view_state.hints,
+            &hints_frame,
+            snap,
+            &layout,
+            HintsGeometry {
+                terminal_rect,
+                cell: egui::vec2(logical_cell_w, logical_cell_h),
+                pane_rect,
+            },
+        );
+
         // ── Search overlay ───────────────────────────────────────────
         // Draw the bar and submit an edited query (outside the !snap.skip_draw
         // block to ensure it fires even on identical content frames). Also update
@@ -6458,7 +6526,7 @@ impl FreminalTerminalWidget {
                         i.pointer.button_clicked(egui::PointerButton::Primary)
                             && (i.modifiers.ctrl || i.modifiers.mac_cmd)
                     });
-                    if clicked {
+                    if clicked && pointer_claim == PointerClaim::Free {
                         crate::gui::link_open::open_link(url.url.clone());
                     }
                 }
@@ -6492,10 +6560,13 @@ impl FreminalTerminalWidget {
                 hit_test_placeholder(&cache.placeholder_hit_rects, pos).is_some()
             });
 
+        // Under hints mode a press only leaves it, so nothing of the pane's
+        // is offered as clickable.
+        let clickable = !view_state.hints.is_open();
         let pointer_hover = PointerHover {
-            command_block_gutter: gutter_hovered,
-            fold_placeholder: placeholder_hovered,
-            url: cache.cached_hovered_url.is_some(),
+            command_block_gutter: clickable && gutter_hovered,
+            fold_placeholder: clickable && placeholder_hovered,
+            url: clickable && cache.cached_hovered_url.is_some(),
         };
 
         // Only the pane the pointer is actually over may set the icon.
@@ -6560,6 +6631,7 @@ impl FreminalTerminalWidget {
             copy_notice,
             deferred_actions,
             reset_refused,
+            open_address,
         }
     }
 
@@ -10890,6 +10962,14 @@ mod image_row_mapping_tests {
     }
 }
 
+/// Whether a pane was drawn in the frame before this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaneAbsence {
+    Continuous,
+    /// It was on another tab, or behind a zoomed pane.
+    Returned,
+}
+
 /// The reasons pane input can be suppressed on a given frame.
 ///
 /// Several can hold simultaneously (a modal open *and* a scrollbar drag in
@@ -10920,6 +11000,8 @@ pub(super) struct InputSuppressors {
     pub(super) search_overlay: bool,
     /// The command-history palette is open.
     pub(super) command_history: bool,
+    /// Hints mode is open.
+    pub(super) hints: OverlayState,
     /// A scrollbar drag is in progress.
     pub(super) scrollbar_drag: bool,
 }
@@ -10931,6 +11013,7 @@ impl InputSuppressors {
             || self.context_menu
             || self.search_overlay
             || self.command_history
+            || matches!(self.hints, OverlayState::Open)
             || self.scrollbar_drag
     }
 
@@ -10955,6 +11038,7 @@ impl InputSuppressors {
             && !self.modal_or_drag
             && !self.context_menu
             && !self.command_history
+            && matches!(self.hints, OverlayState::Closed)
             && !self.scrollbar_drag
     }
 }
@@ -11155,8 +11239,23 @@ mod input_suppressors_tests {
         context_menu: false,
         search_overlay: false,
         command_history: false,
+        hints: crate::gui::window_overlay::OverlayState::Closed,
         scrollbar_drag: false,
     };
+
+    #[test]
+    fn hints_mode_suppresses_and_stops_the_wheel_under_a_search_bar() {
+        let hints = InputSuppressors {
+            hints: crate::gui::window_overlay::OverlayState::Open,
+            ..CLEAR
+        };
+        assert!(hints.any());
+        let under_search = InputSuppressors {
+            search_overlay: true,
+            ..hints
+        };
+        assert!(!under_search.scroll_passes_through(PaneFocus::Active));
+    }
 
     #[test]
     fn any_is_false_only_when_every_suppressor_is_clear() {

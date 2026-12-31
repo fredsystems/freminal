@@ -3804,9 +3804,9 @@ cargo xtask check-docs
 | ---- | ------------------------------------------- | ----------- |
 | 82.1 | Detectors for the new kinds                 | Done        |
 | 82.2 | Targets from a snapshot, and what they cost | Done        |
-| 82.3 | Tags, typed keys and following the text     | In progress |
-| 82.4 | The surface: labels, footer, keyboard       | Planned     |
-| 82.5 | The action, its shortcut, copy and open     | Planned     |
+| 82.3 | Tags, typed keys and following the text     | Done        |
+| 82.4 | The surface: labels, footer, keyboard       | Done        |
+| 82.5 | The action, its shortcut, copy and open     | Done        |
 | 82.6 | Fuzz target (after Task 269, `R82.8`)       | Planned     |
 | 82.7 | Docs, changelog, branch review              | Planned     |
 
@@ -3965,21 +3965,56 @@ cargo xtask check-docs
 
 #### 82.4 — The surface
 
-- **Files:** `hints.rs`; `window_overlay.rs`; `terminal/widget.rs`; `chrome_damage.rs`; `app_impl.rs`;
-  `view_state.rs`; `live_window.rs`.
-- **Change:** `PaneSurface::Hints`, and hints in `OwnSurfaces`, `InputSuppressors` and the pane's focus test. The
-  labels are drawn over the first cells of each target through `FoldLayout`; a target in a fold gets no tag,
-  so tags are given out after that filter. The footer shows the keys, the first letter typed, how many have
-  no tag, a refusal, or the address to confirm. When the search was `Complete` it gives the exact number
-  without a tag; when it was `Incomplete` it says that the screen holds more than was searched, and gives no
-  number that could be read as a total. The start of the address is always shown, and what is cut is
-  counted. A click, a scroll or a change of pane closes the mode.
-- **Input:** letters come from text events, with the Shift state of the key press beside them, and from the
-  physical key when the text is not a Latin letter. The events are taken out of the frame.
-- **Damage:** full while open, as command history. Classification: BOUNDABLE-WITH-WORK. No cost while closed.
-- **Tests:** through `live_window.rs`: label positions with folds, double-width rows and scrollback; no key
-  reaches the program or a broadcast pane, in the opening frame, the closing frame, or when held; the cases
-  that `live_window.rs` runs for every surface also run for hints.
+- **Files:** `hints/`; `view_state.rs`; `window_overlay.rs`; `terminal/widget.rs`; `chrome_damage.rs`;
+  `app_impl.rs`; `live_window.rs`; the tests in other files that list every `PaneSurface`.
+- **Opening:** `ViewState` holds `HintsMode`: `Closed`, `Opening` or `Open(Box<HintsState>)`.
+  `PaneSurface::Hints.open(view)` sets `Opening`, which has the keyboard already. The first `show` of the pane
+  after that has the snapshot and its `FoldLayout`, and searches then. A target gets a tag when one of its rows
+  is on the screen; its label goes on the first such row.
+- **Where:** in `TerminalWidget::show`, as the search bar, because that is where the layout and the cell size are.
+  The parameter that says what the search bar may do with the keyboard becomes one value that says it for both
+  surfaces. `PaneShowOutcome` gains the address to open, and `app_impl.rs` opens it, so that `Live` can record it.
+  A copy uses `copy_text` and the notice that Copy URL uses.
+- **Labels:** the tag in the chrome's fixed-width font, no taller than a cell, on an opaque fill with a contrast
+  that every theme gives. A double-width row doubles the column. A label stays inside the terminal's rectangle.
+  Once a first letter is typed, only the tags that start with it are drawn. While confirming, none is drawn.
+- **Footer,** in words, at the bottom of the pane, or at the top if it would cover fewer tags there. The side is
+  chosen when the footer is first drawn and then kept, so that it does not jump while a tag is typed:
+  - how to copy, open and leave; or that nothing on the screen can be picked;
+  - the first letter, once typed; the last refusal, in words;
+  - after a `Complete` search, how many have no tag, if any; after an `Incomplete` one, that the screen holds more
+    than was searched, with no number that could be read as a total;
+  - while confirming, the address, and that Enter opens it and Escape leaves.
+- **The address to confirm** is text that a program chose, shown so that the user can judge it:
+  - every character that is not printable ASCII is shown percent-encoded, which is how RFC 3987 writes such an
+    address as a URI. So a character that reverses the text cannot disguise it, and a letter that only looks Latin
+    does not pass for one.
+  - what says where it goes is never cut: the authority of `http`, `https` and `ftp`, and everything before `?` or
+    `#` for `mailto` and `file`. Otherwise `https://bank.example:aaaa…@evil.example` would show the wrong host. A
+    link for which that part is over `MAX_CONFIRM_TARGET_BYTES` (512) is refused, with its own reason. What
+    follows it may be cut at the end, and what is cut is counted. Openers skip any number of slashes and
+    backslashes before the authority, so the authority starts after all of them.
+  - Enter opens only an address that an earlier frame showed in full. One frame can hold both the letter that asks
+    and an Enter typed for something else, and a pane can be too small for the question. A pane that is too small
+    says so instead of asking, and Enter then does nothing.
+  - An address that something is drawn over was not shown in full. A program can raise a toast with words of its own,
+    and the pane's search bar can be on the same side. If the question is covered, it moves to the other side of the
+    pane; if it is covered on both, Enter does nothing until it is clear.
+- **Input:** one function turns the frame's events into `HintInput`s. A letter comes from a text event. Its Shift
+  state and whether it is a repeat come from the key press just before it; text with no key press before it was
+  carried over from an earlier frame, and is a first press without Shift. A letter that is not ASCII is replaced
+  by the letter at the key's physical position, if it has one. A chord types nothing. The events are taken out of
+  the frame, so that egui does not move its focus with them.
+- **Leaving:** a press of any mouse button on the pane, a turn of the wheel over it, or the pane losing the focus.
+  That press or turn does nothing else. Effects that end the mode are carried out only while the surface has the
+  keyboard.
+- **Damage:** full while open, as command history: BOUNDABLE-WITH-WORK, since the labels' rectangles are not
+  recorded. `OpenPopup::Hints(PaneId)` makes the frame that closes it present what it erases. No cost while closed.
+- **Tests:** the events to inputs, with Caps Lock, a non-Latin layout, a carried letter, a chord and a held key; the
+  footer's words in every state; the address with a reversing character, a look-alike letter and a long user name;
+  the limit and one over. Through `live_window.rs`: label positions with folds, double-width rows and scrollback;
+  what leaves the mode; no key reaches the program or a broadcast pane, in the opening frame, the closing frame, or
+  when held; the cases that `live_window.rs` runs for every surface also run for hints.
 
 #### 82.5 — The action, its shortcut, copy and open
 
@@ -3989,6 +4024,9 @@ cargo xtask check-docs
 - **Change:** Ctrl+Shift+E (Cmd+Shift+E on macOS); the arm that opens the surface; `Applies` whenever the focused
   pane exists; `MayMove`. The action leaves the shared "does nothing yet" arms and their three tests, and the
   published description says what it does. Opening goes only through `link_open::open_link`.
+- **Typed ahead:** a tag typed in the same slow frame as the shortcut picks its target (`R82.9`), and none of it
+  reaches the program. Shift is not carried out of that frame, so a link typed ahead is copied and never
+  opened.
 - **Tests:** two go from key presses to the effect, one with a config file through the production loader and one
   through the palette with nothing bound. Each ends at the clipboard and at the open request, which the test
   captures so that no browser starts, and **asserts that the program in the pane received nothing.**

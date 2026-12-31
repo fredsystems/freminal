@@ -68,6 +68,7 @@ mod geometry_interop;
 mod group_editor;
 mod hidden_resize;
 mod hidden_sizing;
+mod hints;
 mod host_capabilities;
 mod hot_reload;
 mod hover_cursor;
