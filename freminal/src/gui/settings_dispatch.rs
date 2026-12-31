@@ -621,6 +621,7 @@ impl FreminalGui {
         self.apply_preview_hide_menu_bar(&diff, handle);
         self.apply_preview_gutter(&diff, handle);
         self.apply_preview_tab_bar_position(&diff, handle);
+        self.apply_preview_pane_title_bar(&diff, handle);
         self.apply_preview_progress_enabled(&diff, handle, current.as_deref_mut());
 
         match trigger {
@@ -1034,6 +1035,20 @@ impl FreminalGui {
             return;
         };
         self.config.tabs.position = position;
+        self.request_repaint_all_windows(handle);
+    }
+
+    /// Preview which panes have a title bar (GUI-side write). A revert is a
+    /// preview of the committed value and takes the same path.
+    fn apply_preview_pane_title_bar(
+        &mut self,
+        diff: &VisualPreviewDiff,
+        handle: &impl PreviewRepaintSink,
+    ) {
+        let Some(pane_title_bar) = diff.pane_title_bar else {
+            return;
+        };
+        self.config.tabs.pane_title_bar = pane_title_bar;
         self.request_repaint_all_windows(handle);
     }
 
@@ -1798,6 +1813,7 @@ mod tests {
     use crate::gui::test_support::RecordingSink;
     use freminal_common::config::ConfigLayerCandidates;
     use freminal_common::config::CursorShapeConfig;
+    use freminal_common::config::PaneTitleBar;
     use freminal_common::config::ThemeMode;
     use freminal_common::custom_theme::{CustomTheme, ThemeColor};
     use freminal_common::preset::Preset;
@@ -3494,6 +3510,37 @@ mod tests {
             "the widget already holds the committed ligatures"
         );
     }
+
+    // ── The pane title bar preview ──────
+
+    #[test]
+    fn previewing_the_pane_title_bar_writes_the_config_and_ending_the_session_reverts_it() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let both = [WindowId::for_test(1), WindowId::for_test(2)];
+        gui.settings_modal.open(&gui.config, Vec::new());
+        gui.applied_preview = gui.settings_modal.committed_preview().clone();
+        let next = VisualPreview {
+            pane_title_bar: PaneTitleBar::Never,
+            ..gui.applied_preview.clone()
+        };
+
+        let sink = RecordingSink::default();
+        gui.apply_visual_preview(&next, PreviewTrigger::Edit, &sink, None);
+
+        assert_eq!(gui.config.tabs.pane_title_bar, PaneTitleBar::Never);
+        let mut repainted = sink.requests();
+        repainted.sort_by_key(|id| both.iter().position(|other| other == id));
+        assert_eq!(repainted, both);
+
+        let sink = RecordingSink::default();
+        gui.end_settings_session(&sink, None);
+
+        assert_eq!(gui.config.tabs.pane_title_bar, PaneTitleBar::Split);
+        let mut repainted = sink.requests();
+        repainted.sort_by_key(|id| both.iter().position(|other| other == id));
+        assert_eq!(repainted, both);
+    }
+
     // ── An OS light/dark change during a theme preview ──────
 
     /// The window of an `auto` config whose OS preference is dark, previewing

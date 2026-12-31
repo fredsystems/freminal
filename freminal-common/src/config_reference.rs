@@ -334,6 +334,8 @@ const V0_13_2: ReleaseVersion = ReleaseVersion::new(0, 13, 2);
 const V0_13_3: ReleaseVersion = ReleaseVersion::new(0, 13, 3);
 /// Release 0.13.4.
 const V0_13_4: ReleaseVersion = ReleaseVersion::new(0, 13, 4);
+/// Release 0.14.0.
+const V0_14_0: ReleaseVersion = ReleaseVersion::new(0, 14, 0);
 
 const FONT: SettingsControl = SettingsControl::Shown(&[SettingsLocation::Tab(SettingsTab::Font)]);
 const CURSOR: SettingsControl =
@@ -417,6 +419,7 @@ pub const OPTION_REFERENCES: &[OptionReference] = &[
     row("tabs.position", TABS, V0_3_0),
     row("tabs.confirm_broadcast", TABS, V0_9_0),
     row("tabs.focus_follows_mouse", TABS, V0_9_0),
+    row("tabs.pane_title_bar", TABS, V0_14_0),
     row("tab_title.policy", TABS, V0_9_0),
     row("tab_title.separator", TABS, V0_9_0),
     row("bell.mode", BELL, V0_3_0),

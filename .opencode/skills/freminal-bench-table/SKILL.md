@@ -311,6 +311,22 @@ work of one drag (spread over the drag and the following settle, not a
 per-frame cost). Neither is comparable across machines with a different core
 count without noting the batch size.
 
+The same file holds a second group, `pane_frame`, on the seam's `WindowFixture`
+(one tab of four panes, 1200x800). Run it for any change to what a frame decides
+per pane:
+
+| Group ID     | ID                               | What it isolates                                                                                                                                                                                                                                                        |
+| ------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pane_frame` | `steady/4`                       | One frame's pane geometry and damage decisions for one four-pane tab with nothing changed: `tab_pane_layout`, `pane_rects` and `pane_grid` per pane, the title bars' `refresh`, `decide_frame_damage`, the chrome staging, `decide_chrome_damage` and their composition |
+| `pane_frame` | `inactive_title_change/4`        | The same after an inactive pane's title changed: its title bar cleans the new title, and `add_logical_damage` presents that bar's rectangle alone                                                                                                                       |
+| `pane_frame` | `long_titles_change/4`           | The same after all four titles changed, each 4,096 bytes of printable ASCII: cleaning what each title bar can show of its title                                                                                                                                         |
+| `pane_frame` | `long_invisible_titles_change/4` | The same with titles made only of characters removed before display, so each bar looks at as much of its title as it ever does                                                                                                                                          |
+| `pane_frame` | `steady_blank_titles/4`          | A frame with nothing changed where all four titles are 4,096 bytes of invisible characters, so every bar shows its pane's folder: a snapshot load and a comparison of the title and path per pane                                                                       |
+| `pane_frame` | `steady_folders/4`               | A frame with nothing changed where every title is `Terminal` and every bar shows its pane's folder, `/srv/projects`: a snapshot load and a comparison of the path per pane                                                                                              |
+| `pane_frame` | `steady_long_folders/4`          | The same with a folder name of 4,095 characters: the most of a path that is compared                                                                                                                                                                                    |
+| `pane_frame` | `long_folder_change/4`           | A frame after all four such folder names changed: the search, the copies and the cleaning of the name, and four bars' damage                                                                                                                                            |
+| `pane_frame` | `long_folder_change_dearest/4`   | The same with a drive path that is mostly separators after a name of format characters, the dearest found                                                                                                                                                               |
+
 ## freminal/benches/tab_bar_bench.rs
 
 Run this for any change to the tab bar: `show_tab_bar`, `tab_strip_layout`, `tab_drag`, the

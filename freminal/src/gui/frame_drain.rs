@@ -396,16 +396,11 @@ pub(super) fn process_dead_panes(
         }
 
         let tab = win.tabs.active_tab_mut();
-        // If the dead pane was the zoomed pane, un-zoom first.
-        if tab.zoomed_pane == Some(pane_id) {
-            tab.zoomed_pane = None;
-        }
-
         match tab.pane_tree.close(pane_id) {
             Ok(_closed) => {
+                tab.end_zoom_that_hides_nothing();
                 // Reset last_sent_size on all surviving panes so the
                 // next frame's resize check fires with the new layout.
-                let tab = win.tabs.active_tab_mut();
                 if let Ok(panes) = tab.pane_tree.iter_panes_mut() {
                     for pane in panes {
                         pane.view_state.forget_sent_size();

@@ -154,6 +154,34 @@ impl Tab {
         self.broadcast_input
     }
 
+    /// Zoom the active pane, or un-zoom it if it is the zoomed one.
+    ///
+    /// A tab with a single pane has nothing to hide, so it is left unzoomed.
+    ///
+    /// No size is sent or forgotten here: the frame that draws the new layout
+    /// sends each pane whose grid differs from the one it was last told.
+    pub fn toggle_zoom(&mut self) {
+        let zoom = self.has_several_panes() && self.zoomed_pane != Some(self.active_pane);
+        self.zoomed_pane = zoom.then_some(self.active_pane);
+    }
+
+    /// Un-zoom if the zoom no longer hides anything: the zoomed pane has left
+    /// the tree, or it is the only pane left.
+    ///
+    /// Call this after closing a pane.
+    pub fn end_zoom_that_hides_nothing(&mut self) {
+        let Some(zoomed) = self.zoomed_pane else {
+            return;
+        };
+        if self.pane_tree.find(zoomed).is_none() || !self.has_several_panes() {
+            self.zoomed_pane = None;
+        }
+    }
+
+    fn has_several_panes(&self) -> bool {
+        self.pane_tree.pane_count().is_ok_and(|count| count > 1)
+    }
+
     /// Return the name to display for this tab under the given title policy.
     ///
     /// Combines the user-assigned `custom_name` with the shell-asserted OSC
@@ -724,6 +752,73 @@ mod tests {
 
         assert!(!tab.toggle_broadcast());
         assert!(!tab.broadcast_input);
+    }
+
+    /// A tab of two panes, the first active, and both ids.
+    fn two_pane_tab() -> (Tab, PaneId, PaneId) {
+        let mut tab = dummy_tab(TabId(0), "Tab 1");
+        let first = tab.active_pane;
+        let second = crate::gui::panes::PaneIdGenerator::new(100).next_id();
+        let (pane, _input_rx) = crate::gui::app_impl::window_bench::detached_pane(second);
+        tab.pane_tree
+            .split_with_id(first, crate::gui::panes::SplitDirection::Horizontal, pane)
+            .expect("the split succeeds");
+        tab.active_pane = first;
+        (tab, first, second)
+    }
+
+    #[test]
+    fn toggle_zoom_zooms_the_active_pane_then_unzooms_it() {
+        let (mut tab, first, _second) = two_pane_tab();
+
+        tab.toggle_zoom();
+        assert_eq!(tab.zoomed_pane, Some(first));
+
+        tab.toggle_zoom();
+        assert_eq!(tab.zoomed_pane, None);
+    }
+
+    #[test]
+    fn toggle_zoom_moves_a_zoom_left_on_another_pane_to_the_active_one() {
+        let (mut tab, first, second) = two_pane_tab();
+        tab.zoomed_pane = Some(first);
+        tab.active_pane = second;
+
+        tab.toggle_zoom();
+
+        assert_eq!(tab.zoomed_pane, Some(second));
+    }
+
+    #[test]
+    fn toggle_zoom_clears_a_zoom_on_a_lone_pane() {
+        let mut tab = dummy_tab(TabId(0), "Tab 1");
+        tab.zoomed_pane = Some(tab.active_pane);
+        // Active differs from zoomed, which would zoom it in a split tab.
+        tab.active_pane = crate::gui::panes::PaneIdGenerator::new(100).next_id();
+
+        tab.toggle_zoom();
+
+        assert_eq!(tab.zoomed_pane, None);
+    }
+
+    #[test]
+    fn a_zoom_on_a_pane_that_is_not_in_the_tree_is_ended() {
+        let (mut tab, _first, _second) = two_pane_tab();
+        tab.zoomed_pane = Some(crate::gui::panes::PaneIdGenerator::new(500).next_id());
+
+        tab.end_zoom_that_hides_nothing();
+
+        assert_eq!(tab.zoomed_pane, None);
+    }
+
+    #[test]
+    fn a_zoom_that_hides_a_pane_is_kept() {
+        let (mut tab, first, _second) = two_pane_tab();
+        tab.zoomed_pane = Some(first);
+
+        tab.end_zoom_that_hides_nothing();
+
+        assert_eq!(tab.zoomed_pane, Some(first));
     }
 
     #[test]

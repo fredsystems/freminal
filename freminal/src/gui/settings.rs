@@ -21,8 +21,8 @@ use freminal_common::colors::{
 };
 use freminal_common::config::{
     self, BackgroundImageMode, BreakCause, Config, ConfigError, ConfigLayerCandidates,
-    CursorShapeConfig, FileTransferPassword, GutterPosition, NextStart, OtherFiles, TabBarPosition,
-    TabTitlePolicy, UnfocusedCursorStyle,
+    CursorShapeConfig, FileTransferPassword, GutterPosition, NextStart, OtherFiles, PaneTitleBar,
+    TabBarPosition, TabTitlePolicy, UnfocusedCursorStyle,
 };
 use freminal_common::config_reference::SettingsGroup;
 pub use freminal_common::config_reference::SettingsTab;
@@ -1956,6 +1956,32 @@ impl SettingsModal {
         );
 
         ui.add_space(8.0);
+
+        ui.label("Pane title bar:");
+        ComboBox::from_id_salt("pane_title_bar")
+            .selected_text(pane_title_bar_label(self.draft.tabs.pane_title_bar))
+            .show_ui(ui, |ui| {
+                for value in [PaneTitleBar::Never, PaneTitleBar::Split] {
+                    ui.selectable_value(
+                        &mut self.draft.tabs.pane_title_bar,
+                        value,
+                        pane_title_bar_label(value),
+                    )
+                    .clickable();
+                }
+            })
+            .response
+            .clickable();
+        ui.add_space(2.0);
+        ui.colored_label(
+            ui.visuals().weak_text_color(),
+            "A bar showing each pane's title, or the name of its folder without \
+             one. It takes one row from each pane. \"When split\" shows it only \
+             while a tab shows more than one pane, so not for a lone or zoomed \
+             pane.",
+        );
+
+        ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
 
@@ -3802,6 +3828,13 @@ fn tab_title_preview(custom: &str, osc: &str, policy: TabTitlePolicy, separator:
     }
 }
 
+const fn pane_title_bar_label(value: PaneTitleBar) -> &'static str {
+    match value {
+        PaneTitleBar::Never => "Never",
+        PaneTitleBar::Split => "When split",
+    }
+}
+
 const fn gutter_position_label(pos: GutterPosition) -> &'static str {
     match pos {
         GutterPosition::Left => "Left",
@@ -4362,6 +4395,27 @@ mod tests {
         modal.draft.command_blocks.gutter = GutterPosition::Left;
         let applied = modal.draft.clone();
         assert_eq!(applied.command_blocks.gutter, GutterPosition::Left);
+    }
+
+    #[test]
+    fn pane_title_bar_labels() {
+        assert_eq!(pane_title_bar_label(PaneTitleBar::Never), "Never");
+        assert_eq!(pane_title_bar_label(PaneTitleBar::Split), "When split");
+    }
+
+    #[test]
+    fn pane_title_bar_setting_is_saved_by_apply_and_reloads() {
+        let (mut modal, dir) = modal_with_temp_config();
+        let path = dir.path().join("config.toml");
+        for setting in [PaneTitleBar::Never, PaneTitleBar::Split] {
+            modal.draft.tabs.pane_title_bar = setting;
+
+            assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+
+            assert_eq!(modal.applied_config().tabs.pane_title_bar, setting);
+            let reloaded = config::load_config(Some(&path)).expect("the saved config loads");
+            assert_eq!(reloaded.tabs.pane_title_bar, setting);
+        }
     }
 
     #[test]

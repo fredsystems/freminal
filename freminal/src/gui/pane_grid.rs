@@ -5,19 +5,21 @@
 
 //! Pane layout and character-grid arithmetic for one tab.
 //!
-//! Given a tab and the rectangle available to it, this module answers two
-//! questions without touching egui or any GUI state: where each pane sits
-//! (and how much of that is border), and how many columns and rows of text
-//! each pane's interior holds. The active tab's render path and any caller
-//! that needs a tab's grids without rendering it share these functions, so
-//! the two can never disagree about a pane's size.
+//! Given a tab and the rectangle available to it, this module answers, without
+//! touching egui or any GUI state: where each pane sits, how much of that is
+//! border and title bar, and how many columns and rows of text the rest of
+//! each pane holds. The active tab's render path and any caller that needs a
+//! tab's grids without rendering it share these functions, so the two can
+//! never disagree about a pane's size. Nothing else computes a pane's title
+//! bar or content rectangle.
 //!
 //! Everything here is a pure function over
 //! [`freminal_common::geometry::Rect`].
 
 use std::ops::ControlFlow;
 
-use conv2::ConvUtil;
+use conv2::{ConvUtil, FloatError};
+use freminal_common::config::PaneTitleBar;
 use freminal_common::geometry::{Rect, point};
 use freminal_terminal_emulator::interface::MIN_COLUMNS;
 use tracing::error;
@@ -31,22 +33,56 @@ pub(super) const PANE_BORDER_WIDTH: f32 = 1.0;
 /// Cell count used when a pane dimension does not convert to a column or row count.
 const FALLBACK_CELLS: usize = 10;
 
-/// Whether a tab's pane tree holds one pane or several.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PaneMultiplicity {
-    /// The tree is a single leaf: nothing is shared, so nothing is shrunk.
-    Single,
-    /// The tree holds more than one leaf: interior pane edges share a border.
-    Multiple,
+/// How far short of a whole number of cells an extent may divide and still
+/// hold that many, in cells.
+///
+/// A cell and a pane are both physical pixels divided by the display scale in
+/// `f32`, so a pane holding exactly `n` cells can divide to just under `n`.
+/// At window coordinates of several thousand logical pixels `f32` values are
+/// spaced under 0.001 px apart, so the error of the few operations involved is
+/// a few thousandths of a pixel, under 0.001 of any real cell. An extent one
+/// physical pixel short of `n` cells is short by far more than this, and a
+/// cell that overhangs its pane by 0.001 of itself cannot be seen.
+const WHOLE_CELL_TOLERANCE: f32 = 0.001;
+
+/// Rows a pane must hold, inside its borders, before it gives one to a title
+/// bar: the bar and one row of terminal.
+const MIN_ROWS_FOR_TITLE_BAR: f32 = 2.0;
+
+/// Whether a tab draws borders between its panes.
+///
+/// This is also the first condition for a pane title bar: only a tab that
+/// draws borders has bars.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum PaneBorders {
+    /// One pane is shown, so it has no neighbour: the tab holds a single pane,
+    /// or one pane is zoomed.
+    Hidden,
+    /// Several panes are shown, with a border between neighbours.
+    Drawn {
+        /// Width of the border, in logical pixels.
+        width: f32,
+    },
 }
 
-impl PaneMultiplicity {
-    /// The multiplicity of a tree holding `count` panes.
-    const fn from_count(count: usize) -> Self {
-        if count > 1 {
-            Self::Multiple
+impl PaneBorders {
+    /// The borders `tab` draws.
+    fn of(tab: &Tab) -> Self {
+        if tab.zoomed_pane.is_none() && tab.pane_tree.pane_count().unwrap_or(1) > 1 {
+            Self::Drawn {
+                width: PANE_BORDER_WIDTH,
+            }
         } else {
-            Self::Single
+            Self::Hidden
+        }
+    }
+
+    /// Width, in logical pixels, of the border between adjacent panes; zero
+    /// when none is drawn.
+    pub(super) const fn width(self) -> f32 {
+        match self {
+            Self::Hidden => 0.0,
+            Self::Drawn { width } => width,
         }
     }
 }
@@ -57,24 +93,8 @@ pub(super) struct TabPaneLayout {
     /// Each visible pane and its rectangle, in depth-first tree order. Under
     /// zoom this is the zoomed pane alone, covering the whole rectangle.
     pub(super) panes: Vec<(PaneId, Rect)>,
-    /// Width, in logical pixels, of the border between adjacent panes. Zero
-    /// when the tab holds a single pane or one pane is zoomed.
-    pub(super) border_width: f32,
-    /// Whether the tab's tree holds one pane or several. A zoomed pane in a
-    /// multi-pane tree is still [`PaneMultiplicity::Multiple`]; only
-    /// `border_width` is zero there.
-    pub(super) multiplicity: PaneMultiplicity,
-}
-
-/// The border width and multiplicity of `tab`'s layout: the part of a
-/// [`TabPaneLayout`] that does not need the pane rectangles.
-fn tab_layout_shape(tab: &Tab) -> (f32, PaneMultiplicity) {
-    let multiplicity = PaneMultiplicity::from_count(tab.pane_tree.pane_count().unwrap_or(1));
-    let border_width = match (tab.zoomed_pane, multiplicity) {
-        (Some(_), _) | (None, PaneMultiplicity::Single) => 0.0,
-        (None, PaneMultiplicity::Multiple) => PANE_BORDER_WIDTH,
-    };
-    (border_width, multiplicity)
+    /// The borders between those panes.
+    pub(super) borders: PaneBorders,
 }
 
 /// Call `visit` with each visible pane of `tab` and its rectangle inside
@@ -107,7 +127,6 @@ fn try_for_each_pane_rect<B>(
 /// [`PANE_BORDER_WIDTH`] border when there is more than one of them. An empty
 /// tree (a bug elsewhere) yields no panes.
 pub(super) fn tab_pane_layout(tab: &Tab, central_rect: Rect) -> TabPaneLayout {
-    let (border_width, multiplicity) = tab_layout_shape(tab);
     let mut panes = Vec::with_capacity(tab.pane_tree.pane_count().unwrap_or(1));
     // The visitor never breaks, so the walk always completes.
     let _ = try_for_each_pane_rect(tab, central_rect, |id, _, rect| {
@@ -116,59 +135,130 @@ pub(super) fn tab_pane_layout(tab: &Tab, central_rect: Rect) -> TabPaneLayout {
     });
     TabPaneLayout {
         panes,
-        border_width,
-        multiplicity,
+        borders: PaneBorders::of(tab),
     }
+}
+
+/// The two parts of a pane's interior, inside its borders.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PaneRects {
+    /// The title bar, one cell high across the top; `None` when the pane has
+    /// none.
+    pub(super) title_bar: Option<Rect>,
+    /// The rest, which the terminal draws into and its grid is measured from.
+    pub(super) content: Rect,
 }
 
 /// The interior of `pane_rect` once room is left for the borders.
 ///
 /// Each edge of the pane that is interior (not flush with `central_rect`) is
-/// shared with a neighbour and gives up half of `border_width`, so the gap
-/// between two neighbours totals `border_width`. A single-pane tab has no
-/// shared edges and returns `pane_rect` unchanged.
-pub(super) fn pane_content_rect(
+/// shared with a neighbour and gives up half of the border's width, so the gap
+/// between two neighbours totals that width. With no borders drawn this is
+/// `pane_rect` unchanged.
+fn pane_interior(pane_rect: Rect, central_rect: Rect, borders: PaneBorders) -> Rect {
+    let PaneBorders::Drawn { width } = borders else {
+        return pane_rect;
+    };
+    let half = width / 2.0;
+    let shrink_left = if pane_rect.min.x > central_rect.min.x {
+        half
+    } else {
+        0.0
+    };
+    let shrink_right = if pane_rect.max.x < central_rect.max.x {
+        half
+    } else {
+        0.0
+    };
+    let shrink_top = if pane_rect.min.y > central_rect.min.y {
+        half
+    } else {
+        0.0
+    };
+    let shrink_bottom = if pane_rect.max.y < central_rect.max.y {
+        half
+    } else {
+        0.0
+    };
+    Rect::from_min_max(
+        point(pane_rect.min.x + shrink_left, pane_rect.min.y + shrink_top),
+        point(
+            pane_rect.max.x - shrink_right,
+            pane_rect.max.y - shrink_bottom,
+        ),
+    )
+}
+
+/// The title bar and content rectangles of the pane at `pane_rect`, in a tab
+/// laid out in `central_rect` with `borders`.
+///
+/// A pane has a title bar when `metrics` asks for one, the tab draws borders,
+/// and the interior holds at least two whole rows. The bar is one cell high at
+/// the top of the interior and as wide as it, and the content is the rest, so
+/// the two tile the interior. Otherwise the content is the whole interior.
+pub(super) fn pane_rects(
     pane_rect: Rect,
     central_rect: Rect,
-    multiplicity: PaneMultiplicity,
-    border_width: f32,
-) -> Rect {
-    match multiplicity {
-        PaneMultiplicity::Single => pane_rect,
-        PaneMultiplicity::Multiple => {
-            let half = border_width / 2.0;
-            let shrink_left = if pane_rect.min.x > central_rect.min.x {
-                half
-            } else {
-                0.0
-            };
-            let shrink_right = if pane_rect.max.x < central_rect.max.x {
-                half
-            } else {
-                0.0
-            };
-            let shrink_top = if pane_rect.min.y > central_rect.min.y {
-                half
-            } else {
-                0.0
-            };
-            let shrink_bottom = if pane_rect.max.y < central_rect.max.y {
-                half
-            } else {
-                0.0
-            };
-            Rect::from_min_max(
-                point(pane_rect.min.x + shrink_left, pane_rect.min.y + shrink_top),
-                point(
-                    pane_rect.max.x - shrink_right,
-                    pane_rect.max.y - shrink_bottom,
-                ),
-            )
-        }
+    borders: PaneBorders,
+    metrics: &PaneGridMetrics,
+) -> PaneRects {
+    let interior = pane_interior(pane_rect, central_rect, borders);
+    let has_bar = metrics.pane_title_bar == PaneTitleBar::Split
+        && matches!(borders, PaneBorders::Drawn { .. })
+        && {
+            // Not floored: a quotient is at least a whole number exactly when
+            // its floor is, and this runs for every pane of every frame. A
+            // cell of no height divides to infinity.
+            let rows = forgiven_cells(interior.height(), metrics.logical_char_h);
+            rows.is_finite() && rows >= MIN_ROWS_FOR_TITLE_BAR
+        };
+    if !has_bar {
+        return PaneRects {
+            title_bar: None,
+            content: interior,
+        };
+    }
+    let split_y = interior.min.y + metrics.logical_char_h;
+    PaneRects {
+        title_bar: Some(Rect::from_min_max(
+            interior.min,
+            point(interior.max.x, split_y),
+        )),
+        content: Rect::from_min_max(point(interior.min.x, split_y), interior.max),
     }
 }
 
-/// The cell and gutter sizes a pane's character grid is measured in.
+/// Whether a pane has a title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TitleBarPresence {
+    /// The pane's top row is its title bar.
+    Shown,
+    /// The terminal has the whole interior.
+    Absent,
+}
+
+/// Whether the focused pane of `tab`, laid out in `central_rect`, has a title
+/// bar. A focused pane the layout does not show has none.
+pub(super) fn focused_pane_title_bar(
+    tab: &Tab,
+    central_rect: Rect,
+    metrics: &PaneGridMetrics,
+) -> TitleBarPresence {
+    let layout = tab_pane_layout(tab, central_rect);
+    let has_bar = layout.panes.iter().any(|&(id, pane_rect)| {
+        id == tab.active_pane
+            && pane_rects(pane_rect, central_rect, layout.borders, metrics)
+                .title_bar
+                .is_some()
+    });
+    if has_bar {
+        TitleBarPresence::Shown
+    } else {
+        TitleBarPresence::Absent
+    }
+}
+
+/// What a pane's rectangles and character grid are measured with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct PaneGridMetrics {
     /// Width of one terminal cell, in logical pixels.
@@ -178,6 +268,8 @@ pub(super) struct PaneGridMetrics {
     /// Width, in logical pixels, of the command-block gutter that shifts the
     /// terminal grid right inside each pane. Zero when there is no gutter.
     pub(super) gutter_inset_logical: f32,
+    /// Whether panes are given title bars, each one cell high.
+    pub(super) pane_title_bar: PaneTitleBar,
 }
 
 /// A pane's size in characters.
@@ -187,6 +279,27 @@ pub(super) struct PaneGrid {
     pub(super) cols: usize,
     /// Number of rows; always at least 1.
     pub(super) rows: usize,
+}
+
+/// The number of cells of size `cell` that fit in `extent`, before any part
+/// cell is dropped, forgiving a shortfall of [`WHOLE_CELL_TOLERANCE`] cells.
+fn forgiven_cells(extent: f32, cell: f32) -> f32 {
+    let quotient = extent / cell;
+    // A negative quotient is left alone so the tolerance cannot turn it into
+    // a count.
+    if quotient < 0.0 {
+        quotient
+    } else {
+        quotient + WHOLE_CELL_TOLERANCE
+    }
+}
+
+/// How many whole cells of size `cell` fit in `extent`, as
+/// [`forgiven_cells`] counts them. Columns and rows are both counted here.
+///
+/// An error for a quotient that is not a count: non-finite or negative.
+fn whole_cells(extent: f32, cell: f32) -> Result<usize, FloatError<f32>> {
+    forgiven_cells(extent, cell).floor().approx_as::<usize>()
 }
 
 /// How many columns and rows of text fit inside `content_rect`.
@@ -201,17 +314,13 @@ pub(super) struct PaneGrid {
 /// than that shows only the part of the grid that fits.
 pub(super) fn pane_grid(content_rect: Rect, metrics: &PaneGridMetrics) -> PaneGrid {
     let content_width = (content_rect.width() - metrics.gutter_inset_logical).max(0.0);
-    let cols = (content_width / metrics.logical_char_w)
-        .floor()
-        .approx_as::<usize>()
+    let cols = whole_cells(content_width, metrics.logical_char_w)
         .unwrap_or_else(|e| {
             error!("Failed to calculate pane width chars: {e}");
             FALLBACK_CELLS
         })
         .max(MIN_COLUMNS);
-    let rows = (content_rect.height() / metrics.logical_char_h)
-        .floor()
-        .approx_as::<usize>()
+    let rows = whole_cells(content_rect.height(), metrics.logical_char_h)
         .unwrap_or_else(|e| {
             error!("Failed to calculate pane height chars: {e}");
             FALLBACK_CELLS
@@ -235,10 +344,10 @@ pub(super) fn try_for_each_pane_grid<B>(
     metrics: &PaneGridMetrics,
     mut visit: impl FnMut(PaneId, Option<&Pane>, PaneGrid) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    let (border_width, multiplicity) = tab_layout_shape(tab);
+    let borders = PaneBorders::of(tab);
     try_for_each_pane_rect(tab, central_rect, |id, pane, pane_rect| {
-        let content_rect = pane_content_rect(pane_rect, central_rect, multiplicity, border_width);
-        visit(id, pane, pane_grid(content_rect, metrics))
+        let rects = pane_rects(pane_rect, central_rect, borders, metrics);
+        visit(id, pane, pane_grid(rects.content, metrics))
     })
 }
 
@@ -278,7 +387,24 @@ mod tests {
         logical_char_w: 10.0,
         logical_char_h: 20.0,
         gutter_inset_logical: 0.0,
+        pane_title_bar: PaneTitleBar::Never,
     };
+
+    /// [`METRICS`] with title bars asked for.
+    const BARS: PaneGridMetrics = PaneGridMetrics {
+        pane_title_bar: PaneTitleBar::Split,
+        ..METRICS
+    };
+
+    const ONE_PIXEL: PaneBorders = PaneBorders::Drawn { width: 1.0 };
+    const TWO_PIXELS: PaneBorders = PaneBorders::Drawn { width: 2.0 };
+
+    /// The content of a pane with no title bar asked for.
+    fn barless_content(pane: Rect, central: Rect, borders: PaneBorders) -> Rect {
+        let rects = pane_rects(pane, central, borders, &METRICS);
+        assert_eq!(rects.title_bar, None);
+        rects.content
+    }
 
     /// A tab holding one pane, and the id of that pane.
     fn single_pane_tab(ids: &mut PaneIdGenerator) -> (Tab, PaneId) {
@@ -298,20 +424,6 @@ mod tests {
         (tab, left, right)
     }
 
-    // ── PaneMultiplicity ─────────────────────────────────────────────
-
-    #[test]
-    fn multiplicity_is_single_for_zero_and_one_pane() {
-        assert_eq!(PaneMultiplicity::from_count(0), PaneMultiplicity::Single);
-        assert_eq!(PaneMultiplicity::from_count(1), PaneMultiplicity::Single);
-    }
-
-    #[test]
-    fn multiplicity_is_multiple_for_two_or_more_panes() {
-        assert_eq!(PaneMultiplicity::from_count(2), PaneMultiplicity::Multiple);
-        assert_eq!(PaneMultiplicity::from_count(7), PaneMultiplicity::Multiple);
-    }
-
     // ── tab_pane_layout ──────────────────────────────────────────────
 
     #[test]
@@ -323,8 +435,8 @@ mod tests {
         let layout = tab_pane_layout(&tab, central);
 
         assert_eq!(layout.panes, vec![(id, central)]);
-        assert_eq!(layout.border_width, 0.0);
-        assert_eq!(layout.multiplicity, PaneMultiplicity::Single);
+        assert_eq!(layout.borders, PaneBorders::Hidden);
+        assert_eq!(layout.borders.width(), 0.0);
     }
 
     #[test]
@@ -342,8 +454,13 @@ mod tests {
                 (right, rect(400.0, 0.0, 800.0, 600.0)),
             ]
         );
-        assert_eq!(layout.border_width, PANE_BORDER_WIDTH);
-        assert_eq!(layout.multiplicity, PaneMultiplicity::Multiple);
+        assert_eq!(
+            layout.borders,
+            PaneBorders::Drawn {
+                width: PANE_BORDER_WIDTH
+            }
+        );
+        assert_eq!(layout.borders.width(), PANE_BORDER_WIDTH);
     }
 
     #[test]
@@ -356,25 +473,17 @@ mod tests {
         let layout = tab_pane_layout(&tab, central);
 
         assert_eq!(layout.panes, vec![(right, central)]);
-        assert_eq!(layout.border_width, 0.0);
-        assert_eq!(
-            layout.multiplicity,
-            PaneMultiplicity::Multiple,
-            "zoom hides the borders but the tree still holds several panes"
-        );
+        assert_eq!(layout.borders, PaneBorders::Hidden);
     }
 
-    // ── pane_content_rect ────────────────────────────────────────────
+    // ── pane_rects: borders ──────────────────────────────────────────
 
     #[test]
-    fn single_multiplicity_returns_the_pane_rect_unchanged() {
+    fn hidden_borders_leave_the_pane_rect_unchanged() {
         let central = rect(0.0, 0.0, 800.0, 600.0);
         let pane = rect(100.0, 100.0, 400.0, 300.0);
 
-        assert_eq!(
-            pane_content_rect(pane, central, PaneMultiplicity::Single, 1.0),
-            pane
-        );
+        assert_eq!(barless_content(pane, central, PaneBorders::Hidden), pane);
     }
 
     #[test]
@@ -383,7 +492,7 @@ mod tests {
         let left = rect(0.0, 0.0, 400.0, 600.0);
 
         assert_eq!(
-            pane_content_rect(left, central, PaneMultiplicity::Multiple, 2.0),
+            barless_content(left, central, TWO_PIXELS),
             rect(0.0, 0.0, 399.0, 600.0)
         );
     }
@@ -394,7 +503,7 @@ mod tests {
         let right = rect(400.0, 0.0, 800.0, 600.0);
 
         assert_eq!(
-            pane_content_rect(right, central, PaneMultiplicity::Multiple, 2.0),
+            barless_content(right, central, TWO_PIXELS),
             rect(401.0, 0.0, 800.0, 600.0)
         );
     }
@@ -405,7 +514,7 @@ mod tests {
         let middle = rect(100.0, 100.0, 700.0, 500.0);
 
         assert_eq!(
-            pane_content_rect(middle, central, PaneMultiplicity::Multiple, 2.0),
+            barless_content(middle, central, TWO_PIXELS),
             rect(101.0, 101.0, 699.0, 499.0)
         );
     }
@@ -417,24 +526,293 @@ mod tests {
         let bottom = rect(0.0, 300.0, 800.0, 600.0);
 
         assert_eq!(
-            pane_content_rect(top, central, PaneMultiplicity::Multiple, 1.0),
+            barless_content(top, central, ONE_PIXEL),
             rect(0.0, 0.0, 800.0, 299.5)
         );
         assert_eq!(
-            pane_content_rect(bottom, central, PaneMultiplicity::Multiple, 1.0),
+            barless_content(bottom, central, ONE_PIXEL),
             rect(0.0, 300.5, 800.0, 600.0)
         );
     }
 
+    // ── pane_rects: title bar ────────────────────────────────────────
+
+    /// The rects of every pane of `tab` in `central`, in layout order.
+    fn rects_of(tab: &Tab, central: Rect, metrics: &PaneGridMetrics) -> Vec<PaneRects> {
+        let layout = tab_pane_layout(tab, central);
+        layout
+            .panes
+            .iter()
+            .map(|&(_, pane)| pane_rects(pane, central, layout.borders, metrics))
+            .collect()
+    }
+
+    /// A tab with its first pane split once, one above the other.
+    fn stacked_tab(ids: &mut PaneIdGenerator) -> Tab {
+        let (mut tab, top) = single_pane_tab(ids);
+        tab.pane_tree
+            .split_with_id(
+                top,
+                SplitDirection::Vertical,
+                detached_pane(ids.next_id()).0,
+            )
+            .unwrap();
+        tab
+    }
+
     #[test]
-    fn zero_border_width_leaves_a_multiple_pane_unshrunk() {
+    fn side_by_side_panes_each_give_their_top_row_to_a_bar() {
+        let (tab, _, _) = side_by_side_tab(&mut PaneIdGenerator::new(0));
+
+        // 800 wide is two panes of 400; half of the 1 px border comes off each
+        // side of the divide. One row is 20.
+        assert_eq!(
+            rects_of(&tab, rect(0.0, 0.0, 800.0, 600.0), &BARS),
+            vec![
+                PaneRects {
+                    title_bar: Some(rect(0.0, 0.0, 399.5, 20.0)),
+                    content: rect(0.0, 20.0, 399.5, 600.0),
+                },
+                PaneRects {
+                    title_bar: Some(rect(400.5, 0.0, 800.0, 20.0)),
+                    content: rect(400.5, 20.0, 800.0, 600.0),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn stacked_panes_each_give_their_top_row_to_a_bar() {
+        let tab = stacked_tab(&mut PaneIdGenerator::new(0));
+
+        // 600 high is two panes of 300; the lower one starts half a border
+        // below the divide and its bar starts there.
+        assert_eq!(
+            rects_of(&tab, rect(0.0, 0.0, 800.0, 600.0), &BARS),
+            vec![
+                PaneRects {
+                    title_bar: Some(rect(0.0, 0.0, 800.0, 20.0)),
+                    content: rect(0.0, 20.0, 800.0, 299.5),
+                },
+                PaneRects {
+                    title_bar: Some(rect(0.0, 300.5, 800.0, 320.5)),
+                    content: rect(0.0, 320.5, 800.0, 600.0),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn no_bar_when_the_setting_is_never_for_a_lone_pane_or_under_zoom() {
         let central = rect(0.0, 0.0, 800.0, 600.0);
-        let right = rect(400.0, 0.0, 800.0, 600.0);
+        let mut ids = PaneIdGenerator::new(0);
+        let (split, _, right) = side_by_side_tab(&mut ids);
+        let (lone, _) = single_pane_tab(&mut ids);
+        let mut zoomed = side_by_side_tab(&mut ids).0;
+        zoomed.zoomed_pane = Some(right);
 
         assert_eq!(
-            pane_content_rect(right, central, PaneMultiplicity::Multiple, 0.0),
-            right
+            rects_of(&split, central, &METRICS),
+            vec![
+                PaneRects {
+                    title_bar: None,
+                    content: rect(0.0, 0.0, 399.5, 600.0),
+                },
+                PaneRects {
+                    title_bar: None,
+                    content: rect(400.5, 0.0, 800.0, 600.0),
+                },
+            ],
+            "setting never"
         );
+        let whole = vec![PaneRects {
+            title_bar: None,
+            content: central,
+        }];
+        assert_eq!(rects_of(&lone, central, &BARS), whole, "lone pane");
+        assert_eq!(rects_of(&zoomed, central, &BARS), whole, "zoomed pane");
+    }
+
+    #[test]
+    fn a_bar_needs_room_for_itself_and_one_row() {
+        let (tab, _, _) = side_by_side_tab(&mut PaneIdGenerator::new(0));
+        let rows_of = |height: f32| -> Vec<(bool, usize)> {
+            rects_of(&tab, rect(0.0, 0.0, 800.0, height), &BARS)
+                .into_iter()
+                .map(|rects| {
+                    (
+                        rects.title_bar.is_some(),
+                        pane_grid(rects.content, &BARS).rows,
+                    )
+                })
+                .collect()
+        };
+
+        // Rows are 20 high. 39 holds one: no bar, one row of terminal.
+        assert_eq!(rows_of(39.0), vec![(false, 1); 2]);
+        // 40 holds two: the bar and one row.
+        assert_eq!(rows_of(40.0), vec![(true, 1); 2]);
+        // Short of two by the whole tolerance, which is still forgiven.
+        assert_eq!(rows_of(39.98), vec![(true, 1); 2]);
+        // Shorter than a row, and nothing at all: a bar here would leave a
+        // negative height, which the grid answers with ten rows.
+        assert_eq!(rows_of(15.0), vec![(false, 1); 2]);
+        assert_eq!(rows_of(0.0), vec![(false, 1); 2]);
+        assert_eq!(
+            rects_of(&tab, rect(0.0, 0.0, 800.0, 39.0), &BARS)[0].content,
+            rect(0.0, 0.0, 399.5, 39.0),
+            "a pane too short for a bar keeps its whole interior"
+        );
+
+        // At a scale of 1.25 an 11 px cell is 8.8. A central rect from 4 px
+        // to 26 px holds two, and divides to 1.9999998.
+        let cell = 11.0 / 1.25;
+        let central = rect(0.0, 4.0 / 1.25, 800.0, 26.0 / 1.25);
+        assert!(central.height() / cell < 2.0, "the case rounds short");
+        let metrics = PaneGridMetrics {
+            logical_char_h: cell,
+            ..BARS
+        };
+        for rects in rects_of(&tab, central, &metrics) {
+            assert!(rects.title_bar.is_some(), "two cells, rounded short");
+            assert_eq!(pane_grid(rects.content, &metrics).rows, 1);
+        }
+    }
+
+    #[test]
+    fn cell_heights_that_measure_nothing_give_no_bar() {
+        let (tab, _, _) = side_by_side_tab(&mut PaneIdGenerator::new(0));
+        for height in [0.0, -20.0, f32::NAN, f32::INFINITY] {
+            let metrics = PaneGridMetrics {
+                logical_char_h: height,
+                ..BARS
+            };
+            for rects in rects_of(&tab, rect(0.0, 0.0, 800.0, 600.0), &metrics) {
+                assert_eq!(rects.title_bar, None, "cell height {height}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_focused_pane_has_a_bar_exactly_when_its_rects_do() {
+        let central = rect(0.0, 0.0, 800.0, 300.0);
+        let mut ids = PaneIdGenerator::new(0);
+        let (mut tab, top) = single_pane_tab(&mut ids);
+        assert_eq!(
+            focused_pane_title_bar(&tab, central, &BARS),
+            TitleBarPresence::Absent,
+            "lone pane"
+        );
+        let bottom = ids.next_id();
+        tab.pane_tree
+            .split_with_id(top, SplitDirection::Vertical, detached_pane(bottom).0)
+            .unwrap();
+        // Shrink the top pane to its least share of 300, under two rows of 20.
+        // The bottom pane has the rest.
+        tab.pane_tree
+            .resize_split(top, SplitDirection::Vertical, -0.45)
+            .unwrap();
+
+        tab.active_pane = top;
+        assert_eq!(
+            focused_pane_title_bar(&tab, central, &BARS),
+            TitleBarPresence::Absent,
+            "the focused pane is too short, whatever its neighbour has"
+        );
+        tab.active_pane = bottom;
+        assert_eq!(
+            focused_pane_title_bar(&tab, central, &BARS),
+            TitleBarPresence::Shown
+        );
+        assert_eq!(
+            focused_pane_title_bar(&tab, central, &METRICS),
+            TitleBarPresence::Absent,
+            "setting never"
+        );
+        tab.zoomed_pane = Some(bottom);
+        assert_eq!(
+            focused_pane_title_bar(&tab, central, &BARS),
+            TitleBarPresence::Absent,
+            "zoomed"
+        );
+    }
+
+    // ── whole cells ──────────────────────────────────────────────────
+
+    /// A pane holding an exact number of cells, at a display scale and an
+    /// offset that are not whole, must count all of them; one physical pixel
+    /// less must not.
+    #[test]
+    fn whole_cells_survive_the_display_scale_and_one_pixel_less_does_not() {
+        let mut short_without_tolerance = 0;
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0, 4.0 / 3.0] {
+            for cell_px in [7_u16, 9, 11, 13, 17, 23, 31] {
+                for count in [2_u16, 3, 10, 24, 43, 80, 200] {
+                    for offset_px in [1_u16, 3, 38, 517, 2999] {
+                        let cell = f32::from(cell_px) / scale;
+                        let min = f32::from(offset_px) / scale;
+                        let exact_px = offset_px + cell_px * count;
+                        let extent = f32::from(exact_px) / scale - min;
+                        let context = format!(
+                            "scale {scale}, cell {cell_px}, count {count}, offset {offset_px}"
+                        );
+
+                        assert_eq!(
+                            whole_cells(extent, cell).unwrap(),
+                            usize::from(count),
+                            "{context}"
+                        );
+                        let less = f32::from(exact_px - 1) / scale - min;
+                        assert_eq!(
+                            whole_cells(less, cell).unwrap(),
+                            usize::from(count - 1),
+                            "one pixel less: {context}"
+                        );
+                        if (extent / cell).floor() < f32::from(count) {
+                            short_without_tolerance += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            short_without_tolerance > 0,
+            "fixture: the plain floor loses a cell somewhere in this range"
+        );
+    }
+
+    /// The columns and the rows of a grid are counted the same way. At a scale
+    /// of 1.25 an 11 px cell is 8.8, and 110 px starting at 53 px divides to
+    /// 9.999999.
+    #[test]
+    fn a_grid_counts_exact_cells_in_both_directions() {
+        let metrics = PaneGridMetrics {
+            logical_char_w: 11.0 / 1.25,
+            logical_char_h: 11.0 / 1.25,
+            ..METRICS
+        };
+        let start = 53.0 / 1.25;
+        let end = 163.0 / 1.25;
+
+        assert_eq!(
+            pane_grid(rect(start, start, end, end), &metrics),
+            PaneGrid { cols: 10, rows: 10 }
+        );
+    }
+
+    #[test]
+    fn a_quotient_that_is_not_a_count_is_an_error() {
+        for (extent, cell) in [
+            (-0.5, 20.0),
+            (-0.001, 20.0),
+            (20.0, -20.0),
+            (20.0, 0.0),
+            (0.0, 0.0),
+            (f32::INFINITY, 20.0),
+            (f32::NAN, 20.0),
+        ] {
+            assert!(whole_cells(extent, cell).is_err(), "{extent} / {cell}");
+        }
     }
 
     // ── pane_grid ────────────────────────────────────────────────────
@@ -498,7 +876,7 @@ mod tests {
         let metrics = PaneGridMetrics {
             logical_char_w: 0.0,
             logical_char_h: 0.0,
-            gutter_inset_logical: 0.0,
+            ..METRICS
         };
 
         let grid = pane_grid(rect(0.0, 0.0, 800.0, 600.0), &metrics);
@@ -512,7 +890,7 @@ mod tests {
         let metrics = PaneGridMetrics {
             logical_char_w: 0.0,
             logical_char_h: 0.0,
-            gutter_inset_logical: 0.0,
+            ..METRICS
         };
 
         let grid = pane_grid(rect(0.0, 0.0, 0.0, 0.0), &metrics);
@@ -549,12 +927,7 @@ mod tests {
             .panes
             .iter()
             .map(|(id, pane_rect)| {
-                let content = pane_content_rect(
-                    *pane_rect,
-                    central,
-                    layout.multiplicity,
-                    layout.border_width,
-                );
+                let content = barless_content(*pane_rect, central, layout.borders);
                 (*id, pane_grid(content, &metrics))
             })
             .collect();
@@ -624,12 +997,7 @@ mod tests {
                 .panes
                 .iter()
                 .map(|(id, pane_rect)| {
-                    let content = pane_content_rect(
-                        *pane_rect,
-                        central,
-                        layout.multiplicity,
-                        layout.border_width,
-                    );
+                    let content = barless_content(*pane_rect, central, layout.borders);
                     (*id, pane_grid(content, &metrics))
                 })
                 .collect();
@@ -679,8 +1047,7 @@ mod tests {
                 let layout = tab_pane_layout(&tab, central);
                 assert_eq!(layout.panes.len(), 4);
                 for (id, pane) in layout.panes {
-                    let content =
-                        pane_content_rect(pane, central, layout.multiplicity, layout.border_width);
+                    let content = barless_content(pane, central, layout.borders);
                     let grid = pane_grid(content, &metrics);
                     assert!(grid.cols >= 2, "{id}: ratio {ratio}, window {width}");
                     if width >= 800.0 && content.width() - 6.0 < METRICS.logical_char_w {
@@ -692,6 +1059,49 @@ mod tests {
         assert!(
             under_one_cell > 0,
             "fixture: an ordinary window can hold a pane under one cell wide"
+        );
+    }
+
+    // ── rows of a tab, and the whole window ──────────────────────────
+
+    #[test]
+    fn split_tab_rows_are_one_fewer_with_a_bar() {
+        let central = rect(0.0, 0.0, 800.0, 600.0);
+        let mut ids = PaneIdGenerator::new(0);
+        let side_by_side = side_by_side_tab(&mut ids).0;
+        let stacked = stacked_tab(&mut ids);
+        let rows = |tab: &Tab, metrics: &PaneGridMetrics| -> Vec<usize> {
+            tab_pane_grids(tab, central, metrics)
+                .into_iter()
+                .map(|(_, grid)| grid.rows)
+                .collect()
+        };
+
+        // 600 / 20 = 30 rows, one of them the bar.
+        assert_eq!(rows(&side_by_side, &METRICS), vec![30, 30]);
+        assert_eq!(rows(&side_by_side, &BARS), vec![29, 29]);
+        // Each stacked pane is 299.5 inside the border: 14 rows, or 279.5
+        // under the bar: 13.
+        assert_eq!(rows(&stacked, &METRICS), vec![14, 14]);
+        assert_eq!(rows(&stacked, &BARS), vec![13, 13]);
+    }
+
+    /// The resize readout is the whole central rect: no bar comes off it, and
+    /// an exact number of cells is not reported one short.
+    #[test]
+    fn the_whole_window_grid_has_no_bar_and_keeps_every_exact_row() {
+        // At a scale of 1.25 an 11 px cell is 8.8. A central rect from 53 px
+        // to 163 px holds 10 of them, and divides to 9.999999.
+        let metrics = PaneGridMetrics {
+            logical_char_w: 11.0 / 1.25,
+            logical_char_h: 11.0 / 1.25,
+            ..BARS
+        };
+        let central = rect(0.0, 53.0 / 1.25, 880.0 / 1.25, 163.0 / 1.25);
+
+        assert_eq!(
+            pane_grid(central, &metrics),
+            PaneGrid { cols: 80, rows: 10 }
         );
     }
 }

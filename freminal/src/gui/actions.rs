@@ -500,12 +500,9 @@ impl super::FreminalGui {
             return;
         };
 
-        if tab.zoomed_pane == Some(target) {
-            tab.zoomed_pane = None;
-        }
-
         match tab.pane_tree.close(target) {
             Ok(_closed) => {
+                tab.end_zoom_that_hides_nothing();
                 if let Ok(panes) = tab.pane_tree.iter_panes_mut() {
                     for pane in panes {
                         pane.view_state.forget_sent_size();
@@ -1397,21 +1394,7 @@ impl super::FreminalGui {
             KeyAction::StackPaneWithNeighbor => {
                 rearrange_active_pane(win, PaneTree::stack_with_neighbor);
             }
-            KeyAction::ZoomPane => {
-                let tab = win.tabs.active_tab_mut();
-                let current = tab.active_pane;
-                if tab.zoomed_pane == Some(current) {
-                    tab.zoomed_pane = None;
-                } else {
-                    tab.zoomed_pane = Some(current);
-                }
-                let tab = win.tabs.active_tab_mut();
-                if let Ok(panes) = tab.pane_tree.iter_panes_mut() {
-                    for pane in panes {
-                        pane.view_state.forget_sent_size();
-                    }
-                }
-            }
+            KeyAction::ZoomPane => win.tabs.active_tab_mut().toggle_zoom(),
             KeyAction::ToggleBroadcastInput => {
                 let confirm = self.config.tabs.confirm_broadcast;
                 let tab = win.tabs.active_tab_mut();
@@ -3632,7 +3615,7 @@ mod follow_up_tests {
 
     /// End `pane`'s program the way the PTY thread reports it, then run the
     /// per-frame death poll that removes it.
-    fn exit_program(win: &mut PerWindowState, pane: PaneId) {
+    pub(super) fn exit_program(win: &mut PerWindowState, pane: PaneId) {
         use crate::gui::frame_drain::{DeadPaneOutcome, process_dead_panes};
         use crate::gui::pane_exit::{ChildInput, PaneDeath};
 
@@ -5509,5 +5492,167 @@ mod pane_move_tests {
         }
         assert_eq!(deferred, MOVES);
         assert_eq!(layout(&win), before);
+    }
+}
+
+#[cfg(test)]
+mod pane_zoom_tests {
+    use crossbeam_channel::Receiver;
+    use freminal_common::config::Config;
+    use freminal_common::keybindings::KeyAction;
+    use freminal_terminal_emulator::io::InputEvent;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::WindowId;
+
+    use super::follow_up_tests::exit_program;
+    use crate::gui::FreminalGui;
+    use crate::gui::panes::{PaneId, PaneIdGenerator, SplitDirection};
+    use crate::gui::test_support::{gui_with_windows, pane_with_input_rx};
+    use crate::gui::window::PerWindowState;
+
+    /// The grid and cell size every pane is recorded as last told.
+    const SENT_GRID: (usize, usize) = (80, 24);
+    const SENT_CELL: (usize, usize) = (8, 16);
+
+    /// A window whose one tab holds `COUNT` panes side by side, the first
+    /// active, with each pane's id and input receiver in order.
+    fn zoom_window<const COUNT: usize>() -> (
+        FreminalGui,
+        PerWindowState,
+        [PaneId; COUNT],
+        Vec<Receiver<InputEvent>>,
+    ) {
+        let (mut gui, mut panes) = gui_with_windows(&Config::default(), &[1]);
+        let mut win = gui
+            .windows
+            .remove(&WindowId::for_test(1))
+            .expect("window 1 exists");
+        let (first, first_rx) = panes.remove(0).remove(0);
+        let mut generator = PaneIdGenerator::new(100);
+        let mut ids = [first; COUNT];
+        let mut receivers = vec![first_rx];
+        for index in 1..COUNT {
+            ids[index] = generator.next_id();
+            let (pane, rx) = pane_with_input_rx(ids[index], TerminalSnapshot::empty());
+            win.tabs
+                .active_tab_mut()
+                .pane_tree
+                .split_with_id(ids[index - 1], SplitDirection::Horizontal, pane)
+                .expect("the split succeeds");
+            receivers.push(rx);
+        }
+        let tab = win.tabs.active_tab_mut();
+        tab.active_pane = first;
+        for pane in tab.pane_tree.iter_panes_mut().expect("a tree") {
+            pane.view_state.record_sent_size(SENT_GRID, SENT_CELL);
+        }
+        (gui, win, ids, receivers)
+    }
+
+    fn zoom_key(gui: &mut FreminalGui, win: &mut PerWindowState) {
+        gui.apply_deferred_action(KeyAction::ZoomPane, win, WindowId::for_test(1));
+    }
+
+    /// Close `pane` as the menu, the key and a confirmed prompt do.
+    fn close(win: &mut PerWindowState, pane: PaneId) {
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| {
+                FreminalGui::close_pane(ui, win, pane);
+            })
+            .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn the_zoom_key_leaves_a_lone_pane_unzoomed() {
+        let (mut gui, mut win, [_only], _receivers) = zoom_window::<1>();
+
+        zoom_key(&mut gui, &mut win);
+
+        assert_eq!(win.tabs.active_tab().zoomed_pane, None);
+    }
+
+    #[test]
+    fn the_zoom_key_marks_no_size_as_unsent_and_sends_nothing() {
+        let (mut gui, mut win, [first, _second], receivers) = zoom_window::<2>();
+
+        for expected in [Some(first), None] {
+            zoom_key(&mut gui, &mut win);
+
+            let tab = win.tabs.active_tab();
+            assert_eq!(tab.zoomed_pane, expected);
+            let sent: Vec<(usize, usize)> = tab
+                .pane_tree
+                .iter_panes()
+                .expect("a tree")
+                .iter()
+                .map(|pane| pane.view_state.last_sent_size)
+                .collect();
+            assert_eq!(sent, vec![(80, 24), (80, 24)]);
+            for rx in &receivers {
+                assert!(rx.try_recv().is_err(), "the next frame sends sizes");
+            }
+        }
+    }
+
+    #[test]
+    fn closing_the_only_other_pane_ends_the_zoom() {
+        let (mut gui, mut win, [first, second], _receivers) = zoom_window::<2>();
+        zoom_key(&mut gui, &mut win);
+        assert_eq!(win.tabs.active_tab().zoomed_pane, Some(first), "setup");
+
+        close(&mut win, second);
+
+        assert_eq!(win.tabs.active_tab().zoomed_pane, None);
+    }
+
+    #[test]
+    fn the_only_other_pane_exiting_ends_the_zoom() {
+        let (mut gui, mut win, [first, second], _receivers) = zoom_window::<2>();
+        zoom_key(&mut gui, &mut win);
+        assert_eq!(win.tabs.active_tab().zoomed_pane, Some(first), "setup");
+
+        exit_program(&mut win, second);
+
+        assert_eq!(win.tabs.active_tab().zoomed_pane, None);
+    }
+
+    #[test]
+    fn closing_an_unzoomed_pane_of_three_keeps_the_zoom() {
+        let (mut gui, mut win, [first, second, _third], _receivers) = zoom_window::<3>();
+        zoom_key(&mut gui, &mut win);
+
+        close(&mut win, second);
+
+        assert_eq!(win.tabs.active_tab().zoomed_pane, Some(first));
+    }
+
+    #[test]
+    fn an_unzoomed_pane_of_three_exiting_keeps_the_zoom() {
+        let (mut gui, mut win, [first, second, _third], _receivers) = zoom_window::<3>();
+        zoom_key(&mut gui, &mut win);
+
+        exit_program(&mut win, second);
+
+        assert_eq!(win.tabs.active_tab().zoomed_pane, Some(first));
+    }
+
+    #[test]
+    fn closing_the_zoomed_pane_of_three_ends_the_zoom() {
+        let (mut gui, mut win, [first, _second, _third], _receivers) = zoom_window::<3>();
+        zoom_key(&mut gui, &mut win);
+
+        close(&mut win, first);
+
+        assert_eq!(win.tabs.active_tab().zoomed_pane, None);
+    }
+
+    #[test]
+    fn the_zoomed_pane_of_three_exiting_ends_the_zoom() {
+        let (mut gui, mut win, [first, _second, _third], _receivers) = zoom_window::<3>();
+        zoom_key(&mut gui, &mut win);
+
+        exit_program(&mut win, first);
+
+        assert_eq!(win.tabs.active_tab().zoomed_pane, None);
     }
 }

@@ -4,7 +4,8 @@
 // https://opensource.org/licenses/MIT.
 
 //! What marks the split panes of a tab: the colours of the borders between
-//! them, and the label a pane carries while input is broadcast.
+//! them (which their title bars share), and the label a pane carries while
+//! input is broadcast.
 
 use freminal_common::themes::ThemePalette;
 
@@ -65,8 +66,19 @@ impl PaneBorderInk {
     }
 }
 
+/// The part of the pane at `pane` below its title bar at `bar`, or all of the
+/// pane when it has none.
+///
+/// Only the top moves: the sides stay the pane's, not those of its content,
+/// which the borders inset.
+pub(in crate::gui) fn below_title_bar(pane: egui::Rect, bar: Option<egui::Rect>) -> egui::Rect {
+    bar.map_or(pane, |bar| {
+        egui::Rect::from_min_max(egui::pos2(pane.min.x, bar.max.y), pane.max)
+    })
+}
+
 /// Draw the label that says input is broadcast in the top right corner of the
-/// pane at `pane`, over its terminal.
+/// pane area at `pane`, over its terminal.
 ///
 /// `id` names the label to screen readers, so it must be the pane's own. The
 /// label senses nothing: a click or a hover on it is the pane's.
@@ -101,7 +113,7 @@ pub(in crate::gui) fn broadcast_label(ui: &egui::Ui, id: egui::Id, pane: egui::R
 mod tests {
     use freminal_common::themes::{CATPPUCCIN_MOCHA, all_themes};
 
-    use super::{KeyboardAudience, PaneBorderInk, broadcast_label};
+    use super::{KeyboardAudience, PaneBorderInk, below_title_bar, broadcast_label};
     use crate::gui::colors::rgb_to_color32;
 
     const PANE: egui::Rect = egui::Rect {
@@ -227,6 +239,44 @@ mod tests {
         let bounds = label.bounds().expect("the label has a place");
         assert!(bounds.x0 > 200.0 && bounds.x1 <= 320.0, "{bounds:?}");
         assert!(bounds.y0 >= 30.0 && bounds.y1 < 60.0, "{bounds:?}");
+    }
+
+    /// The backing of the label drawn for a pane at [`PANE`] whose title bar
+    /// is `bar`.
+    fn label_backing(bar: Option<egui::Rect>) -> egui::Rect {
+        let ctx = egui::Context::default();
+        let mut backing = None;
+        for _ in 0..2 {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                broadcast_label(ui, egui::Id::unique("label"), below_title_bar(PANE, bar));
+            });
+            backing = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) => Some(shape.rect),
+                    _ => None,
+                });
+            output.drop_without_applying_deltas();
+        }
+        backing.expect("the label has a backing")
+    }
+
+    #[test]
+    fn the_label_sits_below_a_title_bar_and_is_otherwise_where_it_was() {
+        // The label is 4 points in from the corner, and its backing reaches 2
+        // beyond it: with no bar, 2 below the pane's top and 2 in from its
+        // right side.
+        let plain = label_backing(None);
+        assert!((plain.top() - 32.0).abs() < 1e-3, "{plain:?}");
+        assert!((plain.right() - 318.0).abs() < 1e-3, "{plain:?}");
+
+        // A bar 16 tall, inset from the pane's sides by the border: only the
+        // top moves.
+        let bar = egui::Rect::from_min_max(egui::pos2(20.5, 30.5), egui::pos2(319.5, 46.5));
+        let below = label_backing(Some(bar));
+        assert!((below.top() - 48.5).abs() < 1e-3, "{below:?}");
+        assert!((below.right() - 318.0).abs() < 1e-3, "{below:?}");
     }
 
     #[test]
