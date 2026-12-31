@@ -9,8 +9,10 @@ name: Nix cache
 # This must never be triggered by pull_request, pull_request_target or
 # merge_group: it holds a token that can write to a cache users trust.
 #
-# Callers pass the secret by name. A secret that does not exist arrives as an
-# empty string without an error, which the first step catches.
+# The token is a secret of the `nix-cache` environment, which only `main` and
+# `v*` tags may use. Callers still pass it by name: the value they pass is empty,
+# and the job's environment supplies the real one. Without the environment the
+# token arrives as an empty string and no error, which the first step catches.
 #
 # Retry a failed release push before the next release is tagged, because a pin's
 # newest revision is whichever was pinned last.
@@ -39,7 +41,7 @@ jobs:
             system: aarch64-darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    # Restricting the secret to an environment needs only `environment: <name>` on this job.
+    environment: nix-cache
     steps:
       - name: Refuse other branches and a missing token
         env:

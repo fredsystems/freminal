@@ -4656,13 +4656,22 @@ are the same size.
 A nightly adds about 111 MB only when a package input changed since the last one; otherwise the paths are already there and
 nothing is uploaded.
 
-### Task 208 questions
+### Task 208: who can use the token
 
-- **`Q208.1`** (open, does not block) Move the secret into an environment limited to `main` and `v*` tags, as `site-sync`
-  is? Recommended, before the first push. As a repository secret, the token can be read by anyone who can push a branch
-  here, because a branch can change the workflows it runs; the branch check in `nix-cache.yml` does not stop that. Merge
-  queue runs could read it too. Fork pull requests cannot. In the repository it is one added line, because GitHub accepts
-  a secret passed by name that exists only in the environment.
+**`R208.10`** (maintainer, 2026-12-31): `CACHIX_DEPLOY` is a secret of the `nix-cache` environment, whose deployment policy
+allows the branch `main` and tags `v*`, as `site-sync` does. The token was rotated and the repository secret deleted. As a
+repository secret, anyone who could push a branch here could have read it, because a branch can change the workflows it
+runs.
+
+Two guards look alike, and both stay:
+
+- **The environment's policy** keeps the token from every other ref, whatever the workflow on that ref says. A merge queue run
+  (`gh-readonly-queue/main/...`) matches neither rule, so a queued change cannot push.
+- **The first step of `nix-cache.yml`** turns a missing token into a failed run with a reason. If the `environment` line is
+  lost or misspelt, GitHub passes an empty string without an error. Its branch check names the refused ref in the log, but
+  protects nothing by itself, because a branch controls its own copy of the file.
+
+A dispatch on a `v*` tag is allowed by both, so a failed release push is retried on its tag, not from a branch.
 
 ### Task 208 subtasks
 

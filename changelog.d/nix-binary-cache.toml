@@ -6,3 +6,4 @@ The cache is `https://freminal.cachix.org`. If freminal is an input of your own 
 `nix.settings`; the installation page shows how. A flake that makes freminal follow its own nixpkgs
 still compiles it.
 """
+prs = [784]
