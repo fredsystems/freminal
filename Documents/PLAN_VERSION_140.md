@@ -3842,7 +3842,7 @@ cargo xtask check-docs
 | 82.C4 | Links whose text only seems to be the address          | Done        |
 | 82.C5 | A configured shortcut adds to the default              | B.147       |
 | 82.6  | Fuzz target (after Task 269, `R82.8`)                  | Planned     |
-| 82.7  | Docs, changelog, branch review                         | Planned     |
+| 82.7  | Docs, changelog, branch review                         | In progress |
 
 #### 82.1 — Detectors for the new kinds
 
@@ -4134,18 +4134,21 @@ cargo xtask check-docs
 - **Two reviews, by plan** (orchestrator): 82.7 starts before Task 269 merges. The first covers the whole branch
   without 82.6. The second covers the fuzz target alone, and says so.
 - **Callgrind, with hints mode closed.** Instructions per headless frame of the terminal widget, release build, an
-  uncommitted probe on both sides, two runs each that agree within 0.1%. `91ddb587` against `97d2e9fd`. The machine was
+  uncommitted probe on both sides, two runs each that agree within 0.5%. `91ddb587` against `1cd7c42e`. The machine was
   busy with other lanes, which does not move these counts.
 
   | Frame                 | Before  | After   | Change |
   | --------------------- | ------- | ------- | ------ |
-  | Nothing changed       | 29,985  | 30,428  | +1.5%  |
-  | One line rewritten    | 208,121 | 208,966 | +0.4%  |
-  | A new line scrolls in | 102,316 | 102,682 | +0.4%  |
-  | Snapshot only         | 22,238  | 22,233  | 0.0%   |
+  | Nothing changed       | 29,985  | 30,412  | +1.4%  |
+  | One line rewritten    | 208,121 | 209,204 | +0.5%  |
+  | A new line scrolls in | 102,316 | 102,827 | +0.5%  |
+  | Snapshot only         | 22,238  | 22,712  | +2.1%  |
 
-  All are under the 2% that needs an explanation. `Cell` and `Row` did not change. The first row is not zero, so part
-  of the allowance is spent already for anything later that adds to it.
+  **The last row is over the 2% that needs an explanation, and it is not freminal's.** No function of freminal's costs
+  more; 427 of the 474 are in `memcpy`, where a `realloc` of glibc's moves its block in about every second frame
+  instead of growing it in place. With glibc held to one arena (`glibc.malloc.arena_max=1`) the two builds give 22,196
+  and 22,198. `Cell` and `Row` did not change. The first row is not zero, so part of the allowance is spent already for
+  anything later that adds to it.
 
 ### Task 82 hands-on steps
 
