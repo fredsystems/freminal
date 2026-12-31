@@ -3748,7 +3748,9 @@ By the orchestrator, 2026-12-31.
   guard under "Not activated" is newer and more specific than B.3. **The detectors are a registry because of
   this.** An audit of whether to expand auto-detection at all is under way, and file paths may come out of it
   as a kind registered for hints, not as detection that always runs. A new kind must then be one variant and
-  one entry, with no change to the search, the targets, the tags or the surface.
+  one entry, with no change to the search, the targets, the tags or the surface. **Later the same day the
+  audit reported and the maintainer declined Task 83a,** so nothing is waiting to be registered. The registry
+  stays, because it is how the four kinds are written.
 - **`R82.3` — a target is what was on screen when the mode opened, followed by `RowNumber`.** A tag goes when
   its text is no longer there. No tag is ever added, moved or ranked again: a tag that changes meaning under
   the user's fingers is worse than one that disappears. The mode closes on a reflow, a change of screen or
@@ -3801,7 +3803,7 @@ cargo xtask check-docs
 | #    | Deliverable                                 | Status      |
 | ---- | ------------------------------------------- | ----------- |
 | 82.1 | Detectors for the new kinds                 | Done        |
-| 82.2 | Targets from a snapshot, and what they cost | In progress |
+| 82.2 | Targets from a snapshot, and what they cost | Done        |
 | 82.3 | Tags, typed keys and following the text     | Planned     |
 | 82.4 | The surface: labels, footer, keyboard       | Planned     |
 | 82.5 | The action, its shortcut, copy and open     | Planned     |
@@ -3865,16 +3867,20 @@ cargo xtask check-docs
   `Gone`.
 - **Functions:** `find_hints(&TerminalSnapshot) -> HintTargets { targets, search }`, with `targets` from the top
   down. `HintSearch` is `Complete`, or `Incomplete` when a limit below, or the rule of one target for each
-  cell, left something out. And `HintTarget::presence(&self, &TerminalSnapshot) -> HintPresence`, which is
-  `Shown` only when every one of its cells is in the window with the same text and the same link.
+  cell, left something out. And `presences(targets, &TerminalSnapshot) -> Vec<HintPresence>`, which is `Shown`
+  only for a target whose every cell is in the window with the same text and the same link. It takes all the
+  targets at once so that they share one limit on addresses.
 - **Lines:** rows are joined by `row_joins`, with a blank between them where `wrap_gap_joins` says that they do
   not meet. The window is every row the snapshot holds, extra fold rows included.
-- **Text sizing blocks:** the block's text, from `multicells()`, stands at its top left cell. Its other rows are
-  blank. One cell can therefore hold a target and other text, so a private offset says where `shown` starts in
-  the text of the cells, and `presence` compares at that offset. A cell belongs to one target: a later match
+- **Text sizing blocks:** `visible_chars` holds the block's text at its top left cell and a blank on its other
+  rows. One cell can therefore hold a target and other text, so two private fields say where `shown` starts in
+  the text of the cells and how long that text is, and `presences` compares both. It stops reading a target as
+  soon as its cells hold more text than they did. A cell belongs to one target: a later match
   that shares a cell with an earlier one is left out.
 - **Links:** neighbouring cells of one line with the same link are one target, whatever their colours. Links are
-  compared by `Arc::ptr_eq` before `==`, which reads the whole address when they are equal. A detected match
+  compared by `Arc::ptr_eq` before `==`, which reads the whole address when they are equal. A link whose text is
+  all blank is no target: there is nothing on screen to label, and the lower rows of a tall linked block would
+  each be one. A detected match
   that shares a cell with a link is dropped; that is not a loss, so it does not make the search `Incomplete`.
 - **Edges (`R82.12`):** when the first row continues a line above the window, or `join_below_window` says that the
   last row continues below it, a target is dropped if there is no blank between it and that edge. Touching the
@@ -3887,18 +3893,48 @@ cargo xtask check-docs
   400 by 100 is 40,000 bytes. Links are included because one cell can hold a block with 4,096 bytes of text:
   without the limit, the text of links alone could reach 160 MB. A line's size is found from the lengths of
   its texts, without reading them.
+- **Limit on addresses read:** `MAX_HINT_ADDRESS_BYTES` (8 MiB) covers the equal addresses, held as separate copies,
+  that one call compares. A program that sends an 8 KB address again for each of 40,000 cells would otherwise
+  have 328 MB read, by `find_hints` and again by `presences` for each new snapshot. Past the limit `find_hints`
+  ends the search, and `presences` says `Gone`. A 200-byte address sent again for each cell of a 400 by 100
+  window is within it.
 - **Limit on the count (`R82.13`):** `MAX_HINT_TARGETS` (4,096) covers the window, links included. The targets
-  nearest the bottom are kept, and the search ends once there is one more than that. It is above the 676 tags
+  nearest the bottom are kept, and the search ends once there is one more than that. No more than that are
+  built, however many a line has. It is above the 676 tags
   for two reasons: targets in a fold are dropped later and must not use up the tags, and a 200 by 50 window
   packed with four-digit numbers holds 2,000, which the footer can still count exactly.
 - **Tests:** wide characters, clusters, text sizing blocks, double-width rows, wraps with and without a gap,
   scrollback, extra fold rows and the alternate screen; both edges, with a trimmed match at each; each limit
-  and one over, with `search` asserted on both sides; which targets the limit on the count keeps; `presence`
+  and one over, with `search` asserted on both sides; which targets the limit on the count keeps; `presences`
   after scrolling, eviction, an overwrite and a change of link under the same text.
 - **Measure:** `bench_hint_targets` with `prose`, `dense_targets`, `dense_links`, `one_link_resent` (one long
   address sent again for each cell, so that every comparison reads it) and `over_limit`, at 200x50 and
   400x100, with callgrind counts. **Gate (`R82.1`):** the results go to the orchestrator before 82.3 starts if
   the worst case would not fit in a frame.
+
+- **Result: the gate is met.** Milliseconds and millions of instructions for one call, on a machine that other
+  lanes were loading (load average 27 to 51 on 32 cores). The first version took about 17 ms for
+  `one_link_resent` at 400x100, which is why addresses have a limit.
+
+  | Case                           | 200x50 ms | 200x50 M | 400x100 ms | 400x100 M |
+  | ------------------------------ | --------- | -------- | ---------- | --------- |
+  | `prose`                        | 0.05      | 1.3      | 0.10       | 2.6       |
+  | `dense_targets`                | 0.46      | 7.9      | 1.14       | 26.3      |
+  | `dense_links`                  | 0.54      | 9.4      | 1.40       | 25.7      |
+  | `one_link_resent`              | 0.28      | 7.5      | 1.12       | 22.6      |
+  | `one_link_resent_within_limit` | 0.25      | 6.1      | 1.10       | 19.2      |
+  | `over_limit`                   | 3.47      | 95.8     | 3.34       | 95.8      |
+  | `presence_676`                 | 0.08      | 2.8      | 0.14       | 5.2       |
+  | `presence_resent`              | 0.15      | 3.2      | 0.37       | 9.0       |
+
+#### 82.C1 — The rule for the head of a wrap is written twice
+
+- **Found:** 82.2. `wrapped_head` and the gap before a wrap are worked out in `freminal/src/gui/selection_unit.rs`
+  and again in `freminal-terminal-emulator/src/hints/mod.rs`.
+- **Impact:** a change to one would make a double click and a hint disagree about where a wrapped word ends.
+- **Fix:** one function over a snapshot in `freminal-terminal-emulator`, used by both; no change of behaviour. The
+  tests of both callers stay as they are.
+- **Scheduled:** this task, its own commit, before 82.3.
 
 #### 82.3 — Tags, typed keys and following the text
 
@@ -3952,7 +3988,7 @@ cargo xtask check-docs
 
 - **After Task 269 merges (`R82.8`).** **Files:** `fuzz/`, and `xtask/src/fuzz/` if a dictionary is added.
 - **Change:** target `hint_targets`: bytes to an emulator, its snapshot, `find_hints`, then more bytes and
-  `presence`. **It asserts** that a target's `shown` is in the text of its cells; that targets are in the
+  `presences`. **It asserts** that a target's `shown` is in the text of its cells; that targets are in the
   window and do not share a cell; that every limit holds; that the detectors read no more than `MAX_READS_PER_BYTE`; and
   that `Shown` is never said of other text.
 - **Seeds:** one for each kind and edge. A test asserts that each committed seed produces the target it is for.
