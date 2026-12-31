@@ -1667,17 +1667,17 @@ mod layout_pass_tests {
 
     // ── Endings after a layout the queue had no room for ────────────
 
-    /// The writer here is a real one, stuck: it writes to a pipe that nobody
-    /// reads until the test says so, and its header is larger than the pipe.
-    /// It has taken nothing from its queue, which holds one event, so whether
-    /// that is full never depends on timing.
-    #[cfg(unix)]
+    /// The writer here is a real one, stuck: it is held at its first write to
+    /// its file until the test lets it go. It is still writing the header, so it
+    /// has taken nothing from its queue, which holds one event, and whether that
+    /// is full never depends on timing.
     mod endings {
-        use std::io::Read as _;
+        use std::path::PathBuf;
         use std::sync::Arc;
 
         use freminal_terminal_emulator::recording::{
-            EventPayload, EventQueued, RecordingMetadata, TopologySnapshot, start_recording,
+            EventPayload, EventQueued, RecordingMetadata, TopologySnapshot, WriterHold,
+            start_recording, start_recording_held,
         };
         use freminal_windowing::{App as _, WindowId};
 
@@ -1687,42 +1687,25 @@ mod layout_pass_tests {
         use crate::gui::recording::{FINAL_LAYOUT_WAIT, live_window};
         use freminal_common::keybindings::KeyAction;
 
-        /// Larger than a pipe's buffer.
-        const HEADER_PADDING: usize = 256 * 1024;
-
         struct HeldWriter {
-            /// Dropping it lets the pipe be read.
-            release: crossbeam_channel::Sender<()>,
-            reader: std::thread::JoinHandle<Vec<u8>>,
+            /// Dropping it lets the writer go.
+            hold: WriterHold,
+            /// The file the writer finishes.
+            path: PathBuf,
         }
 
         /// Start recording with a stuck writer and a full queue, then change
         /// what window 1 shows and end a pass, which drops every layout.
         fn drop_every_layout(fixture: &mut Fixture) -> HeldWriter {
-            let fifo = fixture.dir.path().join("held.fifo");
-            let made = std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap();
-            assert!(made.success());
-            let (release, released) = crossbeam_channel::bounded::<()>(0);
-            let pipe = fifo.clone();
-            let reader = std::thread::spawn(move || {
-                let mut pipe = std::fs::File::open(pipe).unwrap();
-                // Returns, with an error, once the sender is dropped.
-                let _ = released.recv();
-                let mut bytes = Vec::new();
-                pipe.read_to_end(&mut bytes).unwrap();
-                bytes
-            });
+            let path = fixture.dir.path().join("held.frec");
             let metadata = RecordingMetadata {
-                freminal_version: "x".repeat(HEADER_PADDING),
+                freminal_version: "test".to_string(),
                 created_at: 0,
                 term: "xterm-256color".to_string(),
                 initial_topology: TopologySnapshot { windows: vec![] },
                 scrollback_limit: 10_000,
             };
-            let (handle, join) = start_recording(&fifo, metadata, 1).unwrap();
+            let (handle, join, hold) = start_recording_held(&path, metadata, 1).unwrap();
             assert_eq!(
                 handle.try_emit(EventPayload::PaneClose { pane_id: 9999 }),
                 EventQueued::Queued
@@ -1741,7 +1724,7 @@ mod layout_pass_tests {
             for &id in fixture.gui.recording_window_ids.values() {
                 assert!(!recorder.holds(id));
             }
-            HeldWriter { release, reader }
+            HeldWriter { hold, path }
         }
 
         impl HeldWriter {
@@ -1752,15 +1735,13 @@ mod layout_pass_tests {
                 fixture: &mut Fixture,
                 ending: impl FnOnce(&mut Fixture),
             ) -> Vec<EventPayload> {
-                drop(self.release);
+                drop(self.hold);
                 ending(fixture);
                 fixture.gui.recording_swap.store(None);
                 if let Some(mut join) = fixture.gui.recording_join.take() {
                     join.join();
                 }
-                let path = fixture.dir.path().join("held.frec");
-                std::fs::write(&path, self.reader.join().unwrap()).unwrap();
-                events(&path)
+                events(&self.path)
             }
         }
 
@@ -1849,7 +1830,7 @@ mod layout_pass_tests {
         #[test]
         fn stopping_takes_the_recording_from_the_panes_before_the_last_layout() {
             with_fixture(&[2, 1], |fixture| {
-                let HeldWriter { release, reader } = drop_every_layout(fixture);
+                let HeldWriter { hold, .. } = drop_every_layout(fixture);
                 let swap = Arc::clone(&fixture.gui.recording_swap);
                 let panes = std::thread::spawn(move || {
                     let limit = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -1857,14 +1838,13 @@ mod layout_pass_tests {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
                     let taken = swap.load().is_none();
-                    drop(release);
+                    drop(hold);
                     taken
                 });
 
                 fixture.gui.stop_recording();
 
                 assert!(panes.join().unwrap(), "the panes could still record");
-                let _ = reader.join().unwrap();
             });
         }
 
