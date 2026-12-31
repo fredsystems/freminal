@@ -4635,17 +4635,17 @@ By the maintainer, 2026-12-31:
 
 ### Task 208: what each push costs
 
-Compressed, at Cachix's default (zstd level 2). Measured for `x86_64-linux`; the totals assume that the other two systems
-are the same size.
+Compressed `FileSize` as the cache reports it after the first push.
 
-| Push                                 | Per system | All three    |
-| ------------------------------------ | ---------- | ------------ |
-| `freminal`                           | 36.8 MB    | about 111 MB |
-| `terminfo`                           | 2.3 KB     | about 7 KB   |
-| Three pinned releases                | 111 MB     | about 332 MB |
-| One release without 208.1, for scale | 495 MB     | about 1.5 GB |
+| Push                                 | `x86_64-linux` | `aarch64-linux` | `aarch64-darwin` | All three    |
+| ------------------------------------ | -------------- | --------------- | ---------------- | ------------ |
+| `freminal`                           | 36.8 MB        | 36.6 MB         | 34.3 MB          | 107.7 MB     |
+| Three pinned releases (calculated)   | 110 MB         | 110 MB          | 103 MB           | about 323 MB |
+| One release without 208.1, for scale | 495 MB         | not measured    | not measured     | about 1.5 GB |
 
-A nightly adds about 111 MB only when a package input changed since the last one; otherwise the paths are already there and
+`terminfo` adds a few KB. The figure without 208.1 is measured for one system and multiplied.
+
+A nightly adds about 108 MB only when a package input changed since the last one; otherwise the paths are already there and
 nothing is uploaded.
 
 ### Task 208: who can use the token
@@ -4714,6 +4714,27 @@ A dispatch on a `v*` tag is allowed by both, so a failed release push is retried
 
 An install without compiling can be checked without a clean machine, by using an empty store and `--max-jobs 0`. Tried
 before the first push: `hello` installs, and both freminal packages fail.
+
+### Task 208: the first push (2026-12-31)
+
+**The dispatch came first.** The first push was a dispatch of `nix-cache.yml` on `main` (run 52993927947, commit `48d9fb7c`),
+after the split, through the same call as the nightly. It is the first test of the caller route: the token arrived, two paths
+were uploaded for each system, and the check downloaded and verified both.
+
+**Install without compiling, `x86_64-linux`: passed.** `nix build` of both packages at `48d9fb7c` from GitHub, into an empty
+store with building disabled, took 12 seconds: both came from `freminal.cachix.org` and the 19 other paths from
+`cache.nixos.org`. The closure is 145,070,528 bytes with no toolchain in it, and `freminal --version` runs from that
+store. As a control, the same command without the freminal cache fails. With only the flake's `nixConfig` accepted, and no
+cache named on the command line, it also succeeds.
+
+**"All store paths are served" does not cover the same amount on every system.** The step lists the Nix closure of both
+packages: 20 paths on Linux and 3 on `aarch64-darwin` (freminal, `libiconv` and `terminfo`). That is expected, because on macOS
+freminal links to the system's own frameworks, which are not in the Nix store. The two pushed paths get the same full check
+everywhere: downloaded, hash and signature verified. The rest are only looked up on `cache.nixos.org`. So on macOS the step
+says nothing about the libraries freminal needs from the system, and on no system does it show that freminal starts.
+
+**Still open:** the install and launch on Apple Silicon (maintainer), the nightly's own run of the push, and pinning. The
+dispatch makes no pins, so pinning is untested until the v0.14.0 tag.
 
 ### Task 208 cleanup entries
 
