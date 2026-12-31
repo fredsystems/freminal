@@ -240,6 +240,42 @@ To run one by hand, set the variable yourself, to a path holding `%p` and `%c`,
 as in [Triaging a finding](#triaging-a-finding). The list of counted targets is
 in `xtask/src/fuzz/counted.rs`.
 
+### Scaling tests
+
+`tests/scaling/` runs each consumer of terminal state (parsing, snapshots,
+selection, word and line resolution, search, idle compaction and compression,
+resize) over content built at `N`, `2N` and `4N`, and fails if the counted work
+grows more than 2.5 times for a doubling, or is more than the consumer's limit
+for the state it reads. The first catches a quadratic too small to reach any
+limit at these sizes, the second a loop that repeats a long piece of work for
+every item. Planted loops with each fault are checked first, so a counter or a
+check that cannot fail stops the run. The limits are in
+`tests/scaling/consumers.rs` and the content in `tests/scaling/shapes.rs`.
+
+A failure names the consumer, the content, the three sizes with their counts and
+items read, and the limit passed. Do not raise a limit to hide one.
+
+A window searches only the rows it shows for URLs, so some snapshot consumers
+use a window tall enough to hold the whole wrapped line.
+
+`cargo xtask fuzz-replay` runs them, in `target/counted/scaling/`. Cargo builds
+every fuzz target along with an integration test, so a target that does not
+compile fails this too. By hand, in the fuzz shell:
+
+```bash
+cd fuzz
+host=$(rustc -vV | sed -n 's/^host: //p')
+RUSTFLAGS='-Cinstrument-coverage -Cllvm-args=-runtime-counter-relocation' \
+  cargo test --release --target "$host" --target-dir target/counted/scaling \
+  --test scaling --no-run
+LLVM_PROFILE_FILE='/tmp/freminal-work-%p%c.profraw' \
+RUSTFLAGS='-Cinstrument-coverage -Cllvm-args=-runtime-counter-relocation' \
+  cargo test --release --target "$host" --target-dir target/counted/scaling \
+  --test scaling
+```
+
+Set `FREMINAL_SCALING_TABLE=1` to print every measurement.
+
 ### Coverage
 
 The fuzz toolchain carries `llvm-tools-preview`, so a corpus can be turned into a

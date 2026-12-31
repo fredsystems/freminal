@@ -35,6 +35,10 @@ const BUILD_FLAGS: [&str; 2] = [
     "-Cllvm-args=-runtime-counter-relocation",
 ];
 
+/// The integration test of the fuzz crate that counts work: each consumer of
+/// terminal state over growing content.
+pub(super) const SCALING_TEST: &str = "scaling";
+
 /// The variable the profile runtime takes its file name from.
 pub(super) const PROFILE_ENV: &str = "LLVM_PROFILE_FILE";
 
@@ -161,6 +165,32 @@ pub(super) fn builds<'a>(targets: &'a [String], requested: Option<&'a str>) -> V
     )
 }
 
+/// The arguments to `cargo`, run in `fuzz/`, that build and run
+/// [`SCALING_TEST`] for `host_triple` in the workspace at `root`.
+///
+/// It is built as a counted target is, but released without sanitizers, and in
+/// its own directory under the counted one, because its flags differ and each
+/// build would replace the other's artifacts. `--target` keeps the counting
+/// flags off build scripts and procedural macros, which would otherwise write
+/// counter files of their own.
+pub(super) fn scaling_test_args(root: &Path, host_triple: &str) -> Vec<OsString> {
+    let directory = BuildKind::Counted
+        .target_dir()
+        .split('/')
+        .fold(root.to_path_buf(), |path, component| path.join(component))
+        .join(SCALING_TEST);
+    vec![
+        "test".into(),
+        "--release".into(),
+        "--target".into(),
+        host_triple.into(),
+        "--target-dir".into(),
+        directory.into_os_string(),
+        "--test".into(),
+        SCALING_TEST.into(),
+    ]
+}
+
 /// A built fuzz binary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FuzzBinary {
@@ -275,6 +305,40 @@ mod tests {
         let work = fs::read_to_string(fuzz_dir().join("src/work.rs")).unwrap();
         for literal in BUILD_FLAGS.into_iter().chain([PROFILE_ENV]) {
             assert!(work.contains(&format!("\"{literal}\"")), "{literal}");
+        }
+    }
+
+    #[test]
+    fn the_scaling_test_is_built_counted_in_a_directory_of_its_own() {
+        let root = Path::new("/repo");
+        assert_eq!(
+            scaling_test_args(root, "x86_64-unknown-linux-gnu"),
+            [
+                OsString::from("test"),
+                "--release".into(),
+                "--target".into(),
+                "x86_64-unknown-linux-gnu".into(),
+                "--target-dir".into(),
+                root.join("fuzz/target/counted/scaling").into_os_string(),
+                "--test".into(),
+                "scaling".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_scaling_test_is_declared_without_a_test_harness() {
+        // The counters belong to the process, so no harness thread may run.
+        let manifest = fs::read_to_string(fuzz_dir().join("Cargo.toml")).unwrap();
+        let entry = manifest
+            .split("[[")
+            .find(|entry| entry.starts_with("test]]"))
+            .unwrap();
+        for line in [
+            format!("name = \"{SCALING_TEST}\""),
+            "harness = false".to_owned(),
+        ] {
+            assert!(entry.lines().any(|found| found == line), "{line}: {entry}");
         }
     }
 

@@ -80,7 +80,7 @@ use self::{
         cmin_preflight, count_files, decide_cmin_swap, plan_cmin, remove_dir_if_exists, swap_cmin,
         CminPreflight, DirPresence, SwapDecision,
     },
-    counted::{builds, Build, BuildKind, FuzzBinary},
+    counted::{builds, scaling_test_args, Build, BuildKind, CounterFile, FuzzBinary, SCALING_TEST},
     dictionary::dictionary_for_target,
     exit::{run_fuzz_binary, FindingsLocation},
     sandbox::ensure_inputs_visible,
@@ -730,6 +730,18 @@ fn cmin_one(ctx: &FuzzContext, session: &Session, target: &str) -> Result<()> {
     Ok(())
 }
 
+/// The summary row of `name`, logging why it failed.
+fn outcome(name: &str, result: Result<()>) -> (String, Outcome) {
+    let outcome = match result {
+        Ok(()) => Outcome::Passed,
+        Err(err) => {
+            tracing::error!("`{name}` failed: {err:#}");
+            Outcome::Failed(format!("{err:#}"))
+        }
+    };
+    (name.to_owned(), outcome)
+}
+
 /// Print a `target / result` table and fail if any target failed.
 fn summarize(title: &str, results: &[(String, Outcome)]) -> Result<()> {
     let width = results
@@ -862,25 +874,47 @@ fn check_fuzz_crate(ctx: &FuzzContext) -> Result<()> {
     Ok(())
 }
 
+/// Build the scaling tests of the `fuzz/` crate for counting and run them.
+///
+/// They are not sandboxed: they read nothing but their own code and write only
+/// their counters, into a private directory that is removed afterwards.
+fn run_scaling_test(ctx: &FuzzContext) -> Result<()> {
+    let args = scaling_test_args(&ctx.root, ctx.host_triple()?);
+    let build = Build {
+        target: None,
+        kind: BuildKind::Counted,
+    };
+    let counter = CounterFile::prepare(BuildKind::Counted, Sandbox::None)?;
+    let fuzz_dir = ctx.root.join("fuzz");
+    tracing::info!("running the scaling tests (in {})", fuzz_dir.display());
+    let mut command = cmd("cargo", args)
+        .dir(&fuzz_dir)
+        .env_remove(corpus_repo::TOKEN_ENV);
+    if let Some(flags) = build.rustflags(std::env::var_os("RUSTFLAGS").as_deref()) {
+        command = command.env("RUSTFLAGS", flags);
+    }
+    if let Some((name, value)) = counter.env() {
+        command = command.env(name, value);
+    }
+    command.run().wrap_err("the scaling tests failed")?;
+    Ok(())
+}
+
 /// `cargo xtask fuzz-replay`
 pub fn fuzz_replay(args: &FuzzReplayArgs) -> Result<()> {
     let ctx = FuzzContext::discover()?;
     require_tools(args.sandbox)?;
     check_fuzz_crate(&ctx)?;
+    // A scaling failure is reported in the summary, so that it does not hide
+    // what the replays find.
+    let scaling = outcome(SCALING_TEST, run_scaling_test(&ctx));
     build_targets(&ctx, None)?;
-    let results: Vec<(String, Outcome)> = ctx
-        .targets
-        .iter()
-        .map(|target| {
-            let outcome = match replay_one(&ctx, args.sandbox, target) {
-                Ok(()) => Outcome::Passed,
-                Err(err) => {
-                    tracing::error!("`{target}` failed: {err:#}");
-                    Outcome::Failed(format!("{err:#}"))
-                }
-            };
-            (target.clone(), outcome)
-        })
+    let results: Vec<(String, Outcome)> = std::iter::once(scaling)
+        .chain(
+            ctx.targets
+                .iter()
+                .map(|target| outcome(target, replay_one(&ctx, args.sandbox, target))),
+        )
         .collect();
     summarize("fuzz-replay", &results)
 }
@@ -1070,6 +1104,14 @@ mod tests {
         let err = summarize("fuzz-replay", &results).unwrap_err().to_string();
         assert!(err.contains("2 of 3"), "{err}");
         assert!(err.contains("fuzz-replay"), "{err}");
+    }
+
+    #[test]
+    fn a_failure_becomes_a_summary_row_that_says_why() {
+        assert!(matches!(outcome("a", Ok(())), (name, Outcome::Passed) if name == "a"));
+        let (name, failed) = outcome("b", Err(eyre!("boom")));
+        assert_eq!(name, "b");
+        assert!(matches!(failed, Outcome::Failed(why) if why == "boom"));
     }
 
     #[test]
