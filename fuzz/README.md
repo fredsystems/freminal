@@ -687,6 +687,23 @@ and push. A target whose log has no fork-mode stats lines gets dashes.
 A target that finished no job, ended well before its planned time, or spent more
 than half its run loading its corpus is named under the table.
 
+`cargo xtask fuzz-report --step-log <file>` judges a run while it is going. The
+file is a copy of what the fuzz step printed, standard output and standard error
+both. It has no times, so the first stats line stands in for loading. The report
+compares it with the fuzz crate's targets, and writes two lists, one sentence a
+line without figures, each starting with the target's name:
+
+- `--not-fuzzed <file>`: targets the job never started, and those that finished
+  no job.
+- `--doubtful <file>`: targets that mostly loaded their corpus, ended well before
+  their planned time, or lost more than a tenth of their coverage since the log
+  given with `--previous <file>` (a downloaded log of an earlier run). When that
+  log cannot be used, the report says that coverage was not compared.
+
+Both files are written even when empty. The exit code says only whether the
+report could be made: it is not zero when the step log cannot be read or holds
+no target, or a list cannot be written, and nothing the report says changes it.
+
 **Temporary files.** The fuzz and push steps point `TMPDIR` at `$RUNNER_TEMP/tmp`,
 which is on the runner unit's tmpfs. Otherwise libFuzzer's fork and merge
 temporary files land in the unit's `/tmp` on the root NVMe, where fork mode was

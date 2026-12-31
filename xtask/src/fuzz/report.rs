@@ -42,8 +42,13 @@
 //!
 //! All of these are text in the report and do not change the exit code.
 //!
+//! `--step-log` judges a run that is still going, from the fuzz step's own
+//! output: see `step_log`.
+//!
 //! All arithmetic is integer: durations are whole seconds, shares are whole
 //! percents and exec/s is total executions over the last reported time.
+
+mod step_log;
 
 use std::{fmt::Write as _, fs, path::PathBuf};
 
@@ -54,8 +59,39 @@ use color_eyre::{eyre::Context, Result};
 #[derive(Clone, Debug, Args)]
 pub struct FuzzReportArgs {
     /// Nightly logs (`gh run view <id> --log` output), oldest first.
-    #[arg(required = true, value_name = "LOG")]
+    #[arg(required_unless_present = "step_log", value_name = "LOG")]
     pub logs: Vec<PathBuf>,
+
+    /// The fuzz step's own output, to judge the run it belongs to.
+    #[arg(long, value_name = "FILE", conflicts_with = "logs")]
+    pub step_log: Option<PathBuf>,
+
+    /// Write one line here for each target that was not fuzzed.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "step_log",
+        conflicts_with = "logs"
+    )]
+    pub not_fuzzed: Option<PathBuf>,
+
+    /// Write one line here for each target whose fuzzing is in doubt.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "step_log",
+        conflicts_with = "logs"
+    )]
+    pub doubtful: Option<PathBuf>,
+
+    /// An earlier run's downloaded log, to compare coverage with.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "step_log",
+        conflicts_with = "logs"
+    )]
+    pub previous: Option<PathBuf>,
 }
 
 /// One `#<execs>: cov: ... time: <T>s` line of a fork-mode run.
@@ -116,8 +152,11 @@ enum Section {
     Target,
 }
 
-/// `cargo xtask fuzz-report <log>...`
+/// `cargo xtask fuzz-report <log>...`, or `--step-log <file>`.
 pub fn fuzz_report(args: &FuzzReportArgs) -> Result<()> {
+    if let Some(path) = &args.step_log {
+        return step_log::report(path, args);
+    }
     let mut runs = Vec::new();
     for path in &args.logs {
         let bytes =
@@ -180,39 +219,43 @@ impl Loading {
     }
 }
 
-/// A line for every target of `run` that finished no job, that ended well before
-/// its planned time, or else that spent more than half of its run loading.
-fn time_flags(run: &Run) -> String {
-    let mut out = String::new();
-    for target in &run.targets {
-        let Some((first, last)) = target.stats.first().zip(target.stats.last()) else {
-            let _ = writeln!(
-                out,
-                "\n**No stats line:** `{}` in {} ({}) finished no job, so nothing shows that it \
-                 fuzzed.",
-                target.name, run.name, run.date,
-            );
-            continue;
+/// What is wrong with the time a target had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimeFlag {
+    /// No stats line: it finished no job.
+    NoJob,
+    /// Its last stats line is well short of the planned time.
+    EndedEarly {
+        last: Stat,
+        loading: Loading,
+        planned: u64,
+    },
+    /// Loading took more than half of the run.
+    MostlyLoading {
+        loading: Loading,
+        total: u64,
+        after: u64,
+    },
+}
+
+impl TimeFlag {
+    /// The one flag of `target`, or `None` when its time was well spent.
+    fn of(target: &Target) -> Option<Self> {
+        let Some((first, &last)) = target.stats.first().zip(target.stats.last()) else {
+            return Some(Self::NoJob);
         };
         let loading = Loading::of(target, first);
         let planned = target.planned_min.saturating_mul(60);
         if last.time.saturating_mul(4) < planned.saturating_mul(3) {
-            let _ = writeln!(
-                out,
-                "\n**Ended early:** `{}` in {} ({}) printed its last stats line at {} s of the \
-                 {planned} s planned, with {} executions; it {}.",
-                target.name,
-                run.name,
-                run.date,
-                last.time,
-                last.execs,
-                loading.phrase(),
-            );
-            continue;
+            return Some(Self::EndedEarly {
+                last,
+                loading,
+                planned,
+            });
         }
         let total = last.time.max(planned);
         if loading.secs().saturating_mul(2) <= total {
-            continue;
+            return None;
         }
         // Loading runs no job, so every execution counted is after it. A first
         // stats line already counts the executions of the job that printed it.
@@ -220,15 +263,60 @@ fn time_flags(run: &Run) -> String {
             Loading::Timed(_) => last.execs,
             Loading::ToFirstStats(_) => last.execs.saturating_sub(first.execs),
         };
-        let _ = writeln!(
-            out,
-            "\n**Mostly loading:** `{}` in {} ({}) {} of {total} s, with {after} executions \
-             after it.",
-            target.name,
-            run.name,
-            run.date,
-            loading.phrase(),
-        );
+        Some(Self::MostlyLoading {
+            loading,
+            total,
+            after,
+        })
+    }
+}
+
+/// `<log> (<date>)`, or the log's name alone when it has no date.
+fn place(run: &Run) -> String {
+    if run.date.is_empty() {
+        run.name.clone()
+    } else {
+        format!("{} ({})", run.name, run.date)
+    }
+}
+
+/// A line for every target of `run` that finished no job, that ended well before
+/// its planned time, or else that spent more than half of its run loading.
+fn time_flags(run: &Run) -> String {
+    let mut out = String::new();
+    let place = place(run);
+    for target in &run.targets {
+        let name = &target.name;
+        let _ = match TimeFlag::of(target) {
+            None => Ok(()),
+            Some(TimeFlag::NoJob) => writeln!(
+                out,
+                "\n**No stats line:** `{name}` in {place} finished no job, so nothing shows that \
+                 it fuzzed.",
+            ),
+            Some(TimeFlag::EndedEarly {
+                last,
+                loading,
+                planned,
+            }) => writeln!(
+                out,
+                "\n**Ended early:** `{name}` in {place} printed its last stats line at {} s of the \
+                 {planned} s planned, with {} executions; it {}.",
+                last.time,
+                last.execs,
+                loading.phrase(),
+            ),
+            Some(TimeFlag::MostlyLoading {
+                loading,
+                total,
+                after,
+            }) => writeln!(
+                out,
+                "\n**Mostly loading:** `{name}` in {place} {} of {total} s, with {after} \
+                 executions after it.",
+                loading.phrase(),
+            ),
+        };
     }
     out
 }
@@ -239,6 +327,11 @@ fn loaded_cov(run: &Run, name: &str) -> Option<u64> {
     target.stats.first().map(|stat| stat.cov)
 }
 
+/// Whether `now` is more than a tenth below `before`.
+const fn lost_more_than_a_tenth(before: u64, now: u64) -> bool {
+    before.saturating_sub(now).saturating_mul(10) > before
+}
+
 /// A line for every target of `run` whose coverage after loading is more than
 /// a tenth below what it was in `previous`, or that had the figure there and
 /// has none in `run`; then one for every target with the figure in `previous`
@@ -246,6 +339,7 @@ fn loaded_cov(run: &Run, name: &str) -> Option<u64> {
 /// is left out.
 fn coverage_falls(previous: &Run, run: &Run) -> String {
     let mut out = String::new();
+    let (then, here) = (place(previous), place(run));
     for target in &run.targets {
         let Some(before) = loaded_cov(previous, &target.name) else {
             continue;
@@ -253,18 +347,18 @@ fn coverage_falls(previous: &Run, run: &Run) -> String {
         let Some(now) = loaded_cov(run, &target.name) else {
             let _ = writeln!(
                 out,
-                "\n**No coverage figure:** `{}` loaded with cov {before} in {} ({}) and printed \
-                 none in {} ({}).",
-                target.name, previous.name, previous.date, run.name, run.date,
+                "\n**No coverage figure:** `{}` loaded with cov {before} in {then} and printed \
+                 none in {here}.",
+                target.name,
             );
             continue;
         };
-        if before.saturating_sub(now).saturating_mul(10) > before {
+        if lost_more_than_a_tenth(before, now) {
             let _ = writeln!(
                 out,
-                "\n**Coverage fell:** `{}` loaded with cov {before} in {} ({}) and {now} in {} \
-                 ({}), more than a tenth less.",
-                target.name, previous.name, previous.date, run.name, run.date,
+                "\n**Coverage fell:** `{}` loaded with cov {before} in {then} and {now} in \
+                 {here}, more than a tenth less.",
+                target.name,
             );
         }
     }
@@ -276,8 +370,8 @@ fn coverage_falls(previous: &Run, run: &Run) -> String {
         if let Some(before) = loaded_cov(previous, &target.name) {
             let _ = writeln!(
                 out,
-                "\nNot in {} ({}): `{}`, which loaded with cov {before} in {} ({}).",
-                run.name, run.date, target.name, previous.name, previous.date,
+                "\nNot in {here}: `{}`, which loaded with cov {before} in {then}.",
+                target.name,
             );
         }
     }
@@ -515,26 +609,14 @@ fn cell(value: Option<u64>) -> String {
     value.map_or_else(|| "-".to_owned(), |v| v.to_string())
 }
 
-/// Print one run as markdown.
-fn render_run(run: &Run) -> String {
-    let mut out = String::new();
-    let _ = writeln!(out, "## {} ({})\n", run.name, run.date);
-    let _ = writeln!(
-        out,
-        "Scale {}%, {} targets.\n",
-        cell(run.scale),
-        run.targets.len()
-    );
-    out.push_str(
+/// The table of a run's targets, one row each.
+fn render_table(run: &Run) -> String {
+    let mut out = String::from(
         "| target | plan min | actual min | build min | cov | ft | last ¼ cov % | last ¼ ft % \
          | exec/s | corpus before→after | findings |\n\
          | --- | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | --- | ---: |\n",
     );
-    let (mut fuzzing, mut building, mut loading) = (0, 0, 0);
     for target in &run.targets {
-        fuzzing += target.actual.unwrap_or(0);
-        building += target.build.unwrap_or(0);
-        loading += target.load.unwrap_or(0);
         let corpus = run
             .minimised
             .iter()
@@ -564,6 +646,22 @@ fn render_run(run: &Run) -> String {
             cell(target.findings),
         );
     }
+    out
+}
+
+/// Print one run as markdown.
+fn render_run(run: &Run) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "## {}\n", place(run));
+    let _ = writeln!(
+        out,
+        "Scale {}%, {} targets.\n",
+        cell(run.scale),
+        run.targets.len()
+    );
+    out.push_str(&render_table(run));
+    let total =
+        |field: fn(&Target) -> Option<u64>| -> u64 { run.targets.iter().filter_map(field).sum() };
     let wall = run
         .ended
         .unwrap_or(0)
@@ -573,10 +671,10 @@ fn render_run(run: &Run) -> String {
         "\nOutside fuzzing: pull {} min, builds {} min, corpus load {} min, push {} min. \
          Fuzzing {} min of {} min wall.\n",
         run.pull.map_or_else(|| "-".to_owned(), minutes),
-        minutes(building),
-        minutes(loading),
+        minutes(total(|t| t.build)),
+        minutes(total(|t| t.load)),
         run.push.map_or_else(|| "-".to_owned(), minutes),
-        minutes(fuzzing),
+        minutes(total(|t| t.actual)),
         minutes(wall),
     );
     out

@@ -8804,6 +8804,11 @@ The exit code says only whether the report could be made. Without the new option
 Deliverable: the options; tests for each list, a target never started, a cut-off log, a missing or unreadable previous
 log, and the two rehearsals of 269.C7.
 
+**Done (2026-12-31).** A target gets one line in the second list: lost coverage first, then ended early, then mostly
+loading; the printed report has them all. The log must hold the step's standard error too, since that is where
+libFuzzer writes. Known limit: output that printed both a closing line and the header of a target still to run would be
+believed, because nothing in the log tells it from the job's own.
+
 #### 276.5 — The nightly job checks its own run
 
 Scope: `.github/workflows/fuzz-nightly.yml`, `fuzz/README.md`.
