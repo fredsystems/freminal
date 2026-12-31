@@ -7690,6 +7690,9 @@ Depends on Task 270 being on `main`: it updates one seed and adds two, one of th
 
 `fuzz/README.md`, the nightly plan, a `reviewer` pass over the branch, and this section's results.
 
+**Done (2026-12-31).** Three review passes, listed below. Left for others: the first cold `fuzz-replay` on a hosted
+runner, watched by the orchestrator (269.C4), and two entries for Task 276 (269.C6, 269.C8).
+
 ### Task 269 cleanup entries
 
 - **269.C1 — A failed job's log filed under a slow unit's name.** Found in review of 269.1, in
