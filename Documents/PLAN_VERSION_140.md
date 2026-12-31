@@ -6481,6 +6481,12 @@ reads the seeds and the format together cannot go stale that way.
   here cannot make stale. `layout_toml.dict` and `frec.dict` describe formats of our own and could go
   stale; the coverage check above is their only guard, and it would miss a single dead token.
 
+**Done (2026-12-30).** The checks found 25 committed seeds that tested nothing (269.C2). `enable` and
+`command_finished` were deleted after the wrong-type test: no settings table read either name for any of
+five value types, while every known key in the same table refused at least one. The dictionary gained
+`[selection]`, 15 keys and about 50 keybinding actions, all now derived from the config types.
+`fuzz-report` compares the first coverage figure libFuzzer prints, which comes after its first job.
+
 Depends on Task 270 being on `main`: it updates one seed and adds two, one of them for
 `terminal_state`, and a test written against an unfinished corpus would itself go stale.
 
@@ -6498,6 +6504,26 @@ Depends on Task 270 being on `main`: it updates one seed and adds two, one of th
   out-of-memory or leak artifact does, in whatever order the lines come. **Verification:** tests for a
   slow unit alone and for both orders, in the naming rule, the renaming and the worker. **Status:**
   fixed in 269.1 (`679f32ec`).
+- **269.C2 — 25 committed seeds were refused at the door.** Found by 269.7's tests. The target returned
+  early, so `fuzz-replay` stayed green. **Impact:** the content each seed was written for was not in the
+  starting corpus.
+
+  | Target                 | Dead | Why                                                                   |
+  | ---------------------- | ---- | --------------------------------------------------------------------- |
+  | `compact_row`          | 10   | Nine held a one-byte decoration field; one held two rows, one is read |
+  | `kitty_graphics_parse` | 12   | Five began with a stray ESC; seven held several commands, one is read |
+  | `config_toml`          | 1    | Cut off inside a list                                                 |
+  | `layout_toml`          | 1    | No parent `[[windows]]`                                               |
+  | `rsync_delta`          | 1    | Asked for a block past the end                                        |
+
+  The decoration field has been two bytes since 2026-12-22. `hyperlink_row` was among the nine: Task 270 rewrote it with the old field width, so it was still dead.
+  **Approach:** each `compact_row` original was decoded with the code it was written for and compared with
+  its replacement field by field, because a seed that decodes to something else is still dead. Eight are
+  identical, `hyperlink_row` lost its link id (no longer stored in a row), and the two-row seed is now two
+  seeds. Commands that shared a file have one each. Four `rsync_delta` seeds that ended without a valid
+  hash now end with one, and a missing hash and a wrong one each have a seed.
+  **Verification:** a test for each target runs every seed through the target's own decoder; seeds refused
+  on purpose are listed with the error expected. **Status:** fixed in 269.7.
 
 ---
 

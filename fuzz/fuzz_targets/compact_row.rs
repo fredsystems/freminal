@@ -16,7 +16,8 @@
 //!    checked on the encoding.
 //!
 //! Hyperlinks are not in the bytes: a run names one by number in a list held
-//! beside them. The input is decoded against a list of two.
+//! beside them. The input is decoded against a list of two
+//! (`freminal_fuzz::compact_row::decode`).
 //!
 //! The byte-level round trip is asserted only from a decoded row, not that
 //! `to_bytes` reproduces the fuzz input: the decoder accepts non-canonical
@@ -41,8 +42,6 @@
 
 #![no_main]
 
-use std::sync::Arc;
-
 use freminal_buffer::{
     cell::{Cell, natural_cluster},
     compact_row::{CompactRow, LinkTable},
@@ -54,8 +53,8 @@ use freminal_common::buffer_states::{
     format_tag::FormatTag,
     tchar::TChar,
     text_sizing::{FractionalScale, HorizontalAlign, MulticellGeometry, TextScale, VerticalAlign},
-    url::Url,
 };
+use freminal_fuzz::compact_row::decode;
 use libfuzzer_sys::fuzz_target;
 
 /// Build a row whose cells are clusters of varying byte length cut from `text`.
@@ -227,10 +226,7 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    // Two links for the runs of the input to name; any other number is malformed.
-    let links = ["https://example.com/x", "https://example.com/y"]
-        .map(|url| Arc::new(Url::new(None, url.to_string())));
-    let Some((row, consumed)) = CompactRow::from_bytes(data, &links) else {
+    let Some((row, consumed)) = decode(data) else {
         return;
     };
     assert!(

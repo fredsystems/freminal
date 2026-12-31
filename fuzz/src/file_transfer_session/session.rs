@@ -921,7 +921,7 @@ fn delta_against(old: &[u8], edit_at: u16, edit_len: u8, repeat: u8) -> Option<V
 
 #[cfg(test)]
 mod tests {
-    use super::super::ops::{HostPassword, LogCapture, decode_input};
+    use super::super::ops::{HostPassword, LogCapture, MAX_OPS, decode_input};
     use super::*;
 
     /// Every seed file, with the operation family it exists for.
@@ -1169,6 +1169,7 @@ mod tests {
             let bytes = crate::corpus_files::read(&seeds_dir().join(name));
             let (logs, password, scale, ops) = decode_input(&bytes);
             assert_eq!(logs, LogCapture::Captured, "{name} checks the logs");
+            assert!(ops.len() < MAX_OPS, "{name} is cut at the cap");
             assert!(
                 ops.iter().any(|op| family(op) == wanted),
                 "{name} has no {wanted} operation: {:?}",

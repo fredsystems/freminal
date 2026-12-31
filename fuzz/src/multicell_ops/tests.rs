@@ -12,7 +12,7 @@ use freminal_buffer::cell::Cell;
 
 use super::{
     driver::{HistoryJudgement, Session},
-    ops::{AlternateEntry, Header, Op, decode_input},
+    ops::{AlternateEntry, Header, MAX_OPS, Op, decode_input},
     test_support::noise,
 };
 
@@ -165,6 +165,7 @@ fn every_seed_is_listed_decodes_to_its_family_and_passes_every_oracle() {
     for (name, wanted) in SEED_FAMILIES {
         let bytes = crate::corpus_files::read(&dir.join(name));
         let input = decode_input(&bytes);
+        assert!(input.ops.len() < MAX_OPS, "{name} is cut at the cap");
         assert!(
             input.ops.iter().any(|op| family(op) == *wanted),
             "{name} has no {wanted} operation: {:?}",

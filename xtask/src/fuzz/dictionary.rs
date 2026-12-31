@@ -60,6 +60,9 @@ pub(super) fn dictionary_for_target(root: &Path, target: &str) -> Option<PathBuf
 }
 
 #[cfg(test)]
+mod config_keys;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;

@@ -17,6 +17,12 @@
 //! time: <T>s` line per finished job. The pull and push steps run from their
 //! `##[group]Run ...` line to the next group line.
 //!
+//! Given several logs, each target's coverage right after loading (the `cov`
+//! of its first stats line, printed when the first fork job ends) is compared
+//! with that of the log given before, and a fall of more than a tenth is
+//! flagged: a pulled corpus that no longer reaches the code it did. The flag
+//! is text in the report and does not change the exit code.
+//!
 //! All arithmetic is integer: durations are whole seconds, shares are whole
 //! percents and exec/s is total executions over the last reported time.
 
@@ -93,16 +99,62 @@ enum Section {
 
 /// `cargo xtask fuzz-report <log>...`
 pub fn fuzz_report(args: &FuzzReportArgs) -> Result<()> {
+    let mut runs = Vec::new();
     for path in &args.logs {
         let bytes =
             fs::read(path).wrap_err_with(|| format!("failed to read {}", path.display()))?;
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let run = parse_run(&name, &String::from_utf8_lossy(&bytes));
-        println!("{}", render_run(&run));
+        runs.push(parse_run(&name, &String::from_utf8_lossy(&bytes)));
     }
+    print!("{}", render_report(&runs));
     Ok(())
+}
+
+/// Every run's markdown, each followed by the falls in coverage since the run
+/// before it.
+fn render_report(runs: &[Run]) -> String {
+    let mut out = String::new();
+    let mut previous: Option<&Run> = None;
+    for run in runs {
+        out.push_str(&render_run(run));
+        if let Some(previous) = previous {
+            out.push_str(&coverage_falls(previous, run));
+        }
+        out.push('\n');
+        previous = Some(run);
+    }
+    out
+}
+
+/// The `cov` of the first stats line of target `name` in `run`.
+fn loaded_cov(run: &Run, name: &str) -> Option<u64> {
+    let target = run.targets.iter().find(|target| target.name == name)?;
+    target.stats.first().map(|stat| stat.cov)
+}
+
+/// A line for every target of `run` whose coverage after loading is more than
+/// a tenth below what it was in `previous`. A target without the figure in
+/// either run is left out.
+fn coverage_falls(previous: &Run, run: &Run) -> String {
+    let mut out = String::new();
+    for target in &run.targets {
+        let Some((before, now)) =
+            loaded_cov(previous, &target.name).zip(loaded_cov(run, &target.name))
+        else {
+            continue;
+        };
+        if before.saturating_sub(now).saturating_mul(10) > before {
+            let _ = writeln!(
+                out,
+                "\n**Coverage fell:** `{}` loaded with cov {before} in {} ({}) and {now} in {} \
+                 ({}), more than a tenth less.",
+                target.name, previous.name, previous.date, run.name, run.date,
+            );
+        }
+    }
+    out
 }
 
 /// Remove ANSI colour sequences: `ESC [ ... <letter>`, and the same written
@@ -572,6 +624,90 @@ mod tests {
             Some(feb + 2 * 86_400)
         );
         assert_eq!(timestamp_secs("not a time"), None);
+    }
+
+    /// A run named `name` whose targets loaded with the given coverage; `None`
+    /// is a target that printed no stats line.
+    fn run_loading(name: &str, targets: &[(&str, Option<u64>)]) -> Run {
+        Run {
+            name: name.to_owned(),
+            date: "2026-01-01".to_owned(),
+            targets: targets
+                .iter()
+                .map(|(target, cov)| Target {
+                    name: (*target).to_owned(),
+                    stats: cov
+                        .iter()
+                        .flat_map(|cov| {
+                            // A later, higher figure must not be the one read.
+                            [*cov, cov + 10_000].map(|cov| Stat {
+                                execs: 1,
+                                cov,
+                                ft: 1,
+                                time: 1,
+                            })
+                        })
+                        .collect(),
+                    ..Target::default()
+                })
+                .collect(),
+            ..Run::default()
+        }
+    }
+
+    #[test]
+    fn a_fall_of_more_than_a_tenth_is_flagged_with_both_figures_and_runs() {
+        let before = run_loading("old.log", &[("t", Some(1000))]);
+        let after = run_loading("new.log", &[("t", Some(899))]);
+
+        let text = coverage_falls(&before, &after);
+
+        assert!(
+            text.contains(
+                "`t` loaded with cov 1000 in old.log (2026-01-01) and 899 in new.log \
+                 (2026-01-01)"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_fall_of_a_tenth_or_less_or_a_rise_is_not_flagged() {
+        let before = run_loading("old.log", &[("t", Some(1000))]);
+        for now in [900, 901, 1000, 2000] {
+            let after = run_loading("new.log", &[("t", Some(now))]);
+            assert_eq!(coverage_falls(&before, &after), "", "{now}");
+        }
+    }
+
+    #[test]
+    fn a_target_without_a_figure_in_either_run_is_not_compared() {
+        let full = run_loading("a.log", &[("t", Some(1000))]);
+        for other in [
+            run_loading("b.log", &[("t", None)]),
+            run_loading("b.log", &[("u", Some(1))]),
+        ] {
+            assert_eq!(coverage_falls(&full, &other), "");
+            assert_eq!(coverage_falls(&other, &full), "");
+        }
+    }
+
+    #[test]
+    fn each_log_is_compared_with_the_one_given_before_it() {
+        let runs = [
+            run_loading("first.log", &[("t", Some(1000))]),
+            run_loading("second.log", &[("t", Some(500))]),
+            run_loading("third.log", &[("t", Some(490))]),
+        ];
+
+        let text = render_report(&runs);
+
+        assert_eq!(text.matches("**Coverage fell:**").count(), 1, "{text}");
+        let fall = text.find("**Coverage fell:**").unwrap();
+        assert!(fall > text.find("## second.log").unwrap(), "{text}");
+        assert!(fall < text.find("## third.log").unwrap(), "{text}");
+        // One log alone has nothing to be compared with.
+        assert!(!render_report(&runs[1..2]).contains("Coverage fell"));
     }
 
     #[test]
