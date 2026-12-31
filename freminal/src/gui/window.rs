@@ -15,6 +15,8 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
 use super::effective_theme::EffectiveTheme;
+use super::ligature_shaping::LigatureShaping;
+use super::pane_ligatures::LigatureToggle;
 use super::pane_preset::{PanePreset, ThemePush, previewing};
 use super::panes::Pane;
 use super::visual_preview::PreviewedTheme;
@@ -941,6 +943,9 @@ impl PerWindowState {
             return;
         };
         pane.preset = preset;
+        // Choosing a preset is a choice about this pane, and replaces the one
+        // made by hand.
+        pane.ligature_toggle = LigatureToggle::FollowConfig;
         let push = ThemePush::Effective(previewing(theme, preview, os_preference));
         if let Some(event) = theme_event(pane, &push) {
             send_or_log!(pane.input_tx, event, "Failed to send to pane");
@@ -968,20 +973,27 @@ impl PerWindowState {
         self.for_every_pane_mut(|pane| pane.render_cache.invalidate_theme_cache());
     }
 
-    /// Resolve every pane's preset again, against `config`, and give the panes
-    /// this window's theme under it, where `before` is the theme the window had
-    /// under the config being replaced.
-    pub(super) fn commit_theme(
+    /// Bring every pane from `replaced` to `config`, which takes its place:
+    /// resolve the pane's preset again, end the ligature mode toggled for it
+    /// if its configured mode changes, and give it this window's theme if
+    /// `resend` asks for every pane or its palette changes.
+    pub(super) fn commit_presets_and_theme(
         &mut self,
         config: &Config,
-        before: &EffectiveTheme,
+        replaced: &Config,
         resend: ThemeResend,
     ) {
+        let before = self.effective_theme(replaced);
+        let replaced_ligatures = LigatureShaping::from_config(&replaced.font);
         let after = self.effective_theme(config);
         let push = ThemePush::Effective(after.clone());
+        let ligatures = LigatureShaping::from_config(&config.font);
         self.for_every_pane_mut(|pane| {
             let shown = pane.preset.palette(before.clone());
+            let configured = pane.preset.ligatures(replaced_ligatures);
             pane.preset.refresh(config);
+            pane.ligature_toggle
+                .configured_changed(configured, pane.preset.ligatures(ligatures));
             if resend == ThemeResend::EveryPane || pane.preset.palette(after.clone()) != shown {
                 if let Some(event) = theme_event(pane, &push) {
                     send_or_log!(pane.input_tx, event, "Failed to send to pane");

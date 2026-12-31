@@ -3,6 +3,7 @@ shell = "/bin/dummy-shell"
 command = "echo dummy"
 env = { DUMMY_NAME = "dummy-value" }
 bell = "none"
+ligatures = false
 dark_theme = "dracula"
 light_theme = "catppuccin-latte"
 

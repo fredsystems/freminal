@@ -36,8 +36,8 @@ const NO_PRESETS_HINT: &str = "No presets. Add one in Settings, on the Presets t
 const NO_PRESET_LABEL: &str = "No preset";
 
 /// What switching a pane's preset does and leaves alone.
-const SWITCH_NOTE: &str =
-    "Theme and bell change now; the running program keeps its shell, environment and command.";
+const SWITCH_NOTE: &str = "Theme, bell and ligatures change now; the running program keeps its shell, environment and \
+     command.";
 
 /// The list's window when it opens a tab.
 const NEW_TAB_WINDOW: ListWindow = ListWindow {
@@ -77,7 +77,7 @@ enum PickerPurpose {
 /// What a pane is to be switched to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PresetSelection {
-    /// The global theme and bell.
+    /// The global theme, bell and ligatures.
     NoPreset,
     /// The preset of this name.
     Named(String),
@@ -384,9 +384,9 @@ impl FreminalGui {
         }
     }
 
-    /// Give the pane `pane_id` of `win` the preset `to`: its theme and bell,
-    /// and what a split of it starts with. The program in it is left alone. A
-    /// pane that has closed is ignored.
+    /// Give the pane `pane_id` of `win` the preset `to`: its theme, bell and
+    /// ligatures, and what a split of it starts with. The program in it is
+    /// left alone. A pane that has closed is ignored.
     fn switch_pane_preset(&self, win: &mut PerWindowState, pane_id: PaneId, to: &PresetSelection) {
         let Some(pane) = win.tabs.iter().find_map(|tab| tab.pane_tree.find(pane_id)) else {
             return;
@@ -419,7 +419,7 @@ fn preset_row(ui: &mut egui::Ui, row: &Row<'_>) {
     ui.add(egui::Label::new(row.label()).truncate());
     let current = (row.mark == RowMark::Current).then(|| "current".to_owned());
     let sets = match row.choice {
-        RowChoice::NoPreset => Some("the global theme and bell".to_owned()),
+        RowChoice::NoPreset => Some("the global theme, bell and ligatures".to_owned()),
         RowChoice::Configured(_, preset) => preset_summary(preset),
         RowChoice::Unconfigured(_) => Some("no longer configured".to_owned()),
     };
@@ -448,6 +448,9 @@ fn preset_summary(preset: &Preset) -> Option<String> {
             .as_ref()
             .map(|theme| format!("light theme {theme}")),
         preset.bell.map(|bell| format!("bell {}", bell_name(bell))),
+        preset
+            .ligatures
+            .map(|on| format!("ligatures {}", if on { "on" } else { "off" })),
         match variables {
             0 => None,
             1 => Some("1 variable".to_owned()),
@@ -774,6 +777,7 @@ mod tests {
             dark_theme: Some("dracula".to_owned()),
             light_theme: Some("catppuccin-latte".to_owned()),
             bell: Some(BellMode::Audio),
+            ligatures: Some(true),
             shell: Some("/bin/zsh".to_owned()),
             command: Some("ssh build-host".to_owned()),
             env: PresetEnv::new(BTreeMap::from([
@@ -792,8 +796,13 @@ mod tests {
         let texts = settle(&ctx, &gui, &mut win);
 
         let summary = "shell /bin/zsh · command ssh build-host · dark theme dracula · \
-                       light theme catppuccin-latte · bell audio · 2 variables";
+                       light theme catppuccin-latte · bell audio · ligatures on · 2 variables";
         assert_eq!(preset_summary(&full()).as_deref(), Some(summary));
+        let off = Preset {
+            ligatures: Some(false),
+            ..Preset::default()
+        };
+        assert_eq!(preset_summary(&off).as_deref(), Some("ligatures off"));
         assert!(texts.iter().any(|t| t == "work"), "{texts:?}");
         assert!(texts.iter().any(|t| t == summary), "{texts:?}");
         assert!(!texts.iter().any(|t| t.contains("SECRET")), "{texts:?}");
@@ -1303,7 +1312,7 @@ mod tests {
 
             let texts = open_texts(&mut fx);
             assert!(
-                has(&texts, "current · the global theme and bell"),
+                has(&texts, "current · the global theme, bell and ligatures"),
                 "{texts:?}"
             );
             let got = frame(
@@ -1472,7 +1481,7 @@ mod tests {
             assert!(has(&texts, "gone"), "{texts:?}");
             assert!(has(&texts, "current · no longer configured"), "{texts:?}");
             assert!(
-                has(&texts, "the global theme and bell"),
+                has(&texts, "the global theme, bell and ligatures"),
                 "not marked: {texts:?}"
             );
 
@@ -1617,9 +1626,8 @@ mod tests {
             );
 
             // What a reload does for the panes of a window.
-            let before = fx.win.effective_theme(&fx.gui.config);
             fx.win
-                .commit_theme(&edited, &before, ThemeResend::ChangedPanes);
+                .commit_presets_and_theme(&edited, &fx.gui.config, ThemeResend::ChangedPanes);
 
             let pane = pane(&fx.win, fx.focused);
             assert_eq!(pane.preset.name(), Some("dim"));
@@ -1693,6 +1701,12 @@ mod tests {
             open_switch(&mut fx);
             let texts = open_texts(&mut fx);
             assert!(has(&texts, SWITCH_NOTE), "{texts:?}");
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text.starts_with("Theme, bell and ligatures change now")),
+                "{texts:?}"
+            );
             assert!(!has(&texts, NO_PRESETS_HINT), "{texts:?}");
 
             fx.gui

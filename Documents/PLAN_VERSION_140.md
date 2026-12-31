@@ -81,7 +81,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete      | None                  |
 | 78  | Profiles + Quick Profile Switching   | Large  | Complete      | Task 260              |
 | 79  | Theme Preview + Colour Picker        | Medium | Complete      | Tasks 260, 261        |
-| 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
+| 80  | Font Ligatures Per-Profile Toggle    | Small  | In progress   | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
@@ -2309,9 +2309,147 @@ invalidates the glyph atlases (`invalidate_all_pane_atlases`).
 Inherited from Task 260: the `ToggleLigatures` action exists as a no-op and stays unbound by default
 (`R260.5`).
 
-Open for the lead (`Q80.x`): default on or off per new profile; whether `liga`, `calt` and `dlig`
-toggle independently; and whether the session override survives a config reload or is deliberately
-cleared by it.
+**Recon, 2026-12-30.** "Profile" shipped as "preset" (`R78.4`), and a pane already keeps its preset's
+resolved values in `PanePreset`; presets are never merged into `Config`. One widget draws every pane
+of a window, so the window-wide toggle described above cannot hold a mode per pane. A ligature change
+needs the pane's cached content cleared, not the glyph atlas: `GlyphKey` is glyph id, face and size.
+The change selects between two existing shaping paths that `shaping_ligatures` and
+`shaping_full_redraw` already measure, so it needs no new benchmark.
+
+Rulings (orchestrator, 2026-12-30):
+
+- **`R80.1`** The window-wide widget toggle is removed.
+- **`R80.2`** The global value, committed or previewed, is read from `applied_preview.ligatures`. Each
+  pane keeps the mode its cached rows were shaped in, and a difference clears that pane's content.
+- **`R80.3`** `80.C1` is part of this task.
+- **`R80.4`** Toggle Ligatures acts on the focused pane. A split starts without it.
+- **`R80.5`** The toggle survives a config reload unless that pane's configured value changed, as the
+  menu bar toggle does.
+- **`R80.6`** One switch, not one per OpenType feature. `dlig` stays off. A new preset follows the
+  global setting.
+- **`R80.7`** No default key. The action is bindable, and the command palette reaches it by keyboard.
+- **`R80.8`** Wording that still says "theme and bell" is fixed by the subtask that owns the file, never
+  by a sweep of its own: `panes/mod.rs` and `pane_preset.rs` in 80.3, `keybindings.rs` and
+  `config_example.toml` in 80.4, `docs/`, `LAYOUT_FORMAT.md` and `changelog.d/presets.toml` in 80.5. A
+  mention in a file no subtask owns is reported, not added to the nearest one.
+- **`R80.11`** The toggle's state lives in its own small module, `pane_ligatures.rs`, and a pane holds one
+  value of its type. The module owns the toggle and nothing else: not the global mode, not the preset's
+  value, and not the choice between them.
+- **`R80.12`, extended by `R80.13`** An explicit choice about a pane's configuration clears that pane's
+  manual toggle. It has three triggers: an Apply that changes the pane's configured value, a reload that
+  does, and Switch Preset. Switch Preset clears it even when the new preset has the same mode: the user
+  has just overruled the toggle, and a matching value is no reason to keep it. A preview and its Cancel
+  leave the toggle alone. A preview is a view of a candidate configuration and Cancel
+  returns to the committed one, so neither says anything about this pane. An Apply does. **An Apply that
+  changes a pane's configured value therefore discards that pane's manual toggle.** That follows from
+  `R80.5` and is deliberate.
+- **`R80.14`** A pane's manual toggle outranks a preview, and that is correct: a preview shows a candidate
+  configuration, and a pane the user has overridden keeps showing what they chose. The gap is
+  discoverability. A toggle equal to the configured mode is invisible, so a later preview that does not
+  show on that pane looks like a bug and not like the user's own earlier choice. If this is noticed in
+  hands-on use, the fix is to make the override visible, not to change the precedence. Cancel must not
+  clear the toggle: that would make it a statement about the pane, when it is the opposite.
+- **`R80.15`** The `freminal-pending-visual-preview` skill, which said a ligature preview is written to a
+  field, is corrected here. Only that statement changes.
+
+Subtasks, in order. 80.3 was to wait for Task 96, which edits the same render loop. It did not have to:
+Task 96 leaves `widget.rs` alone and its loop still makes one identical `show()` call per pane. 80.4 needs
+80.3, and 80.5 needs both. Task 82 waits for this task, because both take actions out of the same two
+"does nothing yet" tests.
+
+| Subtask | Scope                                                                      | Status  |
+| ------- | -------------------------------------------------------------------------- | ------- |
+| 80.1    | The `ligatures` preset key: config, example, Nix, site data, fuzz seeds    | Done    |
+| 80.2    | Presets tab (editable and read-only) and the preset list's summary         | Done    |
+| 80.3    | Each pane shapes in its own mode; the widget toggle and its setter go away | Done    |
+| 80.4    | Toggle Ligatures works on the focused pane                                 | Done    |
+| 80.5    | Docs, changelog, branch review                                             | Done    |
+| 80.C1   | `clig` follows the setting                                                 | Done    |
+| 80.C2   | A redraw of unchanged text keeps the selection                             | Done    |
+
+**80.2's contract missed the Switch Preset note** (`SWITCH_NOTE`, "Theme and bell change now"). The
+implementer caught it and reported it, and it was fixed in 80.2. Later contracts for this task list the
+notes a window shows as well as its rows.
+
+**80.3, as built.** `show()` takes the pane's mode, and `PaneRenderCache` remembers the mode its rows were
+shaped in, beside the theme they were drawn with. `show()` clears the pane's content when the two differ,
+so no place that changes the setting has to. No new module and no field on `Pane` was needed.
+`FreminalGui::pane_ligatures` is the one place that combines the preset with the global value.
+
+- _Cost:_ instructions per `show()` frame (callgrind, uncommitted probe, two runs each): idle 29,982 to
+  29,957, full rebuild 188,799 to 188,309. No committed benchmark covers a whole `show()` frame.
+- _Not covered by a test, the render loop's own call:_ nothing runs the real `update` (`B.126`). Dropping
+  the per-pane call altogether fails clippy as dead code, but a subtler mistake, such as passing the
+  global mode, would pass every check.
+- _Not covered by a test, the fold placeholder's mode:_ its text has no ligatures in the bundled font, so
+  a wrong mode there cannot be seen with it. That depends on the font: with one that ligates the
+  placeholder's text, a user could see it.
+
+**80.4, as built.** `LigatureToggle` in `pane_ligatures.rs` is either "follow the config" or the mode the
+user chose, and every method is handed the pane's configured mode. `FreminalGui::pane_ligatures` now takes
+the pane and applies the toggle last. `commit_presets_and_theme`, which resolves each pane's preset again, compares the
+pane's configured mode before and after and drops the toggle on a difference. Its "before" is the config
+being replaced, not the previewed value, which by then already equals the new one.
+
+- _Toggling during a preview_ flips what the pane shows then. If the preview is cancelled, the pane can be
+  left with a toggle equal to its configured mode, which is the invisible override of `R80.14`. Toggling
+  twice, switching preset, or an Apply that changes its setting ends it.
+- _Cost:_ instructions per `show()` frame against 80.3: idle 29,957 to 29,979, full rebuild 188,309 to
+  about 188,750. That probe does not run the toggle lookup. One that draws a whole window does, and gave
+  169,743 and 170,164 without the lookup, 169,333 and 171,280 with it: no difference above its noise.
+
+**`R80.7`, shown and not assumed.** Two tests go from keys to glyphs. In one, a config file with a
+`toggle_ligatures` line is loaded by the production loader and applied, and pressing its keys changes the
+focused pane. In the other nothing is bound: the palette's default shortcut, typing and Enter do the same.
+The program in the pane receives nothing in either. They do not cover winit's own key events, the Reload
+Config action (the config is applied directly), or the real `update` (`B.126`).
+
+**Cross-platform checks.** `check-msrv`, `check-macos` and `check-windows` ran once, on the tree after
+80.2. 80.1 had no run of its own.
+`check-macos` leaves out the `freminal` crate, so it says nothing about 80.3 or 80.4. Only the macOS `Test`
+job on the pull request runs that code there.
+`check-docs` first ran on the tree after `80.C1`, and is part of every subtask's checks from 80.3.
+
+- **`80.C2` — a ligature or font change dropped the text selection. Done 2026-12-31.** Surface point:
+  `PaneRenderCache::invalidate_content`; found by the branch review. It forgot the text last drawn, and the
+  selection auto-clear took the missing text for changed text, so the highlight vanished and Copy had
+  nothing to copy. **The fault is older than the toggle:** changing the global setting or the font did the
+  same in v0.13.4. The toggle only put it one key away. The function now keeps that text, which only the
+  auto-clear reads, so one fix covers every caller: toggle, Switch Preset, Apply, reload and preview, and
+  font, zoom and DPI changes.
+  **When the grid also changes:** a font size, zoom or DPI change can alter the pane's columns or rows. On
+  the primary screen a new column count reflows the text and the selection follows it. A change that
+  alters the visible text without a reflow can still clear the selection, such as one of rows only, or any
+  resize on the alternate screen. The changelog claims only the case where the grid stays as it is.
+  **Tests:** two failed before the fix, and two controls check that text rewritten in the same frame still
+  clears the selection.
+  **Cost:** instructions per `show()` frame. Against the first baseline (29,982 and 188,799): idle 29,996,
+  full rebuild 188,319. Against the tree just before the fix, with `main` merged (29,910 and about
+  188,190): +0.3% and +0.1%.
+- **`80.C1` — "ligatures off" left contextual ligatures (`clig`) on. Done 2026-12-30.** Surface point:
+  `ligature_shaping.rs`, whose feature list set `liga` and `calt` only, while the option's descriptions
+  named `liga` and `clig`. harfrust enables `clig` by default. Found by reading. The list now sets `clig`
+  too, and the descriptions name all three features.
+  **How narrow it is:** 60 of the 4,731 font files installed on the development machine have a `clig`
+  feature, 46 of them for Khmer, and none of the repository's 13 fonts does. The changelog says
+  the fonts are uncommon and gives no counts (`R80.9`).
+  **Coverage gap:** with no such font in the repository, no existing test could have caught this, and no
+  golden output changed or was edited. The new test renames IBM Plex Sans's `liga` feature to `clig` in
+  memory. It failed before the fix (one ligature glyph where two letters were expected). It proves that
+  freminal sets the feature from the setting, not that any real font's rendering changes.
+  **Khmer** spelling needs `clig`. harfrust 0.15.0 applies the caller's features and then the script's
+  overrides (`planner.rs:155-167`), Khmer's override enables `clig` (`khmer.rs:269-276`), and
+  the later value wins (`map.rs:505-507`). A test pins this by behaviour, so an upgrade cannot undo it
+  unnoticed.
+- **`R80.10` (orchestrator, 2026-12-30) — other scripts need no exemption.** Fonts for Lepcha, Arabic, Lao
+  and Burmese also use `clig`, and harfrust protects none of them. OpenType registers `rlig` for ligatures
+  "required for correct display of a script" and calls `clig` a "discretionary feature" open to user
+  control. freminal never sets `rlig`, and harfrust enables it for every script. So a font that marks its
+  required ligatures as the specification says keeps them, including fonts nobody here has seen. Khmer is
+  the known exception, because its own script specification uses `clig`; a font for another script that
+  puts a required form in `clig` would lose it. `liga` was already off for these scripts under this
+  setting, so the fix extends an existing effect to one more feature. This argument settled the question,
+  not inspection of rendered text in those scripts.
 
 ---
 

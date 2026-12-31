@@ -87,6 +87,7 @@ mod notifications;
 mod notify_wake;
 mod osc99;
 mod pane_grid;
+mod pane_ligatures;
 pub mod pane_preset;
 mod pane_title_bar;
 mod paste_events;

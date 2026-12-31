@@ -435,7 +435,7 @@ in
           type = types.nullOr types.bool;
           default = null;
           description = ''
-            Enable OpenType ligatures (liga, clig).
+            Enable OpenType ligatures (liga, clig, calt).
             Null uses the default (true).
           '';
         };
@@ -1816,6 +1816,16 @@ in
                   '';
                 };
 
+                ligatures = mkOption {
+                  type = types.nullOr types.bool;
+                  default = null;
+                  description = ''
+                    Whether font ligatures are drawn (multi-character symbols
+                    such as -> and !=), as for font.ligatures. Null keeps the
+                    global setting.
+                  '';
+                };
+
                 shell = mkOption {
                   type = types.nullOr types.str;
                   default = null;
@@ -1863,6 +1873,7 @@ in
               command = "ssh build-host";
               env.AWS_PROFILE = "work";
               bell = "none";
+              ligatures = false;
               dark_theme = "dracula";
               light_theme = "catppuccin-latte";
             };

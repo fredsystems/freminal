@@ -1634,10 +1634,23 @@ impl RenderState {
     /// Clear the glyph atlas, forcing all glyphs to be re-rasterised on
     /// the next frame.
     ///
-    /// Called when font metrics change (font size, DPI, ligature toggle) so
+    /// Called when the font or its metrics change (family, size, DPI) so
     /// that stale glyph textures are discarded.
     pub fn clear_atlas(&mut self) {
         self.atlas.clear();
+    }
+
+    /// Where the last full rebuild put each glyph of the pane's text, as
+    /// `[x, y, width, height]`, for tests of what a pane drew. The atlas
+    /// coordinates are left out: they follow the order of allocation.
+    #[cfg(test)]
+    pub(in crate::gui) fn glyph_quads(&self) -> Vec<[f32; 4]> {
+        self.fg_instances
+            .as_chunks::<{ crate::gui::renderer::vertex::FG_INSTANCE_FLOATS }>()
+            .0
+            .iter()
+            .map(|instance| [instance[0], instance[1], instance[2], instance[3]])
+            .collect()
     }
 
     /// Schedule a background image load on the next `PaintCallback`.
@@ -2073,6 +2086,9 @@ pub struct PaneRenderCache {
     pub(super) last_observed_row_epochs: Option<Arc<[u64]>>,
     /// Per-pane shaping cache for text layout.
     pub(crate) shaping_cache: crate::gui::shaping::ShapingCache,
+    /// The ligature mode the pane's rows were last shaped in, `None` before
+    /// the first frame. See [`Self::follow_ligature_mode`].
+    shaped_ligatures: Option<LigatureShaping>,
     /// Whether the user is currently dragging the scrollbar thumb.
     pub(super) scrollbar_dragging: bool,
     /// Whether the pointer was over the command-block gutter hit zone on the
@@ -2356,6 +2372,7 @@ impl PaneRenderCache {
             hover_snap_ptr: 0,
             last_observed_row_epochs: None,
             shaping_cache: crate::gui::shaping::ShapingCache::new(),
+            shaped_ligatures: None,
             scrollbar_dragging: false,
             pointer_in_gutter_last_frame: false,
             scrollbar_was_hovered_last_frame: false,
@@ -2438,6 +2455,18 @@ impl PaneRenderCache {
         is_new
     }
 
+    /// Note the ligature mode this frame shapes in, and drop everything shaped
+    /// when the rows were shaped in another one.
+    ///
+    /// The shaping cache reuses a row's shaped line whatever the mode, so
+    /// without this the old glyphs would stay on screen.
+    fn follow_ligature_mode(&mut self, ligatures: LigatureShaping) {
+        if self.shaped_ligatures != Some(ligatures) {
+            self.invalidate_content();
+            self.shaped_ligatures = Some(ligatures);
+        }
+    }
+
     /// Invalidate the cached theme pointer so the next frame forces a full
     /// vertex rebuild with the new palette colors.
     pub fn invalidate_theme_cache(&mut self) {
@@ -2448,10 +2477,14 @@ impl PaneRenderCache {
         self.previous_window_fill = None;
     }
 
-    /// Force a full vertex rebuild on the next frame by clearing the cached
-    /// `visible_chars` pointer and the recorded row epochs.
+    /// Force a full vertex rebuild on the next frame by clearing the recorded
+    /// row epochs, and with them everything shaped or uploaded from them.
+    ///
+    /// The text last drawn (`last_rendered_visible`) and its reflow
+    /// generation are kept: how the text is drawn changes, not what it says,
+    /// and the selection auto-clear compares against them. Forgetting them
+    /// would discard the selection over text nobody rewrote.
     pub fn invalidate_content(&mut self) {
-        self.last_rendered_visible = None;
         self.last_rendered_row_epochs = None;
         self.atlas_shortfall = AtlasShortfall::None;
         self.shaping_cache.clear();
@@ -3420,8 +3453,8 @@ fn build_bounded_damage(
 /// The egui widget that owns and drives the terminal render pipeline.
 ///
 /// `FreminalTerminalWidget` holds shared resources that are common across all
-/// panes: the [`FontManager`] (font metrics, shaping config) and global
-/// config state (ligatures, cursor trail).
+/// panes: the [`FontManager`] (font metrics, shaping) and global config state
+/// (cursor trail, progress bar).
 ///
 /// Per-pane GPU state (`RenderState`) and render cache state
 /// (`PaneRenderCache`, including dirty tracking and per-line shaped glyph
@@ -3502,19 +3535,16 @@ pub struct FreminalTerminalWidget {
 /// Hot-reloadable feature toggles [`FreminalTerminalWidget`] caches from
 /// config and reads every frame in `show()`.
 ///
-/// `ligatures` is classified into its domain enum ([`LigatureShaping`]) at
-/// the config boundary. Each `bool` field is independently a TOML config
-/// toggle -- one of the three cases `freminal-state-representation` names
-/// as still correctly a `bool` rather than an enum -- so grouping them
-/// here is purely to keep [`FreminalTerminalWidget`]'s own field count
-/// under clippy's `struct_excessive_bools` limit; it carries no combined
-/// meaning of its own (unlike, say, `PaneRenderCache`'s bools, which are
-/// genuinely per-pane dirty-tracking flags and are grouped under an
-/// explicit `#[allow(clippy::struct_excessive_bools)]` instead).
+/// Each `bool` field is independently a TOML config toggle -- one of the
+/// three cases `freminal-state-representation` names as still correctly a
+/// `bool` rather than an enum -- so grouping them here is purely to keep
+/// [`FreminalTerminalWidget`]'s own field count under clippy's
+/// `struct_excessive_bools` limit; it carries no combined meaning of its own
+/// (unlike, say, `PaneRenderCache`'s bools, which are genuinely per-pane
+/// dirty-tracking flags and are grouped under an explicit
+/// `#[allow(clippy::struct_excessive_bools)]` instead).
 #[derive(Debug, Clone, Copy)]
 struct WidgetDisplayToggles {
-    /// Whether OpenType ligatures are enabled for text shaping.
-    ligatures: LigatureShaping,
     /// Whether cursor trail animation is enabled (cursor glides to new position).
     cursor_trail: bool,
     /// Whether the per-pane OSC 9;4 progress indicator is drawn
@@ -3630,7 +3660,6 @@ impl FreminalTerminalWidget {
         Self {
             font_manager,
             toggles: WidgetDisplayToggles {
-                ligatures: LigatureShaping::from_config(&config.font),
                 cursor_trail: config.cursor.trail,
                 progress_enabled: config.progress.enabled,
             },
@@ -3779,6 +3808,7 @@ impl FreminalTerminalWidget {
     /// Render the terminal for one egui frame and process all pending input.
     ///
     /// - `snap` — the latest terminal snapshot from the PTY thread (lock-free).
+    /// - `ligatures` — the mode this pane's text is shaped in.
     /// - `view_state` — GUI-local scroll, selection, blink, and focus state.
     /// - `render_state` — per-pane GPU resources (renderer, atlas, vertex buffers).
     /// - `cache` — per-pane dirty-tracking cache for incremental rendering.
@@ -3828,6 +3858,7 @@ impl FreminalTerminalWidget {
         &mut self,
         ui: &mut Ui,
         snap: &TerminalSnapshot,
+        ligatures: LigatureShaping,
         view_state: &mut ViewState,
         render_state: &Arc<Mutex<RenderState>>,
         cache: &mut PaneRenderCache,
@@ -3856,6 +3887,8 @@ impl FreminalTerminalWidget {
         // `FreminalGui::ui()` before this method, so font metrics are
         // up-to-date.  We just read `ppp` for logical-pixel conversions.
         let ppp = ui.ctx().pixels_per_point();
+        // Before anything reads what the cache holds of the shaped rows.
+        cache.follow_ligature_mode(ligatures);
         // Whether a selection settled this frame is also published as PRIMARY.
         let primary_selection = self.primary_selection_policy();
 
@@ -4780,7 +4813,7 @@ impl FreminalTerminalWidget {
                         },
                         &mut self.font_manager,
                         cell_w_f,
-                        self.toggles.ligatures,
+                        ligatures,
                     );
                     #[cfg(feature = "frame-profiling")]
                     drop(shaping_timer);
@@ -4839,7 +4872,7 @@ impl FreminalTerminalWidget {
                                         dim_fg,
                                         &mut self.font_manager,
                                         cell_w_f,
-                                        self.toggles.ligatures,
+                                        ligatures,
                                     );
                                     out.push(Arc::new(shaped));
 
@@ -6532,10 +6565,10 @@ impl FreminalTerminalWidget {
 
     /// Apply config changes that can be hot-reloaded at runtime.
     ///
-    /// Called when the user clicks "Apply" in the settings modal. Compares the
-    /// old and new configs and updates font/cursor/theme state as needed.
-    /// Returns `true` if the font or ligature config changed, meaning the
-    /// caller must clear each pane's `RenderState::atlas` and
+    /// Called when the user clicks "Apply" in the settings modal. Updates the
+    /// font and the cached config values from `new_config`.
+    /// Returns `true` if the font config changed, meaning the caller must
+    /// clear each pane's `RenderState::atlas` and
     /// `PaneRenderCache::invalidate_content()`.
     ///
     /// Note: this does NOT send a Resize event. When the font changes, the cell
@@ -6543,12 +6576,7 @@ impl FreminalTerminalWidget {
     /// will detect the mismatch between `available_pixels / new_cell_size` and
     /// `view_state.last_sent_size` on the very next frame and send the correct
     /// `InputEvent::Resize` with proper character dimensions.
-    pub fn apply_config_changes(
-        &mut self,
-        ctx: &egui::Context,
-        old_config: &Config,
-        new_config: &Config,
-    ) -> bool {
+    pub fn apply_config_changes(&mut self, ctx: &egui::Context, new_config: &Config) -> bool {
         let pixels_per_point = ctx.pixels_per_point();
         let rebuild_result = self
             .font_manager
@@ -6557,10 +6585,7 @@ impl FreminalTerminalWidget {
                 error!("fatal: font manager rebuild failed during config apply: {e}");
                 crate::recording_exit::exit_fatally(1);
             });
-        let ligatures_changed = old_config.font.ligatures != new_config.font.ligatures;
-        let needs_pane_atlas_clear = rebuild_result.font_changed() || ligatures_changed;
         self.toggles = WidgetDisplayToggles {
-            ligatures: LigatureShaping::from_config(&new_config.font),
             cursor_trail: new_config.cursor.trail,
             progress_enabled: new_config.progress.enabled,
         };
@@ -6577,7 +6602,7 @@ impl FreminalTerminalWidget {
         // not enter the chrome definitions.
         self.chrome_fonts
             .update(ctx, new_config.font.family.as_deref());
-        needs_pane_atlas_clear
+        rebuild_result.font_changed()
     }
 
     /// Apply config changes without an egui context.
@@ -6587,11 +6612,7 @@ impl FreminalTerminalWidget {
     /// register chrome fonts here.  The font manager rebuild uses the
     /// last-known `pixels_per_point`.  Each terminal window will pick up the
     /// egui chrome font update on its next frame via `flush_egui_fonts_if_dirty`.
-    pub fn apply_config_changes_no_ctx(
-        &mut self,
-        old_config: &Config,
-        new_config: &Config,
-    ) -> bool {
+    pub fn apply_config_changes_no_ctx(&mut self, new_config: &Config) -> bool {
         let pixels_per_point = self.font_manager.pixels_per_point();
         let rebuild_result = self
             .font_manager
@@ -6600,10 +6621,7 @@ impl FreminalTerminalWidget {
                 error!("fatal: font manager rebuild failed during config apply (no-ctx): {e}");
                 crate::recording_exit::exit_fatally(1);
             });
-        let ligatures_changed = old_config.font.ligatures != new_config.font.ligatures;
-        let needs_pane_atlas_clear = rebuild_result.font_changed() || ligatures_changed;
         self.toggles = WidgetDisplayToggles {
-            ligatures: LigatureShaping::from_config(&new_config.font),
             cursor_trail: new_config.cursor.trail,
             progress_enabled: new_config.progress.enabled,
         };
@@ -6626,7 +6644,7 @@ impl FreminalTerminalWidget {
         {
             self.egui_fonts_dirty = true;
         }
-        needs_pane_atlas_clear
+        rebuild_result.font_changed()
     }
 
     /// Apply a font zoom by setting the font manager to `effective_size`.
@@ -6688,25 +6706,6 @@ impl FreminalTerminalWidget {
             .font_changed()
     }
 
-    /// Live-preview the OpenType ligature toggle
-    /// without a full [`FontManager::rebuild`].
-    ///
-    /// Ligatures only change which shaping features `harfrust` applies --
-    /// no new fonts are loaded and no metrics change -- so calling the full
-    /// config-apply path (which reparses font files) would be wasted work on
-    /// every preview edit. This only flips the cached toggle `show()` reads
-    /// each frame. Returns `true` when the value actually changed, so the
-    /// caller knows whether to invalidate the pane atlases: a ligature
-    /// change alters shaping output, so previously-shaped lines must
-    /// re-shape to be visible.
-    pub fn set_ligatures_preview(&mut self, ligatures: LigatureShaping) -> bool {
-        if self.toggles.ligatures == ligatures {
-            return false;
-        }
-        self.toggles.ligatures = ligatures;
-        true
-    }
-
     /// Schedule the egui chrome fonts to be brought in line with the GUI's
     /// config on this window's next frame (see
     /// [`Self::flush_egui_fonts_if_dirty`]); that rebuilds them only if the
@@ -6759,8 +6758,8 @@ impl FreminalTerminalWidget {
 #[cfg(test)]
 mod visual_preview_tests {
     //! Tests for the cheap, GUI-side preview setters used by
-    //! `apply_visual_preview`: `set_ligatures_preview`
-    //! and `set_cursor_trail_preview`. Both avoid the full
+    //! `apply_visual_preview`: `set_cursor_trail_preview` and
+    //! `set_progress_enabled_preview`. They avoid the full
     //! `apply_config_changes[_no_ctx]` path, so they need their own
     //! coverage that the cached toggles actually change (or correctly
     //! report no change).
@@ -6769,7 +6768,7 @@ mod visual_preview_tests {
     //! expensive counterpart applied only once the debounce in
     //! `visual_preview::DebouncedPreview` settles.
 
-    use super::{FreminalTerminalWidget, LigatureShaping};
+    use super::FreminalTerminalWidget;
     use freminal_common::config::Config;
     use std::time::Duration;
 
@@ -6781,28 +6780,6 @@ mod visual_preview_tests {
             crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
         )
         .expect("widget construction must succeed with the bundled default font")
-    }
-
-    #[test]
-    fn set_ligatures_preview_updates_toggle_and_reports_change() {
-        let mut widget = widget();
-        assert_eq!(
-            widget.toggles.ligatures,
-            LigatureShaping::Enabled,
-            "default config enables ligatures"
-        );
-
-        assert!(
-            !widget.set_ligatures_preview(LigatureShaping::Enabled),
-            "setting to the already-active value must report no change"
-        );
-        assert_eq!(widget.toggles.ligatures, LigatureShaping::Enabled);
-
-        assert!(
-            widget.set_ligatures_preview(LigatureShaping::Disabled),
-            "setting to a different value must report a change"
-        );
-        assert_eq!(widget.toggles.ligatures, LigatureShaping::Disabled);
     }
 
     #[test]
@@ -11982,10 +11959,9 @@ mod pane_cursor_focus_geometry_tests {
             "construction must cache the configured style"
         );
 
-        let old_config = Config::default();
         let mut new_config = Config::default();
         new_config.cursor.unfocused_style = UnfocusedCursorStyle::Hidden;
-        widget.apply_config_changes_no_ctx(&old_config, &new_config);
+        widget.apply_config_changes_no_ctx(&new_config);
 
         assert_eq!(widget.unfocused_cursor_style, UnfocusedCursorStyle::Hidden);
     }
@@ -12007,14 +11983,14 @@ mod pane_cursor_focus_geometry_tests {
             "construction must cache the configured policy"
         );
 
-        let mut right = configured.clone();
+        let mut right = configured;
         right.keyboard.macos_option_as_alt = MacosOptionAsAlt::Right;
-        widget.apply_config_changes_no_ctx(&configured, &right);
+        widget.apply_config_changes_no_ctx(&right);
         assert_eq!(widget.macos_option_as_alt, MacosOptionAsAlt::Right);
 
         let mut both = right.clone();
         both.keyboard.macos_option_as_alt = MacosOptionAsAlt::Both;
-        widget.apply_config_changes(&ctx, &right, &both);
+        widget.apply_config_changes(&ctx, &both);
         assert_eq!(widget.macos_option_as_alt, MacosOptionAsAlt::Both);
     }
 
@@ -12040,16 +12016,16 @@ mod pane_cursor_focus_geometry_tests {
             "an untouched key keeps its default"
         );
 
-        let mut paste_off = configured.clone();
+        let mut paste_off = configured;
         paste_off.selection.middle_click_paste = false;
-        widget.apply_config_changes_no_ctx(&configured, &paste_off);
+        widget.apply_config_changes_no_ctx(&paste_off);
         assert_eq!(widget.primary_on_select, PrimaryOnSelect::Disabled);
         assert_eq!(widget.middle_click_paste, MiddleClickPaste::Disabled);
 
         let mut both_on = paste_off.clone();
         both_on.selection.primary_on_select = true;
         both_on.selection.middle_click_paste = true;
-        widget.apply_config_changes(&ctx, &paste_off, &both_on);
+        widget.apply_config_changes(&ctx, &both_on);
         assert_eq!(widget.primary_on_select, PrimaryOnSelect::Enabled);
         assert_eq!(widget.middle_click_paste, MiddleClickPaste::Enabled);
     }
@@ -12069,10 +12045,10 @@ mod pane_cursor_focus_geometry_tests {
 
         let mut on = configured.clone();
         on.shell_integration.click_to_move_cursor = true;
-        widget.apply_config_changes_no_ctx(&configured, &on);
+        widget.apply_config_changes_no_ctx(&on);
         assert_eq!(widget.prompt_click, PromptClickPolicy::Enabled);
 
-        widget.apply_config_changes(&ctx, &on, &configured);
+        widget.apply_config_changes(&ctx, &configured);
         assert_eq!(widget.prompt_click, PromptClickPolicy::Disabled);
     }
 
@@ -12089,7 +12065,7 @@ mod pane_cursor_focus_geometry_tests {
 
         let mut resized = old_config.clone();
         resized.font.size = old_config.font.size + 2.0;
-        widget.apply_config_changes_no_ctx(&old_config, &resized);
+        widget.apply_config_changes_no_ctx(&resized);
 
         assert!(
             !widget.egui_fonts_dirty,
@@ -12119,9 +12095,9 @@ mod pane_cursor_focus_geometry_tests {
         )
         .expect("widget construction must succeed with the bundled default font");
 
-        let mut renamed = old_config.clone();
+        let mut renamed = old_config;
         renamed.font.family = Some(family.to_owned());
-        widget.apply_config_changes_no_ctx(&old_config, &renamed);
+        widget.apply_config_changes_no_ctx(&renamed);
         assert!(widget.egui_fonts_dirty, "a family change must be flushed");
 
         widget.flush_egui_fonts_if_dirty(&ctx, &renamed);
@@ -12182,6 +12158,9 @@ mod pane_cursor_focus_geometry_tests {
 #[cfg(test)]
 mod show_frame_tests {
     use super::*;
+    use crate::gui::ligature_shaping::LigatureShaping;
+    use crate::gui::live_window::Live;
+    use crate::gui::panes::PaneId;
     use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
     use crate::gui::terminal::key_identity::KeyIdentityTable;
     use crate::gui::test_support::ShowHarness;
@@ -12611,6 +12590,115 @@ mod show_frame_tests {
         );
     }
 
+    /// What [`select_the_arrow`] puts on screen, and the same row rewritten.
+    const ARROW: &[u8] = b"->\r\n";
+    const REWRITTEN_ARROW: &[u8] = b"\x1b[H=>\r\n";
+
+    /// A committed selection over the two cells of the top row of `snap`.
+    fn select_the_arrow(view_state: &mut ViewState, snap: &TerminalSnapshot) {
+        let row = snap.row_number_at(0);
+        view_state.selection = SelectionState {
+            anchor: Some(LogicalCell { row, col: 0 }),
+            end: Some(LogicalCell { row, col: 1 }),
+            ..SelectionState::default()
+        };
+    }
+
+    /// The focused pane of a window, drawn showing [`ARROW`] with it selected,
+    /// and the emulator that printed it.
+    fn window_with_selected_arrow() -> (Live, PaneId, ShowHarness) {
+        let mut live = Live::new(1);
+        let id = live.focused();
+        let mut program = ShowHarness::new();
+        let snap = Arc::new(program.feed(ARROW));
+        live.pane_mut(id).arc_swap.store(Arc::clone(&snap));
+        live.settle();
+        select_the_arrow(&mut live.pane_mut(id).view_state, &snap);
+        live.frame(Vec::new());
+        assert!(
+            live.pane(id).view_state.selection.has_selection(),
+            "fixture: a selection survives a frame with nothing changed"
+        );
+        (live, id, program)
+    }
+
+    /// Changing the ligature mode draws the same text with other glyphs.
+    #[test]
+    fn a_ligature_change_keeps_the_selection_and_draws_the_new_mode() {
+        let mut harness = ShowHarness::new();
+        harness.ligatures = LigatureShaping::Enabled;
+        let snap = harness.feed(ARROW);
+        harness.show_frame(&snap, Vec::new());
+        select_the_arrow(&mut harness.view_state, &snap);
+        harness.show_frame(&snap, Vec::new());
+        let ligated = harness.render_state.lock().unwrap().glyph_quads();
+
+        harness.ligatures = LigatureShaping::Disabled;
+        harness.show_frame(&snap, Vec::new());
+
+        assert!(harness.view_state.selection.has_selection());
+        assert_ne!(
+            harness.render_state.lock().unwrap().glyph_quads(),
+            ligated,
+            "the row is shaped again in the new mode"
+        );
+    }
+
+    #[test]
+    fn a_ligature_change_with_rewritten_text_clears_the_selection() {
+        let mut harness = ShowHarness::new();
+        harness.ligatures = LigatureShaping::Enabled;
+        let snap = harness.feed(ARROW);
+        harness.show_frame(&snap, Vec::new());
+        select_the_arrow(&mut harness.view_state, &snap);
+        harness.show_frame(&snap, Vec::new());
+        assert!(harness.view_state.selection.has_selection(), "setup");
+
+        harness.ligatures = LigatureShaping::Disabled;
+        let rewritten = harness.feed(REWRITTEN_ARROW);
+        harness.show_frame(&rewritten, Vec::new());
+
+        assert!(!harness.view_state.selection.has_selection());
+    }
+
+    /// A font change clears every pane's atlas and cached content.
+    #[test]
+    fn invalidating_every_atlas_keeps_the_selection_and_rebuilds() {
+        let (mut live, id, _program) = window_with_selected_arrow();
+        let drawn = live.glyph_quads(id);
+
+        live.win.invalidate_all_pane_atlases();
+        live.frame(Vec::new());
+
+        let pane = live.pane(id);
+        assert!(pane.view_state.selection.has_selection());
+        assert!(
+            matches!(
+                pane.render_cache.last_frame_cursor_damage,
+                PaneFrameDamage::Region(_) | PaneFrameDamage::Full
+            ),
+            "{:?}",
+            pane.render_cache.last_frame_cursor_damage
+        );
+        assert_eq!(
+            pane.render_cache.last_frame_rebuild_branch,
+            RebuildBranch::Other
+        );
+        assert_eq!(live.glyph_quads(id), drawn);
+    }
+
+    #[test]
+    fn invalidating_every_atlas_with_rewritten_text_clears_the_selection() {
+        let (mut live, id, mut program) = window_with_selected_arrow();
+
+        live.win.invalidate_all_pane_atlases();
+        let rewritten = Arc::new(program.feed(REWRITTEN_ARROW));
+        live.pane_mut(id).arc_swap.store(rewritten);
+        live.frame(Vec::new());
+
+        assert!(!live.pane(id).view_state.selection.has_selection());
+    }
+
     /// The context menu's Copy tags its request with the pane's applied
     /// reflow generation, as the other copy paths do.
     #[test]
@@ -12687,7 +12775,7 @@ mod show_frame_tests {
 
         let mut off = Config::default();
         off.selection.middle_click_paste = false;
-        widget.apply_config_changes_no_ctx(&Config::default(), &off);
+        widget.apply_config_changes_no_ctx(&off);
         assert_eq!(
             widget.middle_click_policy().paste,
             MiddleClickPaste::Disabled,
@@ -12722,7 +12810,7 @@ mod show_frame_tests {
 
         let mut off = Config::default();
         off.selection.primary_on_select = false;
-        widget.apply_config_changes_no_ctx(&Config::default(), &off);
+        widget.apply_config_changes_no_ctx(&off);
         assert!(
             !widget.primary_selection_policy().publishes(),
             "the config off wins over a supported clipboard"
@@ -12796,9 +12884,7 @@ mod show_frame_tests {
         let mut off = Config::default();
         off.selection.primary_on_select = false;
         let mut harness = ShowHarness::new();
-        harness
-            .widget
-            .apply_config_changes_no_ctx(&Config::default(), &off);
+        harness.widget.apply_config_changes_no_ctx(&off);
         harness
             .widget
             .set_primary_support(PrimarySupport::Available);

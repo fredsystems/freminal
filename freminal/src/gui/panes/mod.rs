@@ -48,6 +48,7 @@ use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use super::layout_recorder::recording_id;
 use super::pane_exit::{ChildInput, PaneDeath};
+use super::pane_ligatures::LigatureToggle;
 use super::pane_preset::PanePreset;
 use super::pane_visibility::PaneVisibilityHandle;
 use super::pty::{CommandFinishedEvent, WindowCommandBudget};
@@ -216,8 +217,13 @@ pub struct Pane {
     pub icon_name: String,
 
     /// The preset the pane was opened with: what it shows and does instead
-    /// of the global theme and bell.
+    /// of the global theme, bell and ligatures.
     pub preset: PanePreset,
+
+    /// The ligature mode chosen for this pane by hand, over what `preset` and
+    /// the global setting configure. Kept for as long as the pane is, and
+    /// never saved.
+    pub(super) ligature_toggle: LigatureToggle,
 
     /// Per-pane GUI view state (scroll offset, selection, blink, mouse).
     pub view_state: ViewState,
@@ -412,6 +418,7 @@ impl Pane {
             title_stack: TitleStack::new(),
             icon_name: DEFAULT_WINDOW_LABEL.to_owned(),
             preset,
+            ligature_toggle: LigatureToggle::default(),
             view_state,
             echo_off: channels.echo_off,
             window_cmd_budget: channels.window_cmd_budget,

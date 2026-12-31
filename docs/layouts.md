@@ -222,9 +222,9 @@ A pane can name one of the [presets](configuration.md#presets) in your config:
   preset = "work"
 ```
 
-The pane gets the preset's theme, bell, shell, command and environment variables. What the pane
-entry sets itself wins: its own `shell` and `command` replace the preset's, and its `env` is added
-to the preset's variables, replacing those with the same name.
+The pane gets the preset's theme, bell, ligatures, shell, command and environment variables. What
+the pane entry sets itself wins: its own `shell` and `command` replace the preset's, and its `env`
+is added to the preset's variables, replacing those with the same name.
 
 An empty `shell` is the same as leaving `shell` out, and an empty `preset` the same as leaving
 `preset` out. An empty `command` is not: `command = ""` replaces the preset's command, and only
@@ -319,7 +319,8 @@ file. The new layout appears in the Layouts menu straight away.
 A saved layout records each window's size and position, the tabs and their order, the
 [tab groups](#tab-groups-in-a-layout) with their names, colours and collapsed state, the split
 structure and ratios, each pane's folder and title, the active tab and its active pane, the
-names you gave tabs, and the name of each pane's preset. It does not record running programs, or
+names you gave tabs, and the name of each pane's preset. It does not record running programs, a
+pane's [Toggle Ligatures](configuration.md#turn-ligatures-on-or-off-in-one-pane) choice, or
 any `command`, `shell` or `env`, including the values of a preset; add those by hand afterwards.
 Folders are saved as absolute paths, and you can swap them for variables.
 
@@ -342,10 +343,10 @@ once a minute when something has changed, and again when you close freminal. At 
 it opens that layout, so your windows, tabs, splits and folders come back. Programs that were
 running are not restarted.
 
-A pane with a [preset](#open-a-pane-with-a-preset) comes back with that preset's theme, bell, shell
-and environment variables, as your config defines them now. The preset's command is not typed,
-because you did not ask for these panes just now. (A layout you open yourself, including this file
-opened from the Layouts menu, does type it.)
+A pane with a [preset](#open-a-pane-with-a-preset) comes back with that preset's theme, bell,
+ligatures, shell and environment variables, as your config defines them now. The preset's command is
+not typed, because you did not ask for these panes just now. (A layout you open yourself, including
+this file opened from the Layouts menu, does type it.)
 
 Only the preset's name is saved, so a pane you gave another preset with Switch Preset comes back
 with **that** preset's shell and environment, not those of the program that was running in it. A
