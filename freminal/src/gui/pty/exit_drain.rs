@@ -1,0 +1,256 @@
+// Copyright (C) 2024-2026 Fred Clausen
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! How much more of a pane's output the PTY consumer thread takes once the
+//! pane's program has ended.
+//!
+//! The thread applies that output in its ordinary loop, in batches, so the
+//! pane keeps publishing and taking input. [`ExitDrain`] only says when there
+//! is no more to wait for.
+
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::Receiver;
+use freminal_terminal_emulator::io::ChildExitStatus;
+
+/// How long the drain waits for more output, once the output queued at the exit
+/// is applied, before it decides the output has ended.
+const EXIT_DRAIN_IDLE: Duration = Duration::from_millis(200);
+
+/// The longest the drain keeps taking output that arrives after the exit. A
+/// background job that keeps the terminal open and writes more often than
+/// [`EXIT_DRAIN_IDLE`] would otherwise keep the drain going forever, and the
+/// pane would neither close nor hold. It does not limit the output already
+/// queued at the exit: that is applied in full, or the last lines of a held
+/// pane would go missing. So it starts once the queued output is applied.
+const EXIT_DRAIN_TOTAL: Duration = Duration::from_secs(1);
+
+/// How far the drain has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrainProgress {
+    /// This many of the reads queued at the exit are still to be applied. No
+    /// time limit runs.
+    Queued(usize),
+    /// The queued reads are applied. Only output that arrives later is left,
+    /// and it is waited for until either of these.
+    Later {
+        /// [`EXIT_DRAIN_TOTAL`] after the queued reads were done.
+        total_deadline: Instant,
+        /// [`EXIT_DRAIN_IDLE`] after the last batch of reads.
+        idle_deadline: Instant,
+    },
+}
+
+impl DrainProgress {
+    /// The limits as they start, `now` being when the queued reads were done.
+    fn later(now: Instant) -> Self {
+        Self::Later {
+            total_deadline: now + EXIT_DRAIN_TOTAL,
+            idle_deadline: now + EXIT_DRAIN_IDLE,
+        }
+    }
+}
+
+/// The drain of a pane's output after its program ended. Every read queued at
+/// the exit is applied, however long that takes. Reads that arrive later are
+/// applied until none arrives for [`EXIT_DRAIN_IDLE`] or
+/// [`EXIT_DRAIN_TOTAL`] has passed. The read channel closing also ends it,
+/// which the caller sees for itself.
+///
+/// The time is passed in, so no method reads a clock.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ExitDrain {
+    status: ChildExitStatus,
+    progress: DrainProgress,
+}
+
+impl ExitDrain {
+    /// The drain of a program that ended with `status`, with `queued` reads
+    /// waiting to be applied.
+    pub(super) fn start(status: ChildExitStatus, queued: usize, now: Instant) -> Self {
+        let progress = if queued == 0 {
+            DrainProgress::later(now)
+        } else {
+            DrainProgress::Queued(queued)
+        };
+        Self { status, progress }
+    }
+
+    /// How the program ended.
+    pub(super) const fn status(&self) -> ChildExitStatus {
+        self.status
+    }
+
+    /// A batch of `reads` reads has been applied. Reads come off the channel in
+    /// order, so the queued ones are done first; a batch may also hold later
+    /// ones.
+    pub(super) fn note_batch(&mut self, reads: usize, now: Instant) {
+        self.progress = match self.progress {
+            DrainProgress::Queued(left) if left > reads => DrainProgress::Queued(left - reads),
+            DrainProgress::Queued(_) => DrainProgress::later(now),
+            DrainProgress::Later { total_deadline, .. } => DrainProgress::Later {
+                total_deadline,
+                idle_deadline: now + EXIT_DRAIN_IDLE,
+            },
+        };
+    }
+
+    /// How the program ended, if the drain is over at `now` with `waiting`
+    /// reads on the channel. A read that is waiting has arrived in time, so the
+    /// idle limit ends the drain only when there is none.
+    pub(super) fn status_if_over(&self, now: Instant, waiting: usize) -> Option<ChildExitStatus> {
+        match self.progress {
+            DrainProgress::Queued(_) => None,
+            DrainProgress::Later {
+                total_deadline,
+                idle_deadline,
+            } => (now >= total_deadline || (waiting == 0 && now >= idle_deadline))
+                .then_some(self.status),
+        }
+    }
+
+    /// How long from `now`, with `waiting` reads on the channel, until time
+    /// alone could end the drain. `None` while queued reads remain.
+    fn time_to_limit(&self, now: Instant, waiting: usize) -> Option<Duration> {
+        match self.progress {
+            DrainProgress::Queued(_) => None,
+            DrainProgress::Later {
+                total_deadline,
+                idle_deadline,
+            } => {
+                // An idle limit that has passed with a read waiting can end
+                // nothing until that read is taken, which restarts it. A timer
+                // for it would fire at once, over and over.
+                let deadline = if waiting > 0 && now >= idle_deadline {
+                    total_deadline
+                } else {
+                    total_deadline.min(idle_deadline)
+                };
+                Some(deadline.saturating_duration_since(now))
+            }
+        }
+    }
+}
+
+/// The timer the consumer loop waits on for `drain`'s limits: `never()` with no
+/// drain, or while reads queued at the exit remain.
+pub(super) fn exit_drain_timer(
+    drain: Option<&ExitDrain>,
+    now: Instant,
+    waiting: usize,
+) -> Receiver<Instant> {
+    drain
+        .and_then(|drain| drain.time_to_limit(now, waiting))
+        .map_or_else(crossbeam_channel::never, crossbeam_channel::after)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STATUS: ChildExitStatus = ChildExitStatus::Exited(3);
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_drain_is_never_over_while_reads_queued_at_the_exit_remain() {
+        let start = Instant::now();
+        let mut drain = ExitDrain::start(STATUS, 3, start);
+        let late = start + Duration::from_secs(3600);
+
+        for waiting in [0, 3] {
+            assert_eq!(drain.status_if_over(late, waiting), None);
+            assert_eq!(drain.time_to_limit(late, waiting), None);
+        }
+        drain.note_batch(2, late);
+        assert_eq!(drain.status_if_over(late + EXIT_DRAIN_TOTAL, 0), None);
+    }
+
+    #[test]
+    fn the_limits_start_once_the_last_queued_read_is_applied() {
+        let start = Instant::now();
+        let mut drain = ExitDrain::start(STATUS, 3, start);
+        let done = start + Duration::from_secs(10);
+        // The batch that finishes the queued reads also holds later ones.
+        drain.note_batch(2, start);
+        drain.note_batch(5, done);
+
+        assert_eq!(
+            drain.status_if_over(done + EXIT_DRAIN_IDLE.saturating_sub(MS), 0),
+            None
+        );
+        assert_eq!(
+            drain.status_if_over(done + EXIT_DRAIN_IDLE, 0),
+            Some(STATUS)
+        );
+        assert_eq!(
+            drain.status_if_over(done + EXIT_DRAIN_TOTAL.saturating_sub(MS), 1),
+            None
+        );
+        assert_eq!(
+            drain.status_if_over(done + EXIT_DRAIN_TOTAL, 1),
+            Some(STATUS)
+        );
+    }
+
+    #[test]
+    fn with_nothing_queued_at_the_exit_the_limits_start_at_once() {
+        let start = Instant::now();
+        let drain = ExitDrain::start(STATUS, 0, start);
+
+        assert_eq!(drain.status_if_over(start, 0), None);
+        assert_eq!(
+            drain.status_if_over(start + EXIT_DRAIN_IDLE, 0),
+            Some(STATUS)
+        );
+        assert_eq!(drain.time_to_limit(start, 0), Some(EXIT_DRAIN_IDLE));
+    }
+
+    #[test]
+    fn each_batch_of_reads_restarts_the_idle_limit_but_not_the_total() {
+        let start = Instant::now();
+        let mut drain = ExitDrain::start(STATUS, 0, start);
+        let mut now = start;
+        while now + 150 * MS < start + EXIT_DRAIN_TOTAL {
+            now += 150 * MS;
+            assert_eq!(drain.status_if_over(now, 0), None);
+            drain.note_batch(1, now);
+        }
+
+        assert_eq!(
+            drain.status_if_over(start + EXIT_DRAIN_TOTAL, 0),
+            Some(STATUS)
+        );
+    }
+
+    #[test]
+    fn the_idle_limit_does_not_end_a_drain_with_a_read_waiting() {
+        let start = Instant::now();
+        let drain = ExitDrain::start(STATUS, 0, start);
+        let idle = start + EXIT_DRAIN_IDLE + MS;
+
+        assert_eq!(drain.status_if_over(idle, 1), None);
+        // The passed idle limit must not arm a timer that fires at once.
+        assert_eq!(
+            drain.time_to_limit(idle, 1),
+            Some(EXIT_DRAIN_TOTAL.saturating_sub(EXIT_DRAIN_IDLE + MS))
+        );
+        // With the channel empty it is due.
+        assert_eq!(drain.time_to_limit(idle, 0), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn the_timer_is_armed_only_while_a_limit_runs() {
+        let start = Instant::now();
+        let queued = ExitDrain::start(STATUS, 1, start);
+        let later = ExitDrain::start(STATUS, 0, start);
+
+        assert_eq!(exit_drain_timer(None, start, 0).capacity(), Some(0));
+        assert_eq!(
+            exit_drain_timer(Some(&queued), start, 1).capacity(),
+            Some(0)
+        );
+        assert_eq!(exit_drain_timer(Some(&later), start, 0).capacity(), Some(1));
+    }
+}
