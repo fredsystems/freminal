@@ -2330,7 +2330,7 @@ Task 96 leaves `widget.rs` alone and its loop still makes one identical `show()`
 | 80.1    | The `ligatures` preset key: config, example, Nix, site data, fuzz seeds    | Done    |
 | 80.2    | Presets tab (editable and read-only) and the preset list's summary         | Done    |
 | 80.3    | Each pane shapes in its own mode; the widget toggle and its setter go away | Done    |
-| 80.4    | Toggle Ligatures works on the focused pane                                 | Planned |
+| 80.4    | Toggle Ligatures works on the focused pane                                 | Done    |
 | 80.5    | Docs, changelog, branch review                                             | Planned |
 | 80.C1   | `clig` follows the setting                                                 | Done    |
 
@@ -2351,6 +2351,22 @@ so no place that changes the setting has to. No new module and no field on `Pane
 - _Not covered by a test, the fold placeholder's mode:_ its text has no ligatures in the bundled font, so
   a wrong mode there cannot be seen with it. That depends on the font: with one that ligates the
   placeholder's text, a user could see it.
+
+**80.4, as built.** `LigatureToggle` in `pane_ligatures.rs` is either "follow the config" or the mode the
+user chose, and every method is handed the pane's configured mode. `FreminalGui::pane_ligatures` now takes
+the pane and applies the toggle last. `commit_theme`, which resolves each pane's preset again, compares the
+pane's configured mode before and after and drops the toggle on a difference. Its "before" is the config
+being replaced, not the previewed value, which by then already equals the new one.
+
+- _Switch Preset_ also drops the toggle, even when the new preset has the same mode, because choosing a
+  preset is a choice about that pane.
+- _Toggling during a preview_ flips what the pane shows then. If the preview is cancelled, the pane can be
+  left with a toggle equal to its configured mode. It looks right, but a later preview of the other mode
+  does not show on that pane until the toggle is used twice, or an Apply changes its setting. This follows
+  from `R80.12`: Cancel does not touch the toggle.
+- _Cost:_ instructions per `show()` frame against 80.3: idle 29,957 to 29,979, full rebuild 188,309 to
+  about 188,750. That probe does not run the toggle lookup. One that draws a whole window does, and gave
+  169,743 and 170,164 without the lookup, 169,333 and 171,280 with it: no difference above its noise.
 
 **Cross-platform checks.** `check-msrv`, `check-macos` and `check-windows` ran once, on the tree after
 80.2. 80.1 had no run of its own.
