@@ -17,15 +17,20 @@
 //! time: <T>s` line per finished job. The pull and push steps run from their
 //! `##[group]Run ...` line to the next group line.
 //!
-//! libFuzzer prints its first stats line only once a worker has finished a job,
-//! and every worker first loads the corpus. A target whose first line comes
-//! after more than half of its run (the first line's `time` against the last
-//! one's) spent the run loading, however it ended, and is named with the
-//! seconds before that line, the total, and the executions done after it. A
-//! run with a single stats line is one of these. A run whose last line is
-//! before 60 seconds is left alone: in a smoke run the first jobs are most of
-//! it anyway. A target with no stats line at all never finished a job, and is
-//! named too. The flag is text in the report and does not change the exit code.
+//! In libFuzzer's fork mode one process runs the whole corpus once before any
+//! job starts, and each job then takes a small sample of it, so more jobs do
+//! not shorten loading. A target's loading time is the time to its "starting to
+//! fuzz in" line, or to its first stats line when the log has no such line, and
+//! the report says which. A target is named, on one line, when:
+//!
+//! * it has no stats line: it finished no job, and nothing shows that it fuzzed;
+//! * its last stats line is before three quarters of the planned time (the
+//!   minutes in the group header, which the workflow has already scaled): it
+//!   ended early;
+//! * otherwise, it loaded for more than half of the run, taken as the longer of
+//!   the planned time and the last stats line's time.
+//!
+//! The flags are text in the report and do not change the exit code.
 //!
 //! Given several logs, each target's coverage right after loading (the `cov`
 //! of its first stats line, printed when the first fork job ends) is compared
@@ -42,10 +47,6 @@ use std::{fmt::Write as _, fs, path::PathBuf};
 
 use clap::Args;
 use color_eyre::{eyre::Context, Result};
-
-/// Runs whose last stats line is before this many seconds are not asked
-/// whether they spent most of the time loading.
-const SHORTEST_RUN_JUDGED_SECS: u64 = 60;
 
 /// Arguments of `cargo xtask fuzz-report`.
 #[derive(Clone, Debug, Args)]
@@ -128,14 +129,14 @@ pub fn fuzz_report(args: &FuzzReportArgs) -> Result<()> {
     Ok(())
 }
 
-/// Every run's markdown, each followed by its targets that mostly loaded and
-/// the falls in coverage since the run before it.
+/// Every run's markdown, each followed by its targets that ended early or
+/// mostly loaded and the falls in coverage since the run before it.
 fn render_report(runs: &[Run]) -> String {
     let mut out = String::new();
     let mut previous: Option<&Run> = None;
     for run in runs {
         out.push_str(&render_run(run));
-        out.push_str(&mostly_loading(run));
+        out.push_str(&time_flags(run));
         if let Some(previous) = previous {
             out.push_str(&coverage_falls(previous, run));
         }
@@ -145,9 +146,40 @@ fn render_report(runs: &[Run]) -> String {
     out
 }
 
-/// A line for every target of `run` whose first stats line came after more
-/// than half of its run, or never.
-fn mostly_loading(run: &Run) -> String {
+/// How long a target took to load its corpus, and how the log shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loading {
+    /// To libFuzzer's "starting to fuzz in" line.
+    Timed(u64),
+    /// To the first stats line, which also waits for a job to finish.
+    ToFirstStats(u64),
+}
+
+impl Loading {
+    /// The loading of `target`, whose first stats line is `first`.
+    fn of(target: &Target, first: &Stat) -> Self {
+        target
+            .load
+            .map_or(Self::ToFirstStats(first.time), Self::Timed)
+    }
+
+    const fn secs(self) -> u64 {
+        match self {
+            Self::Timed(secs) | Self::ToFirstStats(secs) => secs,
+        }
+    }
+
+    fn phrase(self) -> String {
+        match self {
+            Self::Timed(secs) => format!("loaded for {secs} s"),
+            Self::ToFirstStats(secs) => format!("printed its first stats line after {secs} s"),
+        }
+    }
+}
+
+/// A line for every target of `run` that finished no job, that ended well before
+/// its planned time, or else that spent more than half of its run loading.
+fn time_flags(run: &Run) -> String {
     let mut out = String::new();
     for target in &run.targets {
         let Some((first, last)) = target.stats.first().zip(target.stats.last()) else {
@@ -159,19 +191,40 @@ fn mostly_loading(run: &Run) -> String {
             );
             continue;
         };
-        if last.time < SHORTEST_RUN_JUDGED_SECS || first.time.saturating_mul(2) <= last.time {
+        let loading = Loading::of(target, first);
+        let planned = target.planned_min.saturating_mul(60);
+        if last.time.saturating_mul(4) < planned.saturating_mul(3) {
+            let _ = writeln!(
+                out,
+                "\n**Ended early:** `{}` in {} ({}) printed its last stats line at {} s of the \
+                 {planned} s planned, with {} executions; it {}.",
+                target.name,
+                run.name,
+                run.date,
+                last.time,
+                last.execs,
+                loading.phrase(),
+            );
             continue;
         }
+        let total = last.time.max(planned);
+        if loading.secs().saturating_mul(2) <= total {
+            continue;
+        }
+        // Loading runs no job, so every execution counted is after it. A first
+        // stats line already counts the executions of the job that printed it.
+        let after = match loading {
+            Loading::Timed(_) => last.execs,
+            Loading::ToFirstStats(_) => last.execs.saturating_sub(first.execs),
+        };
         let _ = writeln!(
             out,
-            "\n**Mostly loading:** `{}` in {} ({}) printed its first stats line after {} s of \
-             {} s, with {} executions after it.",
+            "\n**Mostly loading:** `{}` in {} ({}) {} of {total} s, with {after} executions \
+             after it.",
             target.name,
             run.name,
             run.date,
-            first.time,
-            last.time,
-            last.execs.saturating_sub(first.execs),
+            loading.phrase(),
         );
     }
     out
@@ -299,10 +352,16 @@ fn parse_stat(text: &str) -> Option<Stat> {
     })
 }
 
-/// `fuzz <name> (<N> min)` after the group marker.
+/// `fuzz <name> (<N> min)` after the group marker. A name is lower-case
+/// letters, digits and underscores, as a cargo-fuzz target's is; it is printed
+/// into the report, so anything else makes this no target group.
 fn parse_group_header(header: &str) -> Option<(String, u64)> {
     let rest = header.strip_prefix("fuzz ")?;
     let (name, tail) = rest.split_once(" (")?;
+    let is_name = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_';
+    if name.is_empty() || !name.bytes().all(is_name) {
+        return None;
+    }
     Some((name.to_owned(), number_after(tail, "")?))
 }
 
@@ -822,71 +881,143 @@ mod tests {
         assert_eq!(span(&[], |s| s.cov), "-");
     }
 
-    /// One target's group whose stats lines have the given execution counts
-    /// and times.
-    fn run_with_stats(stats: &[(u64, u64)]) -> Run {
-        let mut log = log_line("01:00:00.0", "##[group]fuzz consumer_work (4 min)");
+    /// One target's group: planned for `planned` minutes, with its "starting
+    /// to fuzz in" line `load` seconds after it started when given, and stats
+    /// lines of the given execution counts and times.
+    fn one_target(planned: u64, load: Option<u64>, stats: &[(u64, u64)]) -> Run {
+        let header = format!("##[group]fuzz consumer_work ({planned} min)");
+        let mut log = log_line("01:00:00.0", &header);
+        if let Some(load) = load {
+            log.push_str(&log_line("01:00:00.0", "fuzzing `consumer_work` for 240s"));
+            log.push_str(&log_line(
+                &format!("01:{:02}:{:02}.0", load / 60, load % 60),
+                "INFO: -fork=8: 3323 seed inputs, starting to fuzz in /tmp/x",
+            ));
+        }
         for (execs, time) in stats {
             log.push_str(&log_line(
-                "01:05:00.0",
+                "01:30:00.0",
                 &format!(
                     "#{execs}: cov: 25723 ft: 102552 corp: 3323 exec/s: 13 \
                      oom/timeout/crash: 0/0/0 time: {time}s job: 2 dft_time: 0"
                 ),
             ));
         }
-        log.push_str(&log_line("01:05:01.0", "##[endgroup]"));
+        log.push_str(&log_line("01:30:01.0", "##[endgroup]"));
         parse_run("night.log", &log)
     }
 
-    fn flagged(figures: &str) -> String {
+    fn mostly(figures: &str) -> String {
         format!(
-            "\n**Mostly loading:** `consumer_work` in night.log (2026-12-13) printed its first \
-             stats line after {figures} executions after it.\n"
+            "\n**Mostly loading:** `consumer_work` in night.log (2026-12-13) {figures} executions \
+             after it.\n"
+        )
+    }
+
+    fn early(figures: &str) -> String {
+        format!(
+            "\n**Ended early:** `consumer_work` in night.log (2026-12-13) printed its last stats \
+             line at {figures}.\n"
         )
     }
 
     #[test]
     fn a_run_that_loaded_for_most_of_its_time_is_named() {
-        let run = run_with_stats(&[(80, 224), (423, 227), (1164, 241)]);
-        assert_eq!(mostly_loading(&run), flagged("224 s of 241 s, with 1084"));
+        let run = one_target(4, None, &[(80, 224), (423, 227), (1164, 241)]);
+        assert_eq!(
+            time_flags(&run),
+            mostly("printed its first stats line after 224 s of 241 s, with 1084")
+        );
         // Named in the report of one log, with nothing to compare it with.
         assert!(render_report(&[run]).contains("**Mostly loading:**"));
+        assert_eq!(
+            time_flags(&one_target(4, None, &[(75, 286)])),
+            mostly("printed its first stats line after 286 s of 286 s, with 0")
+        );
     }
 
     #[test]
-    fn a_run_with_a_single_stats_line_is_named() {
-        let run = run_with_stats(&[(75, 286)]);
-        assert_eq!(mostly_loading(&run), flagged("286 s of 286 s, with 0"));
+    fn the_loading_time_is_taken_from_its_own_line_when_there_is_one() {
+        let run = one_target(4, Some(200), &[(80, 224), (1164, 241)]);
+        assert_eq!(
+            time_flags(&run),
+            mostly("loaded for 200 s of 241 s, with 1164")
+        );
+        // A late first stats line after a short load is not loading.
+        let run = one_target(4, Some(10), &[(80, 224), (1164, 241)]);
+        assert_eq!(time_flags(&run), "");
     }
 
     #[test]
-    fn a_run_whose_first_jobs_ended_early_is_not_named() {
-        let run = run_with_stats(&[(20_671, 2), (54_351, 3), (36_442_919, 307)]);
-        assert_eq!(mostly_loading(&run), "");
-        assert_eq!(mostly_loading(&parse_run("fixture.log", FIXTURE)), "");
+    fn a_run_that_ended_before_its_plan_is_named_once() {
+        let run = one_target(20, None, &[(500, 40), (2_000, 50)]);
+        assert_eq!(
+            time_flags(&run),
+            early(
+                "50 s of the 1200 s planned, with 2000 executions; it printed its first stats line \
+                 after 40 s"
+            )
+        );
+        // After healthy fuzzing.
+        let run = one_target(20, Some(5), &[(100, 7), (90_000, 600)]);
+        assert_eq!(
+            time_flags(&run),
+            early("600 s of the 1200 s planned, with 90000 executions; it loaded for 5 s")
+        );
+        // Loading for most of what it did run changes nothing.
+        let text = time_flags(&one_target(20, Some(700), &[(9, 720)]));
+        assert_eq!(text.lines().filter(|line| !line.is_empty()).count(), 1);
+        assert!(text.contains("**Ended early:**"), "{text}");
+    }
+
+    #[test]
+    fn three_quarters_of_the_plan_is_not_early() {
+        assert_eq!(time_flags(&one_target(4, None, &[(1, 2), (9, 180)])), "");
+        assert!(time_flags(&one_target(4, None, &[(1, 2), (9, 179)])).contains("Ended early"));
     }
 
     #[test]
     fn half_of_the_run_is_not_more_than_half() {
-        assert_eq!(mostly_loading(&run_with_stats(&[(1, 120), (9, 240)])), "");
-        assert_ne!(mostly_loading(&run_with_stats(&[(1, 121), (9, 240)])), "");
+        assert_eq!(time_flags(&one_target(4, Some(120), &[(9, 240)])), "");
+        assert_ne!(time_flags(&one_target(4, Some(121), &[(9, 240)])), "");
+        // Half is of the last line's time when that is past the plan.
+        assert_eq!(time_flags(&one_target(4, Some(150), &[(9, 300)])), "");
     }
 
     #[test]
-    fn a_run_under_a_minute_is_not_judged() {
-        assert_eq!(mostly_loading(&run_with_stats(&[(9, 59)])), "");
-        assert_ne!(mostly_loading(&run_with_stats(&[(9, 60)])), "");
+    fn a_healthy_run_is_not_named() {
+        let run = one_target(5, None, &[(20_671, 2), (54_351, 3), (36_442_919, 307)]);
+        assert_eq!(time_flags(&run), "");
+        assert_eq!(time_flags(&parse_run("fixture.log", FIXTURE)), "");
+        assert_eq!(time_flags(&one_target(1, None, &[(9, 2), (900, 59)])), "");
     }
 
     #[test]
-    fn a_run_with_no_stats_line_is_named() {
-        let run = run_with_stats(&[]);
-        assert_eq!(run.targets.len(), 1);
+    fn a_run_with_no_stats_line_is_named_however_long_it_loaded() {
+        for load in [None, Some(3), Some(200)] {
+            let run = one_target(4, load, &[]);
+            assert_eq!(run.targets.len(), 1);
+            assert_eq!(
+                time_flags(&run),
+                "\n**No stats line:** `consumer_work` in night.log (2026-12-13) finished no job, so \
+                 nothing shows that it fuzzed.\n",
+                "{load:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_group_header_that_is_not_a_target_name_is_no_target() {
         assert_eq!(
-            mostly_loading(&run),
-            "\n**No stats line:** `consumer_work` in night.log (2026-12-13) finished no job, so \
-             nothing shows that it fuzzed.\n"
+            parse_group_header("fuzz frec_v2 (3 min)"),
+            Some(("frec_v2".to_owned(), 3))
         );
+        for name in ["`x`", "a`b", "a\u{7}b", "A", "a b", "a-b", ""] {
+            assert_eq!(
+                parse_group_header(&format!("fuzz {name} (3 min)")),
+                None,
+                "{name:?}"
+            );
+        }
     }
 }

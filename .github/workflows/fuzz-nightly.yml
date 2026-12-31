@@ -111,7 +111,7 @@ on:
           - nightly
         default: none
       minutes_per_target:
-        description: "Uniform minutes per target (empty: use fuzz/nightly-plan.txt)"
+        description: "Uniform minutes per target, at most 10 with the current targets (empty: use fuzz/nightly-plan.txt)"
         type: string
         default: ""
       jobs:

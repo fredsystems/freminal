@@ -26,6 +26,11 @@ const REFUSED: &[(&str, &str)] = &[
         "preset_env_wrong_types",
         "invalid type: integer, expected a string",
     ),
+    // A string where a preset's switch belongs.
+    (
+        "preset_ligatures_wrong_type",
+        "invalid type: string, expected a boolean",
+    ),
     ("preset_wrong_types", "unknown variant"),
     // A list, then a string, where the table of presets belongs.
     ("presets_section_as_list", "presets must be a table"),

@@ -13,8 +13,8 @@
 # quarter of each target's run).
 #
 # The total is 109 minutes. A new target takes its minutes from a plateaued or
-# low-risk one so the total stays put; the 99-minute plan before the kitty
-# clipboard session target was already over it, and that target had no entry
+# low-risk one so the total stays put. The 99-minute plan before the kitty
+# clipboard session target was over the 93 minutes of that time, and that target had no entry
 # (so it ran the 10-minute default). The parser target's three extra minutes
 # when it started running two parsers per input were added rather than taken:
 # no other entry was plateaued with minutes to spare. So were 16 of the 20 for
@@ -35,7 +35,10 @@ terminal_state 28
 # rehearsal with eight jobs took 224 and 286 seconds to load 3,400 inputs, so
 # four minutes left no time to fuzz, and the run still passed. If the first
 # stats line of a run comes after half its time, give it more or shrink the
-# corpus.
+# corpus. More jobs do not help: one process loads the whole corpus before any
+# job starts. A run that starts late is scaled down with the others while
+# loading takes as long as ever, so below about half its minutes (a start after
+# about 06:00 UTC) this target mostly loads.
 consumer_work 20
 # The host-media paths of terminal_state, against a private fixture, and now
 # whole image-consent sessions under the `ask` policy against a fake GUI (every

@@ -76,11 +76,11 @@ pub enum Bounded {
     /// Caught: rows between left and right margins copied cell by cell, when
     /// the area scrolled is large enough for the copying to pass the fixed
     /// part. That area is the columns between the margins times the rows of
-    /// the scrolling region. Each of its cells counts about 17 for each line
-    /// feed, and over a full screen the copying is caught from between 672 and
-    /// 696 cells on 80 columns by 24 rows, and between 800 and 840 on 132 by
-    /// 40. Margins a column or two short of those grids count from 2,171,670
-    /// and 5,880,510.
+    /// the scrolling region. Each cell more of that area adds about 17 to what
+    /// each line feed counts, and over a full screen the copying is caught from
+    /// between 672 and 696 cells on 80 columns by 24 rows, and between 800 and
+    /// 840 on 132 by 40. Margins a column or two short of those grids count
+    /// from 2,171,670 and 5,880,510.
     ///
     /// Not caught: the same over a smaller area, such as margins 2 to 5
     /// columns wide on any grid, half the width of 40 by 24 or of 80 by 12, any
@@ -96,10 +96,10 @@ pub enum Bounded {
     /// three times every count measured, or more.
     ///
     /// Caught: the copying above, over a larger area than the other bound
-    /// needs. Each cell of it counts about 22 for each line feed, and over a
-    /// screen full of sized text the copying is caught from between 1,584 and
-    /// 1,632 cells on 80 columns by 24 rows, and between 2,640 and 2,800 on 132
-    /// by 40.
+    /// needs. Each cell more of that area adds about 20 to what each line feed
+    /// counts, and over a screen full of sized text the copying is caught from
+    /// between 1,584 and 1,632 cells on 80 columns by 24 rows, and between 2,640
+    /// and 2,800 on 132 by 40.
     ///
     /// Not caught: a smaller area, which half the width of either grid is, and
     /// narrow grids. A screen that has held less sized text counts less, and
