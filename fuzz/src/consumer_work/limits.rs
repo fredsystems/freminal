@@ -36,13 +36,33 @@ pub enum Bounded {
     ///
     /// Largest measured: 4.5 million, and 122 per item.
     Search,
-    /// The bytes compressed scrollback and the hyperlinks take, against the
-    /// bytes that built them.
+    /// The bytes of hyperlink text held outside the compressed blocks, against
+    /// the bytes that built the state. A link's text is held once, so this is
+    /// at most what was sent to open links: measured never over the expanded
+    /// bytes, among about 9,000 inputs. The fixed part is two of the longest
+    /// link, so a passing duplicate is not a finding.
     ///
-    /// Largest measured: 38,912 bytes, and 1.0 per byte sent. The bound is low
-    /// enough that a 16 KiB link copied into every compressed block it crosses
-    /// is over it: that takes about 500,000 bytes for 25,000 sent.
-    Scrollback,
+    /// Caught: copies adding more than that, for a link of [`MAX_URL_BYTES`]
+    /// three or more beside an input of its own size. Not caught: fewer, or
+    /// copies of short links that stay within the bytes sent.
+    ///
+    /// [`MAX_URL_BYTES`]: freminal_common::buffer_states::url::MAX_URL_BYTES
+    LinkText,
+    /// The bytes the compressed scrollback blocks take, their packed link text
+    /// included, against the bytes that built the state.
+    ///
+    /// Largest measured, with links of every legal length: 31,585 bytes for
+    /// 39,996, and 29,120 for 25,678. The bound is three times those or more.
+    ///
+    /// Caught: what takes a block store over it, such as a link of 4 KiB or
+    /// more that does not compress, or any link of [`MAX_URL_BYTES`] kept
+    /// uncompressed, copied into each of eight or more blocks by an input of
+    /// about 16,000 bytes. Not caught: fewer copies, copies that compress to
+    /// almost nothing, and link text held by rows that are compacted but not
+    /// yet in a block, which the buffer's own count leaves out.
+    ///
+    /// [`MAX_URL_BYTES`]: freminal_common::buffer_states::url::MAX_URL_BYTES
+    Blocks,
 }
 
 impl Bounded {
@@ -51,7 +71,8 @@ impl Bounded {
         let (fixed, per_item) = match self {
             Self::KeptShaping | Self::NewShaping => (50_000_000, 4_000),
             Self::Search => (1_000_000, 400),
-            Self::Scrollback => (131_072, 4),
+            Self::LinkText => (16_384, 1),
+            Self::Blocks => (16_384, 3),
         };
         Limit { fixed, per_item }
     }
@@ -99,11 +120,12 @@ pub const fn check(what: Bounded, amount: u64, items: u64) -> Result<(), Over> {
 mod tests {
     use super::*;
 
-    const ALL: [Bounded; 4] = [
+    const ALL: [Bounded; 5] = [
         Bounded::KeptShaping,
         Bounded::NewShaping,
         Bounded::Search,
-        Bounded::Scrollback,
+        Bounded::LinkText,
+        Bounded::Blocks,
     ];
 
     #[test]

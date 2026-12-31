@@ -115,14 +115,14 @@ pub const CONSUMERS: &[Consumer] = &[
         prepared: Prepared::Fed,
         operation: Operation::Snapshot,
         reads: Reads::Line,
-        limit: limit(500_000, 50),
+        limit: limit(200_000, 40),
     },
     Consumer {
         name: "build_snapshot after one more character",
         prepared: Prepared::Redrawn,
         operation: Operation::Snapshot,
         reads: Reads::Line,
-        limit: limit(300_000, 25),
+        limit: limit(150_000, 18),
     },
     // A window searches only the rows it shows, so a wrapped line is read whole
     // only when all of it is on screen.
@@ -152,14 +152,14 @@ pub const CONSUMERS: &[Consumer] = &[
         prepared: Prepared::Fed,
         operation: Operation::Extract(SelectionShape::Linear, Extent::Window),
         reads: Reads::Window,
-        limit: limit(60_000, 20),
+        limit: limit(20_000, 10),
     },
     Consumer {
         name: "block selection text on screen",
         prepared: Prepared::Fed,
         operation: Operation::Extract(SelectionShape::Block, Extent::Window),
         reads: Reads::Window,
-        limit: limit(60_000, 20),
+        limit: limit(20_000, 10),
     },
     Consumer {
         name: "linear selection text of everything",

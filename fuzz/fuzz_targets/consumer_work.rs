@@ -15,8 +15,9 @@
 //!   cells;
 //! - the counted work of each is at most a fixed amount plus a multiple of
 //!   what it reads;
-//! - compressed scrollback and hyperlink text are at most a fixed amount plus a
-//!   multiple of the bytes that built them.
+//! - compressed scrollback blocks, and the hyperlink text held outside them,
+//!   are each at most a fixed amount plus a multiple of the bytes that built
+//!   them.
 //!
 //! Not seen by the work counter: bulk byte operations such as the `memcmp`
 //! that compares two links. The work of building a snapshot is not counted

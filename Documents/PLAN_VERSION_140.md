@@ -6434,22 +6434,34 @@ cost.
 - **Speed:** the full pipeline managed about 2 executions per second in the audit on 64 KB inputs,
   and a direct call thousands. Expanded size is capped so the target stays above 100 per second.
 
-**Done (2026-12-30), with two things it does not do.** Two ten-minute runs found nothing. Every oracle
-was seen to fail on a planted fault, next to a control that passed: a stale line, a search missing a cell,
-quadratic work in shaping and in search, and link text counted once per row.
+**Done (2026-12-30), with two things it does not do.** Three runs, 25 minutes in all, found nothing.
+Every oracle was seen to fail on a planted fault, next to a control that passed: a stale line, a search
+missing a cell, quadratic work in shaping and in search, and link text counted once per row. The target
+refuses to start when the GUI crate is not counted, which was tried by building only that crate without
+the flags: a known shaping call then counts 35,710 instead of 111,980, so a test for zero would pass.
 
 - **It does not catch Task 270's shaping stall.** Run against the crates from before that task, the link
   cost in shaping counted 7 times today's and stayed inside what ordinary inputs reach. Hashing and
-  comparing text run in library code the counter does not see, and a link here is at most 32 KiB. Task
-  270's own tests are the guard. The memory oracle does catch the old copies of link text in scrollback:
-  821,583 bytes where today's code holds 1,115.
-- **It runs at 51 to 67 executions a second, not 100,** on a machine shared with other work. An empty
-  input costs 4 ms, mostly reading the counters. The two ways to 100 were counting only some steps, or
-  an expansion cap so low that the memory oracle missed the fault above. The checks were kept.
+  comparing text run in library code the counter does not see. Task 270's own tests are the guard.
+- **It misses its speed.** Ten-minute runs gave 51 and 67 executions a second, and a five-minute run
+  under a load of 29 to 36 gave 28. An empty input costs 4 ms, mostly reading the counters. The two ways to
+  100 were counting only some steps, or a low expansion cap; the checks were kept.
+
+The memory oracle catches the old copies of link text in scrollback. Bytes held in compressed blocks, with
+the code from before Task 270 and today's (which also holds the link once, outside the blocks):
+
+| Link across the blocks        | Old code | Allowed | Today |
+| ----------------------------- | -------- | ------- | ----- |
+| 8,192 bytes, varied text      | 261,345  | 65,557  | 1,870 |
+| 8,192 bytes, one letter       | 130,451  | 65,557  | 1,870 |
+| 4,096 bytes, varied text      | 131,576  | 53,269  | 1,870 |
+| 4,096 bytes, one letter       | 66,185   | 53,269  | 1,870 |
+
+It misses fewer than about eight copies of the longest link, copies that compress to almost nothing, and
+link text in rows that are compacted but not yet in a block, which the buffer's own count leaves out.
 
 Nothing in the GUI crate was made more visible or changed. No other target compiles it, but the
-required `fuzz-replay` job now does, once. A clean build of this target takes 192 s, and of
-`terminal_state` 76 s.
+required `fuzz-replay` job now does, three times: for clippy, for the unit tests and for the target.
 
 #### 269.5 — Counted assertion and growth feedback in `terminal_state`
 
@@ -6563,6 +6575,20 @@ Depends on Task 270 being on `main`: it updates one seed and adds two, one of th
   hash now end with one, and a missing hash and a wrong one each have a seed.
   **Verification:** a test for each target runs every seed through the target's own decoder; seeds refused
   on purpose are listed with the error expected. **Status:** fixed in 269.7.
+- **269.C3 — A new `consumer_work` seed tested nothing.** Found by the review of the branch, in the seed
+  meant to hold one link across scrollback blocks. It sent 16 KiB, the terminal refuses a link over
+  8,192 bytes, and its test checked only what was sent and an upper bound on memory. One link argument in
+  eight was dead the same way, with 18 region and 64 erase arguments of 256. **Impact:** the memory limit had
+  been justified with a link that cannot exist, and was too loose. **Approach:** arguments the terminal
+  refuses are never made; the bound is split in two and lowered to the figures above. **Verification:** a
+  test for every token and every seed looks at the emulator's state, not at the bytes sent. **Status:**
+  fixed in 269.4's review commit.
+- **269.C4 — `fuzz-replay` could outlast its time limit.** Found by the same review. Without a cache it takes
+  about an hour of processor time, on a job limited to 30 minutes, and only a run that succeeds saves the
+  cache. **Impact:** a changed lock file could fail the required job on every retry. **Approach:** 60 minutes, for
+  `fuzz-smoke` too. **Verification:** the first cold run on a hosted runner, for time and for disk space (the
+  builds left 11 GB here). **Status:** limit raised in 269.8; that run is to be watched when the branch is
+  pushed.
 
 ---
 

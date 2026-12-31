@@ -14,6 +14,7 @@
 //! repeat or a scroll makes out of a few of them.
 
 use freminal_buffer::url_detect::AUTO_DETECT_SCHEMES;
+use freminal_common::buffer_states::url::MAX_URL_BYTES;
 
 /// Bytes of the header.
 pub const HEADER_BYTES: usize = 3;
@@ -26,6 +27,10 @@ pub const EXPANDED_CAP: usize = 40_000;
 
 /// Most steps one input has, the final one included.
 pub const MAX_STEPS: usize = 4;
+
+/// Links are `2^MIN_LINK_EXPONENT` bytes to the longest the terminal accepts.
+const MIN_LINK_EXPONENT: u32 = 4;
+const MAX_LINK_EXPONENT: u32 = MAX_URL_BYTES.ilog2();
 
 /// Counts are `2^0` to `2^(COUNT_EXPONENTS - 1)`.
 const COUNT_EXPONENTS: u8 = 13;
@@ -180,14 +185,16 @@ pub const fn repeat_count(count: u8) -> usize {
 
 /// The text of the link `arg` names.
 ///
-/// Its length is `2^e` bytes, `e` the low four bits of `arg` and at least 4; the
-/// top bit picks a body that does not compress over one that is a single
-/// repeated letter. `variant` changes the last byte only, so two variants are
-/// nearly the same link.
+/// Its length is `2^e` bytes, `e` the low four bits of `arg` held between 4 and
+/// the exponent of [`MAX_URL_BYTES`]: a longer link is refused, and the text
+/// after it would carry none. The top bit picks a body that does not compress
+/// over one that is a single repeated letter. `variant` changes the last byte
+/// only, so two variants are nearly the same link.
 #[must_use]
 pub fn link_url(arg: u8, variant: u8) -> String {
     const PREFIX: &str = "http://a.b/";
-    let length = 1_usize << (arg & 0x0f).max(4);
+    let exponent = u32::from(arg & 0x0f).clamp(MIN_LINK_EXPONENT, MAX_LINK_EXPONENT);
+    let length = 1_usize << exponent;
     let body = length - PREFIX.len() - 1;
     let mut url = String::with_capacity(length);
     url.push_str(PREFIX);
@@ -328,9 +335,11 @@ fn edit_unit(arg: u8, count: usize) -> Unit {
         .checked_sub(ROW_EDITS.len())
         .and_then(|index| LINE_EDITS.get(index));
     match (on_row, on_lines) {
-        // Erasing takes a selector, not a count.
+        // Erasing takes a selector, not a count. In the line there are three,
+        // in the display a fourth that clears the history.
         (Some(&final_byte @ ('K' | 'J')), _) => {
-            format!("\x1b[{}{final_byte}", usize::from(arg / 16) % 4)
+            let selectors = if final_byte == 'K' { 3 } else { 4 };
+            format!("\x1b[{}{final_byte}", usize::from(arg / 16) % selectors)
                 .into_bytes()
                 .into()
         }
@@ -360,9 +369,12 @@ fn single_unit(token: Token, arg: u8, count: usize) -> Option<Unit> {
         }
         // A scrolling region between two rows, or none.
         Token::Region if arg == 0 => b"\x1b[r".as_slice().into(),
-        Token::Region => format!("\x1b[{};{}r", 1 + arg % 4, 2 + usize::from(arg) % 23)
-            .into_bytes()
-            .into(),
+        Token::Region => {
+            // The bottom is below the top, or the region is refused.
+            let top = 1 + usize::from(arg) % 4;
+            let bottom = (2 + usize::from(arg) % 23).max(top + 1);
+            format!("\x1b[{top};{bottom}r").into_bytes().into()
+        }
         Token::CursorTo => format!("\x1b[{};{count}H", usize::from(arg) + 1)
             .into_bytes()
             .into(),
@@ -582,8 +594,11 @@ mod tests {
 
     #[test]
     fn link_text_has_the_length_asked_for_and_variants_differ_in_the_last_byte() {
-        for (arg, length) in [(0, 16), (5, 32), (13, 8_192), (0x8e, 16_384)] {
+        for (arg, length) in [(0, 16), (5, 32), (13, 8_192), (0x8e, 8_192)] {
             assert_eq!(link_url(arg, 0).len(), length, "{arg}");
+        }
+        for arg in 0..=u8::MAX {
+            assert!(link_url(arg, 0).len() <= MAX_URL_BYTES, "{arg}");
         }
         let (a, b) = (link_url(10, 0), link_url(10, 1));
         assert_eq!(a[..a.len() - 1], b[..b.len() - 1]);

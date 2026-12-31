@@ -20,8 +20,10 @@
 //! Given several logs, each target's coverage right after loading (the `cov`
 //! of its first stats line, printed when the first fork job ends) is compared
 //! with that of the log given before, and a fall of more than a tenth is
-//! flagged: a pulled corpus that no longer reaches the code it did. The flag
-//! is text in the report and does not change the exit code.
+//! flagged: a pulled corpus that no longer reaches the code it did. A target
+//! that had the figure and now prints none, or is not in the newer log at all,
+//! is named too. The flags are text in the report and do not change the exit
+//! code.
 //!
 //! All arithmetic is integer: durations are whole seconds, shares are whole
 //! percents and exec/s is total executions over the last reported time.
@@ -135,14 +137,23 @@ fn loaded_cov(run: &Run, name: &str) -> Option<u64> {
 }
 
 /// A line for every target of `run` whose coverage after loading is more than
-/// a tenth below what it was in `previous`. A target without the figure in
-/// either run is left out.
+/// a tenth below what it was in `previous`, or that had the figure there and
+/// has none in `run`; then one for every target with the figure in `previous`
+/// that `run` does not hold at all. A target without the figure in `previous`
+/// is left out.
 fn coverage_falls(previous: &Run, run: &Run) -> String {
     let mut out = String::new();
     for target in &run.targets {
-        let Some((before, now)) =
-            loaded_cov(previous, &target.name).zip(loaded_cov(run, &target.name))
-        else {
+        let Some(before) = loaded_cov(previous, &target.name) else {
+            continue;
+        };
+        let Some(now) = loaded_cov(run, &target.name) else {
+            let _ = writeln!(
+                out,
+                "\n**No coverage figure:** `{}` loaded with cov {before} in {} ({}) and printed \
+                 none in {} ({}).",
+                target.name, previous.name, previous.date, run.name, run.date,
+            );
             continue;
         };
         if before.saturating_sub(now).saturating_mul(10) > before {
@@ -151,6 +162,19 @@ fn coverage_falls(previous: &Run, run: &Run) -> String {
                 "\n**Coverage fell:** `{}` loaded with cov {before} in {} ({}) and {now} in {} \
                  ({}), more than a tenth less.",
                 target.name, previous.name, previous.date, run.name, run.date,
+            );
+        }
+    }
+    // Removed or renamed, or the run stopped before it: not a crash by itself.
+    for target in &previous.targets {
+        if run.targets.iter().any(|now| now.name == target.name) {
+            continue;
+        }
+        if let Some(before) = loaded_cov(previous, &target.name) {
+            let _ = writeln!(
+                out,
+                "\nNot in {} ({}): `{}`, which loaded with cov {before} in {} ({}).",
+                run.name, run.date, target.name, previous.name, previous.date,
             );
         }
     }
@@ -681,15 +705,35 @@ mod tests {
     }
 
     #[test]
-    fn a_target_without_a_figure_in_either_run_is_not_compared() {
+    fn a_target_without_a_figure_before_is_not_compared() {
         let full = run_loading("a.log", &[("t", Some(1000))]);
-        for other in [
-            run_loading("b.log", &[("t", None)]),
-            run_loading("b.log", &[("u", Some(1))]),
-        ] {
-            assert_eq!(coverage_falls(&full, &other), "");
-            assert_eq!(coverage_falls(&other, &full), "");
-        }
+        let silent = run_loading("b.log", &[("t", None)]);
+        assert_eq!(coverage_falls(&silent, &full), "");
+        assert_eq!(coverage_falls(&silent, &silent), "");
+    }
+
+    #[test]
+    fn a_target_that_printed_a_figure_before_and_none_now_is_named() {
+        let before = run_loading("old.log", &[("t", Some(1000))]);
+        let after = run_loading("new.log", &[("t", None)]);
+
+        assert_eq!(
+            coverage_falls(&before, &after),
+            "\n**No coverage figure:** `t` loaded with cov 1000 in old.log (2026-01-01) and \
+             printed none in new.log (2026-01-01).\n"
+        );
+    }
+
+    #[test]
+    fn a_target_missing_from_the_newer_run_is_named_and_not_called_a_fall() {
+        let before = run_loading("old.log", &[("t", Some(1000)), ("silent", None)]);
+        let after = run_loading("new.log", &[("u", Some(1))]);
+
+        assert_eq!(
+            coverage_falls(&before, &after),
+            "\nNot in new.log (2026-01-01): `t`, which loaded with cov 1000 in old.log \
+             (2026-01-01).\n"
+        );
     }
 
     #[test]

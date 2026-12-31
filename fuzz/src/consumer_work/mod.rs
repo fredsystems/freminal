@@ -11,3 +11,5 @@ pub mod limits;
 pub mod session;
 pub mod shaped_eq;
 pub mod simple_search;
+#[cfg(test)]
+mod token_effects;

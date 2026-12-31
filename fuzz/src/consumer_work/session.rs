@@ -24,11 +24,43 @@ use crate::consumer_work::simple_search;
 use crate::work::Counting;
 
 /// Cell size in pixels, before and after any resize.
-const CELL_PX: (usize, usize) = (8, 16);
+pub(super) const CELL_PX: (usize, usize) = (8, 16);
 
 /// Run once before the first input, so that what is set up on first use is not
 /// counted against it.
 const WARM_UP: &[u8] = &[0, 0, 0, 65, 3, 0, 95, 1, 1, 105, 3, 9, 112, 0, 0, 65, 1, 0];
+
+/// The least one shaping of the probe screen counts in a build whose GUI crate
+/// is counted.
+///
+/// The work counter's own checks show only that this crate and the parser are
+/// counted, and a GUI crate built without the flags would leave every bound on
+/// its work trivially true.
+///
+/// Measured: 111,980, and 35,710 with the GUI crate alone built without the
+/// flags, from what it instantiates in counted crates.
+const LEAST_PROBE_SHAPING: u64 = 65_000;
+
+/// The same for one search of the probe screen.
+///
+/// Measured: 12,489, and 2,620 with the GUI crate built without the flags.
+const LEAST_PROBE_SEARCH: u64 = 6_000;
+
+/// The columns and rows of the probe screen.
+const PROBE_GRID: (usize, usize) = (80, 24);
+
+/// Whether `work`, the count of `call`, is at least `least`. `None` is a build
+/// with counting left out.
+const fn counted_enough(
+    call: &'static str,
+    work: Option<u64>,
+    least: u64,
+) -> Result<(), SetupError> {
+    match work {
+        Some(work) if work < least => Err(SetupError::GuiUncounted { call, work, least }),
+        _ => Ok(()),
+    }
+}
 
 /// What a step got wrong. None of them says what the terminal holds: that is
 /// the program's output.
@@ -77,6 +109,12 @@ impl fmt::Display for Failure {
 pub enum SetupError {
     Font(freminal::gui::font_manager::FontManagerError),
     Query(QueryError),
+    /// A call into the GUI crate counted less than it can have run.
+    GuiUncounted {
+        call: &'static str,
+        work: u64,
+        least: u64,
+    },
 }
 
 impl fmt::Display for SetupError {
@@ -84,6 +122,11 @@ impl fmt::Display for SetupError {
         match self {
             Self::Font(error) => write!(f, "font setup: {error}"),
             Self::Query(error) => write!(f, "query setup: {error}"),
+            Self::GuiUncounted { call, work, least } => write!(
+                f,
+                "the GUI crate is not counted: {call} counted {work}, under the {least} it runs \
+                 at least"
+            ),
         }
     }
 }
@@ -132,7 +175,8 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`SetupError`] when the fonts or a query cannot be set up.
+    /// [`SetupError`] when the fonts or a query cannot be set up, or when
+    /// `counting` does not see the work of the GUI crate.
     pub fn new(counting: Counting) -> Result<Self, SetupError> {
         let fonts = bundled_fonts()?;
         let cell_width = f32::from(u16::try_from(fonts.cell_width()).unwrap_or(u16::MAX));
@@ -156,7 +200,34 @@ impl Session {
         // A fault here is found again by any input that reaches it.
         let _ = session.run(WARM_UP);
         session.counting = counting;
+        session.check_gui_is_counted()?;
         Ok(session)
+    }
+
+    /// Shape and search a screen full of one letter, and require that each
+    /// counted what it must have run.
+    fn check_gui_is_counted(&mut self) -> Result<(), SetupError> {
+        let (columns, rows) = PROBE_GRID;
+        let (mut emulator, _replies) = TerminalEmulator::new_headless(None);
+        emulator.handle_resize_event(columns, rows, CELL_PX.0, CELL_PX.1);
+        emulator.handle_incoming_data(&vec![b'a'; columns * rows]);
+        let snapshot = emulator.build_snapshot();
+        let shaped = self.shape(
+            &snapshot,
+            &mut ShapingCache::new(),
+            LigatureShaping::Disabled,
+        );
+        let buffer = emulator.internal.handler.buffer();
+        let (chars, widths) = buffer.search_text_corpus();
+        let searched = self.queries.first().map(|query| {
+            self.counting.measure(|| {
+                SearchText::extract(&chars, &widths, buffer.clusters(), buffer.row_base())
+                    .scan(query, &mut Uninterrupted)
+            })
+        });
+        let search_work = searched.and_then(|(_, work)| work);
+        counted_enough("shaping", shaped.new_work, LEAST_PROBE_SHAPING)?;
+        counted_enough("search", search_work, LEAST_PROBE_SEARCH)
     }
 
     /// Run `data` and check every step.
@@ -204,12 +275,13 @@ impl Session {
             self.search(&emulator, plan, step).map_err(fail)?;
 
             let heap = emulator.internal.handler.buffer().heap_bytes();
-            check(
-                Bounded::Scrollback,
-                count(heap.blocks_bytes + heap.url_bytes),
-                count(this.expanded),
-            )
-            .map_err(|over| fail(Fault::Bound(over)))?;
+            for (what, held) in [
+                (Bounded::LinkText, heap.url_bytes),
+                (Bounded::Blocks, heap.blocks_bytes),
+            ] {
+                check(what, count(held), count(this.expanded))
+                    .map_err(|over| fail(Fault::Bound(over)))?;
+            }
         }
         Ok(())
     }
@@ -313,7 +385,7 @@ impl Session {
 }
 
 /// Feed a step's action to the emulator, as the GUI's requests would.
-fn apply(emulator: &mut TerminalEmulator, action: Action) {
+pub(super) fn apply(emulator: &mut TerminalEmulator, action: Action) {
     match action {
         Action::Draw => {}
         Action::Scroll { rows_back } => emulator.set_requested_scroll_offset(rows_back),
@@ -365,6 +437,9 @@ fn visible_items(snapshot: &TerminalSnapshot) -> u64 {
 mod tests {
     use freminal::gui::font_manager::{FaceId, GlyphStyle};
 
+    use freminal_buffer::row::Row;
+    use freminal_common::buffer_states::url::{MAX_URL_BYTES, Url};
+
     use super::*;
     use crate::consumer_work::input::{Step, link_url};
     use crate::corpus_files::seeds;
@@ -386,6 +461,52 @@ mod tests {
             apply(&mut emulator, *action);
         }
         emulator
+    }
+
+    /// A cell of a replayed buffer.
+    struct Cell {
+        colors: String,
+        url: Option<Arc<Url>>,
+    }
+
+    /// Every cell of the history and the screen, oldest row first, read back
+    /// through snapshots as the GUI scrolls.
+    fn cells(emulator: &mut TerminalEmulator) -> Vec<Cell> {
+        emulator.set_requested_scroll_offset(0);
+        let first = emulator.build_snapshot();
+        let (rows, height) = (first.max_scroll_offset, first.term_height);
+        let mut cells = Vec::new();
+        let mut read = 0;
+        for top in (0..=rows).step_by(height) {
+            emulator.set_requested_scroll_offset(rows - top);
+            let snapshot = emulator.build_snapshot();
+            let mut row = top;
+            for (at, character) in snapshot.visible_chars.iter().enumerate() {
+                if matches!(character, TChar::NewLine) {
+                    row += 1;
+                } else if row >= read {
+                    let tag = snapshot
+                        .visible_tags
+                        .iter()
+                        .find(|tag| (tag.start..tag.end).contains(&at))
+                        .unwrap();
+                    cells.push(Cell {
+                        colors: format!("{:?}", tag.colors),
+                        url: tag.url.clone(),
+                    });
+                }
+            }
+            read = top + height;
+        }
+        cells
+    }
+
+    /// The cells that carry a link.
+    fn linked(cells: &[Cell]) -> Vec<(&Cell, &str)> {
+        cells
+            .iter()
+            .filter_map(|cell| Some((cell, cell.url.as_ref()?.url.as_str())))
+            .collect()
     }
 
     fn sent(plan: &Plan) -> String {
@@ -434,43 +555,118 @@ mod tests {
         }
     }
 
+    fn distinct<'a>(links: &[(&Cell, &'a str)]) -> HashSet<&'a str> {
+        links.iter().map(|(_, url)| *url).collect()
+    }
+
+    /// The linked cells of the buffer's uncompressed rows, and how many
+    /// separate copies of link text they hold. A snapshot cannot say: it
+    /// merges equal neighbouring runs.
+    fn copies_held(emulator: &TerminalEmulator) -> (usize, usize) {
+        let held: Vec<_> = emulator
+            .internal
+            .handler
+            .buffer()
+            .rows()
+            .iter()
+            .flat_map(Row::cells)
+            .filter_map(|cell| cell.tag().url.as_ref().map(Arc::as_ptr))
+            .collect();
+        (held.len(), held.iter().collect::<HashSet<_>>().len())
+    }
+
     #[test]
     fn the_one_link_seed_carries_it_over_alternating_styles() {
         let plan = seed("one-link-alternating-styles");
-        let text = sent(&plan);
-        assert_eq!(text.matches("\x1b]8;;http").count(), 1);
-        let linked = text.split_once(&link_url(11, 0)).unwrap().1;
-        let linked = linked.split_once("\x1b]8;;").unwrap().0;
-        assert_eq!(linked.matches('x').count(), 2_048);
-        assert!(linked.contains("\x1b[31mx\x1b[32mx"));
+        assert_eq!(sent(&plan).matches("\x1b]8;;http").count(), 1);
+        let cells = cells(&mut replay(&plan));
+        let links = linked(&cells);
+        assert_eq!(distinct(&links), HashSet::from([link_url(11, 0).as_str()]));
+        assert_eq!(links.len(), 2_048);
+        assert!(
+            links
+                .windows(2)
+                .all(|pair| pair[0].0.colors != pair[1].0.colors)
+        );
     }
 
     #[test]
     fn the_two_link_seed_interleaves_nearly_identical_links() {
-        let text = sent(&seed("two-near-links-interleaved"));
+        let cells = cells(&mut replay(&seed("two-near-links-interleaved")));
+        let links = linked(&cells);
         let (a, b) = (link_url(8, 0), link_url(8, 1));
-        assert!(text.contains(&format!("{a}\x1b\\x\x1b]8;;\x1b\\\x1b]8;;{b}\x1b\\y")));
-        assert_eq!(text.matches(&a).count(), 32);
-        assert_eq!(text.matches(&b).count(), 32);
+        assert_eq!(a[..a.len() - 1], b[..b.len() - 1]);
+        assert_ne!(a, b);
+        assert_eq!(links.len(), 64);
+        assert!(links.chunks(2).all(|pair| pair[0].1 == a && pair[1].1 == b));
     }
 
     #[test]
-    fn the_twice_sent_seed_opens_one_link_twice() {
-        let text = sent(&seed("one-link-sent-twice"));
-        assert_eq!(text.matches(&link_url(13, 0)).count(), 2);
-        assert_eq!(text.matches("\x1b]8;;http").count(), 2);
+    fn the_twice_sent_seed_holds_two_copies_until_the_history_is_compressed() {
+        let mut plan = seed("one-link-sent-twice");
+        let url = link_url(13, 0);
+        assert_eq!(url.len(), MAX_URL_BYTES);
+
+        let cells_now = cells(&mut replay(&plan));
+        let links = linked(&cells_now);
+        assert_eq!(distinct(&links), HashSet::from([url.as_str()]));
+        assert_eq!(links.len(), 2);
+
+        // The first step ends before anything is compressed, which stores
+        // equal links as one.
+        plan.steps.truncate(1);
+        assert_eq!(copies_held(&replay(&plan)), (2, 2));
     }
 
     #[test]
     fn the_across_blocks_seed_keeps_one_link_over_many_compressed_blocks() {
+        let mut emulator = replay(&seed("one-link-across-blocks"));
+        let url = link_url(0x8d, 0);
+        assert_eq!(url.len(), MAX_URL_BYTES);
+        let heap = emulator.internal.handler.buffer().heap_bytes();
+        let cells = cells(&mut emulator);
+        let links = linked(&cells);
+        assert_eq!(distinct(&links), HashSet::from([url.as_str()]));
+        // Two columns, so more than eight blocks of 256 rows carry it.
+        assert!(links.len() > 2 * 8 * 256, "{}", links.len());
+        // Held once, however many blocks share it.
+        assert_eq!(heap.url_bytes, url.len());
+        assert!(heap.blocks_bytes > 0);
+        assert!(heap.blocks_bytes < url.len(), "{}", heap.blocks_bytes);
+    }
+
+    /// A copy of the link in each compressed block, held uncompressed, is over
+    /// the bound that holds what the buffer keeps now.
+    #[test]
+    fn a_link_copied_into_each_block_is_over_the_bound() {
         let plan = seed("one-link-across-blocks");
-        assert_eq!(sent(&plan).matches(&link_url(0x8e, 0)).count(), 1);
+        let expanded = count(plan.steps.last().unwrap().expanded);
         let emulator = replay(&plan);
         let buffer = emulator.internal.handler.buffer();
-        // More than eight blocks of 256 rows.
-        assert!(buffer.rows().len() > 2_048);
-        let heap = buffer.heap_bytes();
-        assert!(heap.blocks_bytes + heap.url_bytes < 2 * link_url(0x8e, 0).len() + 4_096);
+        let held = buffer.heap_bytes().blocks_bytes;
+        // A block holds at most 256 rows, so there are at least this many.
+        let blocks = (buffer.rows().len() - plan.rows) / 256;
+        assert!(blocks >= 8, "{blocks}");
+
+        assert_eq!(check(Bounded::Blocks, count(held), expanded), Ok(()));
+        let copied = held + blocks * MAX_URL_BYTES;
+        assert!(check(Bounded::Blocks, count(copied), expanded).is_err());
+    }
+
+    #[test]
+    fn a_count_too_low_for_the_gui_crate_is_refused() {
+        for least in [LEAST_PROBE_SHAPING, LEAST_PROBE_SEARCH] {
+            assert!(counted_enough("call", Some(least), least).is_ok());
+            assert!(counted_enough("call", None, least).is_ok());
+            assert!(counted_enough("call", Some(least - 1), least).is_err());
+        }
+        // What the probe counts with the GUI crate built without the flags.
+        assert!(counted_enough("shaping", Some(35_710), LEAST_PROBE_SHAPING).is_err());
+        let refused = counted_enough("search", Some(2_620), LEAST_PROBE_SEARCH).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the GUI crate is not counted: search counted 2620, under the 6000 it runs at least"
+        );
     }
 
     #[test]

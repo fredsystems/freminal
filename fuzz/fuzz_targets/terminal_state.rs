@@ -205,7 +205,8 @@ thread_local! {
 
 /// What the GUI feeds the emulator for the Reset Terminal action: CAN, CAN, then
 /// `ESC <` and RIS. Copied from `RESET_TERMINAL_BYTES` in the `freminal` binary
-/// crate, which this crate cannot depend on.
+/// crate: this target is built without the GUI crate, which only targets that
+/// need the `gui` feature link.
 const RESET_TERMINAL_BYTES: &[u8] = b"\x18\x18\x1b<\x1bc";
 
 /// Cell size before the resize, in pixels.
