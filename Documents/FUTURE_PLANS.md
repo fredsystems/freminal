@@ -2282,6 +2282,32 @@ code.
 
 ---
 
+### B.146 — A Row That Ever Held Sized Text Makes Margin Scrolls Slower
+
+**Severity: Low** | **Reference: Task 269, 2026-12-31. Counted work, not time**
+
+`raised_block_marks` (`freminal-buffer/src/buffer/scroll.rs`) reads every cell between the left and
+right margins, at every scroll, on any row that holds sized text (OSC 66) or ever has: the mark on
+such a row is not taken away when the text is. A batch of 64 line feeds on a 132x40 screen then
+counts about 1,196,000 units of work instead of about 325,000, close to four times.
+
+**It is also why a fuzzing check is weak.** The `consumer_work` target holds line feeds to a limit so
+that copying the cells between margins one by one cannot come back unnoticed. Because of this scan,
+an input that sent sized text needs a much higher limit, and with margins at half the width of the
+screen that copying would be missed. Once the scan is gone, the two limits can be one.
+
+**Why it is low, and not an advisory.** It costs a fixed number of reads for each scroll, in the pane
+that sent the output, and Task 274's limit on a batch of output already bounds how long that pane
+can stand still.
+
+**Approach, not ruled:** take the mark away once no cell of the row belongs to a block, or keep the
+columns the blocks cover beside it. Every path that writes cells has to keep it right.
+**Verification:** measure `consumer_work`'s limits again and merge the two; the margin benchmarks in
+`buffer_row_bench` with a block on each row.
+**Trigger:** the next change to sized text or to scrolling between margins. **Scope:** Small to Medium.
+
+---
+
 ### B.136 — The Framebuffer Height Is Worked Out in Two Places
 
 **Severity: Low** | **Reference: Task 96, `96.C4`, `R96.19`. From reading the code, not run**

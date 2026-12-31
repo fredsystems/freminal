@@ -29,7 +29,7 @@ and plan document maintenance rules.
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–275, 277, 278                                                             | In progress |
+| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–278                                                                       | In progress |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                                                            | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
@@ -386,13 +386,14 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | Complete    | Task 83 (found it)            |
 | 267 | A Covered Dialog Still Answers Keys         | `PLAN_VERSION_140.md` (Task 267)              | Complete    | Task 83 (found it)            |
 | 268 | URL Detection Cost and Caps                 | `PLAN_VERSION_140.md` (Task 268)              | Complete    | None (from the 83a audit)     |
-| 269 | Fuzz Coverage of Buffer Consumers           | `PLAN_VERSION_140.md` (Task 269)              | In progress | None (from Task 268)          |
+| 269 | Fuzz the Consumers of Stored State          | `PLAN_VERSION_140.md` (Task 269)              | In progress | None (from Task 268)          |
 | 270 | OSC 8 Link Hashing and Comparison           | `PLAN_VERSION_140.md` (Task 270)              | Complete    | None (from Task 269)          |
 | 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | Complete    | 142, 195, 207, 213; from 269  |
 | 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | Complete    | Lands in Task 270 (R270.5)    |
 | 273 | Held-Writer Recording Test Hang (macOS)     | `PLAN_VERSION_140.md` (Task 273)              | Complete    | Task 259 (its tests)          |
 | 274 | A Time Limit for a Batch of Output          | `PLAN_VERSION_140.md` (Task 274)              | Complete    | None (from Task 271)          |
 | 275 | Pane Freeze When a Program Ends in a Flood  | `PLAN_VERSION_140.md` (Task 275)              | In progress | Task 274                      |
+| 276 | Copy and Resize of Compressed Scrollback    | `PLAN_VERSION_140.md` (Task 276)              | Stub        | Task 269 (its scaling tests)  |
 | 277 | Documentation Filter for `xtask-check`      | `PLAN_VERSION_140.md` (Task 277)              | Complete    | None (from the PCC audit)     |
 | 278 | Build Script Churn and `vergen`             | `PLAN_VERSION_140.md` (Task 278)              | In progress | None (absorbs B.145)          |
 
@@ -1140,6 +1141,7 @@ Update this section as tasks complete:
 | 266  | 2026-12-30 | 2026-12-30 | 266.1-266.6, C1-C5 (C2 B.133), R266.1-R266.14; B.132, B.134; closes B.127; PR #770 (`3fd3ae8f`)           |
 | 267  | 2026-12-30 | 2026-12-30 | 267.1-267.3, C1-C4 (C3 B.135), R267.1-R267.4; two review passes; PR #770 (`3fd3ae8f`)                     |
 | 268  | 2026-12-30 | 2026-12-30 | linear URL detection, caps; C1-C6 (C2 with Task 270), R268.1-R268.6; GHSA-6g2j-m943-5mcq; PR #769         |
+| 269  | 2026-12-30 |            | work counted, not timed; shaping, search, margins; 26 dead seeds; C1-C11, R269.1-R269.8 (C9 B.146)        |
 | 270  | 2026-12-30 | 2026-12-30 | OSC 8 link hashing and comparison; R270.1-R270.14; two advisories; absorbs 272; PR #772 (`a9989c77`)      |
 | 271  | 2026-12-30 | 2026-12-30 | margin cells moved, not copied; 0.46 ms to 5 us per line feed; R271.1-R271.6; PR #774 (`a1987678`)        |
 | 272  | 2026-12-30 | 2026-12-30 | landed inside Task 270 (R270.5); caps alone were not enough for scrollback memory; PR #772 (`a9989c77`)   |

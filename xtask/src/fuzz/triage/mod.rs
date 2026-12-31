@@ -53,7 +53,7 @@ pub use self::issue_body::BodyPart;
 pub use self::issue_body::{fuzz_issue_body, FuzzIssueBodyArgs};
 use self::{
     list::{parse_findings, Finding},
-    outcome::{classify_replay, Outcome},
+    outcome::{classify_replay, timed_outcome, Outcome},
     paths::{PathRedaction, ARTIFACTS_PLACEHOLDER, CARGO_PLACEHOLDER, TMP_PLACEHOLDER},
     render::{render_fragment, FragmentInput, REPLAY_DIR_NAME},
     select::select_for_replay,
@@ -62,6 +62,7 @@ use super::{
     args::replay_args,
     artifacts::FindingKind,
     build_targets,
+    counted::FuzzBinary,
     exit::run_captured,
     require_tools, resolve_against,
     sandbox::{ensure_inputs_visible, Sandbox},
@@ -133,8 +134,8 @@ pub struct FuzzTriageArgs {
 /// Whether a target's binary can be run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TargetBuild {
-    /// Built; the binary is here.
-    Ready(PathBuf),
+    /// Built; this is the binary.
+    Ready(FuzzBinary),
     /// The build failed.
     Failed,
 }
@@ -211,10 +212,10 @@ fn read_capped(path: &Path, limit: u64) -> Option<String> {
 /// Replay `input` with `binary`.
 fn replay(
     context: &ReplayContext<'_>,
-    binary: &Path,
+    binary: &FuzzBinary,
     input: &Path,
 ) -> (Outcome, Option<ReplayLog>) {
-    let run = ensure_inputs_visible(context.sandbox, &[binary, input]).and_then(|()| {
+    let run = ensure_inputs_visible(context.sandbox, &[&binary.path, input]).and_then(|()| {
         run_captured(
             context.sandbox,
             binary,
@@ -254,12 +255,6 @@ fn triage_one(
     started: Instant,
     finding: &Finding,
 ) -> (Outcome, Option<ReplayLog>) {
-    if finding.kind == FindingKind::SlowUnit {
-        return (
-            Outcome::NotReplayed("slow units do not fail a replay".to_owned()),
-            None,
-        );
-    }
     let Some(TargetBuild::Ready(binary)) = builds.get(&finding.target) else {
         return (
             Outcome::NotReplayed("the target did not build".to_owned()),
@@ -285,7 +280,17 @@ fn triage_one(
             None,
         );
     }
-    replay(context, binary, &input)
+    let (outcome, log) = replay(context, binary, &input);
+    if finding.kind == FindingKind::SlowUnit && outcome == Outcome::NotReproduced {
+        // The borrow of `log` ends with this statement, so it can be returned.
+        let timed = timed_outcome(
+            &log.as_ref()
+                .map(|log| String::from_utf8_lossy(&log.bytes))
+                .unwrap_or_default(),
+        );
+        return (timed, log);
+    }
+    (outcome, log)
 }
 
 /// Write the log and fragment of one finding under its target's `replay/`.
@@ -474,9 +479,7 @@ pub fn fuzz_triage(args: &FuzzTriageArgs) -> Result<()> {
         replay_limit: REPLAY_WALL_LIMIT,
         paths: &paths,
     };
-    // Slow units follow the replays: they cost no time, only a fragment.
-    let within: Vec<Finding> = selection.replay.into_iter().chain(selection.slow).collect();
-    let run = triage(&context, &builds, &within, &selection.over_cap);
+    let run = triage(&context, &builds, &selection.replay, &selection.over_cap);
     print_table(&run.results);
 
     let failed_builds: Vec<&str> = builds
@@ -501,12 +504,20 @@ pub fn fuzz_triage(args: &FuzzTriageArgs) -> Result<()> {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use super::*;
+    use super::{super::counted::BuildKind, *};
 
     /// A fuzz-binary stand-in: `sh` runs the input file as a script, so each
     /// finding's behaviour is the text of its artifact. Nothing freshly written
     /// is ever executed, so there is no exec-while-open race with other tests.
     const SHELL: &str = "/bin/sh";
+
+    /// [`SHELL`] as a binary that counts no work.
+    fn shell() -> FuzzBinary {
+        FuzzBinary {
+            path: PathBuf::from(SHELL),
+            build: BuildKind::Plain,
+        }
+    }
 
     const CRASH_SCRIPT: &str = "echo \"Running: $0\" >&2\n\
         echo \"thread '<unnamed>' panicked at src/x.rs:1:2:\" >&2\n\
@@ -527,7 +538,7 @@ mod tests {
     }
 
     fn ready() -> BTreeMap<String, TargetBuild> {
-        BTreeMap::from([("demo".to_owned(), TargetBuild::Ready(PathBuf::from(SHELL)))])
+        BTreeMap::from([("demo".to_owned(), TargetBuild::Ready(shell()))])
     }
 
     fn read(root: &Path, relative: &str) -> String {
@@ -535,8 +546,9 @@ mod tests {
     }
 
     /// Triage a crashing, a clean, a signal-killed, a mismatched-kind, an
-    /// out-of-memory and an unexpected-exit finding, plus a missing artifact, a
-    /// slow unit and one over the cap, all in `root/demo`.
+    /// out-of-memory and an unexpected-exit finding, plus a missing artifact,
+    /// three slow units (one timed, one that times out, one printing no
+    /// duration), and a crash and a slow unit over the cap, all in `root/demo`.
     fn stand_in_run(root: &Path) -> TriageRun {
         let demo = root.join("demo");
         fs::create_dir_all(demo.join("worker-logs")).unwrap();
@@ -547,6 +559,12 @@ mod tests {
             ("timeout-ddd", "exit 77\n"),
             ("oom-eee", "echo big >&2\nexit 71\n"),
             ("crash-fff", "exit 3\n"),
+            (
+                "slow-unit-zzz",
+                "echo \"Executed $0 in 3901 ms\" >&2\nexit 0\n",
+            ),
+            ("slow-unit-hung", "exit 70\n"),
+            ("slow-unit-mute", "echo fine\nexit 0\n"),
         ] {
             fs::write(demo.join(name), script).unwrap();
         }
@@ -556,12 +574,18 @@ mod tests {
             "thread 't' panicked at lib.rs:9:9:\nfrom the fork job\n",
         )
         .unwrap();
+        fs::write(
+            demo.join("worker-logs/slow-unit-zzz.log"),
+            "Slowest unit: 12 s:\n\
+             artifact_prefix='/a/'; Test unit written to /a/slow-unit-zzz\n",
+        )
+        .unwrap();
 
         let context = ReplayContext {
             artifacts_root: root,
             sandbox: Sandbox::None,
             time_budget: Duration::from_secs(60),
-            max_findings: 7,
+            max_findings: 10,
             replay_limit: Duration::from_secs(60),
             paths: &PathRedaction::none(),
         };
@@ -574,10 +598,14 @@ mod tests {
             "crash-fff",
             "crash-missing",
             "slow-unit-zzz",
+            "slow-unit-hung",
+            "slow-unit-mute",
         ]
         .map(finding)
         .to_vec();
-        let over = vec![finding("crash-overflow")];
+        let over = ["crash-overflow", "slow-unit-overflow"]
+            .map(finding)
+            .to_vec();
         triage(&context, &ready(), &within, &over)
     }
 
@@ -632,13 +660,25 @@ mod tests {
                     "crash-missing".to_owned(),
                     Outcome::ReplayFailed("the artifact file is missing".to_owned())
                 ),
+                ("slow-unit-zzz".to_owned(), Outcome::Timed { millis: 3901 }),
                 (
-                    "slow-unit-zzz".to_owned(),
-                    Outcome::NotReplayed("slow units do not fail a replay".to_owned())
+                    "slow-unit-hung".to_owned(),
+                    Outcome::Reproduced {
+                        what: "timeout",
+                        code: 70
+                    }
+                ),
+                (
+                    "slow-unit-mute".to_owned(),
+                    Outcome::ReplayFailed("the replay printed no duration".to_owned())
                 ),
                 (
                     "crash-overflow".to_owned(),
-                    Outcome::NotReplayed("more than 7 findings were listed".to_owned())
+                    Outcome::NotReplayed("more than 10 findings were listed".to_owned())
+                ),
+                (
+                    "slow-unit-overflow".to_owned(),
+                    Outcome::NotReplayed("more than 10 findings were listed".to_owned())
                 ),
             ]
         );
@@ -649,7 +689,7 @@ mod tests {
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let root = dir.path();
         let run = stand_in_run(root);
-        assert_eq!(run.results.len(), 9);
+        assert_eq!(run.results.len(), 12);
 
         // The crashing replay: log with the panic, fragment quoting it.
         let log = read(root, "demo/replay/crash-aaa.log");
@@ -709,14 +749,28 @@ mod tests {
             "{fragment}"
         );
 
+        // A timed slow unit keeps its replay log and states both durations.
+        assert!(read(root, "demo/replay/slow-unit-zzz.log").contains("in 3901 ms"));
+        let fragment = read(root, "demo/replay/slow-unit-zzz.md");
+        assert!(
+            fragment.contains("**Replay:** ran in 3.9 s when replayed on its own."),
+            "{fragment}"
+        );
+        assert!(
+            fragment.contains("Found at 12 s in the fuzz run."),
+            "{fragment}"
+        );
+        let fragment = read(root, "demo/replay/slow-unit-hung.md");
+        assert!(
+            fragment.contains("reproduced as timeout (exit code 70; found as slow unit)"),
+            "{fragment}"
+        );
+
         // Not replayed: no log, a fragment saying why.
-        for (name, why) in [
-            ("slow-unit-zzz", "slow units do not fail a replay"),
-            ("crash-overflow", "more than 7 findings were listed"),
-        ] {
+        for name in ["crash-overflow", "slow-unit-overflow"] {
             let fragment = read(root, &format!("demo/replay/{name}.md"));
             assert!(
-                fragment.contains(&format!("not replayed: {why}.")),
+                fragment.contains("not replayed: more than 10 findings were listed."),
                 "{fragment}"
             );
             assert!(!root.join(format!("demo/replay/{name}.log")).exists());

@@ -12,22 +12,34 @@
 # a target's exec/s or reach (compare `cov` / `ft` growth over the last
 # quarter of each target's run).
 #
-# The total is 93 minutes. A new target takes its minutes from a plateaued or
-# low-risk one so the total stays put; the 99-minute plan before the kitty
-# clipboard session target was already over it, and that target had no entry
-# (so it ran the 10-minute default). The parser target's three extra minutes
-# when it started running two parsers per input were added rather than taken:
-# no other entry was plateaued with minutes to spare, and 93 minutes plus the
-# job's overhead allowance stays far inside its time limit.
+# The total is 109 minutes. A new target takes its minutes from a plateaued or
+# low-risk one so the total stays put. The 99-minute plan before the kitty
+# clipboard session target was over the 93 minutes of that time, and that
+# target had no entry (so it ran the 10-minute default). The parser target's
+# three extra minutes when it started running two parsers per input were added
+# rather than taken: no other entry was plateaued with minutes to spare. So were
+# 16 of the 20 for the target that links the GUI. The total plus the job's
+# overhead allowance stays far inside its time limit.
 #
-# TEMPORARY: the total is 97 while multicell_ops has four extra minutes (see
+# TEMPORARY: the total is 113 while multicell_ops has four extra minutes (see
 # its entry). Nothing here expires on its own; put it back by hand.
 
 # Sits on the trust boundary (terminal output), grew every night, gained 1,030
 # edges on the first night with the newest code, and is the slowest per input.
 # Still the largest entry, trimmed to make room for the session targets, which
 # reach the protocols it cannot (their capabilities are closed here).
-terminal_state 31
+terminal_state 28
+# The GUI's shaping and search over the emulator's state: each input is fed,
+# shaped twice and searched at every step, so it is far slower than the parser
+# targets, and it is new. Its minutes must cover loading its corpus first: a
+# rehearsal with eight jobs took 224 and 286 seconds to load 3,400 inputs, so
+# four minutes left no time to fuzz, and the run still passed. If
+# `cargo xtask fuzz-report` says that it mostly loaded, give it more or shrink
+# the corpus. More jobs do not help: one process loads the whole corpus before any
+# job starts. A run that starts late is scaled down with the others while
+# loading takes as long as ever, so below about half its minutes (a start after
+# about 06:00 UTC) this target mostly loads.
+consumer_work 20
 # The host-media paths of terminal_state, against a private fixture, and now
 # whole image-consent sessions under the `ask` policy against a fake GUI (every
 # answer, late and stale answers, lapses, policy changes, resets, the program
@@ -80,7 +92,7 @@ frec_blocks 2
 config_toml 2
 layout_toml 2
 # Flat until the newest code arrived, then growing again.
-compact_row 4
+compact_row 3
 kitty_graphics_parse 4
 # The GUI-originated reply serialiser: tiny, so one minute saturates it.
 gui_reply 1

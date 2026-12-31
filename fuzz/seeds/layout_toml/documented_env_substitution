@@ -1,3 +1,6 @@
+[[windows]]
+[[windows.tabs]]
 [[windows.tabs.panes]]
+id = "main"
 directory = "$1"
 env = { PROJECT_ROOT = "$1", AWS_PROFILE = "$ENV{AWS_PROFILE}" }

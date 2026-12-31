@@ -7,8 +7,18 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+[features]
+# Leaves the work assertions out, for `cargo fuzz coverage` only: a coverage
+# build owns the profile file they read. `xtask` never enables it.
+uncounted = []
+# Links the GUI crate, for the targets that call into it. `xtask` turns it on
+# to build those, and no other target compiles the GUI.
+gui = ["dep:fontdb", "dep:freminal"]
+
 [dependencies]
 flate2 = "1.1.11"
+fontdb = { version = "0.24.0", optional = true }
+freminal = { path = "../freminal", optional = true }
 freminal-buffer = { path = "../freminal-buffer" }
 freminal-common = { path = "../freminal-common" }
 # `test-utils` exposes the pure rsync core to `rsync_delta` and `log_capture`
@@ -24,6 +34,13 @@ sha2 = "0.11.3"
 # sanitizer flags that must never leak into the normal build. The root
 # `Cargo.toml` lists it under `exclude` as well.
 [workspace]
+
+# Counts work, so it has to be the only thing running in its process: no test
+# harness. `cargo xtask fuzz-replay` builds and starts it for counting.
+[[test]]
+name = "scaling"
+path = "tests/scaling/main.rs"
+harness = false
 
 [[bin]]
 name = "ansi_parser"
@@ -161,6 +178,14 @@ bench = false
 [[bin]]
 name = "layout_toml"
 path = "fuzz_targets/layout_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "consumer_work"
+path = "fuzz_targets/consumer_work.rs"
+required-features = ["gui"]
 test = false
 doc = false
 bench = false

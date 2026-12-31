@@ -488,25 +488,33 @@ jobs:
           tool: cargo-deny
       - run: cargo deny --locked check
 
-  # Deterministic fuzz gate. `cargo xtask fuzz-replay` first runs
-  # `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
-  # `cargo test --lib` in the standalone `fuzz/` crate (it is excluded from the
-  # root workspace, so none of the jobs above see it), then replays every
+  # Deterministic fuzz gate. `cargo xtask fuzz-replay` first runs the format
+  # check, clippy (with the default and with every feature) and the library's
+  # unit tests in the standalone `fuzz/` crate (it is excluded from the root
+  # workspace, so none of the jobs above see it). It then runs the scaling
+  # tests, which count the work done over growing content, and replays every
   # committed seed and regression input through every fuzz target, each file
   # as an individual input (`-runs=1`). No fuzzing happens here: a replay is
-  # deterministic, so a failure is a real regression and this job is required.
+  # deterministic and the work is counted, not timed, so a failure is a real
+  # regression and this job is required.
   # The time-boxed fuzzing lives in `fuzz-smoke` (advisory) and
   # `fuzz-nightly.yml`.
   #
   # Everything runs inside `nix develop .#fuzz` (pinned nightly + cargo-fuzz).
   # `xtask` builds in the root `target/`, the fuzz crate in `fuzz/target/`, so
   # both are cached.
+  #
+  # The timeout is for a run without that cache: the targets that count work
+  # are built apart from the others, and one of them links the GUI crate, so a
+  # cold run takes about an hour of processor time. The cache is saved only by
+  # a run that succeeds, so a limit a cold run cannot meet would fail every
+  # retry as well.
   fuzz-replay:
     name: Fuzz replay (seeds + regressions)
     runs-on: ubuntu-latest
     needs: skip-if-clean
     if: ${{ needs.skip-if-clean.outputs.skip != 'true' && needs.skip-if-clean.outputs.rust_needed == 'true' }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -556,7 +564,7 @@ jobs:
     needs: skip-if-clean
     if: ${{ needs.skip-if-clean.outputs.skip != 'true' && needs.skip-if-clean.outputs.rust_needed == 'true' }}
     continue-on-error: true
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

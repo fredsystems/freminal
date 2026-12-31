@@ -377,6 +377,50 @@ fn push_tail(file: &mut Vec<u8>, seek: &[SeekIndexEntry], footer_gap: FooterGap,
     file.extend_from_slice(b"FREC");
 }
 
+/// A block's segment, as far as the input reaches.
+enum Segment<'a> {
+    /// As many bytes as the block's header asks for.
+    Whole(&'a [u8]),
+    /// What is left of an input that ends first.
+    CutShort(&'a [u8]),
+}
+
+impl<'a> Segment<'a> {
+    const fn bytes(&self) -> &'a [u8] {
+        match self {
+            Self::Whole(bytes) | Self::CutShort(bytes) => bytes,
+        }
+    }
+}
+
+/// One block as an input describes it.
+struct InputBlock<'a> {
+    ctl: u8,
+    level: u8,
+    segment: Segment<'a>,
+}
+
+/// Read the block `rest` starts with, and the bytes after it; `None` when too
+/// few are left for a block header.
+fn next_block(rest: &[u8]) -> Option<(InputBlock<'_>, &[u8])> {
+    let [ctl, level, len_lo, len_hi, tail @ ..] = rest else {
+        return None;
+    };
+    let declared = usize::from(u16::from_le_bytes([*len_lo, *len_hi]));
+    let (bytes, after) = tail.split_at(declared.min(tail.len()));
+    let segment = if bytes.len() == declared {
+        Segment::Whole(bytes)
+    } else {
+        Segment::CutShort(bytes)
+    };
+    let block = InputBlock {
+        ctl: *ctl,
+        level: *level,
+        segment,
+    };
+    Some((block, after))
+}
+
 /// The raw bytes of a block: the segment itself when bit 7 of `ctl` is set, else
 /// the records its two-byte script steps become.
 fn block_raw(ctl: u8, segment: &[u8]) -> Vec<u8> {
@@ -445,17 +489,15 @@ pub fn build_for_budget(data: &[u8], budget: usize) -> BuiltFile {
     let mut largest_block: usize = 0;
     let mut rest = data.get(5..).unwrap_or(&[]);
     for _ in 0..MAX_BLOCKS {
-        let [ctl, level, len_lo, len_hi, tail @ ..] = rest else {
+        let Some((block, after)) = next_block(rest) else {
             break;
         };
-        let len = usize::from(u16::from_le_bytes([*len_lo, *len_hi])).min(tail.len());
-        let (segment, after) = tail.split_at(len);
         rest = after;
 
-        let raw = block_raw(*ctl, segment);
-        let perturbation = Perturbation::from_control(*ctl);
+        let raw = block_raw(block.ctl, block.segment.bytes());
+        let perturbation = Perturbation::from_control(block.ctl);
         perturbed |= perturbation != Perturbation::None;
-        every_block_scripted &= ctl & 0x80 == 0;
+        every_block_scripted &= block.ctl & 0x80 == 0;
         total_raw = total_raw.saturating_add(raw.len());
         largest_block = largest_block.max(raw.len());
         let walked = walk_headers(&raw);
@@ -465,7 +507,7 @@ pub fn build_for_budget(data: &[u8], budget: usize) -> BuiltFile {
             Some(all)
         });
         block_offsets.push(file.len());
-        push_block(&mut file, &raw, *level, perturbation);
+        push_block(&mut file, &raw, block.level, perturbation);
     }
 
     let (expected_seek, valid_seek) =
@@ -1450,6 +1492,68 @@ mod tests {
             must_succeed_seeds >= 2,
             "{must_succeed_seeds} seeds the reader must accept"
         );
+    }
+
+    /// Why the input `data` is not read whole, if it is not.
+    fn unread_part(data: &[u8]) -> Option<String> {
+        let Some(mut rest) = data.get(5..) else {
+            return Some("shorter than the header".to_owned());
+        };
+        for index in 0..MAX_BLOCKS {
+            let Some((block, after)) = next_block(rest) else {
+                break;
+            };
+            let Segment::Whole(segment) = block.segment else {
+                return Some(format!("block {index} is cut short"));
+            };
+            if block.ctl & 0x80 == 0 && segment.len() % 2 != 0 {
+                return Some(format!("block {index} ends in half a script step"));
+            }
+            rest = after;
+        }
+        (!rest.is_empty()).then(|| format!("{} bytes name no block", rest.len()))
+    }
+
+    #[test]
+    fn every_frec_blocks_seed_is_read_whole() {
+        for entry in crate::corpus_files::entries(&corpus_dir("seeds", "frec_blocks")) {
+            let bytes = crate::corpus_files::read(&entry.path());
+            assert_eq!(unread_part(&bytes), None, "{}", entry.path().display());
+        }
+    }
+
+    #[test]
+    fn an_input_with_a_part_left_over_is_not_read_whole() {
+        let whole = input([1, 2, 255, 0, 0], &[(0, 1, &[0, 9])]);
+        assert_eq!(unread_part(&whole), None);
+        assert!(unread_part(&whole[..4]).is_some());
+        assert!(unread_part(&whole[..whole.len() - 2]).is_some());
+        let mut trailing = whole;
+        trailing.push(0);
+        assert!(unread_part(&trailing).is_some());
+        assert!(unread_part(&input([1, 2, 255, 0, 0], &[(0, 1, &[0, 9, 1])])).is_some());
+    }
+
+    #[test]
+    fn every_frec_parse_seed_parses() {
+        // The seeds that are meant to be refused, with why.
+        const REFUSED: [(&str, &str); 0] = [];
+        let mut refused = 0;
+        for entry in crate::corpus_files::entries(&corpus_dir("seeds", "frec_parse")) {
+            let name = entry.file_name();
+            let bytes = crate::corpus_files::read(&entry.path());
+            let listed = REFUSED.iter().any(|(seed, _)| name == *seed);
+            let result = parse_recording_from_bytes(&bytes);
+            assert_eq!(
+                result.is_err(),
+                listed,
+                "{}: {:?}",
+                entry.path().display(),
+                result.err()
+            );
+            refused += usize::from(listed);
+        }
+        assert_eq!(refused, REFUSED.len(), "a listed seed is missing");
     }
 
     #[test]

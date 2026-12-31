@@ -22,7 +22,9 @@ image formats and the scrollback row format.
 
 ## Targets
 
-Run `cargo xtask fuzz-list` for the authoritative list. "No invariant" means the
+Run `cargo xtask fuzz-list` for the authoritative list. A target that calls
+into the GUI crate is built only with the fuzz crate's `gui` feature, so that
+no other target compiles the GUI; `xtask` turns it on. "No invariant" means the
 only property checked is that the code under test does not panic, hang or run
 out of memory (AddressSanitizer also reports memory errors in any `unsafe` or
 FFI code reached).
@@ -30,7 +32,8 @@ FFI code reached).
 | Target                      | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Invariants asserted                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ansi_parser`               | `FreminalAnsiParser::push` alone, one parser instance across several chunks (split CSI/OSC/DCS/APC and UTF-8 sequences); every output is `Display`ed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | The bulk string scan and the byte-at-a-time reference give equal output per push and the same end state (a `Mismatch` names positions only).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `terminal_state`            | The whole emulator headlessly, OSC 99 supported, OSC 52 reads denied, OSC 5522 reads asked, never answered (PRIMARY, any MIME), resized once, idle compaction, scrolled snapshots (at most 16 per input): parser, handler, buffer, reflow, replies, `build_snapshot`.                                                                                                                                                                                                                                                                                                                                                     | One well-framed reply each (ESC, BEL only as framing; no C0, DEL, `DCS tmux;`; a CSI is params, intermediates, then one final byte); every OSC 21 reply is printable ASCII `key=value` fields in the kitty grammar (a `transparent_background_color1` to `7` value is empty or `rgb:rr/gg/bb@x.xxxx` with the opacity in `0.0000..=1.0000`; the host's background transparency, NaN opacities included, is delivered at start and at the resize) and no longer than 11 bytes per 2 bytes of the OSC 21 cap; every colour-stack report is `CSI ? used ; last # Q` with `used <= last <= 10`; every DECCIR is `Pr;Pc;1;R;@;F;g;h;@;DDDD` (positive decimal row and column, `R` and `F` in `0x40..=0x4F`, `g` and `h` in `0..=3`, designators from `B`, `A`, `0`) and every DECTABSR is empty or strictly increasing columns joined by `/`, with the position checked only against the widest row (65,535) because DECCOLM can resize within a chunk; at the end of every input each report is fed back as a DECRSPS and asked for again, and the two must be identical, a missing report fails unless a reply was counted dropped or the terminal is in VT52 mode, and a restore writes and pushes nothing; `FF FF` inputs replay old reproducers. **Sandbox mandatory**, see [Why a sandbox](#why-a-sandbox).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `terminal_state`            | The whole emulator headlessly, OSC 99 supported, OSC 52 reads denied, OSC 5522 reads asked, never answered (PRIMARY, any MIME), resized once, idle compaction, scrolled snapshots (at most 16 per input): parser, handler, buffer, reflow, replies, `build_snapshot`.                                                                                                                                                                                                                                                                                                                                                     | One well-framed reply each (ESC, BEL only as framing; no C0, DEL, `DCS tmux;`; a CSI is params, intermediates, then one final byte); every OSC 21 reply is printable ASCII `key=value` fields in the kitty grammar (a `transparent_background_color1` to `7` value is empty or `rgb:rr/gg/bb@x.xxxx` with the opacity in `0.0000..=1.0000`; the host's background transparency, NaN opacities included, is delivered at start and at the resize) and no longer than 11 bytes per 2 bytes of the OSC 21 cap; every colour-stack report is `CSI ? used ; last # Q` with `used <= last <= 10`; every DECCIR is `Pr;Pc;1;R;@;F;g;h;@;DDDD` (positive decimal row and column, `R` and `F` in `0x40..=0x4F`, `g` and `h` in `0..=3`, designators from `B`, `A`, `0`) and every DECTABSR is empty or strictly increasing columns joined by `/`, with the position checked only against the widest row (65,535) because DECCOLM can resize within a chunk; at the end of every input each report is fed back as a DECRSPS and asked for again, and the two must be identical, a missing report fails unless a reply was counted dropped or the terminal is in VT52 mode, and a restore writes and pushes nothing; `FF FF` inputs replay old reproducers. The last snapshot must run no more counted code than 2,000,000 plus 1,000 per item held, see [Targets that count work](#targets-that-count-work). **Sandbox mandatory**, see [Why a sandbox](#why-a-sandbox).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `consumer_work`             | The GUI's readers of terminal state, called directly. A token input (`freminal_fuzz::consumer_work`) writes text, wide and combining characters, repeats, styles, URL schemes, OSC 8 links with repeated bodies, regions, margins, line sizes and sized text into a headless emulator, scrolls it, resizes it and leaves it idle; visible lines are shaped through one kept `ShapingCache` and the buffer searched. Bundled fonts only. Needs the `gui` feature.                                                                                                                                                          | After every step: lines from the kept, keyed cache equal lines from a new cache with no keys; a plain case-sensitive search equals a simple search of the same cells; the counted work of each shaping and of the search is at most a fixed amount plus a multiple of what it reads; compressed scrollback blocks, and the hyperlink text held outside them, are each at most a fixed amount plus a multiple of the bytes that built them. After the last step, 64 line feeds at the bottom margin are counted alone and held to a fixed amount plus a multiple of feeds times grid cells, with a higher multiple if the input sent sized text. Not counted: bulk byte operations, such as the `memcmp` that compares two links. Hermetic.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `terminal_state_host_media` | `terminal_state` with kitty host media (`t=f`, `t=t`, `t=s`) allowed, or whole image-consent sessions under any policy against a fake GUI. The input is decoded into commands against a private fixture, never forwarded as bytes.                                                                                                                                                                                                                                                                                                                                                                                        | Allowed commands: no invariant. Consent sessions (first byte 0x80 and up): no read before a grant, one settlement per request, uniform `EBADF`, one notice per pane, honest `t=` offer. Hermetic: [Why a sandbox](#why-a-sandbox).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `gui_reply`                 | `TerminalEmulator::write_gui_reply` for every `GuiReply` variant (including the kitty clipboard write status, read data and paste event), with S8C1T off and on; arbitrary strings and numbers.                                                                                                                                                                                                                                                                                                                                                                                                                           | Every reply is one well-framed sequence with no C0, DEL, `DCS tmux;` or Unicode control character in its body; a CSI is params, intermediates, then one final byte.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `kitty_clipboard_session`   | Whole OSC 5522 sessions against a fake GUI: writes (chunking, `walias`, `id` shapes, aborts), reads, listings, consent and GUI answers, paste events, `?5522`, RIS/DECSTR mid-transfer, a stalled writer, raw bytes. Seeded paste passwords: byte-identical replay.                                                                                                                                                                                                                                                                                                                                                       | One terminal status per request; well-framed replies; consent, read-type, write-size and write-type caps; no payload, MIME name, `name` or `pw` in any log (half the runs capture logs) or command `Debug`; output linear in input.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -109,6 +112,7 @@ fuzz/
                            private corpus repository, see "Persistent corpus")
   artifacts/<t>/           crashes, OOMs, timeouts     (gitignored)
   target/                  build output                (gitignored)
+  target/counted/          build output of the targets that count work
 ```
 
 - **`seeds/<t>`** is hand-picked input that gets libFuzzer into interesting
@@ -222,14 +226,92 @@ Relative paths resolve against the workspace root.
 covers, run that target for one to five minutes (`--time 60` to `--time 300`)
 and run `cargo xtask fuzz-replay` before pushing.
 
+### Targets that count work
+
+Some targets assert on how much code an input ran, read from LLVM's profile
+counters (`src/work.rs`). Today those are `terminal_state` and `consumer_work`.
+`xtask` does both things they need:
+
+- it builds them with `-Cinstrument-coverage` and
+  `-Cllvm-args=-runtime-counter-relocation`, added after any `RUSTFLAGS` you have
+  set, under `fuzz/target/counted/` so the other targets are not rebuilt;
+- it starts them with `LLVM_PROFILE_FILE` set, replacing any value you have. The
+  file goes in the sandbox's private `/tmp`, or with `--sandbox none` in a
+  private temporary directory that is removed when the run ends.
+
+To run one by hand, set the variable yourself, to a path holding `%p` and `%c`,
+as in [Triaging a finding](#triaging-a-finding). The list of counted targets is
+in `xtask/src/fuzz/counted.rs`, next to the list of targets that need `gui`.
+
+The counter checks at start-up that the flags reached the harness and the
+parser. `consumer_work` also checks that they reached the GUI crate, by shaping
+and searching a known screen, and refuses to run if either counts too little.
+
+To build `consumer_work` by hand, in the fuzz shell:
+
+```bash
+cd fuzz
+RUSTFLAGS='-Cinstrument-coverage -Cllvm-args=-runtime-counter-relocation' \
+  cargo fuzz build consumer_work --features gui --target-dir target/counted
+```
+
+It shares `target/counted/` with `terminal_state`: the crates the GUI needs more
+features of are compiled a second time and kept beside the first, so building
+one target does not rebuild the other. The `consumer_work` library code has unit
+tests, run with `cargo test --lib --features gui`, which `fuzz-replay` does.
+
+### Scaling tests
+
+`tests/scaling/` runs each consumer of terminal state (parsing, snapshots,
+selection, word and line resolution, search, idle compaction and compression,
+resize) over content built at `N`, `2N` and `4N`, and fails if the counted work
+grows more than 2.5 times for a doubling, or is more than the consumer's limit
+for the state it reads. The first catches a quadratic too small to reach any
+limit at these sizes, the second a loop that repeats a long piece of work for
+every item. Planted loops with each fault are checked first, so a counter or a
+check that cannot fail stops the run. The limits are in
+`tests/scaling/consumers.rs` and the content in `tests/scaling/shapes.rs`.
+
+A failure names the consumer, the content, the three sizes with their counts and
+items read, and the limit passed. Do not raise a limit to hide one.
+
+A window searches only the rows it shows for URLs, so some snapshot consumers
+use a window tall enough to hold the whole wrapped line.
+
+`cargo xtask fuzz-replay` runs them, in `target/counted/scaling/`. Cargo builds
+every fuzz target along with an integration test, so a target that does not
+compile fails this too. By hand, in the fuzz shell:
+
+```bash
+cd fuzz
+host=$(rustc -vV | sed -n 's/^host: //p')
+RUSTFLAGS='-Cinstrument-coverage -Cllvm-args=-runtime-counter-relocation' \
+  cargo test --release --target "$host" --target-dir target/counted/scaling \
+  --test scaling --no-run
+LLVM_PROFILE_FILE='/tmp/freminal-work-%p%c.profraw' \
+RUSTFLAGS='-Cinstrument-coverage -Cllvm-args=-runtime-counter-relocation' \
+  cargo test --release --target "$host" --target-dir target/counted/scaling \
+  --test scaling
+```
+
+Set `FREMINAL_SCALING_TABLE=1` to print every measurement.
+
 ### Coverage
 
 The fuzz toolchain carries `llvm-tools-preview`, so a corpus can be turned into a
 coverage report. From `fuzz/`, inside the fuzz shell:
 
 ```bash
-cargo fuzz coverage base64 seeds/base64     # the corpus directory is optional
+# The corpus directory is optional.
+cargo fuzz coverage --features uncounted base64 seeds/base64
+# A target that calls into the GUI crate needs its feature as well.
+cargo fuzz coverage --features uncounted,gui consumer_work seeds/consumer_work
 ```
+
+`uncounted` leaves out the work assertions, whose counters a coverage build needs
+for itself, and the binary prints a notice saying so. Without the feature, a
+target that counts work panics on its first input. Use it for coverage only: an
+`uncounted` binary panics if it is started for counting.
 
 This runs the target once over each input (no fuzzing) and merges the result
 into `fuzz/coverage/<target>/coverage.profdata`; cargo-fuzz finds
@@ -401,21 +483,30 @@ already set) so that every sanitizer finding reports as `77`.
 ### Fork-job logs
 
 In fork mode libFuzzer runs each job with its output in a temporary log, copies
-only the lines containing `ERROR:` to its own output, and deletes the log. A Rust
-panic and its backtrace contain no such line, so they would be lost. To keep
-them, a keep-going run starts the fuzz binary with `argv[0]` set to the `xtask`
-executable: libFuzzer starts every job through its own `argv[0]`, so each job
-runs through `xtask`, which runs the real binary and, when the job does not end
-cleanly, keeps the last 256 KiB of its output in `<artifacts>/<t>/worker-logs/`.
-After the run each kept log is renamed after the finding it records
-(`crash-<hash>.log`); a log that records none keeps its `worker-<pid>-<n>.log`
-name. At most 64 logs are kept per target: the cap counts only this run's logs
-(logs left by an earlier run do not use it up), and a job that finds an artifact
-whose log was already kept is a duplicate and takes no slot. Logs left by an
-earlier run that name no artifact are removed when the run starts. Fork-job logs
-are kept on Linux only, because only Linux can open a job's write-only log again
-for reading; on other platforms a keep-going run works as before, without logs
-and without the worker warning below.
+only the lines containing `ERROR:` to its own output, and deletes the log. A
+Rust panic and its backtrace contain no such line, so they would be lost. To
+keep them, a keep-going run starts the fuzz binary with `argv[0]` set to the
+`xtask` executable: libFuzzer starts every job through its own `argv[0]`, so
+each job runs through `xtask`, which runs the real binary and, when the job does
+not end cleanly, keeps the last 256 KiB of its output in
+`<artifacts>/<t>/worker-logs/`. After the run each kept log is renamed after the
+finding it records (`crash-<hash>.log`); a log that records none, or only slow
+units, keeps its `worker-<pid>-<n>.log` name. At most 64 logs are kept per
+target: the cap counts only this run's logs (logs left by an earlier run do not
+use it up), and a job that finds an artifact whose log was already kept is a
+duplicate and takes no slot. Logs left by an earlier run that name no artifact
+are removed when the run starts.
+
+A job that reports a slow unit usually ends cleanly, and the duration libFuzzer
+printed for it is nowhere else. From the last 256 KiB of every job log, `xtask`
+therefore writes the two lines that report each slow unit (`Slowest unit: <N> s:`
+and `Test unit written to <path>`) to `worker-logs/slow-unit-<hash>.log`, unless
+that file exists. At most 64 of these are kept per target per run, counted apart,
+so slow units never use the slot of a failed job's log.
+
+Fork-job logs are kept on Linux only, because only Linux can open a job's
+write-only log again for reading; on other platforms a keep-going run works as
+before, without logs and without the worker warning below.
 
 The worker is the built `xtask` executable itself, started again for every fork
 job, so do not rebuild `xtask` (any `cargo xtask`, `cargo build` or a flake
@@ -438,23 +529,27 @@ variable yourself, so a panic prints a backtrace. It never gets `GH_TOKEN`,
 
 `cargo xtask fuzz-triage --names <file>` replays each finding listed in the file
 (`<t>/<name>` per line, names as found in `<artifacts>/<t>/`) once, unforked,
-with the same limits as `fuzz-replay`, and writes `<artifacts>/<t>/replay/<name>.md`
-for every listed finding, a short report, and `<name>.log` (the output, last
-1 MiB) only for a finding it replayed (a stale log of an earlier run is removed
-for the others). The report says whether the replay
-reproduced the finding, did not reproduce it, failed, or was not run, followed
-by the panic and backtrace (or libFuzzer's error report). **"Did not reproduce"**
-means the input ran cleanly when replayed on its own, so the cause is not in
-that input alone; the report then quotes the fork job's own log, if one was
-kept, which is the only record of the failure. `slow-unit-*` findings are not
-replayed and take no slot. A run replays at most 50 findings (`--max-findings`)
-and starts no replay after 300 s (`--time-budget`); the rest are listed as not
-replayed. Findings listed in the `--first` file are chosen before the others,
-and within each of those two groups the choice goes round-robin over the
-targets (one finding per target per pass, a target's own order kept), so one
-noisy target cannot take every slot. A replay still running after 60 s
-(twice libFuzzer's 25 s per-input timeout, plus a margin) is killed and
-reported as failed. The directories of the runner's checkout and home are
+with the same limits as `fuzz-replay`, and writes
+`<artifacts>/<t>/replay/<name>.md` for every listed finding, a short report, and
+`<name>.log` (the output, last 1 MiB) only for a finding it replayed (a stale
+log of an earlier run is removed for the others). The report says whether the
+replay reproduced the finding, did not reproduce it, failed, or was not run,
+followed by the panic and backtrace (or libFuzzer's error report). **"Did not
+reproduce"** means the input ran cleanly when replayed on its own, so the cause
+is not in that input alone; the report then quotes the fork job's own log, if
+one was kept, which is the only record of the failure. A `slow-unit-*` finding
+is expected to run cleanly, so its report states how long the replay took, the
+duration the fuzz run saw (when it was kept) and the command that runs the input
+again; wall time depends on the load of the machine, so the two durations can
+differ. A run replays at most 50 findings (`--max-findings`) and starts no
+replay after 300 s (`--time-budget`); the rest are listed as not replayed. Slow
+units get only the slots the other findings leave, and are replayed last. Among
+the slow units, and among the rest, findings listed in the `--first` file are
+chosen before the others, and within each of those two groups the choice goes
+round-robin over the targets (one finding per target per pass, a target's own
+order kept), so one noisy target cannot take every slot. A replay still running
+after 60 s (twice libFuzzer's 25 s per-input timeout, plus a margin) is killed
+and reported as failed. The directories of the runner's checkout and home are
 shown as `<repo>` and `~` in the reports, and invisible Unicode format
 characters are dropped from quoted output.
 
@@ -480,17 +575,27 @@ prints nothing).
    `fuzz-nightly-findings` artifact from the workflow run. Next to each input it
    holds `replay/<name>.md` (the report; there is one for every listed finding)
    and, when it was replayed, `replay/<name>.log` (the replay's output; absent
-   for a slow unit, a finding past the replay limits, a target that did not
-   build, a missing artifact file and a replay that could not be started). It
-   also holds `worker-logs/<name>.log` (the fork job's output) when one was
-   kept; at most 64 are kept per target per run, and only on Linux, so it can be
-   absent; see [Fork-job logs](#fork-job-logs).
+   for a finding past the replay limits, a target that did not build, a missing
+   artifact file and a replay that could not be started). It also holds
+   `worker-logs/<name>.log` (the fork job's output, or for a slow unit the two
+   lines that report it) when one was kept; at most 64 of each are kept per
+   target per run, and only on Linux, so it can be absent; see
+   [Fork-job logs](#fork-job-logs).
 2. **Reproduce** by running the built binary on the file. Replace
    `<host-triple>` with the output of `rustc -vV | sed -n 's/^host: //p'`
    (for example `x86_64-unknown-linux-gnu`):
 
    ```bash
    fuzz/target/<host-triple>/release/<t> fuzz/artifacts/<t>/crash-<hash>
+   ```
+
+   A target that counts work (see
+   [Targets that count work](#targets-that-count-work)) is built under
+   `fuzz/target/counted/` instead, and panics unless `LLVM_PROFILE_FILE` is set:
+
+   ```bash
+   LLVM_PROFILE_FILE='/tmp/freminal-work-%p%c.profraw' \
+     fuzz/target/counted/<host-triple>/release/<t> fuzz/artifacts/<t>/crash-<hash>
    ```
 
    For `terminal_state` (and when in doubt, for any target) reproduce under the
@@ -501,9 +606,10 @@ prints nothing).
    bwrap --ro-bind / / --dev /dev --proc /proc \
      --tmpfs /tmp --tmpfs /dev/shm \
      --setenv TMPDIR /tmp \
+     --setenv LLVM_PROFILE_FILE '/tmp/freminal-work-%p%c.profraw' \
      --unshare-all --die-with-parent --new-session -- \
-     "$PWD/fuzz/target/<host-triple>/release/terminal_state" \
-     "$PWD/fuzz/artifacts/terminal_state/crash-<hash>"
+     "$PWD/fuzz/target/counted/<host-triple>/release/<t>" \
+     "$PWD/fuzz/artifacts/<t>/crash-<hash>"
    ```
 
    Set `RUST_BACKTRACE=1` for a Rust panic backtrace.
@@ -515,8 +621,10 @@ prints nothing).
    cargo fuzz tmin <t> artifacts/<t>/crash-<hash>
    ```
 
-   `cargo fuzz tmin` runs the target **unsandboxed**, so use it directly only
-   for targets other than `terminal_state`. For `terminal_state`, run libFuzzer's
+   `cargo fuzz tmin` runs the target **unsandboxed** and builds it without the
+   counting flags, so use it directly only for targets that neither need the
+   sandbox nor count work. For `terminal_state` and the other counted targets,
+   run libFuzzer's
    minimiser inside the same `bwrap` command as above, binding a writable output
    directory (outside `/tmp`) with an extra `--bind <dir> <dir>` placed before
    `--unshare-all`, and pass
@@ -555,7 +663,7 @@ and the job runs on a self-hosted machine, so only maintainer-controlled code ma
 reach it.
 
 **Time plan.** Each target's minutes come from [`nightly-plan.txt`](nightly-plan.txt)
-(93 minutes in total, 97 while a temporary increase noted there lasts). Targets whose coverage was still growing get more time,
+(109 minutes in total, 113 while a temporary increase noted there lasts). Targets whose coverage was still growing get more time,
 and plateaued ones get a short top-up run. Retune it after long runs: compare
 `cov` / `ft` growth over the last quarter of each target's run. A manual
 dispatch with `minutes_per_target` set gives every target that many minutes
@@ -570,6 +678,8 @@ run, exec/s (total executions over the last reported time), the corpus size
 before and after the push's minimisation, and the finding count. A line under
 the table gives the time outside fuzzing: pull, per-target builds, corpus load
 and push. A target whose log has no fork-mode stats lines gets dashes.
+A target that finished no job, ended well before its planned time, or spent more
+than half its run loading its corpus is named under the table.
 
 **Temporary files.** The fuzz and push steps point `TMPDIR` at `$RUNNER_TEMP/tmp`,
 which is on the runner unit's tmpfs. Otherwise libFuzzer's fork and merge

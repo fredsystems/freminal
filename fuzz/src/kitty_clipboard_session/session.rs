@@ -704,7 +704,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ops::{CancelByte, DATA_MARKER, decode_ops};
+    use super::super::ops::{CancelByte, DATA_MARKER, MAX_OPS, decode_ops};
     use super::super::ops::{MimeShape, MimeSpec, TagShape, TagSpec};
     use super::super::packets::WireStatus;
     use super::super::test_support::{noise, plain, plain_text, read_spec, write_spec};
@@ -1018,6 +1018,7 @@ mod tests {
             let (logs, ops) = decode_input(&bytes);
             assert_eq!(logs, LogCapture::Captured, "{name} checks the logs");
             assert!(!ops.is_empty(), "{name} decodes to no operation");
+            assert!(ops.len() < MAX_OPS, "{name} is cut at the cap");
             assert!(
                 ops.iter().any(|op| family(op) == *wanted),
                 "{name} has no {wanted} operation: {:?}",

@@ -308,6 +308,23 @@ mod tests {
     }
 
     #[test]
+    fn every_committed_seed_is_run_whole_and_clean() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("seeds/sgr_attributes");
+        let entries = crate::corpus_files::entries(&dir);
+        assert!(!entries.is_empty(), "no seed in {}", dir.display());
+        for entry in entries {
+            let name = entry.file_name();
+            let bytes = crate::corpus_files::read(&entry.path());
+            assert!(
+                (1..=MAX_STEPS).contains(&bytes.len()),
+                "{name:?}: {} steps, of which at most {MAX_STEPS} run",
+                bytes.len()
+            );
+            assert_eq!(run(&bytes), Ok(()), "{name:?}");
+        }
+    }
+
+    #[test]
     fn an_empty_input_is_clean() {
         assert_eq!(run(&[]), Ok(()));
     }

@@ -12,15 +12,10 @@
 #![no_main]
 
 use freminal_common::buffer_states::osc_notify_99::parse_osc_99;
+use freminal_fuzz::osc99_parse::split;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let (metadata, payload) = data.iter().position(|&b| b == b';').map_or_else(
-        || (data, &[][..]),
-        |at| {
-            let (metadata, rest) = data.split_at(at);
-            (metadata, rest.get(1..).unwrap_or_default())
-        },
-    );
+    let (metadata, payload) = split(data);
     let _ = format!("{:?}", parse_osc_99(metadata, payload));
 });
