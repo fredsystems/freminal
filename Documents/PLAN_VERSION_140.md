@@ -7786,29 +7786,82 @@ Nothing blocking, and no fault in the code's behaviour. Each finding and what wa
 
 ## Task 275 — A Pane Freezes When Its Program Ends During a Flood
 
-**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. Stub: not decomposed.
+**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. **Reproduced and timed on 2026-12-31;
+the design below waits for the orchestrator.**
 
 **The fault.** When a program ends, `drain_after_child_exit` (`freminal/src/gui/pty.rs`) applies every read already queued
 in one go, with no time limit, no publish and no input in between. For output that is slow to apply, the pane stands
 still until that is done, and only then closes or shows that the program ended. Task 274 does not cover it: its limit is
 on the batches of a running program.
 
-**How long.** Up to 256 reads can be queued (`PTY_READ_QUEUE_CAPACITY`). For line feeds between margins 1 and 150 of a
-300x120 screen that is about 23 s, and about 35 s with a text sizing block on each row. **Both are calculated, not
-measured** (256 reads at the measured 90 and 137 ms). The fault was found by reading and has not been reproduced. By the
-same arithmetic ordinary output takes about 30 ms.
+**How long.** First calculated from the code (256 queued reads at 90 and 137 ms: 23 and 35 s), then **measured** at 22.3
+to 22.7 s and 33.6 s. See "Task 275 reproduction".
 
 **Why it is so today.** On purpose: a held pane must keep its program's last lines, so everything queued is applied. The
 one-second limit on output that arrives later (`EXIT_DRAIN_TOTAL`) does not apply to it.
 
-**Approach, not ruled.** Publish and serve input between batches limited as in Task 274, and still apply every read.
-Settle at activation: what keys do once the program has gone (closing the pane is the one that matters), and that the
-pane does not look ended before its last output is in.
+### Task 275 reproduction
 
-**Verification.** First reproduce and time it. Then a consumer-thread test with a limit of zero that sees publishes while
+A real program under `/bin/sh`, the real reader thread and the production consumer loop, with no window. The program
+fills a 300x120 screen, sets the margins, prints line feeds, prints a last line and ends. The probe watched the published
+snapshots and kept asking the pane a question (a copy of its text for the search). AMD Ryzen 9 9950X, Linux 7.4.0, on
+`main` at `91ddb587`; CPU pressure under 2% as each run started. The probe is not committed.
+
+| Output                                                               | Runs | Longest time with no update and no answer |
+| -------------------------------------------------------------------- | ---- | ----------------------------------------- |
+| Line feeds, margins 11 to 290                                        | 2    | 5.2 s                                     |
+| Line feeds, margins 1 to 150                                         | 4    | 22.3 to 22.7 s                            |
+| The same, with line breaks as a terminal normally sends them (CR LF) | 1    | 10.0 s                                    |
+| Margins 1 to 150 with a text sizing block a row                      | 1    | 33.6 s                                    |
+| Plain lines, 20 MB, 200x50                                           | 2    | 2 ms or less                              |
+
+- **Left out, for load:** one run with margins 11 to 290 (12.0 s) and two with blocks (48.4 and 36.3 s). Other work
+  started on the machine during those passes. The block figure therefore rests on one quiet run.
+- **The queue was full (256 reads) each time it froze,** and 258 to 262 reads were applied in one go. The last line was
+  always on screen at the end, with a pane that closes and with one that is held.
+- **Ordinary output does not freeze.** The queue is empty by the time the program has ended, so the pane ends by the
+  other route, the closed read channel, and never enters this drain.
+- **A pane the user closes meanwhile keeps working out of sight:** its thread ran on for 21 s, because the drain never
+  looks at its input.
+
+### Task 275 findings
+
+- **A second drain loop is not needed.** `drain_after_child_exit` exists only because the main loop stops being a loop
+  once the child has ended. If the end of the child is instead remembered and the main loop goes on, the batches of
+  Task 274, the publish after each and the turn for waiting input all apply as they are. Two things are new: how many of
+  the reads queued at the exit are still to be applied, and the two waits that follow them (200 ms of silence, one second
+  in all). `drain_after_child_exit` then goes, and so does one of the two copies of the code that ends the pane.
+- **Input must be handled as for an ended child during the drain.** Otherwise a key pressed then would count as input
+  the program received (`ChildInput::Received`), which decides whether a restored session is saved.
+- **No wait is shared with Task 273 or `B.130`** (read, not run). The drain waits only on its own read channel and always
+  with a limit. Recording from it uses `try_send` and never waits for the disk. It learns of the child's end from
+  the thread that waits for the process, not from the end of a pipe.
+- **A related fault, `275.C1`,** below.
+
+### Task 275 proposal, not ruled
+
+1. The main loop finishes the drain, as above. Every read queued at the exit is still applied, in order, whatever the
+   time; the waits for later output keep their limits.
+2. **No output is dropped.** The drain takes as long as today, but the pane scrolls, takes input and can be closed. Dropping
+   the rest would also lose it from the scrollback of a held pane and from a recording.
+3. A pane that the user closes during the drain ends its thread at the next batch, as a running pane does. What was still
+   queued is then not recorded; today it is.
+
+**Verification.** The probe above, before and after. A consumer-thread test with a limit of zero that sees publishes while
 the queue drains, the existing exit tests unchanged, and a test that a held pane keeps its last line.
 
 **Dependencies:** Task 274. **Scope:** Small to Medium.
+
+### Task 275 cleanup entries
+
+- **`275.C1` — output held behind a prompt is applied in one go.** _Found:_ 275, by reading, then timed. _Impact:_ while a
+  program waits for the user to allow an image file, or for a file-transfer step, its later output is kept unread.
+  Keeping it costs almost nothing, so the 16 ms limit does not end the batch: 65 reads were taken in 0.07 ms. When the
+  wait ends all of it is applied at once, 5.5 s for line feeds at margins 1 to 150 (two runs of the emulator alone, not
+  through the consumer thread). It happens to a running program as well as at the exit. Task 274 missed it.
+  _Scope:_ `drain_pty_reads` in `freminal/src/gui/pty/read_batch.rs`. _Approach:_ end a batch once output is held; the
+  rest stays queued and is applied in batches later. _Verification:_ a test that counts the reads taken after such a
+  request. _Status:_ proposed for this task; needs the orchestrator's word.
 
 ---
 
