@@ -27,7 +27,12 @@
 # edges on the first night with the newest code, and is the slowest per input.
 # Still the largest entry, trimmed to make room for the session targets, which
 # reach the protocols it cannot (their capabilities are closed here).
-terminal_state 31
+terminal_state 28
+# The GUI's shaping and search over the emulator's state: each input is fed,
+# shaped twice and searched at every step, so it is far slower than the parser
+# targets, and it is new. Three minutes from terminal_state, which it overlaps
+# in what it feeds the emulator, and one from compact_row below.
+consumer_work 4
 # The host-media paths of terminal_state, against a private fixture, and now
 # whole image-consent sessions under the `ask` policy against a fake GUI (every
 # answer, late and stale answers, lapses, policy changes, resets, the program
@@ -80,7 +85,7 @@ frec_blocks 2
 config_toml 2
 layout_toml 2
 # Flat until the newest code arrived, then growing again.
-compact_row 4
+compact_row 3
 kitty_graphics_parse 4
 # The GUI-originated reply serialiser: tiny, so one minute saturates it.
 gui_reply 1

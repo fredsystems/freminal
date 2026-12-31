@@ -3,8 +3,8 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! Which fuzz targets count the work the code under test does, and what that
-//! needs of the build and of the process.
+//! Which fuzz targets count the work the code under test does or link the GUI
+//! crate, and what that needs of the build and of the process.
 //!
 //! A counted target reads LLVM's live profile counters from a mapped file (see
 //! `fuzz/src/work.rs`). It panics unless it was built with [`BUILD_FLAGS`] and
@@ -27,7 +27,14 @@ use tempfile::TempDir;
 use super::sandbox::Sandbox;
 
 /// The targets that count work: those whose harness starts the counter.
-const COUNTED_TARGETS: [&str; 1] = ["terminal_state"];
+const COUNTED_TARGETS: [&str; 2] = ["consumer_work", "terminal_state"];
+
+/// The targets that link the GUI crate: those the fuzz crate's manifest builds
+/// only with [`GUI_FEATURE`].
+const GUI_TARGETS: [&str; 1] = ["consumer_work"];
+
+/// The feature of the fuzz crate that links the GUI crate.
+const GUI_FEATURE: &str = "gui";
 
 /// The compiler flags a counted build needs.
 const BUILD_FLAGS: [&str; 2] = [
@@ -92,6 +99,35 @@ impl BuildKind {
     }
 }
 
+/// What of the workspace a fuzz target links.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Linkage {
+    /// The terminal's own crates, as every target does.
+    Terminal,
+    /// The GUI crate as well. It is large, so only the targets that call into
+    /// it are built with it.
+    Gui,
+}
+
+impl Linkage {
+    /// What `target` links.
+    pub(super) fn of(target: &str) -> Self {
+        if GUI_TARGETS.contains(&target) {
+            Self::Gui
+        } else {
+            Self::Terminal
+        }
+    }
+
+    /// The arguments to `cargo` that make this linkage buildable.
+    const fn feature_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Terminal => &[],
+            Self::Gui => &["--features", GUI_FEATURE],
+        }
+    }
+}
+
 /// One `cargo fuzz build` to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Build<'a> {
@@ -106,6 +142,14 @@ impl Build<'_> {
     pub(super) fn cargo_args(&self, root: &Path) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec!["fuzz".into(), "build".into()];
         args.extend(self.target.map(OsString::from));
+        if let Some(target) = self.target {
+            args.extend(
+                Linkage::of(target)
+                    .feature_args()
+                    .iter()
+                    .map(OsString::from),
+            );
+        }
         if self.kind == BuildKind::Counted {
             args.push("--target-dir".into());
             args.push(root.join(self.kind.target_dir()).into_os_string());
@@ -136,24 +180,28 @@ impl Build<'_> {
 /// The builds that make `requested` runnable, or every one of `targets` when
 /// `requested` is `None`.
 ///
-/// Asking for every target builds them all plain and then each counted one
-/// again the counted way, which is the build that gets run.
+/// Asking for every target builds them all plain and then, by name, each one
+/// that is counted or links the GUI: the counted build is the one that gets
+/// run, and the build of every target passes over those whose feature is off.
 pub(super) fn builds<'a>(targets: &'a [String], requested: Option<&'a str>) -> Vec<Build<'a>> {
     requested.map_or_else(
         || {
-            let counted = targets
+            let by_name = targets
                 .iter()
                 .map(String::as_str)
-                .filter(|target| BuildKind::of(target) == BuildKind::Counted)
+                .filter(|target| {
+                    BuildKind::of(target) != BuildKind::Plain
+                        || Linkage::of(target) != Linkage::Terminal
+                })
                 .map(|target| Build {
                     target: Some(target),
-                    kind: BuildKind::Counted,
+                    kind: BuildKind::of(target),
                 });
             std::iter::once(Build {
                 target: None,
                 kind: BuildKind::Plain,
             })
-            .chain(counted)
+            .chain(by_name)
             .collect()
         },
         |target| {
@@ -400,6 +448,51 @@ mod tests {
                 root.join("fuzz/target/counted").into_os_string(),
             ]
         );
+    }
+
+    #[test]
+    fn a_gui_target_is_built_with_the_feature() {
+        let root = Path::new("/repo");
+        let build = Build {
+            target: Some("consumer_work"),
+            kind: BuildKind::of("consumer_work"),
+        };
+        assert_eq!(
+            build.cargo_args(root),
+            [
+                OsString::from("fuzz"),
+                "build".into(),
+                "consumer_work".into(),
+                "--features".into(),
+                "gui".into(),
+                "--target-dir".into(),
+                root.join("fuzz/target/counted").into_os_string(),
+            ]
+        );
+        let targets = ["ansi_parser", "consumer_work"].map(str::to_owned);
+        assert_eq!(builds(&targets, None)[1..], [build]);
+        assert_eq!(builds(&targets, Some("consumer_work")), [build]);
+        assert_eq!(Linkage::of("terminal_state"), Linkage::Terminal);
+    }
+
+    #[test]
+    fn the_gui_targets_are_those_the_manifest_requires_the_feature_for() {
+        let manifest = fs::read_to_string(fuzz_dir().join("Cargo.toml")).unwrap();
+        let required = format!("required-features = [\"{GUI_FEATURE}\"]");
+        let mut declared: Vec<&str> = manifest
+            .split("[[")
+            .filter(|entry| entry.starts_with("bin]]"))
+            .filter(|entry| entry.lines().any(|line| line == required))
+            .map(|entry| {
+                entry
+                    .lines()
+                    .find_map(|line| line.strip_prefix("name = \""))
+                    .and_then(|name| name.strip_suffix('"'))
+                    .unwrap()
+            })
+            .collect();
+        declared.sort_unstable();
+        assert_eq!(declared, GUI_TARGETS);
     }
 
     #[test]

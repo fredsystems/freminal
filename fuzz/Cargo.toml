@@ -11,9 +11,14 @@ cargo-fuzz = true
 # Leaves the work assertions out, for `cargo fuzz coverage` only: a coverage
 # build owns the profile file they read. `xtask` never enables it.
 uncounted = []
+# Links the GUI crate, for the targets that call into it. `xtask` turns it on
+# to build those, and no other target compiles the GUI.
+gui = ["dep:fontdb", "dep:freminal"]
 
 [dependencies]
 flate2 = "1.1.11"
+fontdb = { version = "0.24.0", optional = true }
+freminal = { path = "../freminal", optional = true }
 freminal-buffer = { path = "../freminal-buffer" }
 freminal-common = { path = "../freminal-common" }
 # `test-utils` exposes the pure rsync core to `rsync_delta` and `log_capture`
@@ -173,6 +178,14 @@ bench = false
 [[bin]]
 name = "layout_toml"
 path = "fuzz_targets/layout_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "consumer_work"
+path = "fuzz_targets/consumer_work.rs"
+required-features = ["gui"]
 test = false
 doc = false
 bench = false

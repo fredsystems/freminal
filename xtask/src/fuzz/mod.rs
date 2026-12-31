@@ -853,7 +853,9 @@ const FUZZ_CRATE_CHECKS: [&[&str]; 4] = [
         "-D",
         "warnings",
     ],
-    &["test", "--lib"],
+    // With the feature that links the GUI crate, so that the modules behind it
+    // are tested too.
+    &["test", "--lib", "--features", "gui"],
 ];
 
 /// Format-check, lint and unit-test the `fuzz/` crate, failing at the first
@@ -1123,7 +1125,7 @@ mod tests {
                 "fmt --check",
                 "clippy --all-targets -- -D warnings",
                 "clippy --all-targets --all-features -- -D warnings",
-                "test --lib"
+                "test --lib --features gui"
             ]
         );
     }

@@ -12,6 +12,8 @@ pub mod command_blocks;
 pub mod compact_row;
 #[cfg(test)]
 mod config_toml;
+#[cfg(feature = "gui")]
+pub mod consumer_work;
 pub mod file_transfer_session;
 pub mod frec_blocks;
 pub mod gui_reply;

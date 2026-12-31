@@ -196,14 +196,26 @@ fn profile_path(pattern: Option<&str>, pid: u32) -> Result<String, Unavailable> 
 }
 
 /// The sum of the little-endian 64-bit counters in `bytes`.
+///
+/// This loop is itself instrumented, and a large binary has enough counters for
+/// reading them to be what a run spends its time on, so it takes eight at a
+/// time. What it runs must depend on the number of counters only, never on what
+/// they hold: the cost of a read is subtracted as a constant.
 fn sum(bytes: &[u8]) -> Option<u64> {
-    bytes
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .try_fold(0_u64, |total, counter| {
-            total.checked_add(u64::from_le_bytes(*counter))
-        })
+    let (blocks, rest) = bytes.as_chunks::<8>().0.as_chunks::<8>();
+    // Wrapping, because an overflow check is a comparison per addition, which
+    // the fuzzer's instrumentation traces. It cannot wrap: at most
+    // `MAX_COUNTERS` values of 64 bits each fit easily in 128.
+    let add = |total: u128, counter| total.wrapping_add(u128::from(u64::from_le_bytes(counter)));
+    let mut total = 0_u128;
+    for &[a, b, c, d, e, f, g, h] in blocks {
+        total = add(add(add(add(total, a), b), c), d);
+        total = add(add(add(add(total, e), f), g), h);
+    }
+    for &counter in rest {
+        total = add(total, counter);
+    }
+    u64::try_from(total).ok()
 }
 
 /// Whether counts for loops of `n`, `2n` and `3n` steps are those of a working
@@ -468,6 +480,9 @@ mod tests {
             .collect();
         assert_eq!(sum(&bytes), Some(260));
         assert_eq!(sum(&[0xff; 16]), None);
+        // Every place in a block of eight, and the counters after the last one.
+        let bytes: Vec<u8> = (1..=19_u64).flat_map(u64::to_le_bytes).collect();
+        assert_eq!(sum(&bytes), Some(190));
     }
 
     #[test]
