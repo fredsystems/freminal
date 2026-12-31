@@ -4057,6 +4057,14 @@ All by the orchestrator, 2026-12-30.
   `R96.30`. **Neither rise is traced.**
 - **`R96.34`** — the two traps in bounding the cleaning stay written down below, because either would make a bound
   that does nothing useful, and so does what the bound still lets through.
+- **`R96.35`** — a title with nothing visible in it is no title: its bar shows the folder's name, or `Terminal`. This
+  covers a title of invisible characters, and one of only spaces, which **deliberately changes** what this branch did
+  before (it showed them as they were). The task's reason for leaving the bar blank, that finding it out is work on
+  every frame, was wrong: it is found while the title is cleaned, and the answer is kept with the bar. **The trade:**
+  if a visible character comes after a long invisible run, a narrow bar shows the folder and a wide one the title,
+  because each reads only as far as `R96.32` allows (126 characters at 150 points). **Do not "fix" this by reading
+  on:** that is the unbounded work a program could drive, which the bound exists to prevent. The same holds for
+  spaces, which fill the bar: at 150 points the 64th character is the last that can decide.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -4138,8 +4146,8 @@ Each new test is shown to fail with the code it covers broken.
    label and act on the press, for the reason given under 96.4. The hands-on steps check them.
 7. **96.7 — Close-out.** Callgrind comparison, `docs/`, changelog, hands-on steps, whole-branch review.
    **Done.** It also fixed `96.C5` to `96.C9` and bounded the cleaning of a title (`R96.32`). The whole-branch review
-   made twelve findings. One named an assertion that is not there. One, a title of invisible characters alone that
-   leaves its bar blank instead of naming the folder, awaits a ruling. The rest are fixed. **One would have failed
+   made twelve findings. One named an assertion that is not there; the rest are fixed, a title with nothing
+   visible in it as `R96.35` rules. **One would have failed
    CI: `cargo xtask check-docs` was missing from every verification run of this task until then**, so runs reported
    as clean had not covered it. It is in the task's set now.
 
@@ -4156,21 +4164,23 @@ scratch copy of `main`.
 
 | Benchmark                                  | `main`                | `split` (default)     | Change                     |
 | ------------------------------------------ | --------------------- | --------------------- | -------------------------- |
-| `pane_frame`, four panes, nothing changed  | 2,319                 | 3,626 / 3,647         | +1,307 / +1,328 (+57%)     |
-| `pane_frame`, an inactive title changed    | 2,319                 | 5,032 / 5,065         | +2,713 / +2,746 (+118%)    |
-| `steady/16x4`, 60 hidden panes             | 17,261                | 20,776                | +3,515 (+20%)              |
+| `pane_frame`, four panes, nothing changed  | 2,319                 | 3,869 / 3,954         | about +1,590 (+69%)        |
+| `pane_frame`, an inactive title changed    | 2,319                 | 5,215 / 4,817         | about +2,700 (+116%)       |
+| `pane_frame`, four blank titles, steady    | 2,875 / 2,845         | 9,735 / 8,776         | about +6,400 (+224%)       |
+| `steady/16x4`, 60 hidden panes             | 17,261                | 20,777                | +3,516 (+20%)              |
 | `active_grid/4`                            | 1,187                 | 1,400                 | +213 (+18%)                |
-| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,539,054 / 6,538,903 | about +446,000 (+7%)       |
-| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,601                 | +69 to +77 (+5%)           |
+| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,539,038 / 6,538,785 | about +446,000 (+7%)       |
+| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,593                 | +61 to +69 (+4% to +5%)    |
 
 | Benchmark                                  | `main`                | `never`               | Change                     |
 | ------------------------------------------ | --------------------- | --------------------- | -------------------------- |
-| `pane_frame`, four panes, nothing changed  | 2,319                 | 2,673 / 2,686         | +354 / +367 (+15% / +16%)  |
-| `pane_frame`, an inactive title changed    | 2,319                 | 2,795 / 2,721         | +476 / +402 (+21% / +17%)  |
-| `steady/16x4`, 60 hidden panes             | 17,261                | 19,158 / 19,155       | +1,897 / +1,894 (+11%)     |
+| `pane_frame`, four panes, nothing changed  | 2,319                 | 2,704 / 2,734         | +385 / +415 (+17% / +18%)  |
+| `pane_frame`, an inactive title changed    | 2,319                 | 2,658 / 2,655         | +339 / +336 (+15% / +14%)  |
+| `pane_frame`, four blank titles, steady    | 2,875 / 2,845         | 3,296 / 3,339         | +421 / +494 (+15% / +17%)  |
+| `steady/16x4`, 60 hidden panes             | 17,261                | 19,156                | +1,895 (+11%)              |
 | `active_grid/4`                            | 1,187                 | 1,315                 | +128 (+11%)                |
-| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,323,639 / 6,323,624 | about +231,000 (+4%)       |
-| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,609 / 1,625         | +77 to +101 (+5% to +7%)   |
+| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,323,536 / 6,323,554 | about +231,000 (+4%)       |
+| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,609 / 1,601         | +69 to +85 (+5% to +6%)    |
 
 `damage_decision`, measured just before the title bound, which it does not run: `unchanged_frame` (231) and
 `cursor_only_*` (297) are the same on both. The other two vary between runs of one binary: `aggregate_mixed_panes`
@@ -4182,6 +4192,16 @@ scratch copy of `main`.
   and 20,776 and about 19,155 after it. The same count has moved by a similar amount before with no change to the
   code that runs there (`R96.17`), which may be code layout again. The drag rose by about 50,000 between the same
   two builds, with no known cause.
+- **What `R96.35` moved.** Four quiet panes rose from 3,626 / 3,647 to 3,869 / 3,954 with `split`, about 70 a pane,
+  although such a pane does no folder work; not traced further. The title figures below rose by about 4,000 and 2,800:
+  each character read is also tested for being visible, and an invisible title now has its folder looked up. The
+  other rows moved no more than two runs of them differ.
+- **A blank title has its own row**, because its pane loads its snapshot and finds its folder on every frame, as a
+  pane with no title at all always has. That is about 1,200 to 1,500 a pane more than a pane with a title. The row's
+  `main` figure is new; every other `main` figure is the one measured before.
+- **How far these counts drift by themselves.** Adding only that benchmark to the copy of `main`, and changing nothing
+  it measures, moved hidden panes from 17,261 to 17,491 and the drag from about 6,093,000 to 6,133,000. That shows
+  drift of this kind happens. It does not show that it is what moved the two counts above.
 - **The stop condition on `Cell` and `Row` is met** because this branch changes no file in `freminal-buffer`, so
   neither can have grown.
 
@@ -4198,8 +4218,8 @@ titles of 4,096 bytes, all four panes changing in one frame, in a window 1,200 p
 
 | Titles                      | Whole title cleaned   | Bounded         |
 | --------------------------- | --------------------- | --------------- |
-| Printable                   | 1,061,168 / 1,061,137 | 47,125 / 46,855 |
-| Only invisible characters   | 515,325 / 513,838     | 76,099 / 76,053 |
+| Printable                   | 1,061,168 / 1,061,137 | 50,962 / 51,016 |
+| Only invisible characters   | 515,325 / 513,838     | 78,822 / 78,925 |
 
 - **Stopping once the bar is full is not a bound.** A title of only removed characters never fills it, so the
   characters read are limited and not only those kept.
@@ -4234,6 +4254,8 @@ Nobody has seen any of this on screen. Completed in 96.7.
   in `…` when the pane is too narrow. The `htop` pane shows what its shell last set as the title, or its
   folder, because `htop` sets none. Repeat with a light theme and with the Retro style. Zoom a pane, then
   close all but one: the bar goes both times. _On `main`:_ there is no bar.
+- **A title with nothing in it.** In a pane of a split tab run `printf '\033]2;   \007'; sleep 5`. _Expect:_ the bar
+  shows the folder's name, not a blank strip. _On `main`:_ there is no bar.
 - **A judgement for the maintainer: the focused pane's bar.** It is a solid strip of the theme's accent colour,
   the width of the pane; the others are solid strips of the border colour. That was this task's choice within
   `R96.3`, and no test can settle it. _Decide:_ is a solid strip right, or should it be quieter, such as accent
