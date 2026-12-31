@@ -80,6 +80,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 266 | Keys Reach the Shell Past a Surface  | Medium | In progress   | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | In progress   | Task 83 (found it)    |
 | 268 | URL Detection Cost and Caps          | Medium | In progress   | None (security fix)   |
+| 274 | A Time Limit for a Batch of Output   | Small  | In progress   | None (from 271.C1)    |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -6700,6 +6701,151 @@ orchestrator will propose the control there.
    scroll. **On `main` do not leave it running or resize it: it can use all memory.**
 2. Run it again with `1000000` changed to `8000`. Expect the text to be a link (hover it), and scrolling and
    resizing to stay smooth. `main` is slower here but may not visibly fail; its memory use grows.
+
+---
+
+## Task 274 — A Time Limit for a Batch of Output
+
+**New, 2026-12-30, from `271.C1`.** A pane's PTY thread applies up to 65 reads of 4,096 bytes before it publishes a
+snapshot or reads a key, and nothing limits how long that takes. Task 271 made the worst known output far cheaper, but a
+flood could still hold Ctrl-C and the pane's updates for many seconds.
+
+### Task 274 activation pass
+
+- **The loop.** `drain_pty_reads` takes the reads, inside the read arm of the `select!` in `spawn_pty_consumer_thread`
+  (`freminal/src/gui/pty.rs`). One publish follows each batch.
+- **A second cause, found by measuring.** `select!` picks at random among the channels that are ready. While output is
+  always waiting, a key loses about half the time, and each loss costs another whole batch. A limit alone leaves that.
+- **Task 271's figures were too low.** Its 5.7 s and 8.4 s were for one batch. A key can wait through several: 12.2 s and
+  18.2 s were measured here. The 8.4 s was derived; one full batch with blocks measures at 8.9 s (137 ms a read).
+
+### Task 274 rulings
+
+- **`R274.1`** (maintainer) — the task ships in v0.14.0: stop a batch after a set time, then publish and read keys.
+- **`R274.2`** (task lead) — the limit is a time, not a count of bytes or of work. 4,096 bytes take from under 0.1 ms to
+  137 ms, so a byte limit safe for the worst case publishes after every read of ordinary output (81% of the time spent
+  publishing, below). A count of work would need a counter in every slow operation, and one that lacked it would escape.
+  A limit in time catches them all. The usual objection to a clock is that it cannot be tested, so the clock is passed in.
+- **`R274.3`** (task lead) — 16 ms, from the measurements. 8 and 16 ms behave the same here for all output measured, and
+  so does 33 ms for ordinary output. 33 ms doubles the key wait where one read costs about 22 ms.
+- **`R274.4`** (task lead) — after a batch, one waiting input event is served before the loop waits on all its channels
+  again. One event (or a run of resizes and the event that ends it), so that input cannot starve output or the
+  child's exit.
+
+### Task 274 subtasks
+
+#### 274.1 — Measure what a limit costs and buys
+
+- _Done:_ see "Task 274 measurements". No probe is committed.
+- _Scope:_ this section.
+
+#### 274.2 — Limit the batch and serve waiting input after it
+
+- _Done:_ in the commit `fix: 274.2`.
+- _Scope:_ `freminal/src/gui/pty.rs` and a new module `freminal/src/gui/pty/read_batch.rs`.
+- _What:_ `drain_pty_reads` checks the time before it takes each further read. The loop serves one waiting input event
+  after each batch. `spawn_pty_consumer_thread` takes the limit, so a test can set it.
+- _Verification:_ fake-clock unit tests, and tests through the real consumer thread with limits of zero, one nanosecond
+  and none. No outcome depends on how fast the machine is.
+
+#### 274.3 — Changelog and this section
+
+- _Done:_ the changelog entry is in the commit with the code.
+- _Scope:_ `changelog.d/`, this section and `Documents/MASTER_PLAN.md`.
+
+### Task 274 measurements
+
+On an AMD Ryzen 9 9950X (32 threads), Linux 7.4.0, 2026-12-30, on `main` plus Task 271 (`c43e5802`), through the real
+consumer thread with no window. CPU pressure was under 2% as each before-and-after run started. The machine had other
+work on it, so single outliers are likely load. A run made under heavy load was thrown away.
+
+**Which limit** (batch limit only, without `R274.4`). One full batch of ordinary output takes 5 to 7 ms here, so a limit of
+8 ms or more does not cut it. The last two columns are the median and longest key wait for line feeds at 300x120.
+
+| Limit            | Redraws, 300x120 | Time spent publishing | Margins 1 to 150     | Margins 11 to 290  |
+| ---------------- | ---------------- | --------------------- | -------------------- | ------------------ |
+| One read a batch | 6.4 to 8.3 MB/s  | 81%                   | 88 and 517 ms        | 21 and 212 ms      |
+| 1 ms             | 30 to 31 MB/s    | 31 to 32%             | not run              | not run            |
+| 2 ms             | 34 to 35 MB/s    | 21 to 23%             | not run              | not run            |
+| 4 ms             | 38 MB/s          | 13 to 15%             | not run              | not run            |
+| 8 ms             | 40 to 41 MB/s    | 9 to 11%              | 86 and 519 ms        | 23 and 215 ms      |
+| 16 ms            | 39 to 40 MB/s    | 11 to 13%             | 87 and 529 ms        | 23 and 216 ms      |
+| 33 ms            | 39 MB/s          | 12%                   | 88 and 517 ms        | 55 and 449 ms      |
+| 100 ms           | 33 to 40 MB/s    | 11 to 15%             | 177 and 1,056 ms     | 102 and 611 ms     |
+| None             | 39 to 41 MB/s    | 10 to 11%             | 11,676 ms (two keys) | 2,802 and 2,837 ms |
+
+- **Publishing is the price of a tight limit.** One publish takes 0.01 ms for plain lines, 0.2 to 0.3 ms for redraws at
+  200x50 and 0.5 to 0.8 ms at 300x120. At 16 ms the count of publishes for ordinary output does not change here.
+- **On a slower machine** the same limit cuts more often. By scaling (derived, not run), 16 ms on a machine four times
+  slower acts like 4 ms here: about 5% less throughput for redraws at 300x120, and less for ordinary text.
+- **Why not 8 or 33 ms.** On that slower machine 8 ms scales to the 2 ms row, about 15% slower. 33 ms scales to the
+  8 ms row and would be about 5% faster than 16 ms, but it doubles the key wait for output such as margins 11 to 290.
+
+**Before and after**, the shipped code with 16 ms, two alternating passes. The wait is the worst of both.
+The line-feed rows give the total time of each pass instead of a rate.
+
+| Output                                  | Longest key wait, before | After  | Throughput, before | After           |
+| --------------------------------------- | ------------------------ | ------ | ------------------ | --------------- |
+| Plain lines, 200x50                     | 41 ms                    | 14 ms  | 49 to 51 MB/s      | 50 to 51 MB/s   |
+| Coloured log lines, 200x50              | 56 ms                    | 5 ms   | 51 to 53 MB/s      | 52 to 53 MB/s   |
+| Full-screen colour redraws, 200x50      | 45 ms                    | 13 ms  | 46 to 47 MB/s      | 43 to 45 MB/s   |
+| Full-screen colour redraws, 300x120     | 56 ms                    | 20 ms  | 41 MB/s            | 35 to 41 MB/s   |
+| Line feeds, margins 11 to 290           | 2.8 s                    | 76 ms  | 11.3 and 11.5 s    | 12.8 and 11.4 s |
+| Line feeds, margins 1 to 150            | 12.2 s                   | 140 ms | 20.1 and 18.0 s    | 18.3 and 17.8 s |
+| The same with a text sizing block a row | 18.2 s                   | 188 ms | 18.2 and 18.1 s    | 18.1 and 18.3 s |
+
+- **`R274.4` is what helps ordinary output.** The limit does not fire there; serving input after each batch does it.
+- **Redraws.** Eight more passes put the new build 0.9% (fastest runs) to 2.4% (medians) slower at 200x50, and 0.7% to 1.5%
+  at 300x120. With the limit off it was still 0.6% to 1.8% slower, so the limit accounts for under 1%. The rest was not
+  traced. Both probe builds read the clock before each further read; the new one adds one check of the input channel a
+  batch. `main` reads no clock; the flood gates compare with it.
+- **The flood gates**, `flood_seq` and `flood_zeros`: a real program, the real reader and this loop, ten alternating
+  passes against `main` (`3fd3ae8f`) with CPU pressure under 1%. No change beyond the spread between runs: medians 779 and
+  784 ms (+0.6%) for `seq 1 3000000`, 1,013 and 1,016 ms (+0.3%) for 64 MiB of one letter.
+- **No Callgrind run:** no buffer or emulator code changed. `Cell` and `Row` are untouched.
+
+**Break-checks**, each restored afterwards:
+
+| Break                                                    | Caught by                                                    |
+| -------------------------------------------------------- | ------------------------------------------------------------ |
+| The limit is ignored                                     | Fake-clock tests and two consumer-thread tests               |
+| The time is checked after a read is taken, so it is lost | The same                                                     |
+| Waiting input is not served after a batch                | Two consumer-thread tests                                    |
+| The clock passed in never advances                       | Only the consumer-thread test with a limit of one nanosecond |
+| All waiting input is served, not one event               | All three consumer-thread tests and a unit test              |
+
+With the third break, the random choice could still pass by luck, about once in 500,000 runs. **Not covered by a test:** that
+the production call passes `READ_BATCH_TIME_LIMIT`; it is one line, checked by reading.
+
+**Fuzzing:** none. No parser, buffer or protocol code changed, and no fuzz target runs the consumer thread.
+
+### Task 274 cleanup entries
+
+- **`274.C1` — a pane keeps drawing queued output after Ctrl-C.** _Found:_ 274.1. _Impact:_ Ctrl-C now reaches the program
+  within about 0.2 s, but up to 256 reads can already be queued. For line feeds with half-screen margins that is about 23 s of
+  scrolling (256 reads at 90 ms; derived), and about 35 s with text sizing blocks. The pane updates and takes keys
+  meanwhile. Ordinary output clears in about 30 ms. _Scope:_ `PTY_READ_QUEUE_CAPACITY` and the reader thread.
+  _Approach:_ a shorter queue, at some cost in throughput to be measured, or a cheaper line feed. _Verification:_ the time
+  from Ctrl-C to quiet, and the gates `flood_seq` and `flood_zeros`. _Status:_ outside this task's scope; needs a number
+  and a home from the orchestrator.
+- **`274.C2` — output left when a program ends is applied in one go.** _Found:_ 274.2, by reading. _Impact:_
+  `drain_after_child_exit` applies every queued read with no publish and no input in between, so a pane whose program ends
+  during such a flood can stand still for the same 23 to 35 s (derived) before it closes or shows that it ended. _Scope:_
+  `drain_after_child_exit` and the exit arm. _Approach:_ publish and serve input between timed batches; every read must
+  still be applied, or a held pane loses its last lines. _Verification:_ the exit tests, and a consumer-thread test with
+  a limit of zero. _Status:_ as `274.C1`.
+
+### Task 274 final review
+
+Nothing blocking, and no fault in the code's behaviour. Each finding and what was done:
+
+- **R1** — "8 to 33 ms behaved the same" was false at margins 11 to 290: the ruling, the table and a comment corrected.
+- **R2** — the flood gates had not been run and the plan said nothing covered the loop: run, and corrected.
+- **R3** — `274.C1` and `274.C2` have no home: with the orchestrator, to be settled before the merge.
+- **R4** to **R7** — the case against 33 ms, two roundings, the cost of the clock and the spread of the line-feed totals:
+  corrected.
+- **R8** and **R9** — two comments were not exact: corrected.
+- **R10** — this section relies on Task 271, which must merge first.
 
 ---
 
