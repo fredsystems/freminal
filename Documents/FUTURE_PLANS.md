@@ -2242,6 +2242,64 @@ testing, drag state, drop feedback, damage, tests from synthetic pointer events,
 
 ---
 
+### B.143 — Clippy Does Not Run for a `Cargo.toml` or Toolchain-Only Commit
+
+**Severity: Low** | **Reference: the pre-commit audit, 2026-12-31. Measured from the evaluated hook config**
+
+The `cargo-clippy` hook is gated to `\.rs$`, so a commit that changes only `Cargo.toml`,
+`clippy.toml` or `rust-toolchain.toml` runs no clippy at all — although lint levels live in exactly
+those files, and the workspace lints in the root `Cargo.toml` are what every crate inherits. A commit
+raising a lint to `deny` therefore passes its own hooks and fails later.
+
+**Why it is low:** CI runs clippy over everything, so nothing reaches `main` unlinted; the cost is a
+surprise after the commit rather than a defect in the product.
+
+**Approach:** extend the hook's `files` to include those three paths — the merge form is
+`cargo-clippy // { files = "(\\.rs|^Cargo\\.toml$|^clippy\\.toml$|^rust-toolchain\\.toml$)$"; }`.
+Note this widens rather than narrows, so nothing can slip past that does not already.
+**Trigger:** the next time a lint-level change surprises someone. **Scope:** Small.
+
+---
+
+### B.144 — No Hook Lints the Fuzz Crate
+
+**Severity: Low** | **Reference: the pre-commit audit, 2026-12-31. Measured**
+
+`fuzz/` holds 62 Rust files, and editing one triggers `cargo-fmt`, `cargo-clippy` and `xtask-check`
+— **none of which lint it**, because `fuzz/` is a separate workspace. So the hooks pay full price for
+a fuzz-only change and check none of it. CI's `fuzz-replay` builds the targets, which is the only
+reason this is not worse.
+
+**Approach:** either lint `fuzz/` explicitly (a hook that runs clippy with its own manifest) or
+exclude `fuzz/` from the three cargo hooks so the cost matches the coverage. **Do not simply
+exclude it** without deciding where its linting then happens — the first option is the better one if
+fuzz code is worth linting at all, and it is: `freminal-fuzz-coverage` treats the targets as real
+code.
+**Trigger:** the next change to a fuzz target. **Scope:** Small.
+
+---
+
+### B.145 — A Commit in One Worktree Marks Two Crates Stale in Every Other
+
+**Severity: Medium** | **Reference: the pre-commit audit, 2026-12-31. From the build script's recorded triggers**
+
+`freminal-terminal-emulator`'s build script watches `HEAD` and the shared `.git/refs` so that the
+embedded version follows the checked-out commit. Worktrees share those refs, so **any commit or even
+a `git fetch` in one worktree marks `freminal-terminal-emulator` and `freminal` stale in all of
+them** — including worktrees whose own source has not changed. With several worktrees in use this is
+paid repeatedly, and it is pure churn: the version string is identical in every one of them.
+
+**Approach:** watch something that changes only when the embedded value changes. The value is
+derived, so the build script can compute it and compare, rerunning only on a real difference
+(`cargo:rerun-if-env-changed` for an override, plus a stamp file holding the last value), or the
+version can come from an environment variable that CI and the dev shell set. **Measure before and
+after:** the claim to beat is that a fetch in one worktree no longer rebuilds anything in another.
+**Trigger:** any work on the build script, or the next time parallel worktrees are in use.
+**Scope:** Small to Medium (build script, plus a check that the embedded version is still correct in
+a release build).
+
+---
+
 ### B.136 — The Framebuffer Height Is Worked Out in Two Places
 
 **Severity: Low** | **Reference: Task 96, `96.C4`, `R96.19`. From reading the code, not run**
