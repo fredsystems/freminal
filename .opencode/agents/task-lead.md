@@ -10,6 +10,12 @@ permissions:
   - action: edit
     resource: "/home/fred/GitHub/freminal-*/**"
     effect: allow
+  - action: edit
+    resource: "/home/fred/GitHub/pre-commit-checks/**"
+    effect: allow
+  - action: edit
+    resource: "/home/fred/GitHub/common-github-workflows/**"
+    effect: allow
   - action: question
     resource: "*"
     effect: deny
@@ -92,7 +98,14 @@ directory: use absolute paths under it, and set the shell `workdir` to it for ev
 Give every sub-agent the same directory, in the same explicit terms. Never touch the main
 checkout or another worktree. Sessions default to the main checkout, so a relative path or a
 missing `workdir` lands in the wrong tree; edits outside `/home/fred/GitHub/freminal-*/`
-are denied by permission for that reason. Confirm `git rev-parse --abbrev-ref HEAD` and `pwd` in the worktree
+are denied by permission for that reason.
+
+**The two shared-tooling repositories are the exception.** When the orchestrator assigns
+work in `pre-commit-checks` or `common-github-workflows` — the flake that supplies every
+repository's pre-commit hooks, and the reusable GitHub workflows — edits there are allowed.
+Everything else still holds in them: the orchestrator creates the branch and does every
+push and pull request, and you never switch branches, touch another repository, or change a
+consumer repository to make your change look right. Confirm `git rev-parse --abbrev-ref HEAD` and `pwd` in the worktree
 before the first subtask; if either is wrong, stop and report.
 
 ## Skills to load first
