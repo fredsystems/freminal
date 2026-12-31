@@ -106,6 +106,8 @@ mod insert_run_tests;
 mod lifecycle;
 mod lines;
 #[cfg(test)]
+mod link_work_tests;
+#[cfg(test)]
 mod margin_scroll_move_tests;
 #[cfg(test)]
 mod margin_scroll_wide_tests;
@@ -757,11 +759,12 @@ pub struct BufferHeapBreakdown {
     /// exactly once. For each distinct URL this adds `url.url.len() +
     /// url.id` string length (0 when `id` is `None`).
     ///
-    /// Only scans `Live` rows: a compacted scrollback row's cells are
+    /// Scans `Live` rows and the links compressed blocks share (packed ones are
+    /// in [`Self::blocks_bytes`]): a compacted scrollback row's cells are
     /// deliberately not decompacted just to scan for URLs here, since doing
     /// so would inflate memory (both representations resident at once) and
     /// corrupt the very [`Self::rows_bytes`] measurement this API exists to
-    /// report. URLs that exist only in compacted scrollback rows are
+    /// report. URLs that exist only in compacted, uncompressed rows are
     /// therefore under-counted here — a diagnostic limitation, not a
     /// correctness issue (the cell/tag data itself is unaffected).
     pub url_bytes: usize,
@@ -1166,6 +1169,15 @@ impl Buffer {
             .values()
             .map(|slot| slot.block.heap_bytes())
             .sum();
+        for url in self
+            .blocks
+            .values()
+            .flat_map(|slot| slot.block.shared_links())
+        {
+            if url_ptrs.insert(Arc::as_ptr(url)) {
+                url_bytes += url.url.len() + url.id.as_ref().map_or(0, String::len);
+            }
+        }
 
         BufferHeapBreakdown {
             rows_bytes,
@@ -11667,10 +11679,7 @@ mod scrollback_compaction_tests {
 
         // Attach one shared `Arc<Url>` to the current tag, then write several
         // cells so the same `Arc` is cloned into each cell's `FormatTag`.
-        let url = Arc::new(Url {
-            id: None,
-            url: "https://example.com/shared".to_owned(),
-        });
+        let url = Arc::new(Url::new(None, "https://example.com/shared".to_owned()));
         let expected = url.url.len();
         buf.current_tag.url = Some(Arc::clone(&url));
         buf.insert_text(&text("ABCDEFGH"));

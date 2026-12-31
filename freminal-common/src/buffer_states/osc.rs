@@ -18,7 +18,7 @@ use crate::buffer_states::{
     program_status::ProgramStatusCommand,
     progress::ProgressUpdate,
     text_sizing::{TextSizing, TextSizingText},
-    url::Url,
+    url::{MAX_DECLARED_URL_ID_BYTES, MAX_URL_BYTES, Url},
     window_manipulation::{Osc52Payload, Osc52Selection},
 };
 use crate::colors::DynamicColorSlot;
@@ -258,6 +258,11 @@ impl UrlResponse {
     ///   remainder and may itself contain `;`.
     /// - `params` is a `:`-separated list; only the first `id=` item with a
     ///   non-empty, UTF-8 value is used, as the link id.
+    /// - A URI longer than [`MAX_URL_BYTES`] makes no link: it ends
+    ///   the current one, so the text after it does not join the link before.
+    ///   This is decided first, whatever the bytes are. (A sequence too long for
+    ///   the parser never gets here: it is dropped whole, like any other.)
+    /// - An id longer than [`MAX_DECLARED_URL_ID_BYTES`] is ignored.
     /// - A URI that is not valid UTF-8 yields `None` (no output).
     #[must_use]
     pub fn from_osc8_body(body: &[u8]) -> Option<Self> {
@@ -267,6 +272,9 @@ impl UrlResponse {
         let (params, rest) = body.split_at(sep);
         let uri = rest.get(1..).unwrap_or_default();
         if uri.is_empty() {
+            return Some(Self::End);
+        }
+        if uri.len() > MAX_URL_BYTES {
             return Some(Self::End);
         }
         let url = std::str::from_utf8(uri).ok()?.to_owned();
@@ -279,10 +287,11 @@ impl UrlResponse {
                 }
                 _ => None,
             })
+            .filter(|value| value.len() <= MAX_DECLARED_URL_ID_BYTES)
             .and_then(|value| std::str::from_utf8(value).ok())
             .map(str::to_owned);
 
-        Some(Self::Url(Url { id, url }))
+        Some(Self::Url(Url::new(id, url)))
     }
 }
 
@@ -681,10 +690,10 @@ mod tests {
     #[test]
     fn display_url_response_url_with_id() {
         use crate::buffer_states::url::Url;
-        let r = UrlResponse::Url(Url {
-            id: Some("myid".to_string()),
-            url: "https://example.com".to_string(),
-        });
+        let r = UrlResponse::Url(Url::new(
+            Some("myid".to_string()),
+            "https://example.com".to_string(),
+        ));
         let s = r.to_string();
         assert!(s.contains("Url"), "got: {s}");
         assert!(s.contains("myid"), "got: {s}");
@@ -693,10 +702,7 @@ mod tests {
     #[test]
     fn display_url_response_url_no_id() {
         use crate::buffer_states::url::Url;
-        let r = UrlResponse::Url(Url {
-            id: None,
-            url: "https://example.com".to_string(),
-        });
+        let r = UrlResponse::Url(Url::new(None, "https://example.com".to_string()));
         let s = r.to_string();
         assert!(s.contains("Url"), "got: {s}");
     }
@@ -706,10 +712,7 @@ mod tests {
     // ------------------------------------------------------------------
 
     fn url_of(id: Option<&str>, url: &str) -> UrlResponse {
-        UrlResponse::Url(Url {
-            id: id.map(str::to_owned),
-            url: url.to_owned(),
-        })
+        UrlResponse::Url(Url::new(id.map(str::to_owned), url.to_owned()))
     }
 
     #[test]
@@ -748,6 +751,32 @@ mod tests {
     fn osc8_body_empty_id_value_is_no_id() {
         assert_eq!(
             UrlResponse::from_osc8_body(b"id=;u"),
+            Some(url_of(None, "u"))
+        );
+    }
+
+    #[test]
+    fn osc8_body_uri_over_the_limit_ends_the_link() {
+        let longest = "u".repeat(MAX_URL_BYTES);
+        assert_eq!(
+            UrlResponse::from_osc8_body(format!(";{longest}").as_bytes()),
+            Some(url_of(None, &longest))
+        );
+        assert_eq!(
+            UrlResponse::from_osc8_body(format!(";{longest}u").as_bytes()),
+            Some(UrlResponse::End)
+        );
+    }
+
+    #[test]
+    fn osc8_body_id_over_the_limit_is_no_id() {
+        let longest = "i".repeat(MAX_DECLARED_URL_ID_BYTES);
+        assert_eq!(
+            UrlResponse::from_osc8_body(format!("id={longest};u").as_bytes()),
+            Some(url_of(Some(&longest), "u"))
+        );
+        assert_eq!(
+            UrlResponse::from_osc8_body(format!("id={longest}i;u").as_bytes()),
             Some(url_of(None, "u"))
         );
     }
@@ -933,10 +962,10 @@ mod tests {
     #[test]
     fn display_ansi_osc_url() {
         use crate::buffer_states::url::Url;
-        let s = AnsiOscType::Url(UrlResponse::Url(Url {
-            id: None,
-            url: "https://example.com".to_string(),
-        }))
+        let s = AnsiOscType::Url(UrlResponse::Url(Url::new(
+            None,
+            "https://example.com".to_string(),
+        )))
         .to_string();
         assert!(s.contains("Url"), "got: {s}");
     }

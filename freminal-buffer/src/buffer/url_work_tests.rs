@@ -24,10 +24,7 @@ use crate::buffer::Buffer;
 use crate::buffer::flatten::{AutoUrlRange, URL_WORK, UrlWork, splice_auto_urls};
 
 fn link(name: &str) -> Arc<Url> {
-    Arc::new(Url {
-        id: None,
-        url: name.to_string(),
-    })
+    Arc::new(Url::new(None, name.to_string()))
 }
 
 /// The splice by its definition: every tag is walked again for every range.

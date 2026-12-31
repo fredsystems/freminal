@@ -613,10 +613,7 @@ mod url_at_cell_tests {
         FormatTag {
             start,
             end,
-            url: Some(Arc::new(Url {
-                id: None,
-                url: url.to_string(),
-            })),
+            url: Some(Arc::new(Url::new(None, url.to_string()))),
             ..FormatTag::default()
         }
     }

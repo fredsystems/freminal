@@ -14,7 +14,7 @@
 
 use freminal_buffer::{
     cell::Cell,
-    compact_row::CompactRow,
+    compact_row::{CompactRow, LinkTable},
     row::{Row, RowJoin, RowOrigin},
 };
 use freminal_common::buffer_states::{
@@ -155,8 +155,9 @@ fn the_packed_word_survives_the_scrollback_row_encoding() {
         RowJoin::NewLogicalLine,
         cells,
     );
-    let encoded = CompactRow::from_row(&row).to_bytes();
-    let Some((decoded, consumed)) = CompactRow::from_bytes(&encoded) else {
+    let mut links = LinkTable::default();
+    let encoded = CompactRow::from_row(&row).to_bytes(&mut links);
+    let Some((decoded, consumed)) = CompactRow::from_bytes(&encoded, links.links()) else {
         panic!("a row written by to_bytes failed to decode");
     };
     assert_eq!(consumed, encoded.len());
