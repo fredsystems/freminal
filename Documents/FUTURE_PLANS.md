@@ -3139,8 +3139,12 @@ Changes to protocols that already have a task are recorded on that task's stub, 
 
 **Status:** **Delivered** in v0.14.0 as Task 208 (merged 2026-12-31, PRs #784 and #786). The
 cache is live at `https://freminal.cachix.org`, the first push succeeded on all three systems,
-and installing both packages from an empty store takes 12 s with no compilation. Nothing here
-is open.
+and installing both packages from an empty store takes 12 s with no compilation.
+
+**No design question here is open.** Three verification items remain, and they are tracked in
+Task 208's plan section rather than here: the install and launch on Apple Silicon, which is the
+**maintainer's** to run; the nightly's own run of the push; and pinning, which a dispatch does
+not exercise and which is settled at the v0.14.0 tag.
 
 The one design point that changed in execution: the token is **not** a repository secret. A
 repository secret is readable by anyone who can push a branch, because a branch controls the

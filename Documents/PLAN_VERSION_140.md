@@ -4747,11 +4747,14 @@ dispatch makes no pins, so pinning is untested until the v0.14.0 tag.
 - **`208.C2` — the release procedure does not mention the cache.** _Found:_ 208.4. The `freminal-release` skill ends by
   confirming what Deploy published, and does not say to check that the `Nix cache` job passed and that both packages are
   pinned. _Impact:_ a failed push would show only as a red job. _Fix:_ add that check, and the retry by dispatching
-  `nix-cache.yml` on the tag. _Verify:_ by reading. **Scheduled:** the orchestrator's next skills change, before the v0.14.0
-  tag, because skills are not this task's to edit.
+  `nix-cache.yml` on the tag. _Verify:_ by reading. **Closed** by PR #785, which added both to the `freminal-release` skill's
+  "Confirm the release published correctly" step, before the v0.14.0 tag as required.
 - **`208.C3` — `FUTURE_PLANS.md` C.7 still reads as a stub.** _Found:_ final review. It says "Stub" and lists the secret's name,
-  the systems and the pin count as open. _Fix:_ mark it activated and point here. **Scheduled:** the orchestrator's next
-  bookkeeping change, because this task may edit only the secret's name in that file.
+  the systems and the pin count as open. _Fix:_ mark it activated and point here. **Closed:** C.7 now records delivery, and
+  the token's move out of a repository secret into the restricted `nix-cache` environment. Its Cachix retention facts
+  deliberately stay, because this section cites them rather than repeating them; they move to `DESIGN_DECISIONS.md` when this
+  plan is retired. **No design question is open there** — the three verification items above are tracked here, not in C.7, and
+  the Apple Silicon one is the maintainer's to run.
 
 ---
 
