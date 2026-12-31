@@ -3,10 +3,11 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! A narrow, hidden seam that exists only so benchmarks can time two
+//! A narrow, hidden seam that exists only so benchmarks can time
 //! per-window decisions `update()` and the pointer path run: staging the
-//! chrome-damage snapshot on a frame that changed nothing, and the
-//! pointer-motion repaint gate for one `CursorMoved`. A second fixture,
+//! chrome-damage snapshot on a frame that changed nothing, one frame's pane
+//! geometry and damage decisions, and the pointer-motion repaint gate for one
+//! `CursorMoved`. A second fixture,
 //! [`HiddenSizingFixture`], does the same for the hidden-pane sizing every
 //! frame runs. [`detached_pane`] is the one constructor for a PTY-less
 //! `Pane`, shared with the benches and the GUI unit tests.
@@ -26,6 +27,19 @@
 //!   diff and commit the new one, recycling the retired one), and publish the
 //!   staged signals. It does not draw the tab bar, the panes or the menu bar,
 //!   and it does not decide `FrameDamage`.
+//! * [`WindowFixture::decide_pane_frame`] is one frame's pane geometry and
+//!   damage decisions, calling the real functions in the order `update()`
+//!   does: `tab_pane_layout` for the active tab, `pane_rects` and
+//!   `pane_grid` for each pane, the pane title bars' `refresh`,
+//!   `decide_frame_damage` with the bars' damage added by
+//!   `add_logical_damage`, the chrome staging above, then
+//!   `decide_chrome_damage` composed by `compose_with_chrome_damage`. It draws
+//!   nothing, its pane damage is the fixture's idle entries, and it models a
+//!   window that draws its tab bar at a display scale of 1.
+//! * [`WindowFixture::swap_inactive_pane_title`] is not timed by itself: it
+//!   changes the title of a pane that is not active, so that the next
+//!   `decide_pane_frame` follows a real change, which damages that pane's title
+//!   bar and nothing else.
 //! * [`WindowFixture::pointer_needs_repaint`] is the whole decision for one
 //!   motion as `App::pointer_motion_needs_repaint` composes it: the chrome
 //!   hit test, the overlay and animation terms, the selecting-pane scan, one
@@ -133,6 +147,7 @@ use std::sync::{Arc, Mutex, OnceLock, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use conv2::ConvUtil;
 use crossbeam_channel::{Receiver, Sender};
 use freminal_common::args::Args;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
@@ -142,7 +157,8 @@ use freminal_common::buffer_states::program_status::{
 };
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
 use freminal_common::config::{
-    Config, ConfigFiles, FreminalToastRouting, NotificationsConfig, ProgramStatusUrgency,
+    Config, ConfigFiles, FreminalToastRouting, NotificationsConfig, PaneTitleBar,
+    ProgramStatusUrgency,
 };
 use freminal_common::geometry::{Rect, point};
 use freminal_notify::PlainSink;
@@ -150,10 +166,12 @@ use freminal_terminal_emulator::io::{GuiReply, InputEvent, WindowCommand};
 use freminal_terminal_emulator::snapshot::{ProgramStatusEntry, TerminalSnapshot};
 use freminal_windowing::WindowId;
 
-use super::{ChromeSignalInputs, classify_selecting_panes, resolve_pointer_observations};
+use super::{
+    ChromeSignalInputs, TabBarVisibility, classify_selecting_panes, resolve_pointer_observations,
+};
 use crate::gui::chrome_damage::{self, ChromeSignals};
 use crate::gui::follow_up_frame::RepaintSink;
-use crate::gui::frame_damage::PaneDamageInput;
+use crate::gui::frame_damage::{self, PaneDamageInput};
 use crate::gui::frame_drain::{
     CellPixels, ViewportMemory, WindowFocus, drain_frame_window_commands,
 };
@@ -161,7 +179,7 @@ use crate::gui::geometry_interop;
 use crate::gui::hidden_resize::SETTLE_DELAY;
 use crate::gui::hidden_sizing::{CellSizes, FontSizes, HiddenGeometry, HiddenSizing};
 use crate::gui::osc99::WindowMinimized;
-use crate::gui::pane_grid::{PaneGridMetrics, pane_content_rect, pane_grid, tab_pane_layout};
+use crate::gui::pane_grid::{PaneGridMetrics, pane_grid, pane_rects, tab_pane_layout};
 use crate::gui::pane_visibility::PaneVisibilityHandle;
 use crate::gui::panes::reflow_anchors::follow_reflows_in_tabs;
 use crate::gui::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
@@ -183,6 +201,80 @@ use crate::gui::view_state::ViewState;
 use crate::gui::viewport_effects::{PendingViewportEffects, ViewportFacts};
 use crate::gui::window::PerWindowState;
 use crate::gui::{FreminalGui, StartupState};
+
+/// The title [`WindowFixture::swap_inactive_pane_title`] first swaps in: the
+/// same length as the `pane-<id>` title of a pane with a single-digit id, and
+/// never equal to one.
+const SPARE_PANE_TITLE: &str = "shell-prompt";
+
+/// The length of the titles [`WindowFixture::give_long_titles`] gives: the
+/// most the parser keeps of a title.
+const LONG_TITLE_BYTES: usize = 4096;
+
+/// What the long titles of [`WindowFixture::give_long_titles`] are made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LongTitle {
+    /// Printable ASCII, every character of which is shown.
+    Printable,
+    /// Format characters, none of which is shown. Two-byte ones, so that the
+    /// most of them fit, each of which is searched for in the table of them
+    /// before it is removed. The parser refuses control characters, so a title
+    /// cannot be made of anything cheaper to hold and dearer to remove.
+    Invisible,
+}
+
+impl LongTitle {
+    /// Two different titles of [`LONG_TITLE_BYTES`] bytes. They differ from
+    /// their first character.
+    fn pair(self) -> (String, String) {
+        match self {
+            Self::Printable => ("a".repeat(LONG_TITLE_BYTES), "b".repeat(LONG_TITLE_BYTES)),
+            Self::Invisible => {
+                let soft_hyphens = "\u{AD}".repeat(LONG_TITLE_BYTES / 2);
+                let marked = format!("\u{61C}{}", &soft_hyphens['\u{AD}'.len_utf8()..]);
+                (soft_hyphens, marked)
+            }
+        }
+    }
+}
+
+/// Which folder [`WindowFixture::give_folders`] reports for every pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderPath {
+    /// A short path, as an ordinary shell reports.
+    Short,
+    /// A folder name of 4,095 characters, all of them shown, in a path of as
+    /// many bytes as a name is looked for in.
+    Long,
+    /// The dearest path found for a title bar to take a new name from, as long
+    /// as [`Self::Long`]. It is a drive path, so two separators are looked for.
+    /// Most of it is separators after the name, which are passed over a byte at
+    /// a time where the other searches are of many bytes at once. The name is
+    /// more two-byte format characters than the widest bar reads, each searched
+    /// for in the table of them, after which `Terminal` is cleaned too.
+    Dearest,
+}
+
+impl FolderPath {
+    /// Two paths whose folders' names differ, from their first character.
+    fn pair(self) -> (String, String) {
+        match self {
+            Self::Short => ("/srv/projects".to_owned(), "/srv/scripts".to_owned()),
+            Self::Long => {
+                let path = |first| format!("/{first}{}", "x".repeat(4094));
+                (path('a'), path('b'))
+            }
+            Self::Dearest => {
+                let path = |first| {
+                    let name = format!("{first}{}", "\u{AD}".repeat(599));
+                    let after = "\\".repeat(4096 - "C:\\".len() - name.len());
+                    format!("C:\\{name}{after}")
+                };
+                (path('\u{AD}'), path('\u{61C}'))
+            }
+        }
+    }
+}
 
 /// Height of the tab bar strip at the top of the window, in logical points.
 /// The central area, where the panes live, is everything below it.
@@ -284,6 +376,15 @@ pub struct WindowFixture {
     /// program-status watch's cost and is measured by the watch benchmarks, not
     /// by [`Self::stage_chrome_frame`].
     status_look: ProgramStatusLook,
+    /// The title the inactive pane is not currently showing.
+    spare_title: String,
+    /// For each pane of [`Self::pane_layout`], the long title it is not
+    /// currently showing. Empty until [`Self::give_long_titles`].
+    spare_long_titles: Vec<String>,
+    /// The snapshot [`Self::swap_folders`] publishes next for each pane.
+    spare_folders: Vec<Arc<TerminalSnapshot>>,
+    /// The window's height in physical pixels.
+    framebuffer_height: i32,
 }
 
 impl WindowFixture {
@@ -393,9 +494,15 @@ impl WindowFixture {
             pane_layout,
             per_pane_damage,
             status_look,
+            spare_title: SPARE_PANE_TITLE.to_owned(),
+            spare_long_titles: Vec::new(),
+            spare_folders: Vec::new(),
+            framebuffer_height: shape.height.ceil().approx_as::<i32>().ok()?,
         };
         fixture.stage_signals();
         fixture.stage_signals();
+        // The first frame reports every title bar as new.
+        let _ = fixture.decide_pane_frame();
         Some(fixture)
     }
 
@@ -437,14 +544,144 @@ impl WindowFixture {
         }
     }
 
+    /// Run one frame's pane geometry and damage decisions and return the
+    /// composed frame damage.
+    pub fn decide_pane_frame(&mut self) -> freminal_windowing::FrameDamage {
+        let central = geometry_interop::rect_from_egui(self.central_rect);
+        let layout = tab_pane_layout(self.win.tabs.active_tab(), central);
+        let metrics = PaneGridMetrics {
+            logical_char_w: CELL_WIDTH,
+            logical_char_h: CELL_HEIGHT,
+            gutter_inset_logical: 0.0,
+            pane_title_bar: PaneTitleBar::Split,
+        };
+        for (_, pane_rect) in &layout.panes {
+            let rects = pane_rects(*pane_rect, central, layout.borders, &metrics);
+            std::hint::black_box(pane_grid(rects.content, &metrics));
+        }
+
+        self.win.pane_title_bars.refresh(
+            self.win.tabs.active_tab(),
+            &self.pane_layout,
+            central,
+            layout.borders,
+            &metrics,
+        );
+        let mut damage = frame_damage::decide_frame_damage(false, false, &self.per_pane_damage);
+        let bars = self.win.pane_title_bars.damaged();
+        if !bars.is_empty() {
+            damage = frame_damage::add_logical_damage(damage, bars, 1.0, self.framebuffer_height);
+        }
+
+        let signals = self.stage_signals();
+        frame_damage::compose_with_chrome_damage(
+            damage,
+            chrome_damage::decide_chrome_damage(&signals, false, false),
+        )
+    }
+
+    /// Change the title of the last pane in the active tab's layout, by
+    /// swapping it with the fixture's spare, so a second call restores it.
+    /// Nothing is allocated. Does nothing if that pane is the active one, which
+    /// is so when it is the only pane.
+    pub fn swap_inactive_pane_title(&mut self) {
+        let Some(&(last, _)) = self.pane_layout.last() else {
+            return;
+        };
+        let tab = self.win.tabs.active_tab_mut();
+        if last == tab.active_pane {
+            return;
+        }
+        if let Some(pane) = tab.pane_tree.find_mut(last) {
+            std::mem::swap(&mut pane.title, &mut self.spare_title);
+        }
+    }
+
+    /// Give every pane of the active tab a title of `kind`, keeping another
+    /// for [`Self::swap_long_titles`].
+    pub fn give_long_titles(&mut self, kind: LongTitle) {
+        let (title, spare) = kind.pair();
+        let tab = self.win.tabs.active_tab_mut();
+        for (id, _) in &self.pane_layout {
+            if let Some(pane) = tab.pane_tree.find_mut(*id) {
+                pane.title.clone_from(&title);
+            }
+        }
+        self.spare_long_titles = vec![spare; self.pane_layout.len()];
+    }
+
+    /// Change the title of every pane of the active tab, by swapping each with
+    /// its spare, so a second call restores them. Nothing is allocated. Does
+    /// nothing before [`Self::give_long_titles`].
+    pub fn swap_long_titles(&mut self) {
+        let tab = self.win.tabs.active_tab_mut();
+        for ((id, _), spare) in self.pane_layout.iter().zip(&mut self.spare_long_titles) {
+            if let Some(pane) = tab.pane_tree.find_mut(*id) {
+                std::mem::swap(&mut pane.title, spare);
+            }
+        }
+    }
+
+    /// Give every pane of the active tab a long invisible title and the folder
+    /// `/srv/projects`, so that each title bar falls back to the folder.
+    pub fn give_blank_titles_and_folders(&mut self) {
+        self.give_long_titles(LongTitle::Invisible);
+        let tab = self.win.tabs.active_tab();
+        for (id, _) in &self.pane_layout {
+            if let Some(pane) = tab.pane_tree.find(*id) {
+                let mut snapshot = TerminalSnapshot::empty();
+                snapshot.cwd = Some("/srv/projects".to_owned());
+                pane.arc_swap.store(Arc::new(snapshot));
+            }
+        }
+    }
+
+    /// Title every pane of the active tab `Terminal` and report the first of
+    /// `kind`'s folders for it, so that each title bar shows the folder.
+    pub fn give_folders(&mut self, kind: FolderPath) {
+        let (path, spare) = kind.pair();
+        let snapshot = |path: &str| {
+            let mut snapshot = TerminalSnapshot::empty();
+            snapshot.cwd = Some(path.to_owned());
+            Arc::new(snapshot)
+        };
+        let (first, second) = (snapshot(&path), snapshot(&spare));
+        let tab = self.win.tabs.active_tab_mut();
+        for (id, _) in &self.pane_layout {
+            if let Some(pane) = tab.pane_tree.find_mut(*id) {
+                "Terminal".clone_into(&mut pane.title);
+                pane.arc_swap.store(Arc::clone(&first));
+            }
+        }
+        self.spare_folders = vec![second; self.pane_layout.len()];
+    }
+
+    /// Change the folder of every pane of the active tab, by publishing its
+    /// spare snapshot and keeping the one that was published, so a second call
+    /// restores them. Nothing is allocated. Does nothing before
+    /// [`Self::give_folders`].
+    pub fn swap_folders(&mut self) {
+        let tab = self.win.tabs.active_tab();
+        for ((id, _), spare) in self.pane_layout.iter().zip(&mut self.spare_folders) {
+            if let Some(pane) = tab.pane_tree.find(*id) {
+                *spare = pane.arc_swap.swap(Arc::clone(spare));
+            }
+        }
+    }
+
     /// The staging step of [`Self::stage_chrome_frame`], returning the signals.
     fn stage_signals(&mut self) -> ChromeSignals {
         let win = &mut self.win;
+        let indicator =
+            chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator);
+        let menu_bar_lock = chrome_damage::TabBarSample::lock_of(win.tabs.active_tab(), indicator);
         let start = win.begin_chrome_snapshot(
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
-            chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator),
+            indicator,
             &self.status_look,
+            TabBarVisibility::Shown,
+            menu_bar_lock,
         );
         let signals = super::stage_chrome_frame(
             win,
@@ -832,6 +1069,7 @@ impl HiddenSizingFixture {
             logical_char_w: HIDDEN_CELL_LOGICAL.0,
             logical_char_h: HIDDEN_CELL_LOGICAL.1,
             gutter_inset_logical: 0.0,
+            pane_title_bar: PaneTitleBar::Split,
         }
     }
 
@@ -966,13 +1204,8 @@ impl HiddenSizingFixture {
             .panes
             .iter()
             .map(|(_, pane_rect)| {
-                let content = pane_content_rect(
-                    *pane_rect,
-                    central,
-                    layout.multiplicity,
-                    layout.border_width,
-                );
-                let grid = pane_grid(content, &metrics);
+                let rects = pane_rects(*pane_rect, central, layout.borders, &metrics);
+                let grid = pane_grid(rects.content, &metrics);
                 grid.cols.saturating_mul(grid.rows)
             })
             .fold(0, usize::saturating_add)
@@ -2092,6 +2325,185 @@ mod tests {
         assert_eq!(fixture.tabs.tab_count(), 2);
         assert_eq!(fixture.tabs.active_index(), 0);
         assert_eq!(fixture.panes.len(), 4);
+    }
+
+    /// The titles of the active tab's panes, in layout order.
+    fn active_tab_titles(fixture: &WindowFixture) -> Vec<String> {
+        fixture
+            .pane_layout
+            .iter()
+            .map(|(id, _)| {
+                fixture
+                    .win
+                    .tabs
+                    .active_tab()
+                    .pane_tree
+                    .find(*id)
+                    .expect("the pane exists")
+                    .title
+                    .clone()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_unchanged_window_decides_no_frame_damage() {
+        let mut fixture = fixture();
+
+        for _ in 0..3 {
+            let damage = fixture.decide_pane_frame();
+            assert!(
+                matches!(damage, freminal_windowing::FrameDamage::None),
+                "{damage:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn swapping_the_inactive_title_changes_only_the_last_pane_and_swaps_back() {
+        let mut fixture = fixture();
+        let before = active_tab_titles(&fixture);
+        let last = before.len() - 1;
+        assert_ne!(
+            fixture.pane_layout[last].0,
+            fixture.win.tabs.active_tab().active_pane
+        );
+
+        fixture.swap_inactive_pane_title();
+        let swapped = active_tab_titles(&fixture);
+        assert_eq!(swapped[..last], before[..last]);
+        assert_ne!(swapped[last], before[last]);
+        assert_eq!(swapped[last].len(), before[last].len());
+
+        fixture.swap_inactive_pane_title();
+        assert_eq!(active_tab_titles(&fixture), before);
+    }
+
+    #[test]
+    fn long_titles_fill_the_cap_and_swap_for_every_pane() {
+        for kind in [LongTitle::Printable, LongTitle::Invisible] {
+            let mut fixture = fixture();
+            fixture.give_long_titles(kind);
+            let first = active_tab_titles(&fixture);
+            fixture.swap_long_titles();
+            let second = active_tab_titles(&fixture);
+
+            assert_eq!(first.len(), 3);
+            for (before, after) in first.iter().zip(&second) {
+                assert_eq!((before.len(), after.len()), (4096, 4096), "{kind:?}");
+                assert_ne!(before, after, "{kind:?}");
+            }
+            let removed = |titles: &[String]| {
+                titles.iter().all(|title| {
+                    crate::gui::program_status_badge::sanitize_for_display(title).is_empty()
+                })
+            };
+            assert_eq!(removed(&first), kind == LongTitle::Invisible);
+            assert_eq!(removed(&second), kind == LongTitle::Invisible);
+            fixture.swap_long_titles();
+            assert_eq!(active_tab_titles(&fixture), first);
+        }
+    }
+
+    #[test]
+    fn blank_titles_leave_every_bar_showing_its_folder() {
+        let mut fixture = fixture();
+        fixture.give_blank_titles_and_folders();
+        let _ = fixture.decide_pane_frame();
+
+        let shown: Vec<&str> = fixture
+            .win
+            .pane_title_bars
+            .bars()
+            .map(|(_, _, text)| text)
+            .collect();
+        assert_eq!(shown, ["projects", "projects", "projects"]);
+        assert!(matches!(
+            fixture.decide_pane_frame(),
+            freminal_windowing::FrameDamage::None
+        ));
+    }
+
+    /// What the bars of the active tab's panes say, after one frame.
+    fn bar_texts(fixture: &WindowFixture) -> Vec<String> {
+        fixture
+            .win
+            .pane_title_bars
+            .bars()
+            .map(|(_, _, text)| text.to_owned())
+            .collect()
+    }
+
+    /// Each kind of folder is shown by every bar as claimed, a frame with
+    /// nothing changed damages nothing, and one after the folders changed
+    /// damages every bar.
+    #[test]
+    fn folders_are_shown_by_every_bar_and_redrawn_when_they_change() {
+        for kind in [FolderPath::Short, FolderPath::Long, FolderPath::Dearest] {
+            let mut fixture = fixture();
+            fixture.give_folders(kind);
+            let _ = fixture.decide_pane_frame();
+            assert!(matches!(
+                fixture.decide_pane_frame(),
+                freminal_windowing::FrameDamage::None
+            ));
+            let first = bar_texts(&fixture);
+
+            fixture.swap_folders();
+            let damage = fixture.decide_pane_frame();
+            assert!(
+                matches!(&damage, freminal_windowing::FrameDamage::Partial(rects) if rects.len() == 3),
+                "{kind:?}: {damage:?}"
+            );
+            let second = bar_texts(&fixture);
+
+            assert_eq!(first.len(), 3);
+            for (before, after) in first.iter().zip(&second) {
+                match kind {
+                    FolderPath::Short => {
+                        assert_eq!((before.as_str(), after.as_str()), ("projects", "scripts"));
+                    }
+                    FolderPath::Long => {
+                        assert!(before.starts_with("axx") && before.ends_with('…'));
+                        assert!(after.starts_with("bxx") && after.ends_with('…'));
+                    }
+                    FolderPath::Dearest => {
+                        assert_eq!((before.as_str(), after.as_str()), ("Terminal", "Terminal"));
+                    }
+                }
+            }
+            fixture.swap_folders();
+            let _ = fixture.decide_pane_frame();
+            assert_eq!(bar_texts(&fixture), first);
+        }
+    }
+
+    #[test]
+    fn folder_paths_are_as_long_as_claimed_and_name_what_is_claimed() {
+        for kind in [FolderPath::Long, FolderPath::Dearest] {
+            let (first, second) = kind.pair();
+            assert_eq!((first.len(), second.len()), (4096, 4096), "{kind:?}");
+            assert_ne!(first, second, "{kind:?}");
+        }
+        let (long, _) = FolderPath::Long.pair();
+        assert_eq!(long.chars().skip(1).count(), 4095);
+        let (dearest, _) = FolderPath::Dearest.pair();
+        assert!(dearest.starts_with("C:\\\u{AD}"));
+        assert_eq!(dearest.trim_end_matches('\\').chars().count(), 3 + 600);
+    }
+
+    #[test]
+    fn swapping_the_inactive_title_leaves_a_one_pane_window_alone() {
+        let mut fixture = WindowFixture::new(WindowShape {
+            panes_in_active_tab: 1,
+            ..SHAPE
+        })
+        .expect("the bundled font loads");
+        let before = active_tab_titles(&fixture);
+
+        fixture.swap_inactive_pane_title();
+
+        assert_eq!(active_tab_titles(&fixture), before);
     }
 
     #[test]

@@ -300,12 +300,10 @@ pub(super) fn pointer_reach(
     }
 }
 
-/// The surface of `pane` that a primary press of this frame is on, by the layer
-/// under it: a dialog, menu or picker drawn over the surface takes the press.
-pub(super) fn pressed_surface(ctx: &egui::Context, pane: PaneId) -> Option<PaneSurface> {
-    // Where the button went down, which the pointer may have left by the end of
-    // the frame.
-    let at = ctx.input(|input| {
+/// Where the primary button went down in this frame, if it did. The pointer
+/// may have left that position by the end of the frame.
+pub(super) fn primary_press_position(ctx: &egui::Context) -> Option<egui::Pos2> {
+    ctx.input(|input| {
         input.events.iter().find_map(|event| match event {
             egui::Event::PointerButton {
                 pos,
@@ -315,7 +313,13 @@ pub(super) fn pressed_surface(ctx: &egui::Context, pane: PaneId) -> Option<PaneS
             } => Some(*pos),
             _ => None,
         })
-    })?;
+    })
+}
+
+/// The surface of `pane` that a primary press of this frame is on, by the layer
+/// under it: a dialog, menu or picker drawn over the surface takes the press.
+pub(super) fn pressed_surface(ctx: &egui::Context, pane: PaneId) -> Option<PaneSurface> {
+    let at = primary_press_position(ctx)?;
     let layer = ctx.layer_id_at(at)?;
     PaneSurface::ALL
         .into_iter()
@@ -980,6 +984,7 @@ mod tests {
     };
     use crate::gui::consent::ConsentOutcome;
     use crate::gui::search::{SearchBarAction, show_search_bar};
+    use crate::gui::tab_bar_bench::sample_tab_bar;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::config::Config;
     use freminal_common::keybindings::KeyAction;
@@ -1431,7 +1436,8 @@ mod tests {
                 let palette_cover = gui.command_palette_cover(win);
                 let held = gui.overlay_ahead_of_panes(win);
                 let before_bar = TabDrag::before_bar(win);
-                let bar = gui.show_tab_bar(win, ui, &status_look);
+                let sampled = sample_tab_bar(gui, win, &status_look);
+                let bar = gui.show_tab_bar(win, ui, &status_look, sampled);
                 let drag = TabDrag {
                     before_bar,
                     drawn: bar.drag,

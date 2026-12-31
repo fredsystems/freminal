@@ -102,6 +102,14 @@ Four methods, naming intent rather than appearance:
   give it one, that would hide the drag entirely.
 - **Scrollbars**, egui's and freminal's own. GTK, macOS and browsers all keep
   the plain arrow over a scrollbar; deviating makes freminal the odd one out.
+- **Pane title bars**, although a press on one focuses its pane. A bar belongs
+  to its pane, and pressing the pane's text focuses it too, without a hand.
+  With `focus_follows_mouse` on, the default, moving onto the bar has already
+  focused the pane, so a hand would appear and vanish in one motion and then
+  sit over a press that does nothing. It would be right only with the option
+  off, and a cursor that depends on an option is worse than an arrow that
+  always matches the pane. The bar writes no cursor at all, so the divider
+  beside it keeps its resize arrow exactly where a press would resize.
 - **Plain labels.** Obviously.
 
 ---

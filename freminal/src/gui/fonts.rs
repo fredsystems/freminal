@@ -31,6 +31,9 @@ const PRIMARY_BOLD: &str = "freminal-primary-bold";
 const PRIMARY_ITALIC: &str = "freminal-primary-italic";
 const PRIMARY_BOLD_ITALIC: &str = "freminal-primary-bold-italic";
 
+/// The user's chosen font, when one is loaded.
+const USER_PRIMARY: &str = "user-primary";
+
 /// The bundled proportional face the chrome's own text is drawn in.
 const CHROME_REGULAR: &str = "freminal-chrome-regular";
 
@@ -196,6 +199,19 @@ pub enum UserFontOutcome {
     /// file of the face the family name matched. The same request can succeed
     /// later (a permission fixed, a drive mounted), so it is worth retrying.
     ReadFailed,
+}
+
+/// The user font egui draws with in this pass, if one is loaded.
+///
+/// egui takes new definitions, in new allocations, only when they differ from
+/// the ones it holds, so a caller that keeps the value can tell by address
+/// whether the typeface has changed since. A family name cannot: a font file
+/// that could not be read keeps its name when it loads.
+///
+/// Only callable inside a pass, or after one.
+#[must_use]
+pub(crate) fn loaded_user_font(ctx: &egui::Context) -> Option<Arc<FontData>> {
+    ctx.fonts(|fonts| fonts.definitions().font_data.get(USER_PRIMARY).cloned())
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -569,8 +585,8 @@ fn try_load_user_primary_font(
             // it is read on every rebuild rather than cached.
             Ok(bytes) => {
                 defs.font_data
-                    .insert("user-primary".into(), FontData::from_owned(bytes).into());
-                insert_user_primary_into_families(defs, "user-primary");
+                    .insert(USER_PRIMARY.into(), FontData::from_owned(bytes).into());
+                insert_user_primary_into_families(defs, USER_PRIMARY);
                 info!(
                     "Loaded user-selected primary font from path: {}",
                     path.display()
@@ -588,8 +604,8 @@ fn try_load_user_primary_font(
     match families.resolve(path_or_name) {
         FamilyLookup::Found(font) => {
             defs.font_data
-                .insert("user-primary".into(), font.font_data().into());
-            insert_user_primary_into_families(defs, "user-primary");
+                .insert(USER_PRIMARY.into(), font.font_data().into());
+            insert_user_primary_into_families(defs, USER_PRIMARY);
             info!(
                 "Loaded user-selected primary font by name '{}'",
                 path_or_name
