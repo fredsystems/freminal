@@ -1,6 +1,7 @@
 kind = "fixed"
 area = "tabs-and-panes"
 summary = "A pane no longer freezes when its program ends while slow output is still being drawn."
+prs = [794]
 details = """
 When a program ended after printing much output that is slow to draw, such as very many line feeds between left and
 right margins, its pane could stand still for over 20 seconds before it closed or showed that the program had ended.
