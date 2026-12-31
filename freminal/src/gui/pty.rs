@@ -2954,6 +2954,7 @@ fn spawn_pty_consumer_thread(
                                             &recording_swap,
                                             recording_pane_id,
                                         );
+                                        emulator.internal.handler.input_hold()
                                     },
                                 );
                                 // The idle deadline is re-armed after the
@@ -4932,8 +4933,29 @@ mod tests {
         exit_policy: PaneExitPolicy,
         recording_swap: RecordingSwap,
     ) -> ExitHarness {
-        let (terminal, write_rx) = TerminalEmulator::new_headless(None);
+        exit_harness_over(
+            TerminalEmulator::new_headless(None),
+            Vec::new(),
+            exit_policy,
+            recording_swap,
+            READ_BATCH_TIME_LIMIT,
+        )
+    }
+
+    /// Start a headless consumer thread over `headless`, with `queued` already
+    /// on the read channel before the thread starts.
+    fn exit_harness_over(
+        headless: (TerminalEmulator, Receiver<PtyWrite>),
+        queued: Vec<PtyRead>,
+        exit_policy: PaneExitPolicy,
+        recording_swap: RecordingSwap,
+        batch_time_limit: std::time::Duration,
+    ) -> ExitHarness {
+        let (terminal, write_rx) = headless;
         let (pty_read_tx, pty_read_rx) = freminal_terminal_emulator::io::pty_read_channel();
+        for read in queued {
+            pty_read_tx.try_send(read).unwrap();
+        }
         let (input_tx, input_rx) = unbounded::<InputEvent>();
         let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
         let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
@@ -4964,7 +4986,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             WindowCommandBudget::default(),
             visibility.clone(),
-            READ_BATCH_TIME_LIMIT,
+            batch_time_limit,
         );
 
         ExitHarness {
@@ -5242,6 +5264,45 @@ mod tests {
                 "{policy:?}"
             );
         }
+    }
+
+    /// Output that arrives behind a waiting image-file request is only stored,
+    /// to be applied in one go once the user answers. It stays on the channel
+    /// instead, though the batch has all the time it could want.
+    #[test]
+    fn reads_behind_a_waiting_image_request_stay_on_the_channel() {
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+
+        const BEHIND: usize = 5;
+        let (mut terminal, write_rx) = TerminalEmulator::new_headless(None);
+        terminal
+            .internal
+            .handler
+            .set_host_capabilities(HostCapabilities {
+                kitty_file_transmission: KittyFileTransmission::Ask,
+                ..HostCapabilities::default()
+            });
+        let request = format!(
+            "A\x1b_Ga=T,t=f,f=32,s=1,v=1,i=7;{}\x1b\\",
+            freminal_common::base64::encode(b"/nonexistent/image.png")
+        );
+        let queued = std::iter::once(pty_read(&request))
+            .chain((0..BEHIND).map(|_| pty_read("B")))
+            .collect();
+
+        let h = exit_harness_over(
+            (terminal, write_rx),
+            queued,
+            PaneExitPolicy::Close,
+            freminal_terminal_emulator::recording::empty_recording_swap(),
+            std::time::Duration::MAX,
+        );
+
+        // Published once the whole batch is done.
+        wait_for_visible_text(&h, "A");
+        // And the loop has been round again since.
+        let _corpus = corpus_from(&h);
+        assert_eq!(h.pty_read_tx.len(), BEHIND);
     }
 
     /// The GUI's own changes to the buffer make a corpus cut before them
