@@ -9356,8 +9356,8 @@ In order, one branch, no parallel work.
 - **`281.C4` — the window layer takes some paste keys before any shortcut is looked up.** _Found:_ in review of `281.C2`. On macOS it pastes on Cmd+V
   with anything else held, and on Windows on Shift+Insert with anything but Ctrl. _Impact:_ by the code, on macOS a moved `paste` still pastes on
   Cmd+Shift+V, which breaks `R281.1`, and another action set to one of these keys never runs. _Fix:_ ask the application first; a key that is a
-  shortcut, or is being recorded in Settings, is passed on as a key. _Verify:_ tests of the decision for each platform. **Scheduled:** this task,
-  after `281.C3`.
+  shortcut, or is being recorded in Settings, is passed on as a key. _Verify:_ tests of the decision for each platform. **Fixed** in
+  this task. Cmd+Alt+V has no binding of its own, so it still pastes. Not yet pressed on a real macOS or Windows machine.
 
 ---
 

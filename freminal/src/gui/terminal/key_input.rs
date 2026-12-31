@@ -1262,6 +1262,69 @@ mod tests {
         }
     }
 
+    /// macOS Cmd+Shift+V, as it arrives once the windowing layer hands it on.
+    fn cmd_shift_v(map: BindingMap) -> (Vec<KeyOutcome>, Vec<Vec<u8>>) {
+        let held = Modifiers {
+            mac_cmd: true,
+            command: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let sides = SideModifiers {
+            super_key: ModifierSide::Left,
+            shift: ModifierSide::Left,
+            ..SideModifiers::default()
+        };
+        let emitted = EmittedEvents {
+            key: Some(index(0)),
+            ..EmittedEvents::default()
+        };
+        let pressed = record(KeyCode::KeyV, "v", None, sides, emitted);
+        let mut harness = Harness::new(vec![key_event(egui::Key::V, true, held)], vec![pressed])
+            .flags(1)
+            .bound(map);
+        harness.frame_modifiers = held;
+        harness.run()
+    }
+
+    #[test]
+    fn cmd_shift_v_is_the_default_paste_binding() {
+        let (outcomes, sent) = cmd_shift_v(BindingMap::default());
+        assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::Paste)]);
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn cmd_shift_v_reaches_the_program_once_paste_has_moved() {
+        let (outcomes, sent) = cmd_shift_v(configured("[keybindings]\npaste = \"Ctrl+Alt+F12\"\n"));
+        assert_eq!(outcomes, vec![KeyOutcome::Sent]);
+        // Kitty's encoding of Super+Shift+V.
+        assert_eq!(sent, vec![b"\x1b[118;10u".to_vec()]);
+    }
+
+    /// Cmd+V and Shift+Insert, handed on as key events.
+    #[test]
+    fn an_action_on_a_paste_key_runs_when_the_key_is_handed_on() {
+        let map = configured("[keybindings]\nnew_tab = \"Ctrl+V\"\nclose_tab = \"Shift+Insert\"\n");
+        let cmd = Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        for (event, action) in [
+            (key_event(egui::Key::V, true, cmd), KeyAction::NewTab),
+            (
+                key_event(egui::Key::Insert, true, Modifiers::SHIFT),
+                KeyAction::CloseTab,
+            ),
+        ] {
+            let mut harness = Harness::new(vec![event], vec![]).bound(map.clone());
+            let (outcomes, sent) = harness.run();
+            assert_eq!(outcomes, vec![KeyOutcome::Bound(action)]);
+            assert_eq!(sent, Vec::<Vec<u8>>::new());
+        }
+    }
+
     #[test]
     fn a_bound_ctrl_x_is_the_action_and_sends_nothing() {
         let map = configured("[keybindings]\nnew_tab = \"Ctrl+X\"\n");

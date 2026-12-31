@@ -112,7 +112,7 @@ pub use modifier_tracker::{ModifierSide, SideModifiers};
 pub use monitor_placement::{
     DesktopUnits, MonitorArea, MonitorPlacement, MonitorTarget, place_on_monitor,
 };
-pub use paste::{normalize_clipboard_newlines, pasted_text};
+pub use paste::{PasteKeyUse, normalize_clipboard_newlines, pasted_text};
 
 use std::time::Duration;
 
@@ -687,6 +687,20 @@ pub trait App {
     ///
     /// The default implementation does nothing.
     fn on_key_record(&mut self, _window_id: WindowId, _record: KeyRecord) {}
+
+    /// Asked before a key press pastes into the terminal of `window_id`.
+    /// Answering [`PasteKeyUse::Key`] hands the press on as a key instead.
+    ///
+    /// Not asked about a paste into a text field or about the keyboard's
+    /// Paste key.
+    fn paste_key_use(
+        &self,
+        _window_id: WindowId,
+        _key: egui::Key,
+        _modifiers: egui::Modifiers,
+    ) -> PasteKeyUse {
+        PasteKeyUse::Paste
+    }
 
     /// Synchronous, PTY-agnostic pointer-motion observation,
     /// independent of repaint scheduling.
@@ -1677,6 +1691,24 @@ mod tests {
     }
 
     // ── `App::on_key_record` ─────────────────────────────────────────────
+
+    #[test]
+    fn an_app_claims_no_paste_key_by_default() {
+        let app = DummyApp::default();
+        let cmd = egui::Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        assert_eq!(
+            app.paste_key_use(
+                WindowId(winit::window::WindowId::dummy()),
+                egui::Key::V,
+                cmd
+            ),
+            PasteKeyUse::Paste
+        );
+    }
 
     #[test]
     fn on_key_record_defaults_to_a_no_op() {

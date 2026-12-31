@@ -566,6 +566,18 @@ impl SettingsModal {
         &self.committed_preview
     }
 
+    /// Whether the next key press is being recorded as a shortcut.
+    #[must_use]
+    pub const fn is_recording_shortcut(&self) -> bool {
+        matches!(self.key_recording, KeyRecordingState::Recording { .. })
+    }
+
+    /// Start recording a shortcut for `action`, as its row's button does.
+    #[cfg(test)]
+    pub(super) fn start_recording(&mut self, action: KeyAction) {
+        self.key_recording = KeyRecordingState::Recording { action };
+    }
+
     /// Request to close the modal, consulting the dirty state.
     ///
     /// Returns `true` if the modal may close immediately (no pending edits),

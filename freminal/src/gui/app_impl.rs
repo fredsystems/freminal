@@ -12,10 +12,11 @@ use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::CommandBlocksConfig;
 use freminal_common::geometry::Rect;
+use freminal_common::keybindings::KeyCombo;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
-use freminal_windowing::{GlContextState, WindowId};
+use freminal_windowing::{GlContextState, PasteKeyUse, WindowId};
 use tracing::{debug, error, trace, warn};
 
 use super::actions::PendingClosePane;
@@ -67,7 +68,10 @@ use super::terminal::cursor_appearance::{
     CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
     ExtraCursorAppearances, cursor_focus, resolve_cursor_appearance,
 };
-use super::terminal::input::{BroadcastTarget, PaneFocus, ResetRefusal, broadcast_targets};
+use super::terminal::input::{
+    BroadcastTarget, PaneFocus, ResetRefusal, broadcast_targets, egui_key_to_binding_key,
+    egui_mods_to_binding_mods,
+};
 use super::terminal::middle_click::MiddleClickPasteRequest;
 use super::terminal::primary_selection::PrimarySupport;
 use super::terminal::shift_override::PressOrigin;
@@ -2003,6 +2007,27 @@ impl freminal_windowing::App for FreminalGui {
             return;
         };
         win.pending_raw_keys.push(event);
+    }
+
+    /// A paste press is a key when a shortcut is being recorded or bound to
+    /// it.
+    fn paste_key_use(
+        &self,
+        window_id: WindowId,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) -> PasteKeyUse {
+        let recording = self.settings_window_id == Some(window_id)
+            && self.settings_modal.is_recording_shortcut();
+        let bound = egui_key_to_binding_key(key).is_some_and(|key| {
+            let combo = KeyCombo::new(key, egui_mods_to_binding_mods(modifiers));
+            self.binding_map.lookup(&combo).is_some()
+        });
+        if recording || bound {
+            PasteKeyUse::Key
+        } else {
+            PasteKeyUse::Paste
+        }
     }
 
     fn on_key_record(&mut self, window_id: WindowId, record: freminal_windowing::KeyRecord) {
@@ -12523,6 +12548,74 @@ mod frameless_pass_tests {
         assert_eq!(system, []);
         assert_eq!(toast_count(&gui), 0);
         assert_eq!(host.attention_requests(), vec![]);
+    }
+
+    use freminal_common::keybindings::KeyAction;
+    use freminal_windowing::PasteKeyUse;
+
+    /// What the app wants of a paste press, under `keybindings`.
+    fn paste_key_use_of(
+        gui: &FreminalGui,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) -> PasteKeyUse {
+        freminal_windowing::App::paste_key_use(gui, window_id(WINDOW), key, modifiers)
+    }
+
+    const CMD: egui::Modifiers = egui::Modifiers {
+        mac_cmd: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+
+    const CMD_SHIFT: egui::Modifiers = egui::Modifiers { shift: true, ..CMD };
+
+    #[test]
+    fn the_app_claims_a_paste_press_only_when_something_is_bound_to_it() {
+        let (gui, _input_rx, _feed) = one_pane(&Config::default());
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::V, CMD),
+            PasteKeyUse::Paste
+        );
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::Insert, egui::Modifiers::SHIFT),
+            PasteKeyUse::Paste
+        );
+        // The default paste shortcut, with Cmd counting as Ctrl.
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::V, CMD_SHIFT),
+            PasteKeyUse::Key
+        );
+
+        let moved = Config::from_toml_str(
+            "[keybindings]\npaste = \"Ctrl+Alt+F12\"\nnew_tab = \"Ctrl+V\"\n\
+             close_tab = \"Shift+Insert\"\n",
+        )
+        .expect("config loads");
+        let (gui, _input_rx, _feed) = one_pane(&moved);
+        assert_eq!(paste_key_use_of(&gui, egui::Key::V, CMD), PasteKeyUse::Key);
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::Insert, egui::Modifiers::SHIFT),
+            PasteKeyUse::Key
+        );
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::V, CMD_SHIFT),
+            PasteKeyUse::Paste
+        );
+    }
+
+    #[test]
+    fn the_settings_window_claims_a_paste_press_while_it_records() {
+        let (mut gui, _input_rx, _feed) = one_pane(&Config::default());
+        gui.settings_modal.start_recording(KeyAction::NewTab);
+        // The recording is the Settings window's, not this one's.
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::V, CMD),
+            PasteKeyUse::Paste
+        );
+
+        gui.settings_window_id = Some(window_id(WINDOW));
+        assert_eq!(paste_key_use_of(&gui, egui::Key::V, CMD), PasteKeyUse::Key);
     }
 
     #[test]
