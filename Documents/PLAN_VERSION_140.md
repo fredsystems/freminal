@@ -7369,6 +7369,8 @@ source. Their blind spot is bulk byte operations, where an in-code counter is th
   is still more than cosmetic. The copy runs on the pane's PTY thread, so the pane stands still for up to
   4.2 s: a freeze, not a slow menu. It is documented here and not published.
 - **`R269.6` (orchestrator, 2026-12-31) — the layout document's example is fixed here**, as 269.C5.
+- **`R269.7` (orchestrator, 2026-12-31) — the nightly job runs `fuzz-report` itself**, in Task 276 (269.C8).
+- **`R269.8` (orchestrator, 2026-12-31) — the slow scan for sized text is B.146**, low priority, not an advisory.
 
 ### Task 269 subtasks
 
@@ -7764,14 +7766,24 @@ Depends on Task 270 being on `main`: it updates one seed and adds two, one of th
   the second reported none. Both passed. **Impact:** once the corpus had grown, the target would have stopped
   fuzzing with nothing to show it: the second rule above again. **Approach:** 20 minutes instead of 4, the 16
   added and not taken from another target; 50 minutes allowed for the work around the fuzzing instead of 35, since
-  minimising this corpus took 9; and `fuzz-report` names a run that spent more than half its time before its first
-  stats line, or printed none. **Verification:** the two rehearsals, put into the format of a nightly log, are
+  minimising this corpus took 9; and `fuzz-report` names a run that spent more than half its time loading, ended well
+  before its planned time, or printed no stats line. **Verification:** the two rehearsals, put into the format of a nightly log, are
   flagged. **Limit:** someone has to run `fuzz-report`; the
-  nightly job does not. **Status:** fixed in 269.8.
+  nightly job does not (269.C8). **Status:** fixed in 269.8.
+- **269.C8 — The nightly job does not run `fuzz-report`.** Found while fixing 269.C7. **Impact:** a target that only
+  loads, or a corpus that lost its coverage, is noticed only if someone remembers to run the report. A warning
+  that depends on that is not a warning. **Approach:** the nightly job makes the report itself and **fails or
+  clearly flags** what it names; a line in the log of a passing job is not enough. Findings still must not turn
+  the job red. Not done here, because it changes the job's fuzzing step late in this branch. **Verification:** a
+  run in which a target only loads is flagged where someone looks. **Status:** scheduled for **Task 276**
+  (`R269.7`), which says which kind of flag it chose and why.
+- **269.C9 — Scrolls between margins are slower on rows that ever held sized text.** Found while setting the
+  line-feed limit, in `raised_block_marks`. **Impact:** up to about four times the counted work, and the reason
+  the margin check is weak on such screens. **Status:** `FUTURE_PLANS.md` **B.146** (`R269.8`).
 
 ### Task 269 reviews
 
-Two passes over the whole branch, neither finding a fault in product code.
+Two passes over the whole branch and a short third one, none finding a fault in product code.
 
 **First, at `6a480a72`:** one blocking finding, four that should be fixed and six small ones. The blocking one was
 the dead seed (269.C3). The rest: a memory limit justified by it and three wrong statements here, both
@@ -7785,13 +7797,22 @@ text. Each finding and what was done:
 
 - **What the line-feed limit misses was understated:** measured, and stated as an area.
 - **No tracking row in the roadmap:** added.
-- **Conflicts with `main`:** resolved when it is next merged.
+- **Conflicts with `main`:** resolved in the merge `270f6476`.
 - **The first of the two rules claimed too much:** corrected.
 - **A new token could be added without a test of its effect:** it no longer compiles.
 - **Nothing showed that the limit on link text can fail:** a test does.
 - **The line feeds assumed that origin mode is off:** it is now turned off first.
 - **The nightly build time:** 269.C6.
 - **Two overlong lines here:** wrapped.
+
+**Third, of the commits made since, at `270f6476`:** nothing blocking, two that should be fixed and seven small ones.
+All were: a run that dies early is now flagged by `fuzz-report`, against its planned time; Task 276 names the
+nightly build time; loading is described as it is (one process loads the whole corpus, so more jobs do not
+shorten it); the effect of a late start is in the nightly plan; target names in a log are checked; and three
+stale or unclear statements and the largest manual setting of minutes were corrected.
+
+**The seed check caught its first case on that merge.** Task 80 had added a `config_toml` seed that is meant to be
+refused. `fuzz-replay` failed until it was listed with its expected error.
 
 ---
 
@@ -8602,6 +8623,9 @@ grouped by block once.
 packed scrollback", added to `fuzz/tests/scaling/consumers.rs` beside the fix: they fail without it. The copied
 text is the same before and after, for linear and block selections. The timings are taken again on a quiet machine,
 several runs each.
+
+**Also in this task**, from Task 269: the nightly job runs `fuzz-report` and fails or clearly flags what it names
+(269.C8), and the measured build time replaces the old one in `fuzz-nightly.yml` (269.C6).
 
 **Dependencies:** Task 269 (its scaling tests). **Scope:** Small. **Owner:** Task 269's lead, once 269 is merged.
 
