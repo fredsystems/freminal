@@ -112,6 +112,7 @@ in this version is withheld pending the maintainer's approval.
 | 208 | Nix Binary Cache (Cachix)            | Medium | Complete      | None                  |
 | 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
 | 278 | Build Script Churn and `vergen`      | Medium | In progress   | None                  |
+| 279 | The Right Checks for the Change      | Small  | In progress   | None (from Task 277)  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -8212,6 +8213,103 @@ Nothing blocking. **R1** (two stash forms) and **R5** (`git replace`): accepted 
 
 `Cargo.lock` loses 11 packages and `fuzz/Cargo.lock` 40; no version changes. **Renovate's pending `vergen` 10.2.1 goes with it:**
 the dependency bump task has nothing to do for `vergen`.
+
+---
+
+## Task 279 — The Right Checks for the Change
+
+**In v0.14.0** (2026-12-31). CI's `build-and-check` job runs for every pull request, and has to: it is the only job that checks
+links, Markdown, spelling, typos, the changelog and the escape-sequence data. But one of its hooks, clippy, compiles the
+whole workspace even when only documentation changed. Every other job that compiles the whole workspace already skips such a
+pull request.
+
+### Task 279 rulings
+
+- **`R279.1`** (maintainer) How the checks are chosen is open. What matters is that the appropriate checks run at the appropriate
+  times for the appropriate changes.
+- **`R279.2`** (maintainer) "If we get in to having edge cases on edge cases then we just leave it how it is since it is the safe
+  default."
+- **`R279.3`** (task lead) Clippy is the only thing skipped, by adding its name to the hooks' `SKIP`. The condition is the
+  existing `rust_needed`, so there is no new classification.
+- **`R279.4`** (task lead) A step after the hooks checks that the skip was right, and does not take `rust_needed` alone for it.
+
+**Where the `R279.2` line is.** The change is one hook behind one existing answer. These would each have been the next step,
+and were not taken:
+
+- _Skipping `cargo fmt`, `test-decoder` and `cargo-machete` too._ No documentation change can affect them, but they take seconds, and
+  each would need its own proof of having run.
+- _Skipping clippy for `docs/`, `CHANGELOG.md` or `changelog.d/`._ Clippy reads none of them, but tests do. It would need a second list
+  that differs from the first, so these pull requests still run everything.
+- _Checking the skip for files other than `.rs`._ That is the list written a third time, inverted.
+
+### Task 279 subtasks
+
+- **279.1 — Skip the clippy hook when no Rust-relevant file changed.** `ci.yml` only. `SKIP` gains `cargo-clippy` when `rust_needed`
+  is exactly `false`; an empty or unexpected value runs everything, and so does `merge_group`, where it is always `true`. The
+  classification now prints its reason in both cases, and the hooks step prints `rust_needed` and `SKIP`. The job's one step is
+  now three: the hooks, the check below, and the other checks, which always run (`lint-typos` among them). **Done.**
+- **279.2 — Fail when clippy did not run and should have.** The new step reads the hooks' output. Unless clippy passed, it fails
+  except when all of this holds: the event is `pull_request`, `rust_needed` is `false`, the output says that clippy was skipped, and
+  no `.rs` file changed. **Done.**
+- **279.3 — Do not save the job's cargo cache when clippy is skipped.** rust-cache does not replace a cache it restored in full,
+  so a pull request whose first push is documentation would leave later Rust pushes a cache without clippy's output. **Done,**
+  from how the cache works; not observed in a run.
+
+### Task 279: what clippy reads
+
+rustc lists every file it reads in its dep-info. A clippy run of the workspace read 2,880 files outside the crate registry and
+the Nix store. **None is on the skip list.** `shell-integration/README.md`, which is built into the binary and is not on the list,
+does appear, so the search can find a document. The one build script in the workspace reads git's state and no document.
+
+### Task 279: break-checks
+
+The step scripts were taken out of `ci.yml` and run in a scratch clone, against real commits and real hook output:
+
+| Case                                                        | `rust_needed` | Check  |
+| ----------------------------------------------------------- | ------------- | ------ |
+| `f7771f3c`, a plan document only                            | `false`       | passes |
+| `90a2e80e`, `.rs` files and a skill                         | `true`        | passes |
+| `95c9ed89`, `docs/install.md`, workflows and others         | `true`        | passes |
+| `f7771f3c` as `merge_group`, clippy run                     | `true`        | passes |
+| Broken: every path called safe, `90a2e80e`                  | `false`       | fails  |
+| Broken: `SKIP` the wrong way round, `90a2e80e`              | `true`        | fails  |
+| Broken: clippy skipped on `merge_group`                     | `true`        | fails  |
+| Broken: the hook missing from the configuration, `90a2e80e` | `true`        | fails  |
+| Broken: clippy skipped for a `flake.lock` change            | `true`        | fails  |
+| Broken: the hook missing, `f7771f3c`                        | `false`       | fails  |
+
+`build-and-check` is required and always runs, so the first break is now also caught for the other jobs behind `rust_needed`.
+Before, `CI Success` accepted their being skipped on the word of the same wrong answer.
+
+**Not caught:** a wrong answer for a file that is not `.rs`, such as `Cargo.toml` or a file that a test starts to read. That
+risk is as it was (`R277.4`). GitHub's evaluation of the `SKIP` expression was not run locally; the first pull requests
+show it.
+
+### Task 279 measurements
+
+Local, on 4 CPUs of a machine that was busy with other work, with third-party crates already built, as with a warm cache. A pull
+request's first run may well start cold. Hooks and the other checks together, two runs each. CPU time is the figure to trust here; wall time varied widely.
+
+| `build-and-check`'s checks                | CPU time      | Wall time     |
+| ----------------------------------------- | ------------- | ------------- |
+| Before, for any change                    | 224 and 240 s | 111 and 166 s |
+| After, for documentation on the skip list | 106 and 81 s  | 93 and 36 s   |
+
+About 60% less CPU time. A change to a `.rs` file runs what it ran before, plus a check that takes no measurable time.
+**CI minutes were not measured:** the lane could not read the run history. The job also spends time that this does not touch,
+on installing Nix and fetching the dev shell, so its share of the saving is smaller than 60%.
+
+### Task 279 final review
+
+Nothing blocking. Each finding and what was done:
+
+- **R1, R2** — a skip was accepted for a change to `Cargo.lock` or `flake.lock` with `rust_needed` true, and a missing hook passed as a
+  skipped one: both fixed in 279.2, with the last two break-checks.
+- **R3** — no `MASTER_PLAN.md` rows: the orchestrator adds them.
+- **R4, R5, R8** — two loose claims about what compiles, and a comment's line breaks: fixed.
+- **R6** — the cache premise, and a cache saved without clippy's output: reworded, and fixed in 279.3.
+- **R7** — a `.rs` file under `.opencode/` would be called safe and then fail the check. No change: there is none, and failing is
+  the right result, because the classification would then be wrong.
 
 ---
 
