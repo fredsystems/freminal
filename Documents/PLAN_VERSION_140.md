@@ -82,6 +82,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 268 | URL Detection Cost and Caps          | Medium | In progress   | None (security fix)   |
 | 271 | Line Feed With Left/Right Margins    | Small  | In progress   | 142, 195, 207, 213    |
 | 274 | A Time Limit for a Batch of Output   | Small  | In progress   | None (from 271.C1)    |
+| 275 | Pane Freeze When a Program Ends      | Small  | Stub          | Task 274              |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -7051,7 +7052,7 @@ Nothing blocking, and no fault in the code's behaviour. Each finding and what wa
 
 ## Task 275 — A Pane Freezes When Its Program Ends During a Flood
 
-**v0.14.0 placement pending the maintainer** (the orchestrator recommends v0.14.0). From `274.C2`. Stub: not decomposed.
+**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. Stub: not decomposed.
 
 **The fault.** When a program ends, `drain_after_child_exit` (`freminal/src/gui/pty.rs`) applies every read already queued
 in one go, with no time limit, no publish and no input in between. For output that is slow to apply, the pane stands
