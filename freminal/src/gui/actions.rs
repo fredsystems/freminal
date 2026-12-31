@@ -1479,9 +1479,18 @@ impl super::FreminalGui {
                 }
                 win.command_palette.open(win.tabs.active_tab().active_pane);
             }
-            // These have no behaviour yet. A user may already have bound one,
+            // The opposite of what the focused pane is showing, a previewed
+            // setting included.
+            KeyAction::ToggleLigatures => {
+                let global = self.applied_preview.ligatures;
+                let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() else {
+                    return;
+                };
+                pane.ligature_toggle.toggle(pane.preset.ligatures(global));
+            }
+            // This has no behaviour yet. A user may already have bound it,
             // so it must do nothing quietly and cost no frame.
-            KeyAction::EnterHintsMode | KeyAction::ToggleLigatures => {
+            KeyAction::EnterHintsMode => {
                 trace!("{action:?} is not available yet");
                 return;
             }
@@ -3082,13 +3091,26 @@ mod follow_up_tests {
     fn actions_without_behaviour_yet_request_nothing() {
         let (mut gui, mut win) = app_with_window(1);
 
-        for action in [KeyAction::EnterHintsMode, KeyAction::ToggleLigatures] {
-            assert_eq!(
-                follow_up_after(&mut gui, &mut win, action),
-                FollowUpFrame::NotNeeded,
-                "{action:?}"
-            );
-        }
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::EnterHintsMode),
+            FollowUpFrame::NotNeeded
+        );
+    }
+
+    #[test]
+    fn toggling_ligatures_requests_a_frame_only_with_a_pane_to_toggle() {
+        let (mut gui, mut win) = app_with_window(1);
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::ToggleLigatures),
+            FollowUpFrame::Needed
+        );
+
+        win.tabs.active_tab_mut().active_pane =
+            crate::gui::panes::PaneIdGenerator::new(100).next_id();
+        assert_eq!(
+            follow_up_after(&mut gui, &mut win, KeyAction::ToggleLigatures),
+            FollowUpFrame::NotNeeded
+        );
     }
 
     #[test]

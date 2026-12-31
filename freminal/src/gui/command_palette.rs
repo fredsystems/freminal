@@ -420,6 +420,10 @@ mod tests {
             "{unreached:?}"
         );
         assert!(
+            !unreached.contains(&KeyAction::ToggleLigatures),
+            "{unreached:?}"
+        );
+        assert!(
             listed_actions().count() > unreached.len() * 2,
             "{unreached:?}"
         );

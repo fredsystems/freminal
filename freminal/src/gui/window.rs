@@ -15,6 +15,8 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
 use super::effective_theme::EffectiveTheme;
+use super::ligature_shaping::LigatureShaping;
+use super::pane_ligatures::LigatureToggle;
 use super::pane_preset::{PanePreset, ThemePush, previewing};
 use super::panes::Pane;
 use super::visual_preview::PreviewedTheme;
@@ -933,6 +935,9 @@ impl PerWindowState {
             return;
         };
         pane.preset = preset;
+        // Choosing a preset is a choice about this pane, and replaces the one
+        // made by hand.
+        pane.ligature_toggle = LigatureToggle::FollowConfig;
         let push = ThemePush::Effective(previewing(theme, preview, os_preference));
         if let Some(event) = theme_event(pane, &push) {
             send_or_log!(pane.input_tx, event, "Failed to send to pane");
@@ -962,18 +967,25 @@ impl PerWindowState {
 
     /// Resolve every pane's preset again, against `config`, and give the panes
     /// this window's theme under it, where `before` is the theme the window had
-    /// under the config being replaced.
+    /// under the config being replaced and `replaced_ligatures` that config's
+    /// global ligature mode. A pane whose configured ligature mode changes
+    /// loses the one toggled for it.
     pub(super) fn commit_theme(
         &mut self,
         config: &Config,
         before: &EffectiveTheme,
+        replaced_ligatures: LigatureShaping,
         resend: ThemeResend,
     ) {
         let after = self.effective_theme(config);
         let push = ThemePush::Effective(after.clone());
+        let ligatures = LigatureShaping::from_config(&config.font);
         self.for_every_pane_mut(|pane| {
             let shown = pane.preset.palette(before.clone());
+            let configured = pane.preset.ligatures(replaced_ligatures);
             pane.preset.refresh(config);
+            pane.ligature_toggle
+                .configured_changed(configured, pane.preset.ligatures(ligatures));
             if resend == ThemeResend::EveryPane || pane.preset.palette(after.clone()) != shown {
                 if let Some(event) = theme_event(pane, &push) {
                     send_or_log!(pane.input_tx, event, "Failed to send to pane");

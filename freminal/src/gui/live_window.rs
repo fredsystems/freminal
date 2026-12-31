@@ -665,7 +665,7 @@ fn draw_panes(
             .find_mut(id)
             .expect("the pane is in the tree");
         let snap = pane.arc_swap.load_full();
-        let ligatures = gui.pane_ligatures(&pane.preset);
+        let ligatures = gui.pane_ligatures(pane);
         let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             win.terminal_widget.show(
                 ui,

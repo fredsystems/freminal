@@ -592,6 +592,7 @@ pub fn detached_pane(id: PaneId) -> (Pane, Receiver<InputEvent>) {
         title_stack: TitleStack::new(),
         icon_name: DEFAULT_WINDOW_LABEL.to_owned(),
         preset: crate::gui::pane_preset::PanePreset::default(),
+        ligature_toggle: crate::gui::pane_ligatures::LigatureToggle::default(),
         view_state: ViewState::new(),
         echo_off: Arc::new(AtomicBool::new(false)),
         window_cmd_budget: WindowCommandBudget::default(),

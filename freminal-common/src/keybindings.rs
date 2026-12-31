@@ -679,9 +679,9 @@ pub enum KeyAction {
     /// Open a list of the presets and give the focused pane the one chosen.
     ///
     /// The list works like the one that opens a new tab with a preset, with a
-    /// "No preset" row first. The pane's theme and bell change at once. The
-    /// program running in it is left alone: nothing is started or typed, and
-    /// its shell, environment and command stay as they were.
+    /// "No preset" row first. The pane's theme, bell and ligatures change at
+    /// once. The program running in it is left alone: nothing is started or
+    /// typed, and its shell, environment and command stay as they were.
     ///
     /// Default binding: `Ctrl+Shift+Alt+P`.
     SwitchPreset,
@@ -897,11 +897,14 @@ pub enum KeyAction {
     /// Not available yet: the action is accepted in `[keybindings]` but does
     /// nothing. No default binding; `Ctrl+Shift+E` is reserved for it.
     EnterHintsMode,
-    /// Turn font ligatures on or off for the current session.
+    /// Turn font ligatures on or off in the focused pane.
     ///
-    /// Not available yet: the action is accepted in `[keybindings]` but does
-    /// nothing. Unbound by default. Users who want a shortcut should add a
-    /// binding in `[keybindings]`.
+    /// The choice lasts for the session and is not saved. It is dropped when
+    /// applying Settings or reloading the config changes that pane's ligature
+    /// setting, and when the pane is given a preset.
+    ///
+    /// No default binding. Users who want a shortcut should add one in
+    /// `[keybindings]`.
     ToggleLigatures,
 
     // -- Pane management ---------------------------------------------------
@@ -1706,10 +1709,10 @@ fn register_misc_bindings(map: &mut BindingMap) {
         KeyAction::OpenCommandPalette,
     );
 
-    // `EnterHintsMode` and `ToggleLigatures` do nothing yet and are
-    // deliberately unbound: a bound key is always consumed, so binding one now
-    // would take the key from the running program and give nothing back.
-    // Ctrl+Shift+E is reserved for hints mode, as in kitty.
+    // `EnterHintsMode` does nothing yet and is deliberately unbound: a bound
+    // key is always consumed, so binding it now would take the key from the
+    // running program and give nothing back. Ctrl+Shift+E is reserved for
+    // hints mode, as in kitty.
     // `ToggleLigatures` stays unbound, like the fold actions above.
 }
 
@@ -2693,6 +2696,11 @@ mod tests {
                 "toggle_tab_group_collapsed",
                 "Collapse Tab's Group",
             ),
+            (
+                KeyAction::ToggleLigatures,
+                "toggle_ligatures",
+                "Toggle Ligatures",
+            ),
         ];
         for (action, name, label) in cases {
             assert_eq!(action.name(), name);
@@ -2705,14 +2713,7 @@ mod tests {
 
     #[test]
     fn actions_without_behaviour_yet_round_trip_and_take_no_key() {
-        let cases = [
-            (KeyAction::EnterHintsMode, "enter_hints_mode", "Hints Mode"),
-            (
-                KeyAction::ToggleLigatures,
-                "toggle_ligatures",
-                "Toggle Ligatures",
-            ),
-        ];
+        let cases = [(KeyAction::EnterHintsMode, "enter_hints_mode", "Hints Mode")];
         let map = BindingMap::default();
         for (action, name, label) in cases {
             assert_eq!(action.name(), name);
@@ -2744,6 +2745,7 @@ mod tests {
             KeyAction::SearchNext,
             KeyAction::SearchPrev,
             KeyAction::ToggleMenuBar,
+            KeyAction::ToggleLigatures,
             KeyAction::FoldPreviousCommand,
             KeyAction::FoldAll,
             KeyAction::CopyCommandOutputAtCursor,

@@ -1627,8 +1627,10 @@ mod tests {
 
             // What a reload does for the panes of a window.
             let before = fx.win.effective_theme(&fx.gui.config);
+            let ligatures =
+                crate::gui::ligature_shaping::LigatureShaping::from_config(&fx.gui.config.font);
             fx.win
-                .commit_theme(&edited, &before, ThemeResend::ChangedPanes);
+                .commit_theme(&edited, &before, ligatures, ThemeResend::ChangedPanes);
 
             let pane = pane(&fx.win, fx.focused);
             assert_eq!(pane.preset.name(), Some("dim"));

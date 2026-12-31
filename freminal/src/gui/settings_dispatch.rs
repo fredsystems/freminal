@@ -20,7 +20,8 @@ use super::host_capabilities::background_transparency;
 use super::ligature_shaping::LigatureShaping;
 use super::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
 use super::osc99::{Osc99Filter, Osc99Registry};
-use super::pane_preset::{PanePreset, ThemePush};
+use super::pane_preset::ThemePush;
+use super::panes::Pane;
 use super::settings::SettingsAction;
 use super::visual_preview::{
     self, FONT_PREVIEW_DEBOUNCE, FontPreview, PATH_PREVIEW_DEBOUNCE, PreviewTrigger,
@@ -251,6 +252,7 @@ impl FreminalGui {
         let presets_changed = new_cfg.presets != self.config.presets;
 
         // Apply theme and preset changes to all windows.
+        let replaced_ligatures = LigatureShaping::from_config(&self.config.font);
         for win in with_current(self.windows.values_mut(), current.as_deref_mut()) {
             // Compared by palette, not by name: a custom theme can change its
             // colours under the name it had.
@@ -265,7 +267,7 @@ impl FreminalGui {
             } else {
                 ThemeResend::ChangedPanes
             };
-            win.commit_theme(&new_cfg, &before, resend);
+            win.commit_theme(&new_cfg, &before, replaced_ligatures, resend);
         }
 
         // Apply font changes to all windows.
@@ -921,10 +923,12 @@ impl FreminalGui {
         }
     }
 
-    /// The ligature mode of a pane with `preset`: the preset's, or else the
-    /// global one, committed or being previewed.
-    pub(super) fn pane_ligatures(&self, preset: &PanePreset) -> LigatureShaping {
-        preset.ligatures(self.applied_preview.ligatures)
+    /// The ligature mode `pane` is drawn in: the one toggled for it by hand,
+    /// or else its preset's, or else the global one, committed or being
+    /// previewed.
+    pub(super) fn pane_ligatures(&self, pane: &Pane) -> LigatureShaping {
+        pane.ligature_toggle
+            .shown(pane.preset.ligatures(self.applied_preview.ligatures))
     }
 
     /// Preview the ligature mode. Nothing is stored here: each pane asks
@@ -3535,10 +3539,14 @@ mod tests {
 
     mod ligatures {
         use super::*;
+        use crate::gui::live_window::open_unsettled;
+        use crate::gui::pane_ligatures::LigatureToggle;
         use crate::gui::pane_preset::PanePreset;
         use crate::gui::panes::PaneId;
         use crate::gui::preset_picker::{PresetPickerOutcome, PresetSelection};
         use crate::gui::renderer::PaneFrameDamage;
+        use egui::{Event, Key, Modifiers};
+        use freminal_common::keybindings::{BindingKey, BindingModifiers, KeyAction, KeyCombo};
 
         const ON: LigatureShaping = LigatureShaping::Enabled;
         const OFF: LigatureShaping = LigatureShaping::Disabled;
@@ -3731,6 +3739,221 @@ mod tests {
 
             assert_eq!(live.glyph_quads(first), drawn_alone(OFF));
             assert_eq!(live.glyph_quads(second), drawn_alone(ON));
+        }
+
+        /// What was chosen by hand for `pane`.
+        fn toggled(live: &Live, pane: PaneId) -> LigatureToggle {
+            live.pane(pane).ligature_toggle
+        }
+
+        /// Run Toggle Ligatures on the focused pane, without a key.
+        fn toggle_focused(live: &mut Live) {
+            open_unsettled(live, KeyAction::ToggleLigatures);
+        }
+
+        /// Run Toggle Ligatures on `pane`, leaving it focused.
+        fn toggle(live: &mut Live, pane: PaneId) {
+            live.win.tabs.active_tab_mut().active_pane = pane;
+            toggle_focused(live);
+        }
+
+        /// Press and release a shortcut bound to Toggle Ligatures.
+        fn press_the_shortcut(live: &mut Live) {
+            let modifiers = BindingModifiers::CTRL_SHIFT;
+            let combo = KeyCombo::new(BindingKey::J, modifiers);
+            let _ = live.gui.binding_map.bind(combo, KeyAction::ToggleLigatures);
+            let event = |pressed| Event::Key {
+                key: Key::J,
+                physical_key: Some(Key::J),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+            };
+            live.frame(vec![event(true), event(false)]);
+        }
+
+        #[test]
+        fn the_shortcut_toggles_what_the_focused_pane_draws_and_back() {
+            let (mut live, first, second) = split();
+            assert_eq!(live.focused(), first, "setup");
+            live.keys_sent();
+
+            for mode in [OFF, ON] {
+                press_the_shortcut(&mut live);
+                live.frame(Vec::new());
+
+                assert_eq!(live.glyph_quads(first), drawn_alone(mode), "{mode:?}");
+                assert_eq!(live.glyph_quads(second), drawn_alone(ON), "{mode:?}");
+                assert_eq!(toggled(&live, second), LigatureToggle::FollowConfig);
+            }
+            assert_eq!(toggled(&live, first), LigatureToggle::FollowConfig);
+            assert_eq!(live.keys_sent(), [], "the program is sent nothing");
+        }
+
+        #[test]
+        fn a_toggle_during_a_preview_changes_what_the_pane_is_showing() {
+            let (mut live, first, _second) = split();
+            preview(&mut live, OFF);
+            live.frame(Vec::new());
+            assert_eq!(live.glyph_quads(first), drawn_alone(OFF), "setup");
+
+            toggle_focused(&mut live);
+            live.frame(Vec::new());
+
+            assert_eq!(live.glyph_quads(first), drawn_alone(ON));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_pane_split_from_a_toggled_pane_is_not_toggled() {
+            let mut live = Live::new(1);
+            live.gui.args.shell = Some("/bin/sh".to_owned());
+            let first = live.focused();
+            toggle_focused(&mut live);
+
+            open_unsettled(&mut live, KeyAction::SplitVertical);
+
+            let new = live.focused();
+            assert_ne!(new, first, "setup: the split opened a pane");
+            assert_eq!(toggled(&live, new), LigatureToggle::FollowConfig);
+            assert_eq!(live.gui.pane_ligatures(live.pane(new)), ON);
+            assert_eq!(live.gui.pane_ligatures(live.pane(first)), OFF);
+        }
+
+        #[test]
+        fn a_reload_of_an_unrelated_setting_keeps_every_toggle() {
+            let (mut live, first, second) = split();
+            give(&mut live, second, "plain");
+            toggle(&mut live, first);
+            toggle(&mut live, second);
+
+            let mut edited = config();
+            edited.ui.background_opacity = 0.5;
+            reload(&mut live, edited);
+            live.frame(Vec::new());
+
+            assert_eq!(toggled(&live, first), LigatureToggle::Set(OFF));
+            assert_eq!(toggled(&live, second), LigatureToggle::Set(ON));
+            assert_eq!(live.glyph_quads(first), drawn_alone(OFF));
+            assert_eq!(live.glyph_quads(second), drawn_alone(ON));
+        }
+
+        #[test]
+        fn a_reload_of_the_global_setting_drops_only_the_toggles_it_reaches() {
+            let (mut live, first, second) = split();
+            give(&mut live, second, "ligated");
+            toggle(&mut live, first);
+            toggle(&mut live, second);
+
+            let mut edited = config();
+            edited.font.ligatures = false;
+            reload(&mut live, edited);
+            live.frame(Vec::new());
+
+            assert_eq!(toggled(&live, first), LigatureToggle::FollowConfig);
+            assert_eq!(toggled(&live, second), LigatureToggle::Set(OFF));
+            assert_eq!(live.glyph_quads(first), drawn_alone(OFF));
+            assert_eq!(live.glyph_quads(second), drawn_alone(OFF));
+        }
+
+        #[test]
+        fn a_reload_of_a_presets_ligatures_drops_the_toggle_of_its_pane() {
+            let (mut live, first, second) = split();
+            give(&mut live, second, "plain");
+            toggle(&mut live, first);
+            toggle(&mut live, second);
+
+            let mut edited = config();
+            if let Some(preset) = edited.presets.by_name.get_mut("plain") {
+                preset.ligatures = Some(true);
+            }
+            reload(&mut live, edited);
+            live.frame(Vec::new());
+
+            assert_eq!(toggled(&live, first), LigatureToggle::Set(OFF));
+            assert_eq!(toggled(&live, second), LigatureToggle::FollowConfig);
+            assert_eq!(live.glyph_quads(first), drawn_alone(OFF));
+            assert_eq!(live.glyph_quads(second), drawn_alone(ON));
+        }
+
+        #[test]
+        fn a_preview_and_its_cancel_leave_a_toggle_alone() {
+            let (mut live, first, _second) = split();
+            toggle_focused(&mut live);
+            let committed = live.gui.applied_preview.clone();
+
+            preview(&mut live, OFF);
+            live.frame(Vec::new());
+            assert_eq!(toggled(&live, first), LigatureToggle::Set(OFF));
+
+            live.gui.apply_visual_preview(
+                &committed,
+                PreviewTrigger::Revert,
+                &RecordingSink::default(),
+                Some(&mut live.win),
+            );
+            live.frame(Vec::new());
+            assert_eq!(toggled(&live, first), LigatureToggle::Set(OFF));
+            assert_eq!(live.glyph_quads(first), drawn_alone(OFF));
+        }
+
+        #[test]
+        fn applying_a_previewed_setting_drops_a_toggle() {
+            let (mut live, first, _second) = split();
+            toggle_focused(&mut live);
+            preview(&mut live, OFF);
+
+            let mut applied = config();
+            applied.font.ligatures = false;
+            reload(&mut live, applied);
+
+            assert_eq!(toggled(&live, first), LigatureToggle::FollowConfig);
+        }
+
+        #[test]
+        fn switching_a_panes_preset_drops_its_toggle_even_for_the_same_mode() {
+            let (mut live, first, second) = split();
+            toggle(&mut live, first);
+
+            for to in [
+                PresetSelection::Named("ligated".to_owned()),
+                PresetSelection::NoPreset,
+            ] {
+                toggle(&mut live, second);
+                assert_eq!(toggled(&live, second), LigatureToggle::Set(OFF), "setup");
+
+                let choice = PresetPickerOutcome::Switch {
+                    pane: second,
+                    to: to.clone(),
+                };
+                live.gui.apply_preset_choice(&mut live.win, choice);
+                live.frame(Vec::new());
+
+                assert_eq!(
+                    toggled(&live, second),
+                    LigatureToggle::FollowConfig,
+                    "{to:?}"
+                );
+                assert_eq!(live.glyph_quads(second), drawn_alone(ON), "{to:?}");
+                assert_eq!(toggled(&live, first), LigatureToggle::Set(OFF), "{to:?}");
+            }
+        }
+
+        #[test]
+        fn a_saved_layout_says_nothing_of_a_toggle() {
+            let mut live = Live::new(1);
+            let saved = |live: &mut Live| {
+                live.gui.save_layout_to_library("toggled", &mut live.win);
+                std::fs::read_to_string(live.layout_library().join("toggled.toml"))
+                    .expect("the layout was saved")
+            };
+            let before = saved(&mut live);
+
+            toggle_focused(&mut live);
+            let after = saved(&mut live);
+
+            assert_eq!(after, before);
+            assert!(!after.contains("ligature"), "{after}");
         }
 
         #[test]
