@@ -7691,8 +7691,9 @@ Depends on Task 270 being on `main`: it updates one seed and adds two, one of th
 
 `fuzz/README.md`, the nightly plan, a `reviewer` pass over the branch, and this section's results.
 
-**Done (2026-12-31).** Three review passes, listed below. Left for others: the first cold `fuzz-replay` on a hosted
-runner, watched by the orchestrator (269.C4), and two entries for Task 276 (269.C6, 269.C8).
+**Done (2026-12-31).** Four review passes, listed below. Left for others: the first cold `fuzz-replay` on a hosted
+runner, watched by the orchestrator (269.C4), and three entries for Task 276 (269.C6, 269.C8 and the check
+in 269.C10).
 
 ### Task 269 cleanup entries
 
@@ -7777,13 +7778,21 @@ runner, watched by the orchestrator (269.C4), and two entries for Task 276 (269.
 - **269.C8 — The nightly job does not run `fuzz-report`.** Found while fixing 269.C7. **Impact:** a target that only
   loads, or a corpus that lost its coverage, is noticed only if someone remembers to run the report. A warning
   that depends on that is not a warning. **Approach:** the nightly job makes the report itself and **fails or
-  clearly flags** what it names; a line in the log of a passing job is not enough. Findings still must not turn
+  clearly flags** what it names; a line in the log of a passing job is not enough. It also has to compare the log with
+  `fuzz-list`: a single log does not name a target the job never started. Findings still must not turn
   the job red. Not done here, because it changes the job's fuzzing step late in this branch. **Verification:** a
   run in which a target only loads is flagged where someone looks. **Status:** scheduled for **Task 276**
   (`R269.7`), which says which kind of flag it chose and why.
 - **269.C9 — Scrolls between margins are slower on rows that ever held sized text.** Found while setting the
   line-feed limit, in `raised_block_marks`. **Impact:** up to about four times the counted work, and the reason
   the margin check is weak on such screens. **Status:** `FUTURE_PLANS.md` **B.146** (`R269.8`).
+- **269.C10 — The fuzz crate's lockfile can drift from the workspace's.** Found when `main` was merged after Task
+  278: regenerating `fuzz/Cargo.lock` chose the newest release of eight packages `main`'s copy did not list (`tokio`
+  and `zbus` among them), and before that merge this branch's own copy was one release ahead for seven others.
+  **Impact:** the fuzz targets test versions freminal does not ship, and nothing says so. **Fixed here:** all are
+  back at the workspace's versions. **Left:** a check that fails when a package in both lockfiles has a version in
+  the fuzz crate's that the workspace's does not have. **Verification:** it fails on the lockfile of `851816bd` and
+  passes on this branch's. **Status:** the check is scheduled for **Task 276**.
 
 ### Task 269 reviews
 
@@ -7817,6 +7826,11 @@ stale or unclear statements and the largest manual setting of minutes were corre
 
 **The seed check caught its first case on that merge.** Task 80 had added a `config_toml` seed that is meant to be
 refused. `fuzz-replay` failed until it was listed with its expected error.
+
+**Fourth, of the third review's fixes (`5ac22597`) alone:** nothing blocking and nothing that should be fixed first;
+five small ones. All were: half of the "mostly loading" rule had no test, and the README, the report's documentation
+and the nightly plan had loose wording. A target the job never started is not named from a single log, which is now
+documented and part of 269.C8.
 
 ---
 
@@ -8629,7 +8643,8 @@ text is the same before and after, for linear and block selections. The timings 
 several runs each.
 
 **Also in this task**, from Task 269: the nightly job runs `fuzz-report` and fails or clearly flags what it names
-(269.C8), and the measured build time replaces the old one in `fuzz-nightly.yml` (269.C6).
+(269.C8), the measured build time replaces the old one in `fuzz-nightly.yml` (269.C6), and a check keeps the fuzz
+crate's lockfile at the workspace's versions (269.C10).
 
 **Dependencies:** Task 269 (its scaling tests). **Scope:** Small. **Owner:** Task 269's lead, once 269 is merged.
 
