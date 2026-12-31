@@ -219,6 +219,7 @@ let
           position
           confirm_broadcast
           focus_follows_mouse
+          pane_title_bar
           ;
       };
 
@@ -434,7 +435,7 @@ in
           type = types.nullOr types.bool;
           default = null;
           description = ''
-            Enable OpenType ligatures (liga, clig).
+            Enable OpenType ligatures (liga, clig, calt).
             Null uses the default (true).
           '';
         };
@@ -770,6 +771,23 @@ in
             When true, mousing into a pane focuses it without a click; when
             false, panes are focused only by clicking. Tab switching is
             always click-to-focus. Null uses the default (true).
+          '';
+        };
+
+        pane_title_bar = mkOption {
+          type = types.nullOr (
+            types.enum [
+              "never"
+              "split"
+            ]
+          );
+          default = null;
+          description = ''
+            Which panes have a title bar, showing the pane's title, or the
+            name of its folder when it has no title. The bar takes one row
+            from each pane that has one. "never": no pane has one; "split":
+            each pane of a tab that shows more than one pane has one, and a
+            lone or zoomed pane has none. Null uses the default ("split").
           '';
         };
       };
@@ -1798,6 +1816,16 @@ in
                   '';
                 };
 
+                ligatures = mkOption {
+                  type = types.nullOr types.bool;
+                  default = null;
+                  description = ''
+                    Whether font ligatures are drawn (multi-character symbols
+                    such as -> and !=), as for font.ligatures. Null keeps the
+                    global setting.
+                  '';
+                };
+
                 shell = mkOption {
                   type = types.nullOr types.str;
                   default = null;
@@ -1845,6 +1873,7 @@ in
               command = "ssh build-host";
               env.AWS_PROFILE = "work";
               bell = "none";
+              ligatures = false;
               dark_theme = "dracula";
               light_theme = "catppuccin-latte";
             };

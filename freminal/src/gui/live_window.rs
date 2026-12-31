@@ -8,7 +8,7 @@
 //!
 //! [`Live`] repeats the order of `App::update` by hand rather than running it,
 //! so a wiring mistake there passes these tests. It has no pane-border sensors
-//! and does not act on the consent prompts' answers.
+//! and no pane title bars, and does not act on the consent prompts' answers.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -27,7 +27,9 @@ use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, NamedKey, PhysicalK
 use super::FreminalGui;
 use super::actions::PendingClosePane;
 use super::app_impl::TabBarVisibility;
-use super::chrome_damage::{MenuDropdown, TabBarDragState, TabBarPopup};
+use super::chrome_damage::{
+    MenuDropdown, PasswordIndicator, TabBarDragState, TabBarPopup, TabBarSample,
+};
 use super::command_history::{
     HistorySources, PaletteAction, show_command_history_palette, submit_command_text,
 };
@@ -36,10 +38,11 @@ use super::frame_drain::WindowFocus;
 use super::geometry_interop;
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::pane_grid::tab_pane_layout;
-use super::panes::{PaneId, PaneIdGenerator, SplitDirection};
+use super::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
 use super::preset_picker::PresetPickerOutcome;
 use super::program_status_watch::{ProgramStatusLook, refresh_program_status};
 use super::renderer::gpu::WindowFill;
+use super::tab_bar_bench::sample_tab_bar;
 use super::terminal::SplitBorderHover;
 use super::terminal::input::deliver_pending_raw_keys;
 use super::test_support::{
@@ -325,6 +328,53 @@ impl Live {
         live
     }
 
+    /// The window `win` of an app a test has already set up, drawn from here
+    /// on. `win` is out of `gui.windows`, as it is during its own frame.
+    pub(super) fn over(mut gui: FreminalGui, win: PerWindowState) -> Self {
+        let _ = gui.welcome.dismiss();
+        Self {
+            ctx: egui::Context::default(),
+            gui,
+            win,
+            panes: Vec::new(),
+            queued: Queued::Applied,
+            paste_requests: 0,
+            menu: MenuDropdown::Closed,
+            tab_popup: TabBarPopup::Closed,
+            time: 0.0,
+            layout_library: tempfile::tempdir().expect("a temporary layout library"),
+        }
+    }
+
+    /// The pane `id`, in whichever tab it is.
+    #[track_caller]
+    pub(super) fn pane(&self, id: PaneId) -> &Pane {
+        self.win
+            .tabs
+            .iter()
+            .find_map(|tab| tab.pane_tree.find(id))
+            .expect("the pane exists")
+    }
+
+    /// [`Self::pane`], to change it.
+    #[track_caller]
+    pub(super) fn pane_mut(&mut self, id: PaneId) -> &mut Pane {
+        self.win
+            .tabs
+            .iter_mut()
+            .find_map(|tab| tab.pane_tree.find_mut(id))
+            .expect("the pane exists")
+    }
+
+    /// Where the pane's last full rebuild put its glyphs.
+    pub(super) fn glyph_quads(&self, id: PaneId) -> Vec<[f32; 4]> {
+        self.pane(id)
+            .render_state
+            .lock()
+            .expect("no frame panicked")
+            .glyph_quads()
+    }
+
     pub(super) fn frame(&mut self, events: Vec<Event>) -> Ran {
         // Scrolling to a row is animated, so frames advance time.
         self.time += 0.1;
@@ -539,7 +589,12 @@ fn draw_bars(
     let (mut menu, mut popup) = forced;
     if gui.menu_bar_visibility() != MenuBarVisibility::Hidden {
         let (action, menu_open) = egui::Panel::top("menu_bar")
-            .show(ui, |ui| gui.show_menu_bar(ui, win, window_id()))
+            .show(ui, |ui| {
+                let indicator =
+                    PasswordIndicator::from_config(gui.config.security.password_indicator);
+                let lock = TabBarSample::lock_of(win.tabs.active_tab(), indicator);
+                gui.show_menu_bar(ui, win, window_id(), lock)
+            })
             .inner;
         gui.dispatch_tab_bar_action(action, win);
         if menu_open {
@@ -555,7 +610,10 @@ fn draw_bars(
         let frame = gui.tab_geometry().panel_frame(&ui.ctx().global_style());
         let bar = egui::Panel::top("tab_bar")
             .frame(frame)
-            .show(ui, |ui| gui.show_tab_bar(win, ui, status_look))
+            .show(ui, |ui| {
+                let sampled = sample_tab_bar(gui, win, status_look);
+                gui.show_tab_bar(win, ui, status_look, sampled)
+            })
             .inner;
         if bar.popup == TabBarPopup::Open {
             popup = TabBarPopup::Open;
@@ -586,9 +644,10 @@ fn painted_texts(output: &mut egui::FullOutput) -> Vec<(String, Pos2)> {
         .collect()
 }
 
-/// The panes of the active tab, laid out as the app lays them out: each
-/// one's terminal, which draws its search bar, then its history list.
-/// Returns what the terminals deferred.
+/// The panes of the active tab, laid out as the app lays them out but for the
+/// row a title bar takes from each pane of a split tab: each one's terminal,
+/// which draws its search bar, then its history list. Returns what the
+/// terminals deferred.
 fn draw_panes(
     ui: &mut egui::Ui,
     gui: &FreminalGui,
@@ -618,10 +677,12 @@ fn draw_panes(
             .find_mut(id)
             .expect("the pane is in the tree");
         let snap = pane.arc_swap.load_full();
+        let ligatures = gui.pane_ligatures(pane);
         let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             win.terminal_widget.show(
                 ui,
                 &snap,
+                ligatures,
                 &mut pane.view_state,
                 &pane.render_state,
                 &mut pane.render_cache,
@@ -2683,11 +2744,10 @@ mod tests {
             (MacosOptionAsAlt::Both, "b", "a"),
         ] {
             let mut live = with_shortcut(1, KeyAction::OpenSearch);
-            let old = live.gui.config.clone();
             live.gui.config.keyboard.macos_option_as_alt = policy;
             live.win
                 .terminal_widget
-                .apply_config_changes_no_ctx(&old, &live.gui.config);
+                .apply_config_changes_no_ctx(&live.gui.config);
             frame()
                 .shortcut()
                 .word("a")

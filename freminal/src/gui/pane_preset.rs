@@ -3,8 +3,8 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! What a preset means to a pane: the theme and bell it shows once it runs,
-//! and the shell, environment and command it is spawned with.
+//! What a preset means to a pane: the theme, bell and ligature mode it has
+//! once it runs, and the shell, environment and command it is spawned with.
 //!
 //! A preset is never merged into the live `Config`. A pane keeps the preset's
 //! name and what that name resolved to, and every place that would apply a
@@ -21,6 +21,7 @@ use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_common::themes::SharedTheme;
 
 use super::effective_theme::EffectiveTheme;
+use super::ligature_shaping::LigatureShaping;
 use super::restored_session::LayoutOpening;
 use super::visual_preview::PreviewedTheme;
 
@@ -63,6 +64,7 @@ pub struct PanePreset {
     dark_theme: Option<SharedTheme>,
     light_theme: Option<SharedTheme>,
     bell: Option<BellMode>,
+    ligatures: Option<LigatureShaping>,
 }
 
 impl PanePreset {
@@ -94,6 +96,7 @@ impl PanePreset {
         self.dark_theme = theme(preset.and_then(|p| p.dark_theme.as_ref()));
         self.light_theme = theme(preset.and_then(|p| p.light_theme.as_ref()));
         self.bell = preset.and_then(|p| p.bell);
+        self.ligatures = preset.and_then(LigatureShaping::from_preset);
     }
 
     /// The palette the preset sets for `scheme`, if it sets one.
@@ -138,6 +141,12 @@ impl PanePreset {
     /// What the pane does on a bell where the global setting is `global`.
     pub(super) fn bell_mode(&self, global: BellMode) -> BellMode {
         self.bell.unwrap_or(global)
+    }
+
+    /// The ligature mode the pane's text is shaped in where the global setting
+    /// is `global`.
+    pub(super) fn ligatures(&self, global: LigatureShaping) -> LigatureShaping {
+        self.ligatures.unwrap_or(global)
     }
 }
 
@@ -304,7 +313,8 @@ pub(super) mod test_support {
     use crate::gui::panes::PaneId;
     use crate::gui::test_support::pane_mut;
 
-    /// A preset with these themes and bell, and nothing to spawn with.
+    /// A preset with these themes and bell, ligatures unset, and nothing to
+    /// spawn with.
     pub(in crate::gui) fn looks(
         dark: Option<&str>,
         light: Option<&str>,
@@ -419,6 +429,7 @@ mod tests {
     use super::test_support::{looks, with_presets};
     use super::{PaneLaunch, PanePreset, ThemePush};
     use crate::gui::effective_theme::EffectiveTheme;
+    use crate::gui::ligature_shaping::LigatureShaping;
     use crate::gui::restored_session::LayoutOpening;
 
     fn spawning_preset() -> Preset {
@@ -610,6 +621,66 @@ mod tests {
         preset.refresh(&empty);
         assert_eq!(preset.name(), Some("late"));
         assert_eq!(preset.bell_mode(BellMode::Visual), BellMode::Visual);
+    }
+
+    const BOTH_MODES: [LigatureShaping; 2] = [LigatureShaping::Enabled, LigatureShaping::Disabled];
+
+    #[test]
+    fn a_presets_ligatures_override_either_global_mode_and_unset_follows_it() {
+        for (key, own) in [
+            (Some(true), Some(LigatureShaping::Enabled)),
+            (Some(false), Some(LigatureShaping::Disabled)),
+            (None, None),
+        ] {
+            let config = with_presets(
+                Config::default(),
+                &[(
+                    "work",
+                    Preset {
+                        ligatures: key,
+                        ..Preset::default()
+                    },
+                )],
+            );
+            let preset = PanePreset::named("work", &config);
+
+            for global in BOTH_MODES {
+                assert_eq!(preset.ligatures(global), own.unwrap_or(global), "{key:?}");
+                assert_eq!(PanePreset::default().ligatures(global), global);
+            }
+        }
+    }
+
+    #[test]
+    fn a_refresh_takes_the_changed_ligatures_and_a_removed_preset_has_none() {
+        let with_ligatures = |on| {
+            with_presets(
+                Config::default(),
+                &[(
+                    "work",
+                    Preset {
+                        ligatures: Some(on),
+                        ..Preset::default()
+                    },
+                )],
+            )
+        };
+        let mut preset = PanePreset::named("work", &with_ligatures(false));
+        assert_eq!(
+            preset.ligatures(LigatureShaping::Enabled),
+            LigatureShaping::Disabled
+        );
+
+        preset.refresh(&with_ligatures(true));
+        assert_eq!(
+            preset.ligatures(LigatureShaping::Disabled),
+            LigatureShaping::Enabled
+        );
+
+        preset.refresh(&Config::default());
+        for global in BOTH_MODES {
+            assert_eq!(preset.ligatures(global), global);
+        }
     }
 
     fn vars(pairs: &[(&str, &str)]) -> PresetEnv {

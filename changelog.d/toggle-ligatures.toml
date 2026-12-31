@@ -1,0 +1,9 @@
+kind = "added"
+area = "fonts"
+summary = "Toggle Ligatures turns font ligatures on or off in the focused pane only."
+prs = [779]
+details = """
+Run it from the command palette, or bind `toggle_ligatures` under `[keybindings]`; it has no default
+key. The choice is not saved. It ends when Apply or Reload Config changes that pane's ligature
+setting, or when you use Switch Preset on the pane.
+"""

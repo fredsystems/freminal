@@ -17,9 +17,11 @@ use tracing::{error, warn};
 use super::FreminalGui;
 use super::follow_up_frame::RepaintSink;
 use super::host_capabilities::background_transparency;
+use super::ligature_shaping::LigatureShaping;
 use super::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
 use super::osc99::{Osc99Filter, Osc99Registry};
 use super::pane_preset::ThemePush;
+use super::panes::Pane;
 use super::settings::SettingsAction;
 use super::visual_preview::{
     self, FONT_PREVIEW_DEBOUNCE, FontPreview, PATH_PREVIEW_DEBOUNCE, PreviewTrigger,
@@ -264,14 +266,12 @@ impl FreminalGui {
             } else {
                 ThemeResend::ChangedPanes
             };
-            win.commit_theme(&new_cfg, &before, resend);
+            win.commit_presets_and_theme(&new_cfg, &self.config, resend);
         }
 
         // Apply font changes to all windows.
         for win in with_current(self.windows.values_mut(), current.as_deref_mut()) {
-            let font_changed = win
-                .terminal_widget
-                .apply_config_changes_no_ctx(&self.config, &new_cfg);
+            let font_changed = win.terminal_widget.apply_config_changes_no_ctx(&new_cfg);
             if font_changed {
                 win.invalidate_all_pane_atlases();
             }
@@ -616,11 +616,12 @@ impl FreminalGui {
         self.apply_preview_transparent_background_colors(&diff, handle, current.as_deref());
         self.apply_preview_profile(&diff, handle);
         self.apply_preview_cursor(&diff, next, handle, current.as_deref_mut());
-        self.apply_preview_ligatures(&diff, handle, current.as_deref_mut());
+        self.apply_preview_ligatures(&diff, handle);
         self.apply_preview_background_image(&diff, handle);
         self.apply_preview_hide_menu_bar(&diff, handle);
         self.apply_preview_gutter(&diff, handle);
         self.apply_preview_tab_bar_position(&diff, handle);
+        self.apply_preview_pane_title_bar(&diff, handle);
         self.apply_preview_progress_enabled(&diff, handle, current.as_deref_mut());
 
         match trigger {
@@ -922,27 +923,21 @@ impl FreminalGui {
         }
     }
 
-    /// Preview the ligature mode (GUI-side cached value on each window's
-    /// `terminal_widget`, no `FontManager::rebuild`).
-    ///
-    /// A ligature change alters shaping output, so each window whose toggle
-    /// actually changed needs its pane atlases invalidated to re-shape
-    /// already-rendered lines.
-    fn apply_preview_ligatures(
-        &mut self,
-        diff: &VisualPreviewDiff,
-        handle: &impl PreviewRepaintSink,
-        current: Option<&mut PerWindowState>,
-    ) {
-        let Some(ligatures) = diff.ligatures else {
-            return;
-        };
-        for win in with_current(self.windows.values_mut(), current) {
-            if win.terminal_widget.set_ligatures_preview(ligatures) {
-                win.invalidate_all_pane_atlases();
-            }
+    /// The ligature mode `pane` is drawn in: the one toggled for it by hand,
+    /// or else its preset's, or else the global one, committed or being
+    /// previewed.
+    pub(super) fn pane_ligatures(&self, pane: &Pane) -> LigatureShaping {
+        pane.ligature_toggle
+            .shown(pane.preset.ligatures(self.applied_preview.ligatures))
+    }
+
+    /// Preview the ligature mode. Nothing is stored here: each pane asks
+    /// [`Self::pane_ligatures`] when it is drawn, so the windows only need a
+    /// frame.
+    fn apply_preview_ligatures(&self, diff: &VisualPreviewDiff, handle: &impl PreviewRepaintSink) {
+        if diff.ligatures.is_some() {
+            self.request_repaint_all_windows(handle);
         }
-        self.request_repaint_all_windows(handle);
     }
 
     /// Preview background image opacity/mode (GUI-side only, read directly
@@ -1034,6 +1029,20 @@ impl FreminalGui {
             return;
         };
         self.config.tabs.position = position;
+        self.request_repaint_all_windows(handle);
+    }
+
+    /// Preview which panes have a title bar (GUI-side write). A revert is a
+    /// preview of the committed value and takes the same path.
+    fn apply_preview_pane_title_bar(
+        &mut self,
+        diff: &VisualPreviewDiff,
+        handle: &impl PreviewRepaintSink,
+    ) {
+        let Some(pane_title_bar) = diff.pane_title_bar else {
+            return;
+        };
+        self.config.tabs.pane_title_bar = pane_title_bar;
         self.request_repaint_all_windows(handle);
     }
 
@@ -1790,18 +1799,24 @@ mod tests {
 
     // ── Preset themes under reload, apply and preview ──────
 
+    use std::sync::Arc;
+
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::ligature_shaping::LigatureShaping;
+    use crate::gui::live_window::Live;
     use crate::gui::pane_preset::test_support::{give_preset, looks, theme_events, with_presets};
     use crate::gui::settings::{SettingsAction, SettingsModal, SettingsTab};
     use crate::gui::settings_theme::tests::{prompt_button, the_control};
     use crate::gui::test_support::RecordingSink;
+    use crate::gui::test_support::ShowHarness;
     use freminal_common::config::ConfigLayerCandidates;
     use freminal_common::config::CursorShapeConfig;
+    use freminal_common::config::PaneTitleBar;
     use freminal_common::config::ThemeMode;
     use freminal_common::custom_theme::{CustomTheme, ThemeColor};
     use freminal_common::preset::Preset;
     use freminal_common::themes::{self, SharedTheme};
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
     fn preset_config(mode: ThemeMode, presets: &[(&str, Preset)]) -> Config {
         let mut config = Config::default();
@@ -3443,6 +3458,18 @@ mod tests {
             .collect()
     }
 
+    /// Show each tab of `live` in turn and give the glyphs its one pane was
+    /// drawn with.
+    fn draw_every_tab(live: &mut Live) -> Vec<Vec<[f32; 4]>> {
+        (0..live.win.tabs.tab_count())
+            .map(|tab| {
+                live.win.tabs.switch_to(tab).expect("the tab exists");
+                live.settle();
+                live.glyph_quads(live.focused())
+            })
+            .collect()
+    }
+
     /// Discard is answered inside the owner window's frame, when that window
     /// is out of the map. The window stays if a running command's prompt is
     /// then cancelled, so its revert cannot be skipped.
@@ -3463,19 +3490,31 @@ mod tests {
             LigatureShaping::Disabled => LigatureShaping::Enabled,
         };
         gui.apply_visual_preview(&next, PreviewTrigger::Edit, &sink, None);
+
+        let owner = gui.windows.remove(&window_id).expect("the owner window");
+        let mut live = Live::over(gui, owner);
+        let arrow = arrow();
+        let ids: Vec<_> = (live.win.tabs.iter()).map(|tab| tab.active_pane).collect();
+        for id in ids {
+            live.pane_mut(id).arc_swap.store(Arc::clone(&arrow));
+        }
+        assert_eq!(
+            draw_every_tab(&mut live),
+            vec![drawn_alone(next.ligatures); 3],
+            "setup: the preview is drawn"
+        );
         for rx in &panes {
             drop(appearance_events(rx));
         }
 
-        let mut owner = gui.windows.remove(&window_id).expect("the owner window");
-        gui.discard_settings_from(&mut owner, &sink);
-        assert_eq!(owner.follow_up, FollowUpFrame::Needed);
+        live.gui.discard_settings_from(&mut live.win, &sink);
+        assert_eq!(live.win.follow_up, FollowUpFrame::Needed);
 
         let cursor = format!(
             "cursor {:?}",
             freminal_common::cursor::CursorVisualStyle::from_config(
-                &gui.config.cursor.shape,
-                gui.config.cursor.blink,
+                &live.gui.config.cursor.shape,
+                live.gui.config.cursor.blink,
             )
         );
         let expected = ["Dracula", "Catppuccin Mocha", "Dracula"].map(|theme| {
@@ -3487,13 +3526,45 @@ mod tests {
         });
         let seen: Vec<_> = panes.iter().map(appearance_events).collect();
         assert_eq!(seen, expected);
-        assert!(
-            !owner
-                .terminal_widget
-                .set_ligatures_preview(committed.ligatures),
-            "the widget already holds the committed ligatures"
+        assert_eq!(
+            draw_every_tab(&mut live),
+            vec![drawn_alone(committed.ligatures); 3]
         );
     }
+
+    mod ligatures;
+    use ligatures::{arrow, drawn_alone};
+
+    // ── The pane title bar preview ──────
+
+    #[test]
+    fn previewing_the_pane_title_bar_writes_the_config_and_ending_the_session_reverts_it() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let both = [WindowId::for_test(1), WindowId::for_test(2)];
+        gui.settings_modal.open(&gui.config, Vec::new());
+        gui.applied_preview = gui.settings_modal.committed_preview().clone();
+        let next = VisualPreview {
+            pane_title_bar: PaneTitleBar::Never,
+            ..gui.applied_preview.clone()
+        };
+
+        let sink = RecordingSink::default();
+        gui.apply_visual_preview(&next, PreviewTrigger::Edit, &sink, None);
+
+        assert_eq!(gui.config.tabs.pane_title_bar, PaneTitleBar::Never);
+        let mut repainted = sink.requests();
+        repainted.sort_by_key(|id| both.iter().position(|other| other == id));
+        assert_eq!(repainted, both);
+
+        let sink = RecordingSink::default();
+        gui.end_settings_session(&sink, None);
+
+        assert_eq!(gui.config.tabs.pane_title_bar, PaneTitleBar::Split);
+        let mut repainted = sink.requests();
+        repainted.sort_by_key(|id| both.iter().position(|other| other == id));
+        assert_eq!(repainted, both);
+    }
+
     // ── An OS light/dark change during a theme preview ──────
 
     /// The window of an `auto` config whose OS preference is dark, previewing

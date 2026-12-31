@@ -20,7 +20,10 @@ use tracing::{debug, error, trace, warn};
 
 use super::actions::PendingClosePane;
 use super::chrome_damage;
-use super::chrome_paint::pane_border::{KeyboardAudience, PaneBorderInk, broadcast_label};
+use super::chrome_paint::pane_border::{
+    KeyboardAudience, PaneBorderInk, below_title_bar, broadcast_label,
+};
+use super::chrome_paint::pane_title_bar::{PaneStanding, title_bar};
 use super::effective_theme::EffectiveTheme;
 use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
@@ -32,7 +35,8 @@ use super::frame_drain::{
 use super::geometry_interop;
 use super::hidden_sizing;
 use super::hover_focus::{
-    hover_focus_this_frame, panes_under_pointer, record_active_pane_at_frame_end, shown_pane,
+    TitleBarPress, hover_focus_this_frame, panes_under_pointer, pointer_over_pane,
+    record_active_pane_at_frame_end, shown_pane, title_bar_press,
 };
 use super::layout_ops::{PendingLayoutWindow, SourcedLayout};
 use super::menu_bar_visibility::MenuBarVisibility;
@@ -687,6 +691,19 @@ fn stage_frame_damage(
         toast_active,
         &per_pane_damage,
     );
+    // A title bar is painted by the egui painter inside its pane, so no pane's
+    // own damage covers it.
+    let bars = win.pane_title_bars.damaged();
+    let decided = if bars.is_empty() {
+        decided
+    } else {
+        frame_damage::add_logical_damage(
+            decided,
+            bars,
+            ctx.pixels_per_point(),
+            framebuffer_height(ctx),
+        )
+    };
 
     (
         decided,
@@ -700,6 +717,17 @@ fn stage_frame_damage(
             pointer_chrome: pointer_chrome_after,
         },
     )
+}
+
+/// The framebuffer's height in physical pixels, worked out from egui's screen
+/// rect as the terminal widget does for its own damage rects, so that both
+/// flip the Y axis alike. Zero when egui has no screen rect.
+fn framebuffer_height(ctx: &egui::Context) -> i32 {
+    let screen_height = ctx.input(|i| i.raw.screen_rect.map_or(0.0, |r| r.max.y));
+    (screen_height * ctx.pixels_per_point())
+        .ceil()
+        .approx_as_by::<i32, conv2::RoundToNearest>()
+        .unwrap_or(0)
 }
 
 /// Per-frame boolean signals [`stage_chrome_signals`] needs from its
@@ -2692,13 +2720,21 @@ impl FreminalGui {
         // records until then.
         let status_look = refresh_program_status(&mut win.tabs);
 
+        // The password lock of the active pane, read before the menu bar draws
+        // it: the chrome-damage sample records this value, so a change from
+        // here on differs from the sample and is presented by a later frame.
+        let password_indicator =
+            chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator);
+        let menu_bar_lock =
+            chrome_damage::TabBarSample::lock_of(win.tabs.active_tab(), password_indicator);
+
         // Menu bar at the top of the window.
         let menu_bar_hidden = self.menu_bar_visibility() == MenuBarVisibility::Hidden;
         let any_menu_open = if menu_bar_hidden {
             false
         } else {
             let menu_response = Panel::top("menu_bar").show(&mut chrome_root_ui, |ui| {
-                self.show_menu_bar(ui, &mut win, window_id)
+                self.show_menu_bar(ui, &mut win, window_id, menu_bar_lock)
             });
             head_rects.push(menu_response.response.rect);
             let (menu_action, menu_open) = menu_response.inner;
@@ -2724,14 +2760,17 @@ impl FreminalGui {
         // is drawn, so the chrome-damage snapshot uses this sample rather than
         // a post-drain read, and a post-drain difference requests a follow-up
         // frame (see `chrome_damage::TabBarSample`).
+        let tab_bar_visibility = self.tab_bar_visibility(&win);
         let chrome_snapshot = win.begin_chrome_snapshot(
             self.config.tab_title.policy,
             &self.config.tab_title.separator,
-            chrome_damage::PasswordIndicator::from_config(self.config.security.password_indicator),
+            password_indicator,
             &status_look,
+            tab_bar_visibility,
+            menu_bar_lock,
         );
 
-        let show_tab_bar = self.tab_bar_visibility(&win) == TabBarVisibility::Shown;
+        let show_tab_bar = tab_bar_visibility == TabBarVisibility::Shown;
         // What the tab bar drew, like `drawn_menu_dropdown`: a hidden bar has
         // no popup open.
         let mut drawn_tab_bar_popup = chrome_damage::TabBarPopup::Closed;
@@ -2751,7 +2790,7 @@ impl FreminalGui {
                     .panel_frame(&chrome_root_ui.ctx().global_style()),
             );
             let tab_response = panel.show(&mut chrome_root_ui, |ui| {
-                self.show_tab_bar(&mut win, ui, &status_look)
+                self.show_tab_bar(&mut win, ui, &status_look, chrome_snapshot)
             });
             head_rects.push(tab_response.response.rect);
             let tab_bar = tab_response.inner;
@@ -3066,8 +3105,7 @@ impl FreminalGui {
             // Borders are hidden during zoom since there is only one visible pane.
             let central_rect = geometry_interop::rect_from_egui(available_rect);
             let tab_layout = pane_grid::tab_pane_layout(win.tabs.active_tab(), central_rect);
-            let border_width = tab_layout.border_width;
-            let pane_multiplicity = tab_layout.multiplicity;
+            let border_width = tab_layout.borders.width();
             // `tab_pane_layout` works in the toolkit-neutral `geometry::Rect`;
             // `pane_layout` below is consumed by many egui-painting loops
             // further down, so convert once here (eagerly) rather than at
@@ -3084,6 +3122,7 @@ impl FreminalGui {
                 logical_char_w,
                 logical_char_h,
                 gutter_inset_logical,
+                pane_title_bar: self.config.tabs.pane_title_bar,
             };
 
             let mut all_deferred_actions = Vec::new();
@@ -3621,15 +3660,28 @@ impl FreminalGui {
                 ),
             );
 
+            // What the pane title bars show this frame, and where that differs
+            // from the last one. After the window-command drain, so a new
+            // title is shown on the frame that read it.
+            win.pane_title_bars.refresh(
+                win.tabs.active_tab(),
+                &pane_layout,
+                central_rect,
+                tab_layout.borders,
+                &grid_metrics,
+            );
+
             for (pane_id, pane_rect) in &pane_layout {
                 // The interior of the pane rect once room is left for the
-                // borders: what the pane draws into.
-                let content_rect = geometry_interop::rect_to_egui(pane_grid::pane_content_rect(
+                // borders and any title bar: what the terminal draws into.
+                let areas = pane_grid::pane_rects(
                     geometry_interop::rect_from_egui(*pane_rect),
                     central_rect,
-                    pane_multiplicity,
-                    border_width,
-                ));
+                    tab_layout.borders,
+                    &grid_metrics,
+                );
+                let content_rect = geometry_interop::rect_to_egui(areas.content);
+                let bar_rect = areas.title_bar.map(geometry_interop::rect_to_egui);
 
                 // Look up the pane mutably for render.
                 let pane_id = *pane_id;
@@ -3796,11 +3848,13 @@ impl FreminalGui {
                 // `phase_panes_this_frame`.
                 #[cfg(feature = "frame-profiling")]
                 let pane_show_start = std::time::Instant::now();
+                let ligatures = self.pane_ligatures(pane);
                 let show_result =
                     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |pane_ui| {
                         win.terminal_widget.show(
                             pane_ui,
                             &pane_snap,
+                            ligatures,
                             &mut pane.view_state,
                             &pane.render_state,
                             &mut pane.render_cache,
@@ -4008,8 +4062,16 @@ impl FreminalGui {
                 // The pointer is over at most one pane at a time, so this cannot
                 // flicker between panes within a frame.
                 let pointer_pos = ui.ctx().pointer_hover_pos();
-                let pointer_over_content =
-                    pointer_pos.is_some_and(|pos| content_rect.contains(pos));
+                let pointer_on_pane = pointer_over_pane(pointer_pos, content_rect, bar_rect);
+                // The title bar is outside what the terminal senses, so a
+                // press on it is found here.
+                let bar_press = title_bar_press(
+                    ui.ctx(),
+                    bar_rect,
+                    pane_id,
+                    terminal_hold,
+                    win.published.chrome_border_rects(),
+                );
                 // A dialog, or another pane's search bar or list hanging over
                 // this pane, takes the pointer: neither a click nor a hover
                 // on it is meant for the pane.
@@ -4028,13 +4090,14 @@ impl FreminalGui {
                 // move (`hover_focus`).
                 let should_focus = !is_active
                     && !border_drag_active
-                    && reach == PointerReach::Reaches
-                    && crate::gui::panes::should_focus_inactive_pane(
-                        left_clicked,
-                        self.config.tabs.focus_follows_mouse,
-                        pointer_over_content,
-                        hover_focus,
-                    );
+                    && (bar_press == TitleBarPress::Pressed
+                        || reach == PointerReach::Reaches
+                            && crate::gui::panes::should_focus_inactive_pane(
+                                left_clicked,
+                                self.config.tabs.focus_follows_mouse,
+                                pointer_on_pane,
+                                hover_focus,
+                            ));
                 if should_focus {
                     // Switches the active pane (with the focus event pair)
                     // and requests the frame that draws the new border.
@@ -4130,9 +4193,10 @@ impl FreminalGui {
             forget_presses_of_unshown_panes(&mut win.tabs, &pane_layout);
 
             // Resize overlay: show a transient cols×rows HUD only
-            // on a genuine OS-window resize, not the last_sent_size churn from
-            // pane-close and zoom toggles (which reset last_sent_size to
-            // (0, 0)) nor the first geometry observation on window creation.
+            // on a genuine OS-window resize, not the grid changes from a pane
+            // close (which resets the survivors' last_sent_size to (0, 0)) or
+            // a zoom toggle (which changes the grid of the panes shown), nor
+            // the first geometry observation on window creation.
             // New tabs and splits do not reset it: a pane starts with its
             // spawn grid recorded as sent.
             // Split-border drags are excluded: the whole-window readout does
@@ -4142,29 +4206,20 @@ impl FreminalGui {
             // `grid_size_changed` is only a TRIGGER (did any pane's char
             // grid change this frame); the displayed dimensions are the
             // WHOLE terminal content area, not one pane's — the overlay is
-            // window-scoped. Compute cols×rows from `available_rect` (the
-            // central content rect the overlay centers in) using the same
-            // cell size and gutter inset the per-pane sizing uses. For a
-            // single-pane window this is exact; for a split layout it is an
+            // window-scoped. It is the grid of the whole central rect (which
+            // the overlay centers in), counted as a pane's grid is, so it has
+            // no title bar taken off it. For a single-pane window this is the
+            // size the program is told; for a split layout it is an
             // approximate whole-window reading (each pane pays the gutter
-            // individually), which is acceptable for a transient readout.
+            // and title bar individually), which is acceptable for a
+            // transient readout.
             if self.config.notifications.show_resize_overlay
                 && super::window::resize_is_genuine(grid_size_changed, window_genuinely_resized)
             {
-                let window_content_width = (available_rect.width() - gutter_inset_logical).max(0.0);
-                let window_cols = (window_content_width / logical_char_w)
-                    .floor()
-                    .approx_as::<usize>()
-                    .unwrap_or(0)
-                    .max(1);
-                let window_rows = (available_rect.height() / logical_char_h)
-                    .floor()
-                    .approx_as::<usize>()
-                    .unwrap_or(0)
-                    .max(1);
+                let window_grid = pane_grid::pane_grid(central_rect, &grid_metrics);
                 win.published
                     .start_resize_overlay(super::window::ResizeOverlayState {
-                        size: (window_cols, window_rows),
+                        size: (window_grid.cols, window_grid.rows),
                         last_update: now,
                     });
             }
@@ -4436,6 +4491,22 @@ impl FreminalGui {
                 let painter = ui.painter();
                 let ink = PaneBorderInk::of(&self.chrome_palette(&win), keyboard_audience);
 
+                // The title bars, in the borders' colours. A tab of one pane,
+                // or a zoomed one, has none.
+                for (pane_id, rect, text) in win.pane_title_bars.bars() {
+                    let standing = if pane_id == active_pane_id {
+                        PaneStanding::Focused
+                    } else {
+                        PaneStanding::Unfocused
+                    };
+                    let id = egui::Id::unique(("pane_title_bar", pane_id));
+                    let press_area = crate::gui::hover_focus::title_bar_press_area(
+                        rect,
+                        win.published.chrome_border_rects(),
+                    );
+                    title_bar(ui, id, rect, press_area, text, ink, standing);
+                }
+
                 // Rect of the currently focused pane; used to decide which
                 // divider segments border it. Converted once here (rather
                 // than per-border below) since `active_highlight_segment`
@@ -4539,7 +4610,8 @@ impl FreminalGui {
             if keyboard_audience == KeyboardAudience::EveryPane {
                 for (pane_id, pane_rect) in &pane_layout {
                     let label_id = egui::Id::unique(("broadcast_label", *pane_id));
-                    broadcast_label(ui, label_id, *pane_rect);
+                    let bar = win.pane_title_bars.rect_of(*pane_id);
+                    broadcast_label(ui, label_id, below_title_bar(*pane_rect, bar));
                 }
             }
 
@@ -5299,7 +5371,9 @@ impl FreminalGui {
         win.follow_os_color_scheme(scheme, &self.config, self.preview_theme.as_ref());
     }
 
-    /// Bring the egui style of `win` up to the theme its chrome is drawn in.
+    /// Bring the egui style of `win` up to the theme its chrome is drawn in,
+    /// and report whether the chrome's appearance changed: its style, or the
+    /// user font egui draws it with.
     /// Must run before any chrome is drawn in the frame. This is the one
     /// place that restyles an open terminal window, so the cache it gates on
     /// always describes what egui holds.
@@ -5309,6 +5383,9 @@ impl FreminalGui {
     /// ([`Self::chrome_palette`]), never a pane's snapshot: a pane may have a
     /// theme of its own, which must not recolour the window as focus moves,
     /// and the snapshot may not yet carry a theme that was just sent.
+    ///
+    /// A new font leaves the style alone, but the chrome's text has to be
+    /// presented again, which the panes' own damage does not cover.
     pub(super) fn style_window_chrome(
         &self,
         ctx: &egui::Context,
@@ -5321,6 +5398,13 @@ impl FreminalGui {
             color: chrome_theme.background,
             opacity: bg_opacity,
         };
+        // Sampled on every call: the next one compares against it.
+        let user_font = crate::gui::fonts::loaded_user_font(ctx);
+        let same_font = match (&win.chrome_user_font, &user_font) {
+            (Some(was), Some(now)) => Arc::ptr_eq(was, now),
+            (was, now) => was.is_none() && now.is_none(),
+        };
+        win.chrome_user_font = user_font;
         let changed = match &win.style_cache {
             Some((prev_theme, prev_opacity, prev_gui_theme)) => {
                 *prev_theme != chrome_theme
@@ -5333,8 +5417,10 @@ impl FreminalGui {
             rendering::update_egui_theme(ctx, &chrome_theme, bg_opacity, &gui_theme);
             win.style_cache = Some((chrome_theme, bg_opacity, gui_theme));
             ChromeRestyle::Restyled
-        } else {
+        } else if same_font {
             ChromeRestyle::Unchanged
+        } else {
+            ChromeRestyle::Restyled
         };
         ChromeStyleFrame {
             window_fill,
@@ -5955,6 +6041,7 @@ impl FreminalGui {
             last_window_title: String::from("Freminal"),
             os_color_scheme,
             style_cache: None,
+            chrome_user_font: None,
             pending_close_pane: false,
             pending_focus_direction: None,
             border_drag: None,
@@ -6009,6 +6096,7 @@ impl FreminalGui {
             follow_up: FollowUpFrame::default(),
             frame_stats: super::window::FrameStats::default(),
             hidden_sizing: super::hidden_sizing::HiddenSizing::new(),
+            pane_title_bars: super::pane_title_bar::PaneTitleBars::default(),
             last_viewport_facts: None,
             pending_viewport_effects: super::viewport_effects::PendingViewportEffects::default(),
         }
@@ -7618,6 +7706,10 @@ mod tab_label_damage_tests {
             SEPARATOR,
             chrome_damage::PasswordIndicator::Enabled,
             &look,
+            chrome_damage::TabBarSample::lock_of(
+                win.tabs.active_tab(),
+                chrome_damage::PasswordIndicator::Enabled,
+            ),
         );
         snapshot.layout.refill(
             None,
@@ -8561,6 +8653,1021 @@ mod popup_and_geometry_damage_tests {
 }
 
 #[cfg(test)]
+mod pane_title_bar_damage_tests {
+    //! What one frame decides when a pane's title bar, the tab bar's
+    //! visibility or the password lock changes, staged through the calls
+    //! `update()` makes, in its order: the chrome snapshot begins, the
+    //! window-command drain's writes land, the title bars are refreshed, the
+    //! frame damage is staged, then the chrome, and the two are composed.
+    //!
+    //! Of the inputs `update()` derives in its own body, a display-scale change
+    //! comes from the terminal widget's font metrics, as there, and a broadcast
+    //! toggle from the chrome snapshot's own comparison. The active-pane and
+    //! window-focus changes are compared here the way `update()` compares them,
+    //! because that code is not callable on its own.
+
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    use super::{ChromeSignalInputs, FrameDamageInputs, stage_chrome_frame, stage_frame_damage};
+    use crate::gui::FreminalGui;
+    use crate::gui::app_impl::window_bench::detached_pane;
+    use crate::gui::chrome_damage::{self, ChromeSignals, PasswordIndicator, TabBarSample};
+    use crate::gui::follow_up_frame::FollowUpFrame;
+    use crate::gui::fonts::ChromeFonts;
+    use crate::gui::frame_damage::compose_with_chrome_damage;
+    use crate::gui::frame_drain::WindowFocus;
+    use crate::gui::geometry_interop;
+    use crate::gui::pane_grid::{self, PaneGridMetrics};
+    use crate::gui::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
+    use crate::gui::program_status_watch::refresh_program_status;
+    use crate::gui::renderer::PaneFrameDamage;
+    use crate::gui::terminal::cursor_appearance::EchoState;
+    use crate::gui::test_support::{RecordingSink, feed_window_commands, gui_with_windows};
+    use crate::gui::viewport_effects::ViewportFacts;
+    use crate::gui::window::PerWindowState;
+    use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+    use freminal_common::config::{Config, PaneTitleBar, TabTitlePolicy};
+    use freminal_notify::PlainSink;
+    use freminal_terminal_emulator::io::WindowCommand;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+    use freminal_windowing::{DamageRect, FrameDamage, WindowId};
+
+    /// What the frame's follow-up check, made after the drain, decided.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Check {
+        Quiet,
+        FollowUp,
+    }
+
+    struct Staged {
+        damage: FrameDamage,
+        signals: ChromeSignals,
+        check: Check,
+    }
+
+    /// How many tabs a window has; with one, its tab bar is not drawn.
+    #[derive(Debug, Clone, Copy)]
+    enum Tabs {
+        One,
+        Two,
+    }
+
+    /// A window whose first tab is split side by side, the left pane active,
+    /// in an 800x600 screen with the panes below y = 30.
+    struct Rig {
+        gui: FreminalGui,
+        ctx: egui::Context,
+        scale: f32,
+        left: PaneId,
+        right: PaneId,
+        tab_bar: TabBarDraw,
+        /// The `[tabs] pane_title_bar` setting a frame draws by.
+        title_bars: PaneTitleBar,
+        /// Whether the window is given the input focus.
+        window_focus: WindowFocus,
+    }
+
+    /// Whether a rig's frame draws the tab bar, where `update()` does.
+    #[derive(Clone, Copy)]
+    enum TabBarDraw {
+        Drawn,
+        Skipped,
+    }
+
+    /// What [`Rig::derive_inputs`] found for one frame.
+    struct Derived {
+        ppp_changed: bool,
+        chrome_focus_changed: bool,
+        active: PaneId,
+        active_pane_changed: bool,
+    }
+
+    const WINDOW: u64 = 1;
+
+    const CHROME_FACE: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Bold.ttf");
+
+    fn window_id() -> WindowId {
+        WindowId::for_test(WINDOW)
+    }
+
+    impl Rig {
+        fn new(config: &Config, tabs: Tabs, scale: f32) -> Self {
+            let count = match tabs {
+                Tabs::One => 1,
+                Tabs::Two => 2,
+            };
+            let (mut gui, _panes) = gui_with_windows(config, &[count]);
+            let win = gui.windows.get_mut(&window_id()).expect("the window");
+            win.tabs.switch_to(0).expect("the first tab");
+            let left = win.tabs.active_tab().active_pane;
+            let right = PaneIdGenerator::new(100).next_id();
+            win.tabs
+                .active_tab_mut()
+                .pane_tree
+                .split_with_id(left, SplitDirection::Horizontal, detached_pane(right).0)
+                .expect("the split succeeds");
+            let mut rig = Self {
+                gui,
+                ctx: egui::Context::default(),
+                scale,
+                left,
+                right,
+                tab_bar: TabBarDraw::Skipped,
+                title_bars: PaneTitleBar::Split,
+                window_focus: WindowFocus::Focused,
+            };
+            rig.frame();
+            rig.frame();
+            let idle = rig.frame();
+            assert!(
+                matches!(idle.damage, FrameDamage::None),
+                "setup: an idle window presents nothing, got {:?}",
+                idle.damage
+            );
+            rig
+        }
+
+        fn win(&mut self) -> &mut PerWindowState {
+            self.gui.windows.get_mut(&window_id()).expect("the window")
+        }
+
+        fn pane(&mut self, id: PaneId) -> &mut Pane {
+            self.win()
+                .tabs
+                .active_tab_mut()
+                .pane_tree
+                .find_mut(id)
+                .expect("the pane")
+        }
+
+        fn set_echo_off(&mut self, echo_off: bool) {
+            let left = self.left;
+            self.pane(left).echo_off.store(echo_off, Ordering::Relaxed);
+        }
+
+        fn set_title(&mut self, id: PaneId, title: &str) {
+            title.clone_into(&mut self.pane(id).title);
+        }
+
+        fn frame(&mut self) -> Staged {
+            self.frame_draining(|_| {})
+        }
+
+        /// One frame, with `drain` applied where the window-command drain
+        /// writes: after the chrome snapshot began.
+        fn frame_draining(&mut self, drain: impl FnOnce(&mut PerWindowState)) -> Staged {
+            self.frame_with(|_| {}, drain)
+        }
+
+        /// One frame, with `between` applied after the menu bar drew and before
+        /// the chrome snapshot begins.
+        fn frame_after_menu_bar(&mut self, between: impl FnOnce(&PerWindowState)) -> Staged {
+            self.frame_with(between, |_| {})
+        }
+
+        /// Draw the tab bar where `update()` does, if this rig draws one.
+        fn draw_tab_bar(
+            &self,
+            win: &mut PerWindowState,
+            look: &crate::gui::program_status_watch::ProgramStatusLook,
+            sampled: chrome_damage::ChromeSnapshotStart,
+        ) {
+            if matches!(self.tab_bar, TabBarDraw::Skipped) {
+                return;
+            }
+            self.ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    egui::Panel::top("tab_bar").show(ui, |ui| {
+                        self.gui.show_tab_bar(win, ui, look, sampled);
+                    });
+                })
+                .drop_without_applying_deltas();
+        }
+
+        /// Derive the inputs `update()` derives in its own body, and remember
+        /// what the next frame compares them with.
+        fn derive_inputs(&self, win: &mut PerWindowState) -> Derived {
+            let ppp_changed = win
+                .terminal_widget
+                .sync_pixels_per_point(self.ctx.pixels_per_point());
+            let focused = self.ctx.input(|i| i.focused);
+            let chrome_focus_changed = focused != win.prev_window_focused;
+            win.prev_window_focused = focused;
+            let active = win.tabs.active_tab().active_pane;
+            let active_pane_key = (win.tabs.active_tab().id, active);
+            let active_pane_changed = win.previous_active_pane_key != Some(active_pane_key);
+            win.previous_active_pane_key = Some(active_pane_key);
+            Derived {
+                ppp_changed,
+                chrome_focus_changed,
+                active,
+                active_pane_changed,
+            }
+        }
+
+        fn frame_with(
+            &mut self,
+            between: impl FnOnce(&PerWindowState),
+            drain: impl FnOnce(&mut PerWindowState),
+        ) -> Staged {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                focused: self.window_focus == WindowFocus::Focused,
+                ..Default::default()
+            };
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(self.scale);
+            self.ctx.run_ui(raw, |_| {}).drop_without_applying_deltas();
+
+            let mut win = self.gui.windows.remove(&window_id()).expect("the window");
+            let restyle = self.gui.style_window_chrome(&self.ctx, &mut win).restyle;
+            let indicator =
+                PasswordIndicator::from_config(self.gui.config.security.password_indicator);
+            let look = refresh_program_status(&mut win.tabs);
+            let visibility = self.gui.tab_bar_visibility(&win);
+            // What the menu bar draws, read as `update()` reads it.
+            let menu_bar_lock = TabBarSample::lock_of(win.tabs.active_tab(), indicator);
+            between(&win);
+            let start = win.begin_chrome_snapshot(
+                TabTitlePolicy::Prefix,
+                ": ",
+                indicator,
+                &look,
+                visibility,
+                menu_bar_lock,
+            );
+            self.draw_tab_bar(&mut win, &look, start);
+            drain(&mut win);
+            let check = if win.chrome_tab_bar_sample(start).still_shows(
+                &win.tabs,
+                TabTitlePolicy::Prefix,
+                ": ",
+                indicator,
+                &look,
+            ) {
+                Check::Quiet
+            } else {
+                Check::FollowUp
+            };
+
+            let central = egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(800.0, 600.0));
+            let Derived {
+                ppp_changed,
+                chrome_focus_changed,
+                active,
+                active_pane_changed,
+            } = self.derive_inputs(&mut win);
+            let layout = refresh_bars(&mut win, central, self.title_bars);
+            let (decided, observed) = stage_frame_damage(
+                &win,
+                &self.ctx,
+                &layout,
+                active,
+                &FrameDamageInputs {
+                    ui_overlay_open: false,
+                    active_pane_changed,
+                    border_drag_active: false,
+                },
+                &self.gui.toasts,
+            );
+            win.pointer_chrome = observed.pointer_chrome;
+            let zoomed = win.tabs.active_tab().zoomed_pane;
+            let signals = stage_chrome_frame(
+                &mut win,
+                start,
+                &layout,
+                central,
+                zoomed,
+                &observed.per_pane_damage,
+                &ChromeSignalInputs {
+                    ui_overlay_open: false,
+                    chrome_style_changed: restyle == super::ChromeRestyle::Restyled,
+                    active_pane_changed,
+                    shader_recomposites: observed.shader_recomposites,
+                    toast_active: observed.toast_active,
+                    chrome_size_changed: false,
+                    ppp_changed,
+                    chrome_focus_changed,
+                    chrome_warming_up: false,
+                    foreground_overlay_open: observed.foreground_overlay_open,
+                    menu_dropdown: chrome_damage::MenuDropdown::Closed,
+                    tab_bar_popup: chrome_damage::TabBarPopup::Closed,
+                    tab_bar_tooltip: chrome_damage::TabBarTooltip::Idle,
+                    tab_bar_drag: chrome_damage::TabBarDragState::Idle,
+                    pane_popups: observed.pane_popups,
+                    recording_dot: chrome_damage::RecordingDot::Hidden,
+                },
+            );
+            self.gui.windows.insert(window_id(), win);
+            Staged {
+                damage: compose_with_chrome_damage(
+                    decided,
+                    chrome_damage::decide_chrome_damage(&signals, false, false),
+                ),
+                signals,
+                check,
+            }
+        }
+    }
+
+    /// Lay the active tab of `win` out in `central` and record its title
+    /// bars.
+    fn refresh_bars(
+        win: &mut PerWindowState,
+        central: egui::Rect,
+        title_bars: PaneTitleBar,
+    ) -> Vec<(PaneId, egui::Rect)> {
+        let central_rect = geometry_interop::rect_from_egui(central);
+        let tab_layout = pane_grid::tab_pane_layout(win.tabs.active_tab(), central_rect);
+        let layout: Vec<(PaneId, egui::Rect)> = tab_layout
+            .panes
+            .iter()
+            .map(|(id, r)| (*id, geometry_interop::rect_to_egui(*r)))
+            .collect();
+        win.pane_title_bars.refresh(
+            win.tabs.active_tab(),
+            &layout,
+            central_rect,
+            tab_layout.borders,
+            &PaneGridMetrics {
+                logical_char_w: 10.0,
+                logical_char_h: 20.0,
+                gutter_inset_logical: 0.0,
+                pane_title_bar: title_bars,
+            },
+        );
+        layout
+    }
+
+    fn assert_none(staged: &Staged, what: &str) {
+        assert!(
+            matches!(staged.damage, FrameDamage::None),
+            "{what}: {:?}",
+            staged.damage
+        );
+    }
+
+    fn assert_full(staged: &Staged, what: &str) {
+        assert!(
+            matches!(staged.damage, FrameDamage::Full),
+            "{what}: {:?}",
+            staged.damage
+        );
+    }
+
+    fn assert_only(staged: &Staged, expected: DamageRect, what: &str) {
+        match &staged.damage {
+            FrameDamage::Partial(rects) => assert_eq!(rects, &[expected], "{what}"),
+            other => panic!("{what}: expected {expected:?} alone, got {other:?}"),
+        }
+    }
+
+    fn rect(x: i32, y: i32, width: i32, height: i32) -> DamageRect {
+        DamageRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// The display scales the damage is checked at, with the two bars' damage
+    /// in pixels.
+    ///
+    /// In points the panes meet at 400 and the right one gives half a point to
+    /// the 1 point border, so the bars are 0..399.5 and 400.5..800, both 30..50.
+    /// Each edge is scaled, rounded outward, padded by one pixel, clamped on the
+    /// left to 0, and flipped in a framebuffer 600 points high.
+    ///
+    /// At scale 1 the left one is 0..401 by 29..51 and the right one 399..801,
+    /// both 600 - 51 = 549 from the bottom. At scale 1.25 the framebuffer is 750
+    /// high, 30..50 is 37.5..62.5 and so 36..64, 686 from the bottom; 399.5 is
+    /// 499.375 and so 501, 400.5 is 500.625 and so 499, and 800 is 1000 and so
+    /// 1001.
+    fn scales() -> [(f32, DamageRect, DamageRect); 2] {
+        [
+            (1.0, rect(0, 549, 401, 22), rect(399, 549, 402, 22)),
+            (1.25, rect(0, 686, 501, 28), rect(499, 686, 502, 28)),
+        ]
+    }
+
+    #[test]
+    fn a_new_title_of_an_inactive_pane_presents_its_bar_alone() {
+        for tabs in [Tabs::One, Tabs::Two] {
+            for (scale, _, right_bar) in scales() {
+                let mut rig = Rig::new(&Config::default(), tabs, scale);
+                let right = rig.right;
+                rig.set_title(right, "htop");
+                let changed = rig.frame();
+                assert_only(&changed, right_bar, &format!("{tabs:?} at {scale}"));
+                assert_eq!(changed.signals, ChromeSignals::default(), "{tabs:?}");
+                assert_eq!(changed.check, Check::Quiet, "{tabs:?}");
+                assert_none(&rig.frame(), "the frame after");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_title_of_the_active_pane_presents_its_bar_alone_without_a_tab_bar() {
+        for (scale, left_bar, _) in scales() {
+            let mut rig = Rig::new(&Config::default(), Tabs::One, scale);
+            let left = rig.left;
+            let changed = rig.frame_draining(|win| {
+                let pane = win.tabs.active_tab_mut().pane_tree.find_mut(left);
+                "vim".clone_into(&mut pane.expect("the pane").title);
+            });
+            assert_only(&changed, left_bar, &format!("at {scale}"));
+            assert_eq!(changed.signals, ChromeSignals::default());
+            assert_eq!(changed.check, Check::Quiet);
+            assert_none(&rig.frame(), "the frame after");
+        }
+    }
+
+    #[test]
+    fn a_new_title_of_the_active_pane_presents_the_window_when_the_tab_bar_shows_it() {
+        let mut rig = Rig::new(&Config::default(), Tabs::Two, 1.0);
+        let left = rig.left;
+        rig.set_title(left, "vim");
+        let changed = rig.frame();
+        assert!(changed.signals.tab_title_changed);
+        assert_full(&changed, "the tab shows the title too");
+        assert_none(&rig.frame(), "the frame after");
+    }
+
+    #[test]
+    fn a_new_folder_of_a_pane_that_shows_its_folder_presents_its_bar() {
+        let mut rig = Rig::new(&Config::default(), Tabs::One, 1.0);
+        let right = rig.right;
+        rig.set_title(right, "Terminal");
+        rig.frame();
+        let mut snapshot = TerminalSnapshot::empty();
+        snapshot.cwd = Some("/srv/data".to_owned());
+        rig.pane(right)
+            .arc_swap
+            .store(std::sync::Arc::new(snapshot));
+
+        assert_only(&rig.frame(), scales()[0].2, "the folder");
+        assert_none(&rig.frame(), "the frame after");
+    }
+
+    #[test]
+    fn a_bell_or_a_full_pane_still_presents_the_window_with_a_bar_changing() {
+        let mut rig = Rig::new(&Config::default(), Tabs::One, 1.0);
+        let (left, right) = (rig.left, rig.right);
+        rig.set_title(right, "one");
+        rig.pane(left).view_state.bell_since = Some(Instant::now());
+        assert_full(&rig.frame(), "a bell");
+
+        rig.pane(left).view_state.bell_since = None;
+        rig.frame();
+        rig.set_title(right, "two");
+        rig.pane(left).render_cache.last_frame_cursor_damage = PaneFrameDamage::Full;
+        assert_full(&rig.frame(), "a full pane");
+    }
+
+    #[test]
+    fn a_tab_bar_appearing_or_going_presents_the_window_once() {
+        let mut rig = Rig::new(&Config::default(), Tabs::One, 1.0);
+        let added = PaneIdGenerator::new(200).next_id();
+        rig.win().tabs.add_tab(crate::gui::tabs::Tab::new(
+            crate::gui::tabs::TabId::offset(7),
+            detached_pane(added).0,
+        ));
+        rig.win().tabs.switch_to(0).expect("the first tab");
+        let appeared = rig.frame();
+        assert!(appeared.signals.tab_set_changed, "the bar appears");
+        assert_full(&appeared, "the bar appears");
+        assert_none(&rig.frame(), "the frame after it appeared");
+
+        rig.win().tabs.close_tab(1).expect("the second tab closes");
+        let gone = rig.frame();
+        assert!(gone.signals.tab_set_changed, "the bar goes");
+        assert_full(&gone, "the bar goes");
+        assert_none(&rig.frame(), "the frame after it went");
+    }
+
+    #[test]
+    fn the_menu_bar_lock_of_a_window_without_a_tab_bar_is_presented_each_way() {
+        let mut rig = Rig::new(&Config::default(), Tabs::One, 1.0);
+        for echo_off in [true, false, true] {
+            rig.set_echo_off(echo_off);
+            let changed = rig.frame();
+            assert!(changed.signals.tab_title_changed, "echo off: {echo_off}");
+            assert_full(&changed, "the lock changed");
+            assert_eq!(changed.check, Check::Quiet);
+            assert_none(&rig.frame(), "the frame after");
+        }
+    }
+
+    /// The panes present only their own content, so a new chrome typeface has
+    /// to present the chrome, the title bars with it.
+    #[test]
+    fn a_new_chrome_font_presents_the_whole_window_once() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let path = dir.path().join("Chosen.ttf");
+        std::fs::write(&path, CHROME_FACE).expect("write temp font");
+
+        let mut rig = Rig::new(&Config::default(), Tabs::Two, 1.0);
+        let mut fonts = ChromeFonts::without_system_fonts(&rig.ctx, None);
+        rig.frame();
+        rig.frame();
+        assert_none(&rig.frame(), "setup: steady under the default family");
+
+        fonts.update(&rig.ctx, path.to_str());
+        let changed = rig.frame();
+        assert!(changed.signals.style_changed);
+        assert!(!changed.signals.active_pane_changed);
+        assert_full(&changed, "the typeface changed");
+        assert_none(&rig.frame(), "the frame after");
+    }
+
+    /// The tab bar borrows the sample's badges to draw from them. They are the
+    /// next frame's record of what was shown.
+    #[test]
+    fn a_steady_frame_after_the_tab_bar_drew_presents_nothing() {
+        let mut rig = Rig::new(&Config::default(), Tabs::Two, 1.0);
+        rig.tab_bar = TabBarDraw::Drawn;
+        for echo_off in [false, true] {
+            rig.set_echo_off(echo_off);
+            rig.frame();
+            for draw in [TabBarDraw::Drawn, TabBarDraw::Skipped, TabBarDraw::Drawn] {
+                rig.tab_bar = draw;
+                let steady = rig.frame();
+                assert_eq!(steady.check, Check::Quiet, "echo off: {echo_off}");
+                assert_none(&steady, &format!("echo off: {echo_off}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_lock_changing_under_a_frame_asks_for_one_more_frame_only() {
+        let mut rig = Rig::new(&Config::default(), Tabs::One, 1.0);
+        let left = rig.left;
+        let during = rig.frame_draining(|win| {
+            let pane = win.tabs.active_tab().pane_tree.find(left);
+            pane.expect("the pane")
+                .echo_off
+                .store(true, Ordering::Relaxed);
+        });
+        assert_eq!(during.check, Check::FollowUp);
+
+        let second = rig.frame();
+        assert_eq!(second.check, Check::Quiet);
+        assert_full(&second, "the frame that draws the lock");
+        for _ in 0..3 {
+            let later = rig.frame();
+            assert_eq!(later.check, Check::Quiet);
+            assert_none(&later, "a later frame");
+        }
+    }
+
+    /// Set whether the active pane of `win` is in echo-off mode.
+    fn set_active_echo_off(win: &PerWindowState, echo_off: bool) {
+        let pane = win.tabs.active_tab().active_pane();
+        pane.expect("the active pane")
+            .echo_off
+            .store(echo_off, Ordering::Relaxed);
+    }
+
+    /// The menu bar's lock as the window's last drawn frame recorded it.
+    fn recorded_lock(rig: &mut Rig) -> EchoState {
+        rig.win().prev_chrome_tab_snapshot.tab_bar.menu_bar_lock
+    }
+
+    /// Echo turns from `before` to its opposite after the menu bar drew and
+    /// before the damage sample is taken.
+    fn a_lock_changes_behind_the_menu_bar(before: EchoState) {
+        let after = match before {
+            EchoState::Normal => EchoState::EchoOff,
+            EchoState::EchoOff => EchoState::Normal,
+        };
+        for tabs in [Tabs::One, Tabs::Two] {
+            let what = format!("{before:?} then {after:?}, {tabs:?}");
+            let mut rig = Rig::new(&Config::default(), tabs, 1.0);
+            rig.set_echo_off(before == EchoState::EchoOff);
+            rig.frame();
+            assert_none(&rig.frame(), &what);
+
+            let during = rig.frame_after_menu_bar(|win| {
+                set_active_echo_off(win, after == EchoState::EchoOff);
+            });
+            let recorded = recorded_lock(&mut rig);
+            let next = rig.frame();
+            assert_full(&next, &format!("{what}: the frame that draws it"));
+            assert_eq!(recorded, before, "{what}: what the menu bar drew");
+            assert_eq!(during.check, Check::FollowUp, "{what}");
+            assert_eq!(next.check, Check::Quiet, "{what}");
+            assert_eq!(recorded_lock(&mut rig), after, "{what}");
+            let later = rig.frame();
+            assert_eq!(later.check, Check::Quiet, "{what}");
+            assert_none(&later, &what);
+        }
+    }
+
+    #[test]
+    fn a_lock_that_appears_after_the_menu_bar_drew_is_presented_by_the_next_frame() {
+        a_lock_changes_behind_the_menu_bar(EchoState::Normal);
+    }
+
+    #[test]
+    fn a_lock_that_goes_after_the_menu_bar_drew_is_presented_by_the_next_frame() {
+        a_lock_changes_behind_the_menu_bar(EchoState::EchoOff);
+    }
+
+    #[test]
+    fn a_lock_only_the_menu_bar_saw_is_presented_and_then_removed() {
+        for tabs in [Tabs::One, Tabs::Two] {
+            let mut rig = Rig::new(&Config::default(), tabs, 1.0);
+            rig.set_echo_off(true);
+            let during = rig.frame_after_menu_bar(|win| set_active_echo_off(win, false));
+            assert_full(&during, &format!("{tabs:?}: the menu bar drew the lock"));
+            assert_eq!(during.check, Check::FollowUp, "{tabs:?}");
+            let next = rig.frame();
+            assert_full(&next, &format!("{tabs:?}: the lock goes"));
+            assert_eq!(next.check, Check::Quiet, "{tabs:?}");
+            assert_none(&rig.frame(), &format!("{tabs:?}: the frame after"));
+        }
+    }
+
+    #[test]
+    fn a_lock_that_does_not_change_presents_nothing() {
+        for tabs in [Tabs::One, Tabs::Two] {
+            for echo_off in [false, true] {
+                let mut rig = Rig::new(&Config::default(), tabs, 1.0);
+                rig.set_echo_off(echo_off);
+                rig.frame();
+                for _ in 0..3 {
+                    let idle = rig.frame();
+                    assert_eq!(idle.check, Check::Quiet, "{tabs:?} {echo_off}");
+                    assert_none(&idle, &format!("{tabs:?} {echo_off}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_disabled_indicator_ignores_echo_changing_behind_the_menu_bar() {
+        let mut config = Config::default();
+        config.security.password_indicator = false;
+        for tabs in [Tabs::One, Tabs::Two] {
+            let mut rig = Rig::new(&config, tabs, 1.0);
+            for echo_off in [true, false] {
+                let during = rig.frame_after_menu_bar(|win| set_active_echo_off(win, echo_off));
+                assert_eq!(during.check, Check::Quiet, "{tabs:?}");
+                assert_eq!(during.signals, ChromeSignals::default(), "{tabs:?}");
+                assert_none(&during, "no lock is drawn");
+                assert_none(&rig.frame(), "the frame after");
+            }
+        }
+    }
+
+    #[test]
+    fn a_disabled_password_indicator_reports_no_lock() {
+        let mut config = Config::default();
+        config.security.password_indicator = false;
+        let mut rig = Rig::new(&config, Tabs::One, 1.0);
+        rig.set_echo_off(true);
+        let changed = rig.frame();
+        assert_eq!(changed.signals, ChromeSignals::default());
+        assert_eq!(changed.check, Check::Quiet);
+        assert_none(&changed, "no lock is drawn");
+
+        // A tab bar that comes and goes makes the hidden bar be sampled again.
+        let added = PaneIdGenerator::new(200).next_id();
+        rig.win().tabs.add_tab(crate::gui::tabs::Tab::new(
+            crate::gui::tabs::TabId::offset(7),
+            detached_pane(added).0,
+        ));
+        rig.win().tabs.switch_to(0).expect("the first tab");
+        rig.frame();
+        rig.win().tabs.close_tab(1).expect("the second tab closes");
+        rig.frame();
+        let later = rig.frame();
+        assert_eq!(later.check, Check::Quiet, "no frame is asked for");
+        assert_eq!(later.signals, ChromeSignals::default());
+        assert_none(&later, "a later frame");
+    }
+
+    #[test]
+    fn a_title_drained_while_no_frame_is_drawn_is_presented_by_the_next_one() {
+        for (scale, left_bar, right_bar) in scales() {
+            let mut rig = Rig::new(&Config::default(), Tabs::One, scale);
+            for (pane, bar) in [(rig.right, right_bar), (rig.left, left_bar)] {
+                let feed = feed_window_commands(&mut rig.gui, window_id(), pane);
+                feed.send(WindowCommand::Viewport(
+                    WindowManipulation::SetTitleBarText("built".to_owned()),
+                ));
+                rig.win().follow_up = FollowUpFrame::default();
+                // The drain runs against the facts of the last frame drawn.
+                rig.win().last_viewport_facts = Some(ViewportFacts::unknown());
+                let sink = RecordingSink::default();
+                rig.gui
+                    .run_frameless_pass(window_id(), None, &sink, Instant::now(), |_| {
+                        PlainSink::nowhere()
+                    });
+                assert_eq!(rig.pane(pane).title, "built", "setup: the pass drained it");
+                assert_eq!(
+                    rig.win().follow_up,
+                    FollowUpFrame::default(),
+                    "a hidden tab bar asks for no frame"
+                );
+                assert_only(&rig.frame(), bar, "the next frame");
+                assert_none(&rig.frame(), "the frame after");
+            }
+        }
+    }
+
+    /// The bars' coming and going moves every pane's content by a row while
+    /// the panes, and the snapshots they show, stay as they were.
+    #[test]
+    fn bars_appearing_or_going_present_their_whole_panes() {
+        let mut rig = Rig::new(&Config::default(), Tabs::One, 1.0);
+        let whole = [rect(0, 0, 401, 571), rect(399, 0, 402, 571)];
+        for (setting, what) in [
+            (PaneTitleBar::Never, "the bars go"),
+            (PaneTitleBar::Split, "the bars appear"),
+        ] {
+            rig.title_bars = setting;
+            let changed = rig.frame();
+            assert_eq!(changed.signals, ChromeSignals::default(), "{what}");
+            match &changed.damage {
+                FrameDamage::Partial(rects) => assert_eq!(rects, &whole, "{what}"),
+                other => panic!("{what}: expected the panes, got {other:?}"),
+            }
+            assert_none(&rig.frame(), "the frame after");
+        }
+    }
+
+    /// Each of these recolours or redraws the title bars without changing what
+    /// any of them says, so the frame has to present the window for another
+    /// reason. A rig of one tab, so no tab bar presents it instead.
+    #[test]
+    fn what_restyles_the_bars_from_outside_presents_the_window_once() {
+        let mut rig = Rig::new(&Config::default(), Tabs::One, 1.0);
+        let presented = |rig: &mut Rig, what: &str| {
+            let changed = rig.frame();
+            assert_full(&changed, what);
+            assert_eq!(rig.win().pane_title_bars.bars().count(), 2, "{what}");
+            assert!(rig.win().pane_title_bars.damaged().is_empty(), "{what}");
+            assert_none(&rig.frame(), what);
+            changed.signals
+        };
+
+        let right = rig.right;
+        rig.win().tabs.active_tab_mut().active_pane = right;
+        let signals = presented(&mut rig, "the focus moves to the other pane");
+        assert!(signals.active_pane_changed);
+
+        for broadcast in [true, false] {
+            rig.win().tabs.active_tab_mut().broadcast_input = broadcast;
+            let signals = presented(&mut rig, "broadcast is toggled");
+            assert!(signals.broadcast_state_changed, "{broadcast}");
+        }
+
+        rig.scale = 1.25;
+        let signals = presented(&mut rig, "the display scale changes");
+        assert!(signals.ppp_changed);
+
+        for focus in [WindowFocus::Unfocused, WindowFocus::Focused] {
+            rig.window_focus = focus;
+            let signals = presented(&mut rig, "the window's focus changes");
+            assert!(signals.focus_changed, "{focus:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod chrome_font_restyle_tests {
+    //! A change of the chrome's typeface has to be reported as a restyle, over
+    //! passes of a real `egui::Context` with real `ChromeFonts`.
+
+    use freminal_windowing::WindowId;
+
+    use super::{ChromeRestyle, FreminalGui};
+    use crate::gui::fonts::ChromeFonts;
+    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::window::PerWindowState;
+    use freminal_common::config::Config;
+
+    const REGULAR: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Regular.ttf");
+    const BOLD: &[u8] = include_bytes!("../../../res/CaskaydiaCoveNerdFont-Bold.ttf");
+
+    /// What a pass does to the chrome fonts before it styles the chrome.
+    #[derive(Clone, Copy)]
+    enum Fonts<'a> {
+        /// Leaves them alone.
+        Kept,
+        /// Asks for this family, `None` being the bundled one.
+        Set(Option<&'a str>),
+    }
+
+    struct Window {
+        gui: FreminalGui,
+        win: PerWindowState,
+        ctx: egui::Context,
+        fonts: ChromeFonts,
+    }
+
+    impl Window {
+        /// A window that has styled no frame yet.
+        fn unstyled() -> Self {
+            let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+            let win = gui
+                .windows
+                .remove(&WindowId::for_test(1))
+                .expect("the window");
+            let ctx = egui::Context::default();
+            let fonts = ChromeFonts::without_system_fonts(&ctx, None);
+            Self {
+                gui,
+                win,
+                ctx,
+                fonts,
+            }
+        }
+
+        /// A window whose first frame has been styled.
+        fn new() -> Self {
+            let mut window = Self::unstyled();
+            assert_eq!(
+                window.frame(Fonts::Kept),
+                ChromeRestyle::Restyled,
+                "the first"
+            );
+            assert_eq!(window.frame(Fonts::Kept), ChromeRestyle::Unchanged);
+            window
+        }
+
+        /// One pass in `update()`'s order: the fonts are brought up to
+        /// date as `fonts` says, then the chrome is styled.
+        fn frame(&mut self, fonts: Fonts<'_>) -> ChromeRestyle {
+            let mut restyle = None;
+            self.ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    if let Fonts::Set(family) = fonts {
+                        self.fonts.update(ui.ctx(), family);
+                    }
+                    restyle = Some(
+                        self.gui
+                            .style_window_chrome(ui.ctx(), &mut self.win)
+                            .restyle,
+                    );
+                })
+                .drop_without_applying_deltas();
+            restyle.expect("the pass ran")
+        }
+    }
+
+    fn font_file(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> String {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).expect("write temp font");
+        path.to_str().expect("utf-8 temp path").to_owned()
+    }
+
+    #[test]
+    fn each_new_family_restyles_once_and_so_does_the_default_again() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let one = font_file(&dir, "One.ttf", REGULAR);
+        let two = font_file(&dir, "Two.ttf", BOLD);
+        let mut window = Window::new();
+
+        for family in [Some(one.as_str()), Some(two.as_str()), None] {
+            assert_eq!(
+                window.frame(Fonts::Set(family)),
+                ChromeRestyle::Restyled,
+                "{family:?}"
+            );
+            assert_eq!(
+                window.frame(Fonts::Kept),
+                ChromeRestyle::Unchanged,
+                "{family:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_family_again_or_a_new_size_restyles_nothing() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let one = font_file(&dir, "One.ttf", REGULAR);
+        let mut window = Window::new();
+        window.frame(Fonts::Set(Some(&one)));
+
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&one))),
+            ChromeRestyle::Unchanged
+        );
+        window.gui.config.font.size += 3.0;
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&one))),
+            ChromeRestyle::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_window_that_opens_with_a_user_font_restyles_only_its_first_frame() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let one = font_file(&dir, "One.ttf", REGULAR);
+        let mut window = Window::unstyled();
+
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&one))),
+            ChromeRestyle::Restyled
+        );
+        assert_eq!(window.frame(Fonts::Kept), ChromeRestyle::Unchanged);
+    }
+
+    /// The typeface is not part of the egui style, so a new one leaves the
+    /// style as it is rather than building it again.
+    #[test]
+    fn a_new_family_alone_does_not_rebuild_the_style() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let one = font_file(&dir, "One.ttf", REGULAR);
+        let mut window = Window::new();
+        window
+            .ctx
+            .global_style_mut(|style| style.spacing.item_spacing.x = 123.0);
+
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&one))),
+            ChromeRestyle::Restyled
+        );
+        let spacing = window.ctx.global_style().spacing.item_spacing.x;
+        assert!((spacing - 123.0).abs() < f32::EPSILON, "{spacing}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_read_at_last_under_the_same_name_restyles_the_frame_that_draws_with_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let locked = font_file(&dir, "Locked.ttf", REGULAR);
+        let allow = |mode| {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode))
+                .expect("set the temp font's mode");
+        };
+        allow(0o000);
+        if std::fs::read(&locked).is_ok() {
+            // Running as a user for whom no file is unreadable.
+            return;
+        }
+        let mut window = Window::new();
+        // The default face stands in, so there is nothing new to present.
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&locked))),
+            ChromeRestyle::Unchanged
+        );
+
+        allow(0o644);
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&locked))),
+            ChromeRestyle::Restyled
+        );
+        assert_eq!(
+            window.frame(Fonts::Set(Some(&locked))),
+            ChromeRestyle::Unchanged
+        );
+    }
+
+    /// Once text has been laid out in a pass, egui keeps the old fonts until
+    /// the next one, and that is the frame to report.
+    #[test]
+    fn a_font_applied_at_the_next_pass_is_reported_then() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let one = font_file(&dir, "One.ttf", REGULAR);
+        let mut window = Window::new();
+
+        let mut restyle = None;
+        window
+            .ctx
+            .run_ui(egui::RawInput::default(), |ui| {
+                ui.label("laid out first");
+                window.fonts.update(ui.ctx(), Some(&one));
+                let held = ui
+                    .ctx()
+                    .fonts(|fonts| fonts.definitions().font_data.contains_key("user-primary"));
+                assert!(!held, "setup: the new font waits for the next pass");
+                restyle = Some(
+                    window
+                        .gui
+                        .style_window_chrome(ui.ctx(), &mut window.win)
+                        .restyle,
+                );
+            })
+            .drop_without_applying_deltas();
+        assert_eq!(restyle, Some(ChromeRestyle::Unchanged), "the earlier frame");
+        assert_eq!(window.frame(Fonts::Kept), ChromeRestyle::Restyled);
+        assert_eq!(window.frame(Fonts::Kept), ChromeRestyle::Unchanged);
+    }
+}
+
+#[cfg(test)]
 mod chrome_snapshot_shortcut_tests {
     //! A frame whose chrome observations all equal the previous snapshot skips
     //! building, diffing and committing a new one. Each test runs the
@@ -8715,9 +9822,15 @@ mod chrome_snapshot_shortcut_tests {
                 &inputs,
             );
 
-            let start =
-                self.win
-                    .begin_chrome_snapshot(self.policy, &self.separator, self.indicator, &look);
+            let menu_bar_lock = TabBarSample::lock_of(self.win.tabs.active_tab(), self.indicator);
+            let start = self.win.begin_chrome_snapshot(
+                self.policy,
+                &self.separator,
+                self.indicator,
+                &look,
+                super::TabBarVisibility::Shown,
+                menu_bar_lock,
+            );
             let staging = if matches!(start, ChromeSnapshotStart::TabBarUnchanged)
                 && chrome_snapshot_unchanged(
                     &self.win,
@@ -9260,6 +10373,7 @@ mod pane_move_frame_tests {
     use super::tab_label_damage_tests::quiet_inputs;
     use super::{frame_damage, stage_chrome_frame};
     use crate::gui::FreminalGui;
+    use crate::gui::chrome_damage::TabBarSample;
     use crate::gui::chrome_damage::{self, PasswordIndicator};
     use crate::gui::geometry_interop;
     use crate::gui::hidden_sizing::{self, CellSizes, FontSizes, HiddenGeometry};
@@ -9422,6 +10536,8 @@ mod pane_move_frame_tests {
                 ": ",
                 PasswordIndicator::Enabled,
                 &look,
+                super::TabBarVisibility::Shown,
+                TabBarSample::lock_of(self.win.tabs.active_tab(), PasswordIndicator::Enabled),
             );
 
             let central_rect = geometry_interop::rect_from_egui(central);
@@ -9441,6 +10557,9 @@ mod pane_move_frame_tests {
                         logical_char_w: 10.0,
                         logical_char_h: 20.0,
                         gutter_inset_logical: 0.0,
+                        // The expected grids are those of the moved panes
+                        // alone.
+                        pane_title_bar: freminal_common::config::PaneTitleBar::Never,
                     },
                     fonts: FontSizes {
                         base: 14.0,

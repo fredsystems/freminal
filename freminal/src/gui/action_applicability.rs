@@ -255,14 +255,12 @@ impl FreminalGui {
             KeyAction::CopyCommandOutputAtCursor => {
                 in_active_pane(win, PaneDecidedAction::CopyCommandOutputAtCursor)
             }
-            // It changes the focused pane, so it needs one.
-            KeyAction::SwitchPreset => {
+            // They change the focused pane, so they need one.
+            KeyAction::SwitchPreset | KeyAction::ToggleLigatures => {
                 ActionApplicability::when(tabs.active_tab().active_pane().is_some())
             }
-            // These have no behaviour yet.
-            KeyAction::EnterHintsMode | KeyAction::ToggleLigatures => {
-                ActionApplicability::DoesNothing
-            }
+            // This has no behaviour yet.
+            KeyAction::EnterHintsMode => ActionApplicability::DoesNothing,
             KeyAction::NewTab
             | KeyAction::NewTabWithPreset
             | KeyAction::AddTabToNewGroup
@@ -504,6 +502,7 @@ mod tests {
         win.tabs.active_tab_mut().active_pane = PaneIdGenerator::new(100).next_id();
         assert_all(&gui, &win, &[KeyAction::ResetTerminal], DoesNothing);
         assert_all(&gui, &win, &[KeyAction::SwitchPreset], DoesNothing);
+        assert_all(&gui, &win, &[KeyAction::ToggleLigatures], DoesNothing);
     }
 
     #[test]
@@ -618,6 +617,7 @@ mod tests {
                 KeyAction::ToggleRecording,
                 KeyAction::ShowCommandHistory,
                 KeyAction::OpenCommandPalette,
+                KeyAction::ToggleLigatures,
                 KeyAction::SplitVertical,
                 KeyAction::SplitHorizontal,
                 KeyAction::ClosePane,

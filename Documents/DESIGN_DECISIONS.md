@@ -129,10 +129,17 @@ sub-pixel drift and ensures cursor-within-ligature positioning is always correct
 
 ### Feature set
 
-`liga` + `calt` enabled (standard + contextual alternates). `dlig` always disabled (too
-aggressive for terminal use — produces unexpected substitutions in code). When ligatures are
-turned off in config, all three features are _explicitly disabled_ (not just unset), because
-some programming fonts enable them by default.
+`liga`, `clig` and `calt` are enabled (standard ligatures, contextual ligatures and contextual
+alternates). `dlig` is always explicitly disabled (too aggressive for terminal use — produces
+unexpected substitutions in code). With ligatures off, `liga`, `clig` and `calt` are _explicitly
+disabled_ too (not just unset), because fonts can enable them by default.
+
+Khmer keeps `clig` whatever the setting, because its script specification needs it: harfrust turns
+it back on after applying the caller's features. A test pins this, so an upgrade cannot undo it
+unnoticed. Other scripts need no exemption. OpenType puts ligatures "required for correct display
+of a script" in `rlig`, which freminal never sets and harfrust enables for every script, while
+`clig` is a "discretionary feature" open to user control. The known limit is a font for another
+script that puts a required form in `clig`: turning ligatures off loses it.
 
 ### Color-break policy
 
@@ -1899,7 +1906,7 @@ fix it:
 
 ### Why CaskaydiaCove Nerd Font is the bundled face
 
-The ligature feature (`liga` + `calt`, on by default) did nothing with the previous bundled MesloLGS
+The ligature feature (`liga`, `clig` and `calt`, on by default) did nothing with the previous bundled MesloLGS
 Nerd Font Mono: its GSUB table held only `rtla`. CaskaydiaCove NF is a superset of MesloLGS (full Nerd
 set plus Braille) and makes ligatures work out of the box. Constraints for any future font change:
 
@@ -8459,9 +8466,25 @@ Not done: matches across lines, and searching a whole tab or window.
 
 ## Presets (Task 78)
 
-A preset is a named bundle of theme, shell, startup command, environment and bell, chosen when a
-tab or pane is opened or switched to on a live pane. It is called a preset because `[chrome]
-profile` already means something else and "workspace" would read as a layout.
+A preset is a named bundle of theme, shell, startup command, environment, bell and ligatures,
+chosen when a tab or pane is opened or switched to on a live pane. It is called a preset because
+`[chrome] profile` already means something else and "workspace" would read as a layout.
+
+### Ligatures belong to a pane
+
+The font belongs to the window, but ligatures belong to a pane: they change which glyphs are drawn
+and not the size of a cell. Each pane's render cache records the mode its rows were shaped in and
+clears itself when it is asked to draw in another, so no place that changes a setting has to
+remember to invalidate anything.
+
+A pane's mode can also be toggled by hand. One rule covers when that ends: an explicit choice about
+the pane's configuration clears it. Three things are such a choice: a Settings Apply or a config
+reload that changes the pane's configured value, and Switch Preset.
+
+The toggle outranks a preview by design, so previewing and cancelling leave it alone. The gap that
+remains is that an override equal to the configured value, which a toggle made during a preview can
+leave behind, cannot be seen. The fix for that is to show the override, never to change the
+precedence or to make Cancel clear it.
 
 ### Not a configuration layer
 
@@ -8927,3 +8950,79 @@ updated from LLVM's `InstrProfData.inc`.
 
 The fuzz crate cannot ship: the root workspace excludes it, it sets `publish = false`, no workspace
 crate depends on it, and the Nix package's source list holds none of its code.
+
+---
+
+## Expanded Auto-Detection Declined (Task 83a)
+
+Task 83a proposed detecting three further kinds of target in terminal output, each shippable alone:
+absolute file paths, schemeless URLs behind a TLD allow-list, and explicit `./` and `../` relative
+paths. It stood as `TENTATIVE` from v0.14.0's activation and was **declined by the maintainer on
+2026-12-31** after a read-only audit measured it. This section records what the audit measured, so
+that the question does not have to be asked a third time.
+
+**The evidence.** 33 named corpora of real output, 57,960 lines, from one NixOS machine and a
+Rust-heavy repository. Four corpora used a path style the audit chose and are excluded from its
+totals.
+
+- **Absolute paths: 869 matches, 405 of which exist on disk.** The misses are not noise but whole
+  categories — Nix sandbox and store paths that no longer exist (158 matches, 2 existing), Rust
+  backtrace `/rustc/<hash>/library/...` frames, example paths and fragments such as `/mode` and
+  `/a+w` in man pages, site links in Markdown, and paths inside sandbox arguments in `ps` output.
+- **Schemeless URLs: 12 of 115 matches were real hosts.** 72 were `.rs` filenames, 21 were macOS
+  `.app` bundles, 7 were `.sh` scripts, and 2 were Rust method calls (`first.dev()`). Narrowing the
+  list to com/org/net/edu/gov gets 11 of 12 right, but 7 of those are a single hostname in one CI
+  configuration file.
+- **Explicit relative paths: 26 matches in 55,960 lines, of which 3 resolved.**
+- **What the existing open path would do with them.** Running `classify_link` over the 872 targets:
+  130 openable files, 191 directories, 57 refused as executable, 30 special files (mostly device
+  nodes) that it _would_ open, and 464 missing, of which 452 would still be handed to the OS opener
+  and fail.
+- **Cost on the eager flatten path** (callgrind, against the current detector on 200x50 windows):
+  +0.6% to +3.3% on prose, code, documentation and diffs, but +4.9% to +8.6% on `ls -la`, `ps`, Nix
+  logs and backtraces, +19% on `mount`, and +44% on one path per line. The worst window measured
+  goes from 82.6M to 180.8M instructions. Extending the existing regular expression instead of
+  scanning separately costs between +13% and +192%. Neither `Cell` nor `Row` would have grown.
+
+**Why that decided it.** The sub-features are least accurate exactly where they fire most — build
+logs, process lists, backtraces — so the cost and the false positives rise together. And the
+targets users actually want are mostly outside all three: compiler error locations, `git log
+--stat` (446 existing paths in the corpora), `rg` (112) and `grep -rn` (110) print **bare** relative
+paths, which Task 83a excluded by design as too ambiguous. No surveyed terminal documents marking
+paths without a mode, a modifier or user configuration.
+
+**What covers the need instead.** Task 82's hints mode labels targets only when a user asks for
+them, detecting on the GUI thread at entry rather than per flatten (`R82.1`), and its detectors are
+a registry so a copy-only path kind could be added later without a redesign. Copying also sidesteps
+what makes a path target unreliable: `TerminalSnapshot::cwd` is OSC 7 only, and when a shell stops
+sending it the value is **stale rather than empty** — after `ssh` to a host that sends no OSC 7 the
+snapshot still holds the local directory, so a relative path would resolve on the wrong machine.
+
+**The one thing worth doing in this area** was found by the same audit and is not path guessing:
+`ls --hyperlink` emits `file://<hostname>/...` and `classify_link` refuses it as a remote file host,
+although OSC 7 already accepts the local hostname. Exact, program-declared file links work by
+construction where detection guesses.
+
+## Supported Platforms, and Why Intel macOS Is Not One (2026-12-31)
+
+freminal is built for **`x86_64-linux`**, **`aarch64-linux`** and **`aarch64-darwin`** through the
+flake, plus a **Windows x86_64** release binary that Nix does not build. **Intel macOS
+(`x86_64-darwin`) is deliberately not supported** — maintainer decision, taken when Task 208 asked
+which systems the binary cache should publish.
+
+Three facts decided it:
+
+- The flake's system list is not freminal's to set alone: `systems` is
+  `precommit.lib.supportedSystems`, from the shared `fredsystems/precommit-base` flake, so adding a
+  system is a cross-repository change.
+- GitHub's Intel macOS runner images are believed retired; `macos-latest` is Apple Silicon. The
+  remaining route is a Rosetta cross-build on an Apple Silicon runner, which would run the package's
+  tests under emulation — a weaker gate than every other platform gets.
+- Releases have never carried an Intel macOS artefact either, so supporting it in the flake alone
+  would mean a platform users could obtain only through Nix.
+
+`docs/install.md` already states this to users ("Releases are built for Apple Silicon Macs only.
+There is no Intel macOS download") and names the three flake systems. This entry exists so that the
+omission is known to be a decision rather than an oversight, and so the question is not reopened
+every time a platform list is written down. The binary cache therefore publishes those same three
+systems and no others; Windows stays outside it by construction.

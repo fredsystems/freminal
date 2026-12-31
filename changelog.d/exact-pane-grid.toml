@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "At a fractional display scale, a pane or window with room for an exact number of rows or columns no longer loses one of them."

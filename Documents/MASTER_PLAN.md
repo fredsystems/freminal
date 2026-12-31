@@ -29,7 +29,7 @@ and plan document maintenance rules.
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 258–276                                                                            | In progress |
+| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–278                                                                       | In progress |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                                                            | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
@@ -72,7 +72,7 @@ two quadratics and adds caps; Task 269 builds the fuzzing that should have found
 Task 270 fixes OSC 8 hyperlink hashing and comparison, and absorbed Task 272's
 scrollback-memory fix when the caps alone proved insufficient (`R270.5`; Task 272 keeps its number); Task 271 fixes line
 feeds inside left/right margins. Three carry security advisories, drafted and published with their
-fixes. The audit's own answer to the Task 83a question is still open. Every version not yet activated (v0.15.0 onward) is an
+fixes. The audit's own answer came on 2026-12-31 and **Task 83a was declined and dropped** on the strength of it. **Task 208 (the Nix binary cache) was added to v0.14.0 on 2026-12-31**, from `FUTURE_PLANS.md` C.7, once the maintainer had created the cache and added its token. Every version not yet activated (v0.15.0 onward) is an
 **enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
 decomposition** — that happens in a dedicated session when the version is activated, against
 the code as it then exists. Capturing a durable decision in a far-term stub is expected;
@@ -210,11 +210,11 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 77  | Smart Paste Guard                           | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0                        |
 | 78  | Profiles + Quick Profile Switching          | `PLAN_VERSION_140.md` (Task 78)               | Complete    | Task 260                      |
 | 79  | Theme Preview + Color Picker                | `PLAN_VERSION_140.md` (Task 79)               | Complete    | Tasks 260, 261                |
-| 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Planned     | Task 78                       |
+| 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Complete    | Task 78                       |
 | 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Complete    | None (re-scoped, R140.1)      |
-| 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Planned     | Tasks 260, 261                |
+| 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | In progress | Tasks 260, 261                |
 | 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | Complete    | Task 260                      |
-| 83a | Expanded Auto-Detection (TENTATIVE)         | `PLAN_VERSION_140.md` (Task 83a)              | Tentative   | Task 71.7b                    |
+| 83a | Expanded Auto-Detection                     | (dropped)                                     | Dropped     | —                             |
 | 84  | Event Hook API (Lua)                        | `PLAN_VERSION_200.md` (Task 84)               | Stub        | v0.19.0 (all features)        |
 | 85  | Powerline-Capable Status Bar                | `PLAN_VERSION_170.md` (Task 85)               | Stub        | v0.8.0                        |
 | 86  | SSH Integration + Remote Mux                | `PLAN_VERSION_150.md` (Task 86)               | Stub        | v0.8.0                        |
@@ -228,7 +228,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 93  | Config Import from Other Terminals          | `PLAN_VERSION_160.md` (Task 93)               | Stub        | None                          |
 | 94  | Tab Title Precedence (OSC vs custom)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
 | 95  | Persist Custom Tab Names in Layouts         | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1), Task 61        |
-| 96  | Per-Pane Title Bar                          | `PLAN_VERSION_140.md` (Task 96)               | Planned     | Tasks 58, 261                 |
+| 96  | Per-Pane Title Bar                          | `PLAN_VERSION_140.md` (Task 96)               | Complete    | Tasks 58, 261                 |
 | 97  | Dynamic Tab Width & Overflow                | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
 | 98  | Block Close on Running Commands             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 72                       |
 | 99  | Kitty Desktop Notifications (OSC 99)        | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | v0.9.0 (Task 76)              |
@@ -323,7 +323,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 202 | Kitty File Transmission Consent             | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | See `DESIGN_DECISIONS.md`                     | Complete    | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 104, 195                |
-| 208 | Nix Binary Cache (Cachix)                   | `FUTURE_PLANS.md` (C.7)                       | Stub        | None                          |
+| 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_140.md` (Task 208)              | Complete    | None                          |
 | 209 | Website Config Reference (freminal side)    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 19                       |
 | 210 | FREC Compression                            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 59                       |
 | 211 | Click to Move the Cursor at a Prompt        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 145                      |
@@ -383,17 +383,19 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 263 | Stale Soft-Wrap Marks After an Erase        | `PLAN_VERSION_140.md` (Task 263)              | Complete    | None                          |
 | 264 | Insert-Mode Text Never Wraps                | `PLAN_VERSION_140.md` (Task 264)              | Complete    | Task 263                      |
 | 265 | Keyboard Pane Moves                         | `PLAN_VERSION_140.md` (Task 265)              | Complete    | None; before Task 96          |
-| 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | In progress | Task 83 (found it)            |
-| 267 | A Covered Dialog Still Answers Keys         | `PLAN_VERSION_140.md` (Task 267)              | In progress | Task 83 (found it)            |
-| 268 | URL Detection Cost and Caps                 | `PLAN_VERSION_140.md` (Task 268)              | In progress | None (from the 83a audit)     |
+| 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | Complete    | Task 83 (found it)            |
+| 267 | A Covered Dialog Still Answers Keys         | `PLAN_VERSION_140.md` (Task 267)              | Complete    | Task 83 (found it)            |
+| 268 | URL Detection Cost and Caps                 | `PLAN_VERSION_140.md` (Task 268)              | Complete    | None (from the 83a audit)     |
 | 269 | Fuzz the Consumers of Stored State          | `PLAN_VERSION_140.md` (Task 269)              | In progress | None (from Task 268)          |
-| 270 | OSC 8 Link Hashing and Comparison           | `PLAN_VERSION_140.md` (Task 270)              | In progress | None (from Task 269)          |
-| 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | In progress | 142, 195, 207, 213; from 269  |
-| 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | In progress | Lands in Task 270 (R270.5)    |
-| 273 | Held-Writer Recording Test Hang (macOS)     | `PLAN_VERSION_140.md` (Task 273)              | In progress | Task 259 (its tests)          |
-| 274 | A Time Limit for a Batch of Output          | `PLAN_VERSION_140.md` (Task 274)              | In progress | None (from Task 271)          |
-| 275 | Pane Freeze When a Program Ends in a Flood  | `PLAN_VERSION_140.md` (Task 275)              | Stub        | Task 274                      |
+| 270 | OSC 8 Link Hashing and Comparison           | `PLAN_VERSION_140.md` (Task 270)              | Complete    | None (from Task 269)          |
+| 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | Complete    | 142, 195, 207, 213; from 269  |
+| 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | Complete    | Lands in Task 270 (R270.5)    |
+| 273 | Held-Writer Recording Test Hang (macOS)     | `PLAN_VERSION_140.md` (Task 273)              | Complete    | Task 259 (its tests)          |
+| 274 | A Time Limit for a Batch of Output          | `PLAN_VERSION_140.md` (Task 274)              | Complete    | None (from Task 271)          |
+| 275 | Pane Freeze When a Program Ends in a Flood  | `PLAN_VERSION_140.md` (Task 275)              | In progress | Task 274                      |
 | 276 | Copy and Resize of Compressed Scrollback    | `PLAN_VERSION_140.md` (Task 276)              | Stub        | Task 269 (its scaling tests)  |
+| 277 | Documentation Filter for `xtask-check`      | `PLAN_VERSION_140.md` (Task 277)              | Complete    | None (from the PCC audit)     |
+| 278 | Build Script Churn and `vergen`             | `PLAN_VERSION_140.md` (Task 278)              | In progress | None (absorbs B.145)          |
 
 ---
 
@@ -795,6 +797,18 @@ when Task 84 lands.
 
 ## Dropped Tasks
 
+**Task 83a — Expanded Auto-Detection (dropped, 2026-12-31).** Detecting absolute file paths,
+schemeless URLs behind a TLD allow-list, and explicit `./` and `../` paths was declined by the
+maintainer after a read-only audit measured all three against 33 named corpora of real terminal
+output. None of them earned the always-on detection path: 53% of absolute-path matches named
+nothing on disk, 103 of 115 schemeless matches were not hosts, and only 3 of 26 relative-path
+matches resolved. The things users would actually want to click — compiler error locations,
+`git log --stat`, `rg` and `grep -rn` output — print _bare_ relative paths, which the task
+excluded by design. It is dropped rather than deferred: the measurements are in
+`DESIGN_DECISIONS.md`, "Expanded Auto-Detection Declined (Task 83a)", so the question does not
+need asking again. Task 82's hints mode covers the use case for the patterns worth labelling, and
+`R82.2` keeps paths out of it.
+
 **Task 90 — Windows Platform Quality Pass (dropped).** Windows quality is handled ad hoc as
 issues surface (as Task 68 already did for the split-pane resize bug) rather than as a single
 gated version. There is no dedicated Windows-quality version; regressions are fixed inline.
@@ -1123,13 +1137,22 @@ Update this section as tasks complete:
 | 83   | 2026-12-29 | 2026-12-29 | 83.1-83.6, R83.1-R83.29; B.126/B.127, Tasks 266/267; merged via PR #759 (`53977fac`)                      |
 | 79   | 2026-12-28 | 2026-12-30 | 79.1-79.9, C1-C23, R79.1-R79.20; four flash routes, save refusal; PR #764 (`3a7da37e`)                    |
 | 259  | 2026-12-30 | 2026-12-30 | 259.1-259.8, C1-C13, R259.1-R259.8; layout events, FREC stays v3; PR #765 (`37602b23`)                    |
-| 266  | 2026-12-30 |            | 266.1-266.6, C1-C5 (C2 B.133), R266.1-R266.13; B.132, B.134; closes B.127; PR pending                     |
-| 267  | 2026-12-30 |            | 267.1-267.3, C1-C4 (C3 B.135), R267.1-R267.4; two review passes; PR pending                               |
-| 268  | 2026-12-30 |            | linear URL detection, limits; C1-C6 (C2 with Task 270, C3/C4 own items), R268.1-R268.6                    |
+| 96   | 2026-12-30 | 2026-12-31 | 96.1-96.7, C1-C10 (C4 B.136), R96.1-R96.40; B.131/B.136/B.138; PR #777 (`6b02d3fd`)                       |
+| 266  | 2026-12-30 | 2026-12-30 | 266.1-266.6, C1-C5 (C2 B.133), R266.1-R266.14; B.132, B.134; closes B.127; PR #770 (`3fd3ae8f`)           |
+| 267  | 2026-12-30 | 2026-12-30 | 267.1-267.3, C1-C4 (C3 B.135), R267.1-R267.4; two review passes; PR #770 (`3fd3ae8f`)                     |
+| 268  | 2026-12-30 | 2026-12-30 | linear URL detection, caps; C1-C6 (C2 with Task 270), R268.1-R268.6; GHSA-6g2j-m943-5mcq; PR #769         |
 | 269  | 2026-12-30 |            | work counted, not timed; shaping, search, margins; 26 dead seeds; C1-C5, R269.1-R269.6; found Task 276    |
-| 271  | 2026-12-30 |            | margin cells moved, not copied; line feed 11 to 92 times cheaper; C1 (batch time limit) is Task 274       |
-| 273  | 2026-12-30 |            | macOS can lose a named pipe's end; test harness, not the stop; C1                                         |
-| 274  | 2026-12-30 |            | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1 B.141, C2 Task 275              |
+| 270  | 2026-12-30 | 2026-12-30 | OSC 8 link hashing and comparison; R270.1-R270.14; two advisories; absorbs 272; PR #772 (`a9989c77`)      |
+| 271  | 2026-12-30 | 2026-12-30 | margin cells moved, not copied; 0.46 ms to 5 us per line feed; R271.1-R271.6; PR #774 (`a1987678`)        |
+| 272  | 2026-12-30 | 2026-12-30 | landed inside Task 270 (R270.5); caps alone were not enough for scrollback memory; PR #772 (`a9989c77`)   |
+| 273  | 2026-12-30 | 2026-12-30 | macOS can lose a named pipe's end; test harness, not the stop; C1; R273.1-R273.3; PR #775 (`cd5981b7`)    |
+| 274  | 2026-12-30 | 2026-12-30 | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1 B.141, C2 Task 275; PR #776     |
+| 208  | 2026-12-31 | 2026-12-31 | cache live; closure 2,516 -> 145 MB; first push + 12 s install check; PRs #784, #786                      |
+| 80   | 2026-12-30 | 2026-12-31 | 80.1-80.5, C1-C2, R80.1-R80.15; a mode per pane, by preset or toggle; PR #779 (`91ddb587`)                |
+| 82   | 2026-12-31 |            | hints mode; R82.1-R82.10 ruled at recon; detectors first, fuzz target after Task 269                      |
+| 275  | 2026-12-31 |            | freeze measured at 22.3-33.6 s before any fix; R275.2-R275.5; absorbs 274.C1                              |
+| 277  | 2026-12-31 | 2026-12-31 | docs excluded from the whole-workspace hook; R277.1-R277.5; 277.C2 accepted; PR #784                      |
+| 278  | 2026-12-31 |            | vergen emits four groups, only GIT_DESCRIBE is read; CPU_FREQUENCY varies; absorbs B.145                  |
 
 ---
 

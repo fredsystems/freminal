@@ -31,6 +31,7 @@ use freminal_windowing::WindowId;
 
 use super::app_impl::window_bench::detached_pane;
 use super::font_manager::{FaceId, FontManager, GlyphStyle};
+use super::ligature_shaping::LigatureShaping;
 use super::panes::{Pane, PaneId, PaneIdGenerator};
 use super::pty::{CommandAdmission, CommandFinishedEvent, WindowCommandBudget};
 use super::renderer::WindowPostRenderer;
@@ -409,6 +410,8 @@ pub(super) struct ShowHarness {
     /// The egui context every pass runs in.
     pub(super) ctx: egui::Context,
     pub(super) widget: FreminalTerminalWidget,
+    /// The ligature mode the frames are shaped in.
+    pub(super) ligatures: LigatureShaping,
     pub(super) render_state: Arc<Mutex<super::terminal::RenderState>>,
     pub(super) cache: super::terminal::PaneRenderCache,
     pub(super) view_state: ViewState,
@@ -494,6 +497,7 @@ impl ShowHarness {
         Self {
             ctx,
             widget,
+            ligatures: LigatureShaping::from_config(&Config::default().font),
             render_state: super::terminal::new_render_state(window_post),
             cache: super::terminal::PaneRenderCache::new(),
             view_state: ViewState::new(),
@@ -723,6 +727,7 @@ impl ShowHarness {
             let _ = self.widget.show(
                 ui,
                 snap,
+                self.ligatures,
                 &mut self.view_state,
                 &self.render_state,
                 &mut self.cache,

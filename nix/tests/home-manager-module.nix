@@ -84,6 +84,9 @@ let
   };
   noCustomThemes = generatedConfig { custom_themes = { }; };
   noPresets = generatedConfig { presets = { }; };
+  # `false` differs from unset, so it must reach the file.
+  ligaturesOff = generatedConfig { presets.work.ligatures = false; };
+  ligaturesUnset = generatedConfig { presets.work.shell = "/bin/sh"; };
 
   mustBeRefused = {
     "a typo in theme.dark_name" = withTheme { } // {
@@ -182,6 +185,16 @@ pkgs.runCommand "freminal-home-manager-module-check" { } ''
   if ! grep -qx '\[presets\]' ${noPresets}; then
     echo "an empty presets must write an empty section:" >&2
     cat ${noPresets} >&2
+    exit 1
+  fi
+  if ! grep -qx 'ligatures = false' ${ligaturesOff}; then
+    echo "a preset's ligatures = false must be written:" >&2
+    cat ${ligaturesOff} >&2
+    exit 1
+  fi
+  if grep -q 'ligatures' ${ligaturesUnset}; then
+    echo "a preset's unset ligatures must be omitted:" >&2
+    cat ${ligaturesUnset} >&2
     exit 1
   fi
   if grep -qE 'custom_themes|presets' ${unset}; then

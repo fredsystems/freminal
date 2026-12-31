@@ -15,6 +15,8 @@ use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
 use super::effective_theme::EffectiveTheme;
+use super::ligature_shaping::LigatureShaping;
+use super::pane_ligatures::LigatureToggle;
 use super::pane_preset::{PanePreset, ThemePush, previewing};
 use super::panes::Pane;
 use super::visual_preview::PreviewedTheme;
@@ -173,10 +175,10 @@ pub(super) fn resize_overlay_repaint_delay(
 }
 
 /// Whether an observed char-grid size change is a GENUINE OS-window resize,
-/// rather than the spurious `last_sent_size` churn caused by pane-close and
-/// zoom transitions (which reset `last_sent_size` to `(0, 0)` to force a
-/// resend). New windows, tabs and splits do not reset it: a pane starts with
-/// the grid it was spawned at recorded as sent.
+/// rather than one a pane close or a zoom causes: a close resets
+/// `last_sent_size` to `(0, 0)` to force a resend, and a zoom changes the grid
+/// of the panes it shows. New windows, tabs and splits do not reset it: a pane
+/// starts with the grid it was spawned at recorded as sent.
 ///
 /// `window_resized` must be true only for a real resize between two KNOWN
 /// window sizes (see `window_genuinely_resized` at the call site) — NOT for
@@ -317,6 +319,10 @@ pub(super) struct PerWindowState {
     /// `PartialEq` but not `Eq` because of its `f32` fields), so the comparison
     /// is done manually in `app_impl::update`.
     pub(super) style_cache: Option<(SharedTheme, f32, freminal_common::gui_theme::GuiTheme)>,
+
+    /// The user font the last frame drew its chrome with. Holding it keeps its
+    /// address from being reused, so a different address is a different font.
+    pub(super) chrome_user_font: Option<std::sync::Arc<egui::FontData>>,
 
     /// Set to `true` by the `ClosePane` key action dispatch; consumed at the
     /// end of the frame.
@@ -809,6 +815,10 @@ pub(super) struct PerWindowState {
     /// [`super::hidden_sizing`].
     pub(super) hidden_sizing: super::hidden_sizing::HiddenSizing,
 
+    /// The pane title bars this window drew, and where they changed this
+    /// frame. See [`super::pane_title_bar`].
+    pub(super) pane_title_bars: super::pane_title_bar::PaneTitleBars,
+
     /// What the window-command drain read from egui in this window's last
     /// frame; `None` before the first frame.
     ///
@@ -933,6 +943,9 @@ impl PerWindowState {
             return;
         };
         pane.preset = preset;
+        // Choosing a preset is a choice about this pane, and replaces the one
+        // made by hand.
+        pane.ligature_toggle = LigatureToggle::FollowConfig;
         let push = ThemePush::Effective(previewing(theme, preview, os_preference));
         if let Some(event) = theme_event(pane, &push) {
             send_or_log!(pane.input_tx, event, "Failed to send to pane");
@@ -960,20 +973,27 @@ impl PerWindowState {
         self.for_every_pane_mut(|pane| pane.render_cache.invalidate_theme_cache());
     }
 
-    /// Resolve every pane's preset again, against `config`, and give the panes
-    /// this window's theme under it, where `before` is the theme the window had
-    /// under the config being replaced.
-    pub(super) fn commit_theme(
+    /// Bring every pane from `replaced` to `config`, which takes its place:
+    /// resolve the pane's preset again, end the ligature mode toggled for it
+    /// if its configured mode changes, and give it this window's theme if
+    /// `resend` asks for every pane or its palette changes.
+    pub(super) fn commit_presets_and_theme(
         &mut self,
         config: &Config,
-        before: &EffectiveTheme,
+        replaced: &Config,
         resend: ThemeResend,
     ) {
+        let before = self.effective_theme(replaced);
+        let replaced_ligatures = LigatureShaping::from_config(&replaced.font);
         let after = self.effective_theme(config);
         let push = ThemePush::Effective(after.clone());
+        let ligatures = LigatureShaping::from_config(&config.font);
         self.for_every_pane_mut(|pane| {
             let shown = pane.preset.palette(before.clone());
+            let configured = pane.preset.ligatures(replaced_ligatures);
             pane.preset.refresh(config);
+            pane.ligature_toggle
+                .configured_changed(configured, pane.preset.ligatures(ligatures));
             if resend == ThemeResend::EveryPane || pane.preset.palette(after.clone()) != shown {
                 if let Some(event) = theme_event(pane, &push) {
                     send_or_log!(pane.input_tx, event, "Failed to send to pane");
@@ -1053,29 +1073,46 @@ impl PerWindowState {
     ///
     /// The tabs' program-status badges are read from the records `look` proves
     /// were loaded this frame.
+    ///
+    /// `visibility` says whether the bar is about to be drawn. A bar that
+    /// appears or disappears is always sampled, so that it is reported.
+    ///
+    /// `menu_bar_lock` is the password lock of the active pane as read before
+    /// the menu bar drew, and is what the sample records for it. A value the
+    /// previous sample does not hold is sampled even when the live state is
+    /// already back to the recorded one: the menu bar drew something else.
     pub(super) fn begin_chrome_snapshot(
         &mut self,
         title_policy: freminal_common::config::TabTitlePolicy,
         title_separator: &str,
         indicator: super::chrome_damage::PasswordIndicator,
         look: &super::program_status_watch::ProgramStatusLook,
+        visibility: super::app_impl::TabBarVisibility,
+        menu_bar_lock: super::terminal::cursor_appearance::EchoState,
     ) -> ChromeSnapshotStart {
-        if self.prev_chrome_tab_snapshot.tab_bar.still_shows(
-            &self.tabs,
-            title_policy,
-            title_separator,
-            indicator,
-            look,
-        ) {
+        use super::app_impl::TabBarVisibility;
+
+        let previous = &self.prev_chrome_tab_snapshot.tab_bar;
+        if previous.visibility == visibility
+            && previous.menu_bar_lock == menu_bar_lock
+            && previous.still_shows(&self.tabs, title_policy, title_separator, indicator, look)
+        {
             return ChromeSnapshotStart::TabBarUnchanged;
         }
-        self.chrome_snapshot_spare.tab_bar.refill(
-            &self.tabs,
-            title_policy,
-            title_separator,
-            indicator,
-            look,
-        );
+        match visibility {
+            TabBarVisibility::Shown => self.chrome_snapshot_spare.tab_bar.refill(
+                &self.tabs,
+                title_policy,
+                title_separator,
+                indicator,
+                look,
+                menu_bar_lock,
+            ),
+            TabBarVisibility::Hidden => self
+                .chrome_snapshot_spare
+                .tab_bar
+                .refill_hidden(menu_bar_lock),
+        }
         ChromeSnapshotStart::TabBarSampledIntoSpare
     }
 
@@ -1089,6 +1126,18 @@ impl PerWindowState {
         match start {
             ChromeSnapshotStart::TabBarUnchanged => &self.prev_chrome_tab_snapshot.tab_bar,
             ChromeSnapshotStart::TabBarSampledIntoSpare => &self.chrome_snapshot_spare.tab_bar,
+        }
+    }
+
+    /// [`Self::chrome_tab_bar_sample`] to write to: the tab bar borrows its
+    /// badges while it draws.
+    pub(super) const fn chrome_tab_bar_sample_mut(
+        &mut self,
+        start: ChromeSnapshotStart,
+    ) -> &mut super::chrome_damage::TabBarSample {
+        match start {
+            ChromeSnapshotStart::TabBarUnchanged => &mut self.prev_chrome_tab_snapshot.tab_bar,
+            ChromeSnapshotStart::TabBarSampledIntoSpare => &mut self.chrome_snapshot_spare.tab_bar,
         }
     }
 
@@ -1821,10 +1870,10 @@ mod resize_overlay_tests {
         assert!(!resize_is_genuine(false, false));
         assert!(!resize_is_genuine(false, true));
         // The spurious case: char-grid size
-        // changed (e.g. a pane close or zoom toggle reset last_sent_size to
-        // (0,0), or the first `None -> Some` geometry observation on launch)
-        // but the OS
-        // window did not genuinely resize between two known sizes.
+        // changed (e.g. a pane close reset last_sent_size to (0,0), a zoom
+        // toggle changed a pane's grid, or the first `None -> Some` geometry
+        // observation on launch) but the OS window did not genuinely resize
+        // between two known sizes.
         assert!(!resize_is_genuine(true, false));
         // The only genuine case: a real OS-window resize alongside a char-grid
         // change.

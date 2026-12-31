@@ -2062,6 +2062,30 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.140 — URL Detection Splits a Shaped Run, So Ligatures Stop at a Link
+
+**Severity: Low** | **Reference: found while answering `R140.7`, by reading the code, not seen**
+
+Shaping treats two cells as part of the same run only if their formatting matches, and
+`a.url == b.url` is part of that comparison (`same_format` at
+`freminal/src/gui/shaping.rs:1144`, the run split at `:1214-1217`, the link hashed at `:1044`). A detected or declared link therefore ends a
+shaped run at each of its edges, so an OpenType ligature can never form across the boundary
+between linked and unlinked text. Where a link begins or ends mid-word — ordinary for a bare
+`example.com/a` followed by punctuation — a font's ligatures are silently suppressed at that join.
+
+The comparison exists for a reason: cells carrying different links must not be shaped as one run,
+because the run is also what a click and a hover resolve against. The fix is not to drop it but to
+split on a link's identity only where that identity changes, which needs the identity to be cheap
+to compare — Task 270 made it so.
+
+**Approach:** first decide whether ligature continuity across a link edge is wanted at all; a link
+that visually merges with the text around it may be worse than one that does not. If it is, compare
+link identity rather than splitting at every edge, and add a shaping test with a font whose
+ligature spans the join. **Trigger:** a report of a missing ligature beside a link, or the next
+change to run splitting. **Scope:** Small to Medium.
+
+---
+
 ### B.141 — Queued Output Keeps Drawing After Ctrl-C
 
 **Severity: Low** | **Reference: Task 274, `274.C1`**
@@ -2151,6 +2175,166 @@ only.
 resulting settings, and add tab names and groups to `TabSnapshot`, whose readers ignore fields they do not know.
 Then write or remove each of the six types. **Trigger:** a bug report that needs a recording's
 colours or cursor, or the next change to the recording format. **Scope:** Small.
+
+---
+
+### B.131 — Show the Running Command in a Pane's Title Bar
+
+**Severity: Medium** | **Reference: Task 96, `R96.6`. From reading the code, not run**
+
+The pane title bar shows a pane's title or its folder. A pane running `htop` or `cargo watch` shows neither
+name unless something set a title for it, although telling such panes apart was the reason the bar was
+first proposed. freminal does not know the text of a running command:
+
+- `extract_command_text` (`freminal/src/gui/command_history.rs`) reads it from the visible rows, and is
+  called only when a command finishes. A program on the alternate screen has replaced those rows, and fast
+  output scrolls them away.
+- kitty's `cmdline_url` on the OSC 133 `C` marker carries the text. The parser accepts it and drops it
+  (`freminal-common/src/buffer_states/ftcs.rs`), and freminal's bash, zsh and fish scripts do not send it.
+
+**Do not test `end_row: None` to find a running command.** An idle prompt has an open block with no end row
+too. The test is `CommandBlock::is_open()` and `CommandBlock::executed()`.
+
+**Approach:** send `cmdline_url` from all three scripts, with a new version marker; parse it under a named
+length cap, drop control characters, and never log it; keep it on the command block, which the snapshot
+already shares; and show it in the bar while the command runs. Read kitty's shell-integration page first
+for the encoding and for `cmdline`. **Decide:** whether it goes before or after a title a program set, and
+whether it needs an option, as a command line can hold a secret that the bar would keep on screen after it
+has scrolled away.
+**Trigger:** a request for it, or the maintainer's validation of Task 96. **Scope:** Medium (parser,
+snapshot benchmark, three shell scripts, bar, docs, changelog, fuzz seeds).
+
+---
+
+### B.142 — Rearrange Panes by Dragging Them With the Mouse
+
+**Severity: Low** | **Reference: issue #750 (second idea), `R265.2`, Task 96. From reading the code, not run**
+
+Issue #750 asked for two ways to rearrange a tab's panes: more keyboard shortcuts, and dragging a pane with the
+mouse. Task 265 built the keyboard half and `R265.2` deferred the mouse half to "a separate entry, triggered by
+Task 96" — this is that entry, written after Task 96 shipped the pane title bar.
+
+**It adds convenience, not reach.** A model of the split tree searched every arrangement of two, three and four
+named panes: the four moves plus Stack Pane with Neighbor reach all 4, all 36 and all 528 of them (Task 265
+recon). So nothing is unreachable from the keyboard, and a drag would be a faster way to do what can already be
+done — which is why it is Low and why the keyboard half shipped alone.
+
+**What it would need, and the hazards already known:**
+
+- **A grab handle.** The pane title bar is the obvious one, and it is deliberately read-only today except that a
+  click focuses its pane (`R96.4`). A bar that is both a click target and a drag source needs the press
+  disambiguated, and `never` is a supported value of the title-bar option (`R96.1`), so a tab with no bars needs
+  either another handle or no drag at all.
+- **Drop targets and their feedback.** A drag has to say where the pane will land — swap with the pane under the
+  pointer, or take a side of it and make a split. The keyboard moves answer this with geometry one level deep
+  (`R265.6`); a pointer can name a half or a quarter of a pane instead, which is a different model, not the same
+  one with a mouse.
+- **Two live defects in the drag machinery.** B.123 (a divider drag can stop when a program exits, because drag
+  sensors are numbered by position) and B.138 (one press both resizes a pane and acts on the command gutter) are
+  both in the code a pane drag would build on. Fixing or accounting for them comes first.
+- **Sizes.** `R265.7` keeps sizes with the slot so a move back is an exact undo, and `R265.8` makes a new split
+  even. A drag should follow both, so that dragging a pane out and back leaves the tab as it was.
+
+**Decide:** whether a drag swaps or splits, and whether a pane can be dragged to another tab or window, which is
+a larger question that meets B.63 (move tabs and tab groups between windows).
+**Trigger:** a request for it, or the maintainer's validation of Tasks 96 and 265. **Scope:** Medium (hit
+testing, drag state, drop feedback, damage, tests from synthetic pointer events, docs, changelog).
+
+---
+
+### B.143 — Clippy Does Not Run for a `Cargo.toml` or Toolchain-Only Commit
+
+**Severity: Low** | **Reference: the pre-commit audit, 2026-12-31. Measured from the evaluated hook config**
+
+The `cargo-clippy` hook is gated to `\.rs$`, so a commit that changes only `Cargo.toml`,
+`clippy.toml` or `rust-toolchain.toml` runs no clippy at all — although lint levels live in exactly
+those files, and the workspace lints in the root `Cargo.toml` are what every crate inherits. A commit
+raising a lint to `deny` therefore passes its own hooks and fails later.
+
+**Why it is low:** CI runs clippy over everything, so nothing reaches `main` unlinted; the cost is a
+surprise after the commit rather than a defect in the product.
+
+**Approach:** extend the hook's `files` to include those three paths — the merge form is
+`cargo-clippy // { files = "(\\.rs|^Cargo\\.toml$|^clippy\\.toml$|^rust-toolchain\\.toml$)$"; }`.
+Note this widens rather than narrows, so nothing can slip past that does not already.
+**Trigger:** the next time a lint-level change surprises someone. **Scope:** Small.
+
+---
+
+### B.144 — No Hook Lints the Fuzz Crate
+
+**Severity: Low** | **Reference: the pre-commit audit, 2026-12-31. Measured**
+
+`fuzz/` holds 62 Rust files, and editing one triggers `cargo-fmt`, `cargo-clippy` and `xtask-check`
+— **none of which lint it**, because `fuzz/` is a separate workspace. So the hooks pay full price for
+a fuzz-only change and check none of it. CI's `fuzz-replay` builds the targets, which is the only
+reason this is not worse.
+
+**Approach:** either lint `fuzz/` explicitly (a hook that runs clippy with its own manifest) or
+exclude `fuzz/` from the three cargo hooks so the cost matches the coverage. **Do not simply
+exclude it** without deciding where its linting then happens — the first option is the better one if
+fuzz code is worth linting at all, and it is: `freminal-fuzz-coverage` treats the targets as real
+code.
+**Trigger:** the next change to a fuzz target. **Scope:** Small.
+
+---
+
+### B.145 — A Commit in One Worktree Marks Two Crates Stale in Every Other
+
+**Severity: Medium** | **Reference: the pre-commit audit, 2026-12-31. From the build script's recorded triggers**
+
+`freminal-terminal-emulator`'s build script watches `HEAD` and the shared `.git/refs` so that the
+embedded version follows the checked-out commit. Worktrees share those refs, so **any commit or even
+a `git fetch` in one worktree marks `freminal-terminal-emulator` and `freminal` stale in all of
+them** — including worktrees whose own source has not changed. With several worktrees in use this is
+paid repeatedly, and it is pure churn: the version string is identical in every one of them.
+
+**Approach:** watch something that changes only when the embedded value changes. The value is
+derived, so the build script can compute it and compare, rerunning only on a real difference
+(`cargo:rerun-if-env-changed` for an override, plus a stamp file holding the last value), or the
+version can come from an environment variable that CI and the dev shell set. **Measure before and
+after:** the claim to beat is that a fetch in one worktree no longer rebuilds anything in another.
+**Trigger:** any work on the build script, or the next time parallel worktrees are in use.
+**Scope:** Small to Medium (build script, plus a check that the embedded version is still correct in
+a release build).
+
+---
+
+### B.136 — The Framebuffer Height Is Worked Out in Two Places
+
+**Severity: Low** | **Reference: Task 96, `96.C4`, `R96.19`. From reading the code, not run**
+
+`framebuffer_height` (`freminal/src/gui/app_impl.rs`) and `viewport_framebuffer_geometry`
+(`freminal/src/gui/terminal/widget.rs`) hold the same formula. They agree today. If only one of them changed
+later, a pane title bar's redraw would land at the wrong height.
+
+**Approach:** the widget calls the shared function. Verify with the existing damage tests of both.
+**Trigger:** the next change to either function. **Scope:** Small.
+
+---
+
+### B.138 — One Press Both Resizes a Pane and Acts on the Command Gutter
+
+**Severity: Low** | **Reference: Task 96, `R96.27`. Older than Task 96. Measured in a real egui context**
+
+A press in a pane's command gutter within 3 points of a divider's centre goes to both: the divider starts a
+resize, and the gutter acts on the press too. The gutter reads the raw press by position
+(`freminal/src/gui/terminal/widget.rs`) and does not ask whether a divider has it. It happens beside a vertical
+divider and below a horizontal one.
+
+**The family:** a divider and another interactive element overlap, and each decides on its own who has the
+press. There are two known cases, and they differ in how they go wrong:
+
+- **The gutter:** both act, within the divider's own sensor. egui's extra reach plays no part, because the
+  gutter senses clicks.
+- **A pane title bar, before `96.C8`:** the divider alone acted, over 7.5 points of the bar, because egui widens
+  a sensor by 5 points where nothing else senses a press.
+
+A new element beside a divider should be checked for both.
+
+**Approach:** the gutter ignores a press inside a divider's sensor. Verify with presses at literal distances
+from both kinds of divider. **Trigger:** the next change to the gutter's press handling, or a report.
+**Scope:** Small.
 
 ---
 
@@ -2953,9 +3137,25 @@ Changes to protocols that already have a task are recorded on that task's stub, 
 
 ### C.7 — Task 208: Nix Binary Cache (Cachix)
 
-**Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer); it does not gate a release.
-It needs the maintainer to create the cache and add its token as a repository secret; the rest
-is a small CI change. The stub follows.
+**Status:** **Delivered** in v0.14.0 as Task 208 (merged 2026-12-31, PRs #784 and #786). The
+cache is live at `https://freminal.cachix.org`, the first push succeeded on all three systems,
+and installing both packages from an empty store takes 12 s with no compilation.
+
+**No design question here is open.** Three verification items remain, and they are tracked in
+Task 208's plan section rather than here: the install and launch on Apple Silicon, which is the
+**maintainer's** to run; the nightly's own run of the push; and pinning, which a dispatch does
+not exercise and which is settled at the v0.14.0 tag.
+
+The one design point that changed in execution: the token is **not** a repository secret. A
+repository secret is readable by anyone who can push a branch, because a branch controls the
+workflows it runs, so it lives in a restricted `nix-cache` environment whose deployment branch
+policy admits only `main` and `v*`. That also shuts out merge-queue runs, whose ref matches
+neither.
+
+**The retention facts below are still the reference** — Task 208's plan section cites them
+rather than repeating them. They move to `DESIGN_DECISIONS.md` when v0.14.0's plan is retired;
+until then this entry stays for that reason alone, not as outstanding work. The goal and
+rulings that follow are recorded as delivered, not as decisions still to take.
 
 **Goal.** Users who install freminal from the flake download prebuilt binaries instead of
 building it. Added on 2026-12-21 (maintainer) from issue #677.
@@ -2965,7 +3165,7 @@ building it. Added on 2026-12-21 (maintainer) from issue #677.
 - A dedicated `freminal` Cachix cache, separate from the `fredsystems` cache the repositories
   use today (`ci-workflow-setup`).
 - The task runs in a dedicated session with the maintainer, who creates the cache and adds
-  the `CACHIX_AUTH_TOKEN` repository secret. An agent does neither.
+  the `CACHIX_DEPLOY` repository secret. An agent does neither.
 
 **Facts to design against (Cachix retention).**
 

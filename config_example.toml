@@ -20,7 +20,7 @@ family = "CaskaydiaCove Nerd Font"
 # Font size in points
 size = 12.0
 
-# Enable OpenType ligatures (liga, clig).
+# Enable OpenType ligatures (liga, clig, calt).
 # Programming fonts like JetBrains Mono, Fira Code, and Cascadia Code
 # contain ligatures for sequences like ->, =>, !=, >=, etc.
 ligatures = true
@@ -323,6 +323,14 @@ limit = 10000
 # clicking. Tab switching is always click-to-focus regardless of this setting.
 # Default: true
 # focus_follows_mouse = true
+
+# Which panes have a title bar, showing the pane's title, or the name of its
+# folder when it has no title. The bar takes one row from each pane that has one.
+#   "never" - no pane has a title bar
+#   "split" - each pane of a tab that shows more than one pane has one; a lone
+#             pane and a zoomed pane have none
+# Default: "split"
+# pane_title_bar = "split"
 
 ## ##############################################################################
 # TAB TITLE SETTINGS
@@ -889,9 +897,9 @@ limit = 10000
 #     switch_preset   = "Ctrl+Shift+Alt+P"
 #                                           (the same list, to give the focused
 #                                            pane a preset or "No preset": its
-#                                            theme and bell change at once; the
-#                                            running program keeps its shell,
-#                                            environment and command)
+#                                            theme, bell and ligatures change at
+#                                            once; the running program keeps its
+#                                            shell, environment and command)
 #     close_tab       = (unbound)           (reassigned to close_pane; configure manually)
 #     next_tab        = "Ctrl+Tab"
 #     prev_tab        = "Ctrl+Shift+Tab"
@@ -946,6 +954,12 @@ limit = 10000
 #                                       setting is changed in Settings or by a
 #                                       config reload)
 #     open_settings   = "Ctrl+Shift+Comma"
+#     toggle_ligatures = (unbound)     (turn font ligatures on or off in the
+#                                       focused pane for this session; not
+#                                       saved, and dropped when Settings or a
+#                                       config reload changes that pane's
+#                                       ligature setting, or Switch Preset is
+#                                       used on the pane)
 #
 #   Window management:
 #     new_window      = "Ctrl+Shift+N"  (open a new OS window with an initial tab)
@@ -1044,12 +1058,15 @@ limit = 10000
 #   light_theme - theme used when the light theme applies, as for [theme] light_name
 #                 (both take a built-in theme's slug or a custom theme's name)
 #   bell        - "visual", "none", "audio" or "both", as for [bell] mode
+#   ligatures   - true or false, whether font ligatures such as -> and != are
+#                 drawn, as for [font] ligatures
 #   shell       - path of the shell program to start
 #   command     - command typed into the shell once it has started
 #   env         - extra environment variables for the pane, names to strings
 #
-# A theme, bell or shell key that is left out keeps the global setting. Without
-# command nothing is typed, and without env no variables are added.
+# A theme, bell, ligatures or shell key that is left out keeps the global
+# setting. Without command nothing is typed, and without env no variables are
+# added.
 #
 # When more than one config file has [presets], the last one read replaces the
 # others whole, so adding one preset of your own hides any the system file
@@ -1065,6 +1082,7 @@ limit = 10000
 # command = "ssh build-host"
 # env = { AWS_PROFILE = "work" }
 # bell = "none"
+# ligatures = false
 # dark_theme = "dracula"
 # light_theme = "catppuccin-latte"
 

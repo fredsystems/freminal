@@ -67,6 +67,7 @@ build, so a one-iteration `--test` callgrind pass measures the steady state.
 | LF-heavy scroll with BCE background                                                                                                                          | `bench_lf_heavy_bce`                              | `bench_lf_heavy_bce`                  |
 | Scrolls inside a partial DECSTBM region (LF/IND, autowrap, SU, SD, IL, DL; primary and alternate)                                                            | `bench_region_scroll`                             | `bench_region_scroll`                 |
 | Scrolls with DECLRMM margins set on a 300x120 screen (SU and SD by 1, 10 and 120 lines)                                                                      | `bench_region_scroll_declrmm`                     | `bench_region_scroll_declrmm`         |
+| Line feeds at a DECLRMM region bottom, wide and half margins, primary and alternate                                                                          | `bench_region_scroll_declrmm/lf_*`, `/alt_lf_*`   | `bench_region_scroll_declrmm`         |
 | Line edits over wide glyphs (ICH, DCH, ECH, EL 0/1, text one column off, DECLRMM SU/SD with straddling glyphs) on a 120x40 CJK screen                        | `bench_wide_line_edits`                           | `bench_wide_line_edits`               |
 | Buffer resize / reflow                                                                                                                                       | `buffer_resize`                                   | `bench_resize`                        |
 | Extreme softwrap                                                                                                                                             | `softwrap_heavy`                                  | `bench_softwrap_heavy`                |
@@ -309,6 +310,22 @@ Read `steady/16x4` as a share of a 16.7 ms frame, and `drag/16x4` as the total
 work of one drag (spread over the drag and the following settle, not a
 per-frame cost). Neither is comparable across machines with a different core
 count without noting the batch size.
+
+The same file holds a second group, `pane_frame`, on the seam's `WindowFixture`
+(one tab of four panes, 1200x800). Run it for any change to what a frame decides
+per pane:
+
+| Group ID     | ID                               | What it isolates                                                                                                                                                                                                                                                        |
+| ------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pane_frame` | `steady/4`                       | One frame's pane geometry and damage decisions for one four-pane tab with nothing changed: `tab_pane_layout`, `pane_rects` and `pane_grid` per pane, the title bars' `refresh`, `decide_frame_damage`, the chrome staging, `decide_chrome_damage` and their composition |
+| `pane_frame` | `inactive_title_change/4`        | The same after an inactive pane's title changed: its title bar cleans the new title, and `add_logical_damage` presents that bar's rectangle alone                                                                                                                       |
+| `pane_frame` | `long_titles_change/4`           | The same after all four titles changed, each 4,096 bytes of printable ASCII: cleaning what each title bar can show of its title                                                                                                                                         |
+| `pane_frame` | `long_invisible_titles_change/4` | The same with titles made only of characters removed before display, so each bar looks at as much of its title as it ever does                                                                                                                                          |
+| `pane_frame` | `steady_blank_titles/4`          | A frame with nothing changed where all four titles are 4,096 bytes of invisible characters, so every bar shows its pane's folder: a snapshot load and a comparison of the title and path per pane                                                                       |
+| `pane_frame` | `steady_folders/4`               | A frame with nothing changed where every title is `Terminal` and every bar shows its pane's folder, `/srv/projects`: a snapshot load and a comparison of the path per pane                                                                                              |
+| `pane_frame` | `steady_long_folders/4`          | The same with a folder name of 4,095 characters: the most of a path that is compared                                                                                                                                                                                    |
+| `pane_frame` | `long_folder_change/4`           | A frame after all four such folder names changed: the search, the copies and the cleaning of the name, and four bars' damage                                                                                                                                            |
+| `pane_frame` | `long_folder_change_dearest/4`   | The same with a drive path that is mostly separators after a name of format characters, the dearest found                                                                                                                                                               |
 
 ## freminal/benches/tab_bar_bench.rs
 

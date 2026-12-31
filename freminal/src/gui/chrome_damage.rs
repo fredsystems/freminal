@@ -41,6 +41,7 @@
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
+use crate::gui::app_impl::TabBarVisibility;
 use crate::gui::consent::ConsentPromptId;
 use crate::gui::panes::{Pane, PaneId, TabBarPointer};
 use crate::gui::program_status_badge::{
@@ -397,8 +398,24 @@ impl PasswordIndicator {
 /// actually displayed, so a change the frame could not show yet is reported
 /// by the first frame that draws it rather than by the frame that merely
 /// observed it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+///
+/// A bar that is not drawn shows nothing, so the sample of a hidden bar holds
+/// no tabs, titles, badges or groups, and a change to one of them presents
+/// nothing for the bar's sake. It does hold [`Self::menu_bar_lock`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabBarSample {
+    /// Whether the bar was drawn.
+    pub(super) visibility: TabBarVisibility,
+    /// The password lock the **menu** bar drew for the active pane: read
+    /// before it drew, and the value it was handed to draw. A menu-bar value
+    /// lives in the tab bar's sample because the menu bar draws the same lock a
+    /// tab does ([`Self::lock_of`]) and this sample is its only damage signal.
+    ///
+    /// It is never read again for the sample. The menu bar draws first, so a
+    /// later read could record a lock it did not draw, and no later frame
+    /// would report the difference. With the tab bar shown this can therefore
+    /// differ from the active tab's badge for a frame.
+    pub(super) menu_bar_lock: EchoState,
     /// Tab ids in display order — captures add/remove/reorder.
     pub tab_ids: Vec<TabId>,
     /// The active tab's id — captures a tab switch even when the id list
@@ -417,6 +434,23 @@ pub struct TabBarSample {
     /// because then no tab can be in one (`TabManager` never lets a tab name a
     /// group that does not exist). Otherwise it has one entry per tab.
     pub tab_groups: Vec<Option<TabGroupId>>,
+}
+
+impl Default for TabBarSample {
+    /// The sample of a window that has drawn nothing: a shown bar with no
+    /// tabs, which no window matches.
+    fn default() -> Self {
+        Self {
+            visibility: TabBarVisibility::Shown,
+            menu_bar_lock: EchoState::Normal,
+            tab_ids: Vec::new(),
+            active_tab_id: None,
+            tab_titles: Vec::new(),
+            tab_badges: Vec::new(),
+            groups: Vec::new(),
+            tab_groups: Vec::new(),
+        }
+    }
 }
 
 /// The small marks the tab bar draws on a tab besides its label.
@@ -454,7 +488,15 @@ impl TabBarSample {
         look: &ProgramStatusLook,
     ) -> Self {
         let mut sample = Self::default();
-        sample.refill(tabs, title_policy, title_separator, indicator, look);
+        let menu_bar_lock = Self::lock_of(tabs.active_tab(), indicator);
+        sample.refill(
+            tabs,
+            title_policy,
+            title_separator,
+            indicator,
+            look,
+            menu_bar_lock,
+        );
         sample
     }
 
@@ -464,7 +506,8 @@ impl TabBarSample {
     /// sample of the same tabs.
     ///
     /// The program-status badges are read from the records `look` proves were
-    /// loaded this frame.
+    /// loaded this frame. `menu_bar_lock` is recorded as given (see
+    /// [`Self::menu_bar_lock`]).
     pub fn refill(
         &mut self,
         tabs: &TabManager,
@@ -472,7 +515,10 @@ impl TabBarSample {
         title_separator: &str,
         indicator: PasswordIndicator,
         look: &ProgramStatusLook,
+        menu_bar_lock: EchoState,
     ) {
+        self.visibility = TabBarVisibility::Shown;
+        self.menu_bar_lock = menu_bar_lock;
         let active_index = tabs.active_index();
         self.active_tab_id = Some(tabs.active_tab().id);
         self.tab_ids.clear();
@@ -511,6 +557,19 @@ impl TabBarSample {
         }
     }
 
+    /// Overwrite this sample with that of a bar that is not drawn: no tabs,
+    /// and `menu_bar_lock`, the lock the menu bar drew.
+    pub fn refill_hidden(&mut self, menu_bar_lock: EchoState) {
+        self.visibility = TabBarVisibility::Hidden;
+        self.menu_bar_lock = menu_bar_lock;
+        self.active_tab_id = None;
+        self.tab_ids.clear();
+        self.tab_titles.clear();
+        self.tab_badges.clear();
+        self.groups.clear();
+        self.tab_groups.clear();
+    }
+
     /// Whether the groups and each tab's membership still match this sample.
     ///
     /// Kept apart from the per-tab walk of [`Self::still_shows`] so that walk
@@ -527,9 +586,9 @@ impl TabBarSample {
                 .eq(tabs.iter().map(Tab::group))
     }
 
-    /// The password lock the bar draws for `tab`. This is the single
-    /// definition: the tab bar draws from it and the sample diffs it, so a
-    /// lock appearing or disappearing is reported exactly when it is drawn.
+    /// The password lock of `tab`. This is the single definition: the sample
+    /// records it and both bars draw the recorded value, so a lock appearing
+    /// or disappearing is reported exactly when it is drawn.
     /// With the indicator disabled the lock is never drawn, so the pane's
     /// echo state is not observed at all.
     #[must_use]
@@ -555,6 +614,10 @@ impl TabBarSample {
     /// as it goes, so the common frame (nothing changed) allocates nothing. A
     /// title is only composed into a new string when a tab has both a custom
     /// name and a shell title under a combining policy.
+    ///
+    /// The recorded menu bar lock is compared with the live one too, so a lock
+    /// that changed after the menu bar drew is not shown still. It is all a
+    /// hidden bar's sample is compared on.
     #[must_use]
     pub fn still_shows(
         &self,
@@ -564,9 +627,18 @@ impl TabBarSample {
         indicator: PasswordIndicator,
         look: &ProgramStatusLook,
     ) -> bool {
+        if self.visibility == TabBarVisibility::Hidden {
+            return self.menu_bar_lock == Self::lock_of(tabs.active_tab(), indicator);
+        }
         self.groups.len() == tabs.groups().len()
             && (self.groups.is_empty() || self.groups_still_shown(tabs))
             && self.tabs_still_shown(tabs, title_policy, title_separator, indicator, look)
+            // The active tab's badge was just found to hold the live lock, so
+            // the menu bar's is compared with it and the pane is read once.
+            && self
+                .tab_badges
+                .get(tabs.active_index())
+                .is_some_and(|badge| badge.lock == self.menu_bar_lock)
     }
 
     /// The tab set, active tab, titles and badges half of [`Self::still_shows`].
@@ -1202,6 +1274,7 @@ pub fn diff_tab_snapshots(
             || prev.tab_bar.active_tab_id != current.tab_bar.active_tab_id,
         tab_title_changed: prev.tab_bar.tab_titles != current.tab_bar.tab_titles
             || prev.tab_bar.tab_badges != current.tab_bar.tab_badges
+            || prev.tab_bar.menu_bar_lock != current.tab_bar.menu_bar_lock
             || prev.tab_bar.groups != current.tab_bar.groups
             || prev.tab_bar.tab_groups != current.tab_bar.tab_groups,
         pane_layout_changed: prev.pane_ids != current.pane_ids
@@ -1820,6 +1893,7 @@ mod tests {
                 }],
                 groups: Vec::new(),
                 tab_groups: Vec::new(),
+                ..TabBarSample::default()
             },
             pane_ids: vec![PaneId::first()],
             zoomed_pane: None,
@@ -2543,7 +2617,14 @@ mod tests {
             PasswordIndicator::Enabled,
             &look_three,
         );
-        sample.refill(&one, policy, ": ", PasswordIndicator::Enabled, &look_one);
+        sample.refill(
+            &one,
+            policy,
+            ": ",
+            PasswordIndicator::Enabled,
+            &look_one,
+            EchoState::Normal,
+        );
         assert_eq!(
             sample,
             TabBarSample::sample(&one, policy, ": ", PasswordIndicator::Enabled, &look_one)
@@ -2556,6 +2637,7 @@ mod tests {
             ": ",
             PasswordIndicator::Enabled,
             &look_three,
+            EchoState::Normal,
         );
         assert_eq!(
             sample,
@@ -2702,6 +2784,7 @@ mod tests {
             ": ",
             PasswordIndicator::Enabled,
             &look_single,
+            EchoState::Normal,
         );
         assert_eq!(sample, fresh(&single, &look_single));
         sample.refill(
@@ -2710,6 +2793,7 @@ mod tests {
             ": ",
             PasswordIndicator::Enabled,
             &look_plain,
+            EchoState::Normal,
         );
         assert_eq!(sample, fresh(&plain, &look_plain));
         sample.refill(
@@ -2718,6 +2802,7 @@ mod tests {
             ": ",
             PasswordIndicator::Enabled,
             &look_grouped,
+            EchoState::Normal,
         );
         assert_eq!(sample, fresh(&grouped, &look_grouped));
         assert_eq!(sample.groups.len(), 2);
@@ -2759,7 +2844,14 @@ mod tests {
         tabs.ungroup(group).expect("the group exists");
         let look = refresh_program_status(&mut tabs);
         assert!(!sample.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));
-        sample.refill(&tabs, policy, ": ", PasswordIndicator::Enabled, &look);
+        sample.refill(
+            &tabs,
+            policy,
+            ": ",
+            PasswordIndicator::Enabled,
+            &look,
+            EchoState::Normal,
+        );
         assert_eq!(sample.groups.len(), 0);
         assert_eq!(sample.tab_groups.len(), 0);
         assert!(sample.still_shows(&tabs, policy, ": ", PasswordIndicator::Enabled, &look));

@@ -48,6 +48,7 @@ use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use super::layout_recorder::recording_id;
 use super::pane_exit::{ChildInput, PaneDeath};
+use super::pane_ligatures::LigatureToggle;
 use super::pane_preset::PanePreset;
 use super::pane_visibility::PaneVisibilityHandle;
 use super::pty::{CommandFinishedEvent, WindowCommandBudget};
@@ -216,8 +217,13 @@ pub struct Pane {
     pub icon_name: String,
 
     /// The preset the pane was opened with: what it shows and does instead
-    /// of the global theme and bell.
+    /// of the global theme, bell and ligatures.
     pub preset: PanePreset,
+
+    /// The ligature mode chosen for this pane by hand, over what `preset` and
+    /// the global setting configure. Kept for as long as the pane is, and
+    /// never saved.
+    pub(super) ligature_toggle: LigatureToggle,
 
     /// Per-pane GUI view state (scroll offset, selection, blink, mouse).
     pub view_state: ViewState,
@@ -412,6 +418,7 @@ impl Pane {
             title_stack: TitleStack::new(),
             icon_name: DEFAULT_WINDOW_LABEL.to_owned(),
             preset,
+            ligature_toggle: LigatureToggle::default(),
             view_state,
             echo_off: channels.echo_off,
             window_cmd_budget: channels.window_cmd_budget,
@@ -1940,10 +1947,13 @@ impl From<TabBarPointer> for HoverFocus {
 /// active pane never re-focuses itself). A non-active pane is focused when
 /// either:
 ///
-/// - it was explicitly left-clicked (`left_clicked`), or
+/// - its terminal was explicitly left-clicked (`left_clicked`), or
 /// - focus-follows-mouse is enabled (`focus_follows_mouse`), the pointer is
-///   currently over the pane's content rect (`pointer_over_content`), and
-///   nothing holds the hover back (`hover`).
+///   currently over the pane, its content or its title bar
+///   (`pointer_over_pane`), and nothing holds the hover back (`hover`).
+///
+/// A press on the title bar also focuses its pane; the terminal does not see
+/// that press, so it is decided apart from this.
 ///
 /// Only the hover arm yields. Dragging a tab across a split pane must not
 /// change the active pane, because the pointer's position then says nothing
@@ -1957,11 +1967,11 @@ impl From<TabBarPointer> for HoverFocus {
 pub(in crate::gui) const fn should_focus_inactive_pane(
     left_clicked: bool,
     focus_follows_mouse: bool,
-    pointer_over_content: bool,
+    pointer_over_pane: bool,
     hover: HoverFocus,
 ) -> bool {
     let follows_mouse =
-        focus_follows_mouse && pointer_over_content && matches!(hover, HoverFocus::Follows);
+        focus_follows_mouse && pointer_over_pane && matches!(hover, HoverFocus::Follows);
     left_clicked || follows_mouse
 }
 

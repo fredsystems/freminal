@@ -50,11 +50,34 @@ All six were taken by the maintainer on 2026-12-26.
   version; both triggers have fired.
 - **`R140.6`** — issues #671 and #674 were verified against the shipped code and closed
   (2026-12-26). The one item #671 asked for that is not delivered stays tracked as B.34.
+- **`R140.7` — URL detection stays eager** (2026-12-30), asked and answered before Task 82 begins,
+  because a hints mode is a consumer of detection and 83a would turn on the same question. Detection
+  runs as rows are flattened, as it does today; it is not deferred to the moment a pointer or a
+  hints mode asks for it. Three reasons, in the order they decided it. Task 268's caps already bound
+  the work, so the open-ended cost the lazy design was meant to avoid no longer exists. Going lazy
+  would mean rebuilding the wrap-group pass (`freminal/src/gui/flatten.rs:2345-2357`,
+  `refined_auto_urls`) on demand, which _moves_ the cost into a user-visible interaction rather
+  than removing it. And a hints mode must label every link on screen anyway, so for its own workload
+  lazy detection is the same work, merely postponed to the instant a user is waiting on it. The
+  accepted cost of staying eager is `FUTURE_PLANS.md` B.140: detection splits shaped runs, so an
+  OpenType ligature never forms across a link edge.
+
+  What this does **not** decide: whether _expanding_ detection is worth doing. `R140.7` settles how
+  detection runs, not how much of it there should be. That question was put to the maintainer on
+  2026-12-31, measured, and answered — see `R140.8`.
+
+- **`R140.8` — expanding auto-detection is declined; Task 83a is dropped** (maintainer,
+  2026-12-31). A read-only audit measured all three of its sub-features against 33 named corpora of
+  real terminal output and none of them earned the always-on detection path. Task 83a is removed
+  from this version and is not deferred: it is in `MASTER_PLAN.md`'s dropped tasks, and the
+  measurements that decided it are in `DESIGN_DECISIONS.md`, "Expanded Auto-Detection Declined
+  (Task 83a)". **Task 82 is unaffected** — `R82.2` already kept file paths out of it, and its
+  detectors are built as a registry so that a later copy-only hints registration needs no redesign.
 
 ### Not activated
 
-**Task 83a remains `TENTATIVE`.** It was not decomposed and must not be started without the
-maintainer explicitly greenlighting it. Do not promote it or fold its detection work into Task 82.
+Every task in the table above is either complete, in progress or a stub with a named owner. Nothing
+in this version is withheld pending the maintainer's approval.
 
 ---
 
@@ -65,28 +88,32 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 260 | v0.14.0 UI and Action Foundation     | Medium | Complete      | None                  |
 | 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete      | None                  |
 | 78  | Profiles + Quick Profile Switching   | Large  | Complete      | Task 260              |
-| 79  | Theme Preview + Colour Picker        | Medium | In progress   | Tasks 260, 261        |
-| 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
+| 79  | Theme Preview + Colour Picker        | Medium | Complete      | Tasks 260, 261        |
+| 80  | Font Ligatures Per-Profile Toggle    | Small  | Complete      | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
-| 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
+| 82  | Quick-Select / Hints Mode            | Medium | In progress   | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
-| 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261, 265    |
+| 96  | Per-Pane Title Bar                   | Medium | Complete      | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
-| 259 | GUI-Originated Changes in Recordings | Medium | In progress   | Task 210 (was B.36)   |
+| 259 | GUI-Originated Changes in Recordings | Medium | Complete      | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
-| 266 | Keys Reach the Shell Past a Surface  | Medium | In progress   | Task 83 (found it)    |
-| 267 | A Covered Dialog Still Answers Keys  | Medium | In progress   | Task 83 (found it)    |
-| 268 | URL Detection Cost and Caps          | Medium | In progress   | None (security fix)   |
+| 266 | Keys Reach the Shell Past a Surface  | Medium | Complete      | Task 83 (found it)    |
+| 267 | A Covered Dialog Still Answers Keys  | Medium | Complete      | Task 83 (found it)    |
+| 268 | URL Detection Cost and Caps          | Medium | Complete      | None (security fix)   |
 | 269 | Fuzz the Consumers of Stored State   | Medium | In progress   | None                  |
-| 271 | Line Feed With Left/Right Margins    | Small  | In progress   | 142, 195, 207, 213    |
-| 273 | Held-Writer Recording Test Hang      | Small  | In progress   | Task 259 (its tests)  |
-| 274 | A Time Limit for a Batch of Output   | Small  | In progress   | None (from 271.C1)    |
-| 275 | Pane Freeze When a Program Ends      | Medium | Stub          | Task 274              |
+| 270 | OSC 8 Link Hashing and Comparison    | Medium | Complete      | None (from Task 269)  |
+| 272 | OSC 8 Link Memory in Scrollback      | Small  | Complete      | Lands in Task 270     |
+| 271 | Line Feed With Left/Right Margins    | Small  | Complete      | 142, 195, 207, 213    |
+| 273 | Held-Writer Recording Test Hang      | Small  | Complete      | Task 259 (its tests)  |
+| 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
+| 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
 | 276 | Copy and Resize Packed Scrollback    | Small  | Stub          | Task 269 (its tests)  |
-| 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
+| 208 | Nix Binary Cache (Cachix)            | Medium | Complete      | None                  |
+| 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
+| 278 | Build Script Churn and `vergen`      | Medium | In progress   | None                  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79 and Task 259 absorbs B.36.
@@ -509,12 +536,16 @@ stated. The orchestrator confirmed every home on 2026-12-26.
   83.1.**
 - **`260.C3` — Zoom Pane differs between menu and key** (`menu.rs:1108`, `actions.rs:1224`). Only
   the key path calls `forget_sent_size` on every pane. Whether the menu path shows a wrong size was
-  not checked. Fix: one shared function, plus a test that both routes match. **Home: Task 96**,
-  which owns pane geometry.
+  not checked. **Home: Task 96. Refuted as a bug in 96.2:** the menu path was right. Each frame compares
+  every pane's grid with the size last sent, so forgetting the size only sent a second, identical
+  resize to panes whose size had not changed. The two copies became one function, without that step,
+  as a tidy-up.
 - **`260.C4` — Zoom Pane has no pane-count guard on the key path** (`actions.rs:1224`). A lone pane
   can be marked zoomed, and `spawn_split_pane` was not seen to clear the mark, so a later split may
-  leave the new focused pane hidden. Fix: reproduce first, then guard. **Home: Task 96.** The split
-  half is fixed: a split now ends the zoom (`78.C22`). What is left is that a lone pane can be zoomed.
+  leave the new focused pane hidden. The split half is fixed: a split now ends the zoom (`78.C22`).
+  **Home: Task 96. Fixed in 96.2, and wider than recorded.** Three routes left a lone pane zoomed, each
+  reproduced by a failing test first: the key on a lone pane, the only other pane's program exiting,
+  and the only other pane being closed by hand.
 - **`260.C5` — wrong comment on `pending_menu_actions`** (`window.rs:537`). **Fixed in
   260.4.**
 - **`260.C6` — Save Layout differs between menu and key** (`actions.rs:1296`, `menu.rs:709`). The
@@ -2290,9 +2321,147 @@ invalidates the glyph atlases (`invalidate_all_pane_atlases`).
 Inherited from Task 260: the `ToggleLigatures` action exists as a no-op and stays unbound by default
 (`R260.5`).
 
-Open for the lead (`Q80.x`): default on or off per new profile; whether `liga`, `calt` and `dlig`
-toggle independently; and whether the session override survives a config reload or is deliberately
-cleared by it.
+**Recon, 2026-12-30.** "Profile" shipped as "preset" (`R78.4`), and a pane already keeps its preset's
+resolved values in `PanePreset`; presets are never merged into `Config`. One widget draws every pane
+of a window, so the window-wide toggle described above cannot hold a mode per pane. A ligature change
+needs the pane's cached content cleared, not the glyph atlas: `GlyphKey` is glyph id, face and size.
+The change selects between two existing shaping paths that `shaping_ligatures` and
+`shaping_full_redraw` already measure, so it needs no new benchmark.
+
+Rulings (orchestrator, 2026-12-30):
+
+- **`R80.1`** The window-wide widget toggle is removed.
+- **`R80.2`** The global value, committed or previewed, is read from `applied_preview.ligatures`. Each
+  pane keeps the mode its cached rows were shaped in, and a difference clears that pane's content.
+- **`R80.3`** `80.C1` is part of this task.
+- **`R80.4`** Toggle Ligatures acts on the focused pane. A split starts without it.
+- **`R80.5`** The toggle survives a config reload unless that pane's configured value changed, as the
+  menu bar toggle does.
+- **`R80.6`** One switch, not one per OpenType feature. `dlig` stays off. A new preset follows the
+  global setting.
+- **`R80.7`** No default key. The action is bindable, and the command palette reaches it by keyboard.
+- **`R80.8`** Wording that still says "theme and bell" is fixed by the subtask that owns the file, never
+  by a sweep of its own: `panes/mod.rs` and `pane_preset.rs` in 80.3, `keybindings.rs` and
+  `config_example.toml` in 80.4, `docs/`, `LAYOUT_FORMAT.md` and `changelog.d/presets.toml` in 80.5. A
+  mention in a file no subtask owns is reported, not added to the nearest one.
+- **`R80.11`** The toggle's state lives in its own small module, `pane_ligatures.rs`, and a pane holds one
+  value of its type. The module owns the toggle and nothing else: not the global mode, not the preset's
+  value, and not the choice between them.
+- **`R80.12`, extended by `R80.13`** An explicit choice about a pane's configuration clears that pane's
+  manual toggle. It has three triggers: an Apply that changes the pane's configured value, a reload that
+  does, and Switch Preset. Switch Preset clears it even when the new preset has the same mode: the user
+  has just overruled the toggle, and a matching value is no reason to keep it. A preview and its Cancel
+  leave the toggle alone. A preview is a view of a candidate configuration and Cancel
+  returns to the committed one, so neither says anything about this pane. An Apply does. **An Apply that
+  changes a pane's configured value therefore discards that pane's manual toggle.** That follows from
+  `R80.5` and is deliberate.
+- **`R80.14`** A pane's manual toggle outranks a preview, and that is correct: a preview shows a candidate
+  configuration, and a pane the user has overridden keeps showing what they chose. The gap is
+  discoverability. A toggle equal to the configured mode is invisible, so a later preview that does not
+  show on that pane looks like a bug and not like the user's own earlier choice. If this is noticed in
+  hands-on use, the fix is to make the override visible, not to change the precedence. Cancel must not
+  clear the toggle: that would make it a statement about the pane, when it is the opposite.
+- **`R80.15`** The `freminal-pending-visual-preview` skill, which said a ligature preview is written to a
+  field, is corrected here. Only that statement changes.
+
+Subtasks, in order. 80.3 was to wait for Task 96, which edits the same render loop. It did not have to:
+Task 96 leaves `widget.rs` alone and its loop still makes one identical `show()` call per pane. 80.4 needs
+80.3, and 80.5 needs both. Task 82 waits for this task, because both take actions out of the same two
+"does nothing yet" tests.
+
+| Subtask | Scope                                                                      | Status  |
+| ------- | -------------------------------------------------------------------------- | ------- |
+| 80.1    | The `ligatures` preset key: config, example, Nix, site data, fuzz seeds    | Done    |
+| 80.2    | Presets tab (editable and read-only) and the preset list's summary         | Done    |
+| 80.3    | Each pane shapes in its own mode; the widget toggle and its setter go away | Done    |
+| 80.4    | Toggle Ligatures works on the focused pane                                 | Done    |
+| 80.5    | Docs, changelog, branch review                                             | Done    |
+| 80.C1   | `clig` follows the setting                                                 | Done    |
+| 80.C2   | A redraw of unchanged text keeps the selection                             | Done    |
+
+**80.2's contract missed the Switch Preset note** (`SWITCH_NOTE`, "Theme and bell change now"). The
+implementer caught it and reported it, and it was fixed in 80.2. Later contracts for this task list the
+notes a window shows as well as its rows.
+
+**80.3, as built.** `show()` takes the pane's mode, and `PaneRenderCache` remembers the mode its rows were
+shaped in, beside the theme they were drawn with. `show()` clears the pane's content when the two differ,
+so no place that changes the setting has to. No new module and no field on `Pane` was needed.
+`FreminalGui::pane_ligatures` is the one place that combines the preset with the global value.
+
+- _Cost:_ instructions per `show()` frame (callgrind, uncommitted probe, two runs each): idle 29,982 to
+  29,957, full rebuild 188,799 to 188,309. No committed benchmark covers a whole `show()` frame.
+- _Not covered by a test, the render loop's own call:_ nothing runs the real `update` (`B.126`). Dropping
+  the per-pane call altogether fails clippy as dead code, but a subtler mistake, such as passing the
+  global mode, would pass every check.
+- _Not covered by a test, the fold placeholder's mode:_ its text has no ligatures in the bundled font, so
+  a wrong mode there cannot be seen with it. That depends on the font: with one that ligates the
+  placeholder's text, a user could see it.
+
+**80.4, as built.** `LigatureToggle` in `pane_ligatures.rs` is either "follow the config" or the mode the
+user chose, and every method is handed the pane's configured mode. `FreminalGui::pane_ligatures` now takes
+the pane and applies the toggle last. `commit_presets_and_theme`, which resolves each pane's preset again, compares the
+pane's configured mode before and after and drops the toggle on a difference. Its "before" is the config
+being replaced, not the previewed value, which by then already equals the new one.
+
+- _Toggling during a preview_ flips what the pane shows then. If the preview is cancelled, the pane can be
+  left with a toggle equal to its configured mode, which is the invisible override of `R80.14`. Toggling
+  twice, switching preset, or an Apply that changes its setting ends it.
+- _Cost:_ instructions per `show()` frame against 80.3: idle 29,957 to 29,979, full rebuild 188,309 to
+  about 188,750. That probe does not run the toggle lookup. One that draws a whole window does, and gave
+  169,743 and 170,164 without the lookup, 169,333 and 171,280 with it: no difference above its noise.
+
+**`R80.7`, shown and not assumed.** Two tests go from keys to glyphs. In one, a config file with a
+`toggle_ligatures` line is loaded by the production loader and applied, and pressing its keys changes the
+focused pane. In the other nothing is bound: the palette's default shortcut, typing and Enter do the same.
+The program in the pane receives nothing in either. They do not cover winit's own key events, the Reload
+Config action (the config is applied directly), or the real `update` (`B.126`).
+
+**Cross-platform checks.** `check-msrv`, `check-macos` and `check-windows` ran once, on the tree after
+80.2. 80.1 had no run of its own.
+`check-macos` leaves out the `freminal` crate, so it says nothing about 80.3 or 80.4. Only the macOS `Test`
+job on the pull request runs that code there.
+`check-docs` first ran on the tree after `80.C1`, and is part of every subtask's checks from 80.3.
+
+- **`80.C2` — a ligature or font change dropped the text selection. Done 2026-12-31.** Surface point:
+  `PaneRenderCache::invalidate_content`; found by the branch review. It forgot the text last drawn, and the
+  selection auto-clear took the missing text for changed text, so the highlight vanished and Copy had
+  nothing to copy. **The fault is older than the toggle:** changing the global setting or the font did the
+  same in v0.13.4. The toggle only put it one key away. The function now keeps that text, which only the
+  auto-clear reads, so one fix covers every caller: toggle, Switch Preset, Apply, reload and preview, and
+  font, zoom and DPI changes.
+  **When the grid also changes:** a font size, zoom or DPI change can alter the pane's columns or rows. On
+  the primary screen a new column count reflows the text and the selection follows it. A change that
+  alters the visible text without a reflow can still clear the selection, such as one of rows only, or any
+  resize on the alternate screen. The changelog claims only the case where the grid stays as it is.
+  **Tests:** two failed before the fix, and two controls check that text rewritten in the same frame still
+  clears the selection.
+  **Cost:** instructions per `show()` frame. Against the first baseline (29,982 and 188,799): idle 29,996,
+  full rebuild 188,319. Against the tree just before the fix, with `main` merged (29,910 and about
+  188,190): +0.3% and +0.1%.
+- **`80.C1` — "ligatures off" left contextual ligatures (`clig`) on. Done 2026-12-30.** Surface point:
+  `ligature_shaping.rs`, whose feature list set `liga` and `calt` only, while the option's descriptions
+  named `liga` and `clig`. harfrust enables `clig` by default. Found by reading. The list now sets `clig`
+  too, and the descriptions name all three features.
+  **How narrow it is:** 60 of the 4,731 font files installed on the development machine have a `clig`
+  feature, 46 of them for Khmer, and none of the repository's 13 fonts does. The changelog says
+  the fonts are uncommon and gives no counts (`R80.9`).
+  **Coverage gap:** with no such font in the repository, no existing test could have caught this, and no
+  golden output changed or was edited. The new test renames IBM Plex Sans's `liga` feature to `clig` in
+  memory. It failed before the fix (one ligature glyph where two letters were expected). It proves that
+  freminal sets the feature from the setting, not that any real font's rendering changes.
+  **Khmer** spelling needs `clig`. harfrust 0.15.0 applies the caller's features and then the script's
+  overrides (`planner.rs:155-167`), Khmer's override enables `clig` (`khmer.rs:269-276`), and
+  the later value wins (`map.rs:505-507`). A test pins this by behaviour, so an upgrade cannot undo it
+  unnoticed.
+- **`R80.10` (orchestrator, 2026-12-30) — other scripts need no exemption.** Fonts for Lepcha, Arabic, Lao
+  and Burmese also use `clig`, and harfrust protects none of them. OpenType registers `rlig` for ligatures
+  "required for correct display of a script" and calls `clig` a "discretionary feature" open to user
+  control. freminal never sets `rlig`, and harfrust enables it for every script. So a font that marks its
+  required ligatures as the specification says keeps them, including fonts nobody here has seen. Khmer is
+  the known exception, because its own script specification uses `clig`; a font for another script that
+  puts a required form in `clig` would lose it. `liga` was already off for these scripts under this
+  setting, so the fix extends an existing effect to one more feature. This argument settled the question,
+  not inspection of rendered text in those scripts.
 
 ---
 
@@ -3920,63 +4089,674 @@ at the end.
 
 ---
 
-## Task 83a — Expanded Auto-Detection (TENTATIVE)
+## Task 96 — Per-Pane Title Bar
 
-**STATUS: TENTATIVE. Not activated. Do not start without maintainer approval.** The stub body is
-unchanged from before activation and is kept below for when it is ruled on.
+A title bar at the top of each pane of a split tab, showing that pane's title or, without one, the
+name of its folder. The titles of inactive panes are invisible without it.
 
-Follow-up brainstorm to Task 71.7b (auto-detection of plain `http`/`https`/`file`/`ftp`/`mailto`
-URLs). Three independent sub-features, each shippable alone: absolute file paths (optimistic, no
-filesystem I/O on the flatten path); schemeless URLs with a TLD allow-list (**opt-in only, default
-false** — the `.rs`/`.io`/`.sh`/`.dev` collision with filenames is too dangerous to default on in a
-Rust-first terminal); and explicit relative paths (`./`, `../` only, needing OSC 7 to open). Bare
-relative paths are out of scope. `UrlMatch` would gain a `kind: UrlKind` field.
+**What it serves, and what it does not.** It identifies a remote session whose shell or program sets a
+title, a program that sets its own title, and any pane by its folder. It does **not** show the command a
+pane is running. The motivation written at activation named `htop` and `cargo watch`; unless something
+sets a title for them, such a pane shows what the shell last set, or its folder. Showing the running
+command is a task of its own, `FUTURE_PLANS.md` B.131.
 
-Non-goals: no filesystem I/O on the flatten path ever; no bare relative path detection; no
-hover-time existence verification in v1.
+### Task 96 recon, checked against the code
+
+From reading, except where a number is given.
+
+- **Callers of the pane geometry.** The render loop, the sizing of the shown tab, the sizing of hidden
+  tabs (Task 158 fixed a first-switch flash there) and the window bench. Two more places **estimate** a
+  pane's size when it is spawned: `runtime_layout_spawn_size` (`layout_ops.rs`) and
+  `initial_size_for_split` (`tab_spawning.rs`). A split estimate that ignores the bar costs each new pane
+  a second resize straight after it starts.
+- **A pane too short for the bar.** Taking the bar off such a pane gives a negative height, and
+  `pane_grid` answers a negative height with 10 rows. Such a pane must have no bar.
+- **Running-command text.** `extract_command_text` (`command_history.rs`) reads it from the visible rows
+  and is called only when a command finishes. It cannot see the command of a program on the alternate
+  screen. The parser accepts kitty's `cmdline_url` and drops it, and freminal's shell scripts do not send it.
+- **Whether a command is running** is `is_open() && executed()`. The `end_row: None` named at activation
+  is wrong: an idle prompt has an open block too.
+- **`TerminalSnapshot::cwd`** is OSC 7 only. `platform::read_cwd(pid)` blocks and is not used per frame.
+- **A title change of the active pane presents the whole window today**, through `TabBarSample`, which is
+  compared even when no tab bar is drawn (`96.C2`).
+
+### Task 96 rulings
+
+All by the orchestrator, 2026-12-30.
+
+- **`R96.1`** — a config enum, `never` or `split`, default `split`. No bar on a lone or a zoomed pane: the
+  rule the borders follow. The default costs users of splits one row per pane, so it is **flagged to the
+  maintainer**, who may veto it at the validation run. The changelog names the default and the way out.
+- **`R96.2`** — the bar is one terminal cell high, at the cell size of the tab it is in. In a simulation of
+  450,660 window heights and cell sizes, that cost exactly one row in 99.7% of them; the rest are `96.C1`.
+  A fixed 20 px bar over a 17 px cell costs two rows at 18% of heights.
+- **`R96.3`** — the focused pane's bar is accented with the pane border colors, so a theme needs nothing new.
+- **`R96.4`** — the bar is read-only, except that a click focuses its pane. No close, zoom or rename.
+  **`FUTURE_PLANS.md` B.75 (length caps for names a user types) is declined here:** nothing in the bar is
+  typed by the user, and a program's title is already capped.
+- **`R96.5`** — the bar shows the title; if that is empty or `Terminal`, the last part of the OSC 7 folder;
+  else `Terminal`. No PID, which is missing on some platforms and for a held pane.
+- **`R96.6`** — the running command is B.131, not this task.
+- **`R96.7`** — a tab bar that is not drawn must not force a full present (`96.C2`), or the damage rule
+  would hold only for inactive panes.
+- **`R96.8`** — one shared zoom function, without the `forget_sent_size` step.
+- **`R96.9`** — a pane that cannot hold the bar and one row has no bar. Its test states a value computed by
+  hand.
+- **`R96.10`** — the resize overlay takes its columns and rows from the shared grid function instead of its
+  own copy of the arithmetic, and the comment above it, wrong since 96.2, is corrected. (Issued as a second
+  `R96.9`; renumbered here.)
+- **`R96.11`** — before every commit the whole diff is read against its contract **and for a leftover
+  deliberate break**. A break check interrupted between "break" and "restore" leaves the tree wrong and
+  nothing reports it. It happened in 96.3: a restart left the default as `never`. That would have
+  shipped the feature turned off, noticed only by a test that asserts the default.
+  Break checks therefore run in a copy of the tree, never in the worktree.
+- **`R96.12`** — the instruction cost of the geometry is accepted, on the absolute figures and because it
+  grows with the number of panes only ("Task 96 cost", below).
+- **`R96.13`** — a break check needs a control. Cargo can treat a restored file as unchanged and run the last
+  broken build again, which falsifies a result in either direction. Before each break the unbroken code is
+  built with new file times and must pass; whether cargo recompiled is recorded; a compile error is not a
+  caught break.
+- **`R96.14`** — the instruction cost of the damage check is accepted: about 870 a frame for four panes, which
+  grows with the panes shown. It said "and not with a program's output", which was wrong (`R96.31`). **The bar
+  rectangles are not cached** to lower
+  it: a stale cache leaves old pixels on screen.
+- **`R96.15`** — `96.C3` may add its line before the menu bar is drawn, as its own commit; `96.C4` is
+  scheduled as written below.
+- **`R96.16`** — a leftover break can falsify a different break check. 96.3's first log shows the break
+  "Settings drops the value when opened" as **not caught**, and nobody noticed at the time. That break sets
+  the option back to its default. The default was then the leftover `never` of `R96.11`, which is the value
+  the test expects, so the break changed nothing. Putting the leftover back reproduced it, and without it the
+  break is caught: the committed test is sound. Reading the diff for leftovers did not show this, and neither
+  would a check for a stale build alone. It was found by running all 68 breaks of 96.1 to 96.4 again under
+  `R96.13`; all were caught.
+- **`R96.17`** — the hidden-pane counts that moved in 96.5 without a change to their code are reported and not
+  pursued.
+- **`R96.18`** — `96.C5` may change the call that draws the menu bar. Both bars are fixed or neither: a torn
+  read fixed in one of them reads as done to whoever comes next.
+- **`R96.19`** — `96.C4` becomes `FUTURE_PLANS.md` B.136. Task 266 owns `terminal/widget.rs`, and Task 267, on
+  the same branch, is too near its end to take an entry. It stays there
+  even after Task 266 merges (`R96.25`).
+- **`R96.20`** — `96.C6` is fixed here for the menu bar, the tab labels and the title bars alike, because this
+  task adds the third of them. If it needs `terminal/widget.rs` it becomes B.137 instead.
+- **`R96.21`** — the look of the focused bar is the maintainer's to judge in the hands-on run. The pull request
+  says that nobody has seen the bars on screen and that no test runs the drawing code in `update()`.
+- **`R96.22`** — `96.C6` is granted as scoped: `style_window_chrome` and the window's construction in
+  `app_impl.rs`, a field in `window.rs`, a lookup in `fonts.rs`. The change is in `style_window_chrome` and not
+  in `update()` because tests call the first and none runs the second (`FUTURE_PLANS.md` B.126). The font egui
+  holds is compared, not its family name: a file that could not be read keeps its name when it loads.
+- **`R96.23`** — `96.C8` is a fault of 96.6, not one it inherited, so it is fixed before this task merges.
+- **`R96.24`** — `main` is merged in once Task 266's pull request (#770) lands, and before the instruction counts,
+  the whole-branch review and the final checks, so that all of them run on the code that ships.
+- **`R96.25`** — `96.C4` does not come back into this task because the file came free. Only copies that already
+  disagree would reopen it, and they agree.
+- **`R96.26`** — over a title bar a divider keeps its own sensor and none of egui's extra reach: the top 2.5
+  points of a lower bar, as it already has over the command gutter. This replaces the first target of
+  `96.C8`, "no further than over terminal text", which was already met and would have fixed nothing.
+- **`R96.27`** — the gutter acting on a press a divider also takes is not from this task: `FUTURE_PLANS.md` B.138.
+- **`R96.28`** — just under the end of a bar beside a divider, a press in a patch about 5 points wide no longer
+  starts a resize, because the bar's own reach is nearer than the divider's. This is a side effect and not a
+  fault to fix: the divider's own grab area is untouched, and egui's extra reach is a convenience. Taking the
+  bar's sensing out to get it back would bring `96.C8` back.
+- **`R96.29`** — a right click, a middle click and the wheel do nothing on a bar, on purpose, and tests pin it. The
+  bar is not part of the terminal's area, so a right click there never opened the terminal's menu.
+- **`R96.30`** — the instruction increases are accepted on their absolute size. The absolute change stands beside
+  every percentage below, because a percentage of a benchmark this small is not a share of a frame.
+- **`R96.31`** — the plan's statement that the cost does not grow with a program's output was wrong, and is
+  corrected below as wrong and not only replaced.
+- **`R96.32`** — a title is cleaned only as far as its bar can show it, overruling this task's advice to leave it:
+  work that output drives needs a bound tied to what the work is for. Measured, not extrapolated, and the bound is
+  tested by counting characters.
+- **`R96.33`** — the hidden-pane count (+3,515) and the drag (about +446,000) are accepted, although both rose after
+  `R96.30`. **Neither rise is traced.**
+- **`R96.34`** — the two traps in bounding the cleaning stay written down below, because either would make a bound
+  that does nothing useful, and so does what the bound still lets through.
+- **`R96.35`** — a title with nothing visible in it is no title: its bar shows the folder's name, or `Terminal`. This
+  covers a title of invisible characters, and one of only spaces, which **deliberately changes** what this branch did
+  before (it showed them as they were). The task's reason for leaving the bar blank, that finding it out is work on
+  every frame, was wrong: it is found while the title is cleaned, and the answer is kept with the bar. **The trade:**
+  if a visible character comes after a long invisible run, a narrow bar shows the folder and a wide one the title,
+  because each reads only as far as `R96.32` allows (126 characters at 150 points). **Do not "fix" this by reading
+  on:** that is the unbounded work a program could drive, which the bound exists to prevent. The same holds for
+  spaces, which fill the bar: at 150 points the 64th character is the last that can decide.
+- **`R96.36`** — the two edge cases of `R96.35`: a title longer than its bar reads with nothing visible in what was
+  read, which showed as `…` alone, falls back to the folder, and so does a title of only spaces.
+- **`R96.37`** — the counts after `R96.35` are accepted. That the counts drift with no change to the code is recorded as
+  proof that they do, not as the cause of the rises in `R96.33`, which stay untraced. **Amended:** the rise of about 70
+  a quiet pane, first accepted here as untraced, is **withdrawn**. It came from comparing single pairs of runs, and
+  runs of one build differ by more, so it was never shown to exist. The `R96.33` rises are another matter: about 400
+  and 50,000, where repeat runs of one build differ by a few instructions and by under 300. They are real differences
+  between builds, with no known cause.
+- **`R96.38`** — the folder's name is cached and searched for by bytes, in this task (`96.C10`). The comparison stays
+  bounded, and what the change leaves is stated as measured.
+- **`R96.39`** — what `96.C10` leaves is accepted: about 17,000 a pane for a new long path, 56,000 for the dearest found.
+  The work is bounded for each path reported, so a program that reports one a frame gets one bounded unit a frame.
+- **`R96.40`** — no pointing hand on a bar, answering a review of the pull request. With `focus_follows_mouse` on, the
+  default, moving onto a bar has already focused its pane, so a hand would appear and vanish in one motion; it would be
+  right only with the option off. A plain arrow matches the pane's text, where a press also focuses. The cursor skill
+  now lists the exception.
+
+**Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
+the last frame and in this one, and both are known when the damage is decided. The change is reported as
+pane damage, not through `ChromeDamage`, because `ChromeDamage` is only `Changed` or `Unchanged` and
+`Changed` always presents the whole window.
+
+### Task 96 subtasks
+
+Serial. Every one ends with the suite green and runs the three commands under "Verification" above.
+Each new test is shown to fail with the code it covers broken.
+
+1. **96.1 — Baseline.** Benchmarks for one frame's decisions over four panes, in which nothing changes and
+   in which an inactive pane's title changes. Callgrind counts before any production change, with
+   `hidden_sizing` and `damage_decision`. _Scope:_ `window_bench.rs`, `hidden_sizing_bench.rs`, the
+   benchmark catalog skill. **Done.** Instructions for one timed iteration, benchmark setup subtracted, on
+   the code before the bar:
+
+   | Benchmark                               | Instructions |
+   | --------------------------------------- | ------------ |
+   | `pane_frame/steady/4`                   | 2,379        |
+   | `pane_frame/inactive_title_change/4`    | 2,379        |
+   | `hidden_sizing/steady/16x4`             | 17,329       |
+   | `hidden_sizing/active_grid/4`           | 1,251        |
+   | `hidden_sizing/drag/16x4`               | 6,105,520    |
+   | `stage_chrome_steady_frame`             | 1,518        |
+   | `damage_decision/unchanged_frame`       | 231          |
+   | `damage_decision/aggregate_mixed_panes` | 971 to 1,106 |
+   | `damage_decision/bounded_*`, both IDs   | 5,979        |
+   | `damage_decision/cursor_only_*`         | 297          |
+
+2. **96.2 — Zoom.** Reproduce `260.C4`, both ways, then guard; one zoom function for the menu and the key.
+   **Done.** `Tab::toggle_zoom` and `Tab::end_zoom_that_hides_nothing`.
+3. **96.3 — Config.** The option, its `ConfigPartial` wiring, the example file, the Nix modules and the
+   Settings control. **Done:** `pane_title_bar` in `[tabs]`, previewed live. No test draws the control.
+4. **96.4 — Geometry (gate).** One function gives a pane's bar and content rectangles, and every caller
+   uses it, the split estimate included. Bar and content tile the pane. Row counts are checked against
+   values computed by hand for shown, hidden, zoomed-font and too-short panes. The first switch to a hidden
+   tab sends no resize. The resize overlay reports the shared function's rows, checked against a value
+   computed by hand (`R96.10`). Includes `96.C1`. **Done.** Until 96.6 draws the bar, its row is empty.
+   What a later reader will doubt, each pinned by a test:
+   - Rows 20 px high: a 39 px pane keeps its single row and gets no bar; a 40 px pane gets the bar and one
+     row. Neither falls back to 10 rows.
+   - A hidden tab at another font size has a bar of its own cell height: 21 rows, where the shown tab's cell
+     height would give 22. Getting that wrong is the first-switch flash Task 158 fixed.
+   - The tolerance that fixes `96.C1` does not just hide rounding: at all six display scales tested, a pane
+     one physical pixel short of a row still loses it.
+
+   **Not covered by a test: that the resize overlay uses the shared function.** The overlay now calls that
+   function, but it does so inside `update()`, which this test doesn't run. If someone later put separate
+   arithmetic back there, no test would fail. This is `FUTURE_PLANS.md` B.126: `App::update` has 1,396
+   measured lines and no test runs any of them. The hands-on step "the resize overlay against `stty size`"
+   is what checks it.
+5. **96.5 — Damage (gate).** `PaneTitleBars`. An inactive title change gives `Partial` with that bar's
+   rectangle and nothing else; an unchanged frame gives `None`. Includes `96.C2`. **Done.**
+   What a later reader will doubt, each pinned by a test:
+   - A changed bar presents its rectangle before and after the change, with one pixel of padding, and no
+     pixel elsewhere. Checked at display scales 1 and 1.25 against rectangles worked out by hand.
+   - The active pane's new title presents its bar alone when no tab bar is drawn, and the whole window when
+     one is, because the tab shows the title too.
+   - A title read while the window was not drawing is presented by its next frame.
+
+   **Not covered by a test:** where `update()` calls this, and the tab-bar visibility it passes, for the
+   reason given under 96.4. The hands-on step "a title changes in an inactive pane" checks it.
+6. **96.6 — Painting.** The bar, its text cut before layout, a click that focuses, and the broadcast label
+   below the bar. **Done.** The bar is a solid strip in its pane's border colour, so the focused pane's is a
+   strip of the accent colour, and all of them turn yellow under broadcast. The text is black or white,
+   whichever contrasts more with the strip, which always gives at least 4.5:1.
+   What a later reader will doubt, each pinned by a test:
+   - A title of 100,000 characters lays out 70 in a bar 200 points wide.
+   - Control, bidirectional and invisible characters in a title are not painted. The title as the program
+     gave it is still what the damage check compares.
+   - The bar takes a primary press where it was made, unless a dialog, another pane's search bar or list, or
+     a divider has it. Focus following the mouse counts the bar as part of its pane.
+   - A program's own pointer shape does not apply over the bar. The pointer-motion check took the whole pane
+     for content, so moving between the two would have drawn no frame and kept the wrong pointer. The test
+     failed before the fix.
+
+   **Not covered by a test:** the lines of `update()` that paint the bars, choose the focused one, place the
+   label and act on the press, for the reason given under 96.4. The hands-on steps check them.
+7. **96.7 — Close-out.** Callgrind comparison, `docs/`, changelog, hands-on steps, whole-branch review.
+   **Done.** It also fixed `96.C5` to `96.C10` and bounded the cleaning of a title (`R96.32`). The whole-branch review
+   made twelve findings. One named an assertion that is not there; the rest are fixed, a title with nothing
+   visible in it as `R96.35` rules. **One would have failed
+   CI: `cargo xtask check-docs` was missing from every verification run of this task until then**, so runs reported
+   as clean had not covered it. It is in the task's set now.
+
+### Task 96 cost
+
+**In words: small in absolute terms against anything else this version measures.** Not "negligible": these
+benchmarks cover pane geometry and redraw decisions only, and no whole-frame instruction count exists, so
+nothing here says what share of a frame it is (`R96.30`). A percentage below is of a small benchmark, not of a
+frame. The 181-frame comparison under `96.C8` is about how many redraws are asked for, not what one costs.
+
+Callgrind instructions for one pass, `main` at `3fd3ae8f` against the finished branch. Two figures are two runs. The
+`pane_frame` figures of the branch are the median of ten runs with their range, because single runs differ by more
+than what they were used to compare.
+`main` has no four-pane benchmark: its `pane_frame` column comes from this branch's benchmark added to a
+scratch copy of `main`.
+
+| Benchmark                                    | `main`                | `split` (default)            | Change                  |
+| -------------------------------------------- | --------------------- | ---------------------------- | ----------------------- |
+| `pane_frame`, four panes, nothing changed    | 2,319                 | 3,846 (3,545 to 4,568)       | +1,527 (+66%)           |
+| `pane_frame`, an inactive title changed      | 2,319                 | 5,038 (4,631 to 5,509)       | +2,719 (+117%)          |
+| `pane_frame`, four ordinary folders, steady  | 2,336                 | 5,048 (4,461 to 5,801)       | +2,712 (+116%)          |
+| `pane_frame`, four long folders, steady      | 2,319                 | 6,432 (5,794 to 6,983)       | +4,113 (+177%)          |
+| `pane_frame`, four blank long titles, steady | 2,899                 | 7,857 (6,856 to 9,231)       | +4,958 (+171%)          |
+| `pane_frame`, four long folders changing     | 2,310                 | 71,426 (70,794 to 71,816)    | about +69,100           |
+| `pane_frame`, the dearest four changing      | 2,319                 | 229,656 (228,583 to 230,199) | about +227,300          |
+| `steady/16x4`, 60 hidden panes               | 17,261                | 20,776                       | +3,515 (+20%)           |
+| `active_grid/4`                              | 1,187                 | 1,400                        | +213 (+18%)             |
+| `drag`, over 120 frames                      | 6,092,983 / 6,093,014 | 6,538,865 / 6,538,965        | about +446,000 (+7%)    |
+| `stage_chrome_steady_frame`                  | 1,524 / 1,532         | 1,617 / 1,601                | +69 to +93 (+5% to +6%) |
+
+| Benchmark                                    | `main`                | `never`                | Change               |
+| -------------------------------------------- | --------------------- | ---------------------- | -------------------- |
+| `pane_frame`, four panes, nothing changed    | 2,319                 | 2,874 (2,834 to 2,968) | +555 (+24%)          |
+| `pane_frame`, an inactive title changed      | 2,319                 | 2,871 (2,604 to 2,998) | +552 (+24%)          |
+| `pane_frame`, four ordinary folders, steady  | 2,336                 | 2,894 (2,866 to 2,938) | +558 (+24%)          |
+| `pane_frame`, four long folders, steady      | 2,319                 | 2,712 (2,576 to 2,780) | +393 (+17%)          |
+| `pane_frame`, four blank long titles, steady | 2,899                 | 3,438 (3,416 to 3,506) | +539 (+19%)          |
+| `steady/16x4`, 60 hidden panes               | 17,261                | 19,155                 | +1,894 (+11%)        |
+| `active_grid/4`                              | 1,187                 | 1,315                  | +128 (+11%)          |
+| `drag`, over 120 frames                      | 6,092,983 / 6,093,014 | 6,323,629 / 6,323,622  | about +231,000 (+4%) |
+| `stage_chrome_steady_frame`                  | 1,524 / 1,532         | 1,601                  | +69 to +77 (+5%)     |
+
+`damage_decision`, measured just before the title bound, which it does not run: `unchanged_frame` (231) and
+`cursor_only_*` (297) are the same on both. The other two vary between runs of one binary: `aggregate_mixed_panes`
+967 on `main` and 971 here, `bounded_*` 6,460 / 6,412 and 6,377 / 6,458.
+
+- **What it buys.** The check whether each shown pane's bar changed, and the bar's place in each pane's
+  geometry. It grows with the number of panes.
+- **Not traced:** hidden panes gave 20,369 with `split` and 18,508 with `never` in the build before the title bound,
+  and 20,776 and about 19,155 after it. The same count has moved by a similar amount before with no change to the
+  code that runs there (`R96.17`), which may be code layout again. The drag rose by about 50,000 between the same
+  two builds, with no known cause.
+- **A pane that shows its folder costs more than one with a title: read the folder row, not only the first.** `main`
+  has no bars, so this task adds all of it. With an ordinary folder it is about 300 more a pane on every drawn frame
+  than with a title, and about 650 with the longest path compared. It is not nothing, and does not go away on a quiet
+  frame: the snapshot has to be loaded to see whether the path changed, and the path compared.
+- **The attribution given before was wrong.** The blank-title row, about 9,200 before `96.C10`, was put down to the
+  snapshot load and the folder lookup. More than half of its extra was the comparison of four 4,096-byte titles with
+  the last frame's, which has nothing to do with folders and which that row still shows.
+- **The rise of about 70 a quiet pane reported with `R96.35` is withdrawn** (`R96.37`). It is smaller than the spread
+  of ten runs of one binary, and ten runs of the build it was reported for give a median of 3,552.
+- **How far these counts drift by themselves.** Adding only that benchmark to the copy of `main`, and changing nothing
+  it measures, moved hidden panes from 17,261 to 17,491 and the drag from about 6,093,000 to 6,133,000. That shows
+  drift of this kind happens. It does not show that it is what moved the two counts above.
+- **The stop condition on `Cell` and `Row` is met** because this branch changes no file in `freminal-buffer`, so
+  neither can have grown.
+
+#### The title a program sends
+
+**This plan used to say that the cost does not grow with a program's output, and that nothing a program does can
+raise it. That was wrong** (`R96.31`). The control and invisible characters of a title are removed when it changes,
+a character at a time, and a program can send a new title for every frame, in every shown pane. Titles are capped
+at 4,096 bytes, which bounds the memory they take and not work that a bar has any use for.
+
+A bar now reads only what it can show (`R96.32`): it keeps as many characters as could fit it, and reads at most
+twice as many to find them, because a title can be made of characters that are all removed. Measured with real
+titles of 4,096 bytes, all four panes changing in one frame, in a window 1,200 points wide:
+
+| Titles                      | Whole title cleaned   | Bounded         |
+| --------------------------- | --------------------- | --------------- |
+| Printable                   | 1,061,168 / 1,061,137 | 50,962 / 51,016 |
+| Only invisible characters   | 515,325 / 513,838     | 78,822 / 78,925 |
+
+- **Stopping once the bar is full is not a bound.** A title of only removed characters never fills it, so the
+  characters read are limited and not only those kept.
+- **A title cut for a narrow bar is cleaned again when the bar's size changes**, or it would stay cut in a wide one.
+- The bound grows with the width of the bar: 63 characters kept at 150 points, 264 at 600. **A bar wider than about
+  2,300 points can still read the whole of a title of invisible characters**, by arithmetic.
+- Comparing and copying still take the whole title, so that a change past the visible part is not missed.
+- **The folder comes from a program too, and was worse** (`96.C10`). Its name was searched for a character at a time
+  on every drawn frame, changed or not: 744,495 / 744,163 for four panes with names of 4,095 characters, about
+  185,000 a pane. The limit of 4,096 bytes was no useful bound on a search that dear. Now the name is found again
+  only when the path changes, and the search is of bytes.
+- **What is left of that:** a program that changes a long path for every frame still makes each search run, about
+  17,000 a pane, or 56,000 with the dearest path found (a drive path of invisible characters and then separators).
+- **Only the first byte of a path and its last 4,096 are compared, and must stay all that is.** A reported path can be
+  close to 1 MiB, so comparing the whole of it would be work a program controls, on every frame. Nothing is missed:
+  the name is found from those parts alone.
+- A screen reader is given what the bar is given: for a long title, the characters kept and an ellipsis.
+
+### Task 96 hands-on steps
+
+Nobody has seen any of this on screen. Completed in 96.7.
+
+- **The resize overlay against `stty size`.** In a window with one tab and one pane, at a display scale of
+  1.25 or 1.5, resize the window by its edge to several heights, one pixel at a time if the window manager
+  allows it. After each, run `stty size`. _Expect:_ the overlay's rows and columns equal the shell's every
+  time. _On `main`:_ equal as well, since both copies of the arithmetic rounded alike; this step guards
+  against the two separating again.
+- **A title changes in an inactive pane.** Split a tab and leave the shell in the second pane idle after
+  running `sleep 5; printf '\033]2;changed\007'; sleep 60` in it. Move focus to the first pane, keep the
+  pointer still and wait. _Expect:_ the second pane's bar says `changed` after five seconds, with no key or
+  pointer movement, and nothing else in the window flickers. Repeat with one tab and with two. _On `main`:_
+  there is no bar.
+- **The lock at a password prompt.** With one tab, so that no tab bar is drawn, run `sudo -k; sudo true`.
+  _Expect:_ the lock appears in the menu bar with the prompt and goes when the prompt ends, without touching
+  the mouse. _On `main`:_ the same; this step guards against losing it.
+
+- **The bars themselves.** Split a tab three ways and run `htop` in one pane. _Expect:_ each pane has one row
+  at its top, the focused pane's in the accent colour; text is readable on both colours, one line, and ends
+  in `…` when the pane is too narrow. The `htop` pane shows what its shell last set as the title, or its
+  folder, because `htop` sets none. Repeat with a light theme and with the Retro style. Zoom a pane, then
+  close all but one: the bar goes both times. _On `main`:_ there is no bar.
+- **A title with nothing in it.** In a pane of a split tab run `printf '\033]2;   \007'; sleep 5`. _Expect:_ the bar
+  shows the folder's name, not a blank strip. _On `main`:_ there is no bar.
+- **A judgement for the maintainer: the focused pane's bar.** It is a solid strip of the theme's accent colour,
+  the width of the pane; the others are solid strips of the border colour. That was this task's choice within
+  `R96.3`, and no test can settle it. _Decide:_ is a solid strip right, or should it be quieter, such as accent
+  text on a plain bar? Look with a dark and a light theme, with two panes and with four. _On `main`:_ there is
+  no bar.
+- **Focus from a bar.** **First set `focus_follows_mouse = false`** under `[tabs]`. Click the bar of an unfocused
+  pane. _Expect:_ moving onto the bar changes nothing, and the click focuses the pane. Then set the option back to
+  `true` and move onto another bar without clicking. _Expect:_ that pane is focused. A middle click, a right click and
+  the wheel on a bar do nothing. Dragging the divider just above a bar still resizes. _On `main`:_ there is no bar.
+  **Do not drop the first setting.** This step used to say to click and then turn the option on, but it is on by
+  default, so the pointer had focused the pane before the click, and the step passed even with clicks broken.
+- **The pointer over a bar.** In a split pane run `printf '\033]22;crosshair\033\\'` and move slowly between
+  its bar and its content. _Expect:_ a plain arrow on the bar and a crosshair on the content, changing at the
+  edge. _On `main`:_ there is no bar.
+- **Broadcast.** Turn on broadcast input in a split tab. _Expect:_ every bar is yellow, and the `BROADCAST`
+  label is just below the bar and covers none of its text. Zoom a pane: the label is back in the corner.
+  _On `main`:_ the label is in the corner of each pane.
+
+### Task 96 cleanup entries
+
+- **`96.C1` — The pane grid can be a row off at a fractional display scale** (`pane_grid`,
+  `pane_grid.rs`). Found by the simulation behind `R96.2`. The height and the cell are both physical pixels
+  divided by the scale, so a pane that holds an exact number of rows can divide to just under it and lose
+  one: 110 px of 11 px cells at scale 1.25. _Impact:_ one unused row, or with the bar two rows lost where
+  one is meant. _Scope:_ `pane_grid`. _Verify:_ exact multiples at the common scales against whole-number
+  arithmetic on physical pixels. **Fixed in 96.4.**
+- **`96.C2` — A tab bar that is not drawn still forces a full present** (`begin_chrome_snapshot`,
+  `window.rs`; called from `app_impl.rs`). Found while classifying the bar's damage. With one tab the tab
+  bar is hidden by default, yet a new title of the active pane presents the whole window. _Impact:_ cost
+  only. _Verify:_ no chrome signal from a title change with the bar hidden, one with it shown, and one
+  when it appears. **Fixed in 96.5.**
+  The sample cannot simply be emptied while the bar is hidden: the menu bar draws the active pane's password
+  lock, and that sample is the lock's only damage signal. A hidden sample therefore keeps the lock.
+- **`96.C3` — The menu bar's password lock can stay out of date** (`show_menu_bar`, `menu.rs`, and
+  `begin_chrome_snapshot`, `window.rs`). Found by reading while fixing `96.C2`. The menu bar read whether the
+  pane's echo is off when it drew, and the damage sample read it again a moment later. A change between the
+  two reads was recorded as drawn when it was not, so no later frame reported it. **On `main` too, with and
+  without a tab bar.** _Impact:_ the lock is missing at a password prompt, or stays after it, until something
+  else redraws the window. **Reproduced by a test that changes the state between the two reads: on the code
+  of 96.5 the next frame presented nothing. Nobody has seen it on screen.** The state is now read once,
+  before the menu bar draws, and that value is what the sample records. **Fixed in its own commit after
+  96.5.**
+- **`96.C4` — The framebuffer height is worked out in two places** (`framebuffer_height`, `app_impl.rs`, and
+  `viewport_framebuffer_geometry`, `terminal/widget.rs`). Found reviewing 96.5. The two are the same formula
+  today; if one changed alone, a title bar's damage would be presented at the wrong height. _Scope:_ the
+  widget calls the shared function. _Verify:_ the existing damage tests of both. **Home:
+  `FUTURE_PLANS.md` B.136** (`R96.19`).
+- **`96.C5` — A lock that changes twice within one frame can still be missed** (`show_menu_bar` and the tab
+  strip, `menu.rs`). Found reviewing `96.C3`; from reading. Both bars still read the echo state themselves,
+  just after the value that is recorded. If it changes and changes back before the end-of-drain check, and a
+  bar drew in between, the drawn lock differs from the recorded one and nothing reports it. The state is
+  updated after each burst of a program's output, so this needs two bursts within one frame. _Impact:_ as
+  `96.C3`, far less likely. _Scope:_ hand both bars the recorded value instead of letting them read it.
+  _Verify:_ change the state between recording and drawing and expect the recorded lock to be drawn.
+  **Fixed in 96.7**
+  (`R96.18`): both bars draw the recorded lock. Three tests that change the state between recording and drawing
+  failed before the fix, for the menu bar, the tab strip and a strip being dragged.
+- **`96.C6` — A new chrome font can leave old text on screen** (`apply_config_changes_no_ctx` and
+  `flush_egui_fonts_if_dirty`, `terminal/widget.rs`; `ChromeSignals`, `chrome_damage.rs`). Found reviewing
+  96.6; from reading, not reproduced. When the font family changes, the panes present their own content and
+  nothing reports that the chrome's text changed too. _Impact:_ the menu bar, the tab labels and the pane
+  title bars may keep the old typeface until something presents the whole window. This is their text in the
+  `retro` style; in `modern` it is the built-in chrome font, and only icons and the broadcast label use the
+  user's. **The menu bar and tab labels are the same on `main`.** Usually hidden, because leaving the Settings window gives the terminal
+  window the focus, which presents everything. _Scope:_ a chrome signal on the frame that first draws in the
+  new typeface, normally the frame that sets the fonts. _Verify:_ reproduce first: change the
+  family with the focus unchanged and expect a full present. **Fixed in 96.7**
+  (`R96.20`, `R96.22`): a change of the loaded user font counts as a style change. A changed family with the
+  focus unchanged failed to present the window before the fix. Six of seven breaks were caught. The seventh
+  looks up a bundled face instead of the user's; from reading egui, that entry is replaced at exactly the same
+  moments, so no test can tell the two apart.
+- **`96.C7` — A press on a bar can be lost if the pointer reaches a divider in the same frame**
+  (`title_bar_press`, `hover_focus.rs`). Found reviewing 96.6; from reading. The press is judged where it was
+  made, but whether a divider has it is judged by where the pointer is now. _Impact:_ one click that does not
+  focus. _Scope:_ judge both at the press. _Verify:_ press on the bar and move onto the divider in one frame,
+  and the reverse. **Fixed in 96.7:** a divider has a press made within egui's
+  own reach of its sensor. Both directions failed before the fix. **Accepted:** egui itself judges by where the
+  pointer ends the frame, so a press on a bar that reaches the divider in the same frame focuses the pane and
+  also starts a resize.
+- **`96.C8` — A divider takes the upper part of the bar below it** (`title_bar_press`, `hover_focus.rs`; the bar
+  painting in `app_impl.rs`). **A fault of 96.6, not one it inherited**, found reviewing 96.7 and measured with
+  egui. A divider's sensor reaches 3 points from its centre, and egui adds 5 where nothing else senses a press;
+  the bar senses nothing. _Impact:_ a press on the top 7.5 points of a lower pane's bar, close to half of a
+  small one, resizes and does not focus. _Superseded target:_ "no further than over terminal text". Terminal
+  text senses nothing either, so a divider takes the same 7.5 points of it. _Target (`R96.26`):_ the sensor
+  alone, 2.5 points. Rejected: nothing at all, because a divider could then be grabbed from one side only.
+  _Verify:_ presses at literal distances from both kinds of divider, in a real egui context. **Fixed in 96.7:**
+  - The bar senses drags on the part the sensors leave, and `title_bar_press` judges by the same part. Drags only,
+    because a click would offer screen readers an action that does nothing. A press exactly 3 points from a
+    divider's centre is the bar's. All 16 breaks were caught.
+  - A press on the 2.5 points resizes and does not focus. The case accepted under `96.C7` is another one: a press
+    elsewhere on the bar whose pointer reaches the divider in the same frame does both. The pointer now has to
+    reach the sensor itself, so it is rarer.
+  - **The bar sets no cursor, on purpose** (`R96.40`). The divider keeps its resize cursor exactly where a press would
+    resize. The cursor tests use an unfocused bar only: that a focused one behaves the same is read from the code,
+    where the cursor does not depend on the focus, and no test pins it.
+  - **It asks for no extra frame.** The same 181 frames of moving over a bar, resting, pressing, holding and leaving
+    were compared with a bar that senses nothing, and egui asked for the same in every one. A bar is painted the
+    same with the pointer on it. The instruction counts of 96.5 cannot show this: they are of frames in which
+    nothing changed. Holding a button on a bar makes egui report the pointer as in use, which nothing in
+    freminal acts on.
+- **`96.C9` — Turning the bars on or off presents too little for a frame** (`PaneTitleBars`,
+  `pane_title_bar.rs`). **A fault of 96.5**, found by the whole-branch review with a probe. When a bar appears or
+  goes, its pane's content moves by a row, but only the bar's rectangle was reported, and the pane's own layout
+  rectangle does not change. _Impact:_ after the option changes in an idle split tab, a row is covered or shown
+  twice until the resized screen arrives. _Scope:_ present the whole pane whose bar appears or goes. _Verify:_ change
+  the option with the screens unchanged. **Fixed in 96.7.** The
+  test presented only the two bars before the fix, and both whole panes after it, never the whole window.
+- **`96.C10` — A long folder path is searched on every frame** (`folder_name`, `pane_title_bar.rs`). **A fault of 96.5**,
+  found while answering whether the folder is cached. _Impact:_ a path a program reports once cost about 185,000
+  instructions a pane on every drawn frame. _Scope:_ find the name again only when the path's ends change, and search
+  bytes. _Verify:_ a stale name fails a test, moving from `/a/src` to `/b/src` redraws nothing, and the benchmarks under
+  "Task 96 cost". **Fixed in 96.7.**
 
 ---
 
-## Task 96 — Per-Pane Title Bar
+## Task 208 — Nix Binary Cache (Cachix)
 
-An optional per-pane title bar showing that pane's title, and possibly running command, CWD
-basename or PID. Inactive panes' titles are invisible today, which costs the user when they run
-`htop`, `cargo watch` or a remote session.
+**In v0.14.0** (maintainer, 2026-12-31), from `FUTURE_PLANS.md` C.7, which keeps the 2026-12-21 rulings
+and the facts about Cachix retention. From issue #677.
 
-**Scope corrected to Medium.** Recon found that reserving a title band requires three places to
-agree, and `pane_grid.rs:6-13` exists precisely so they cannot disagree:
+**Goal.** Users who install freminal from the flake download it instead of building it.
 
-1. `pane_content_rect` (`pane_grid.rs:129`) must subtract the band.
-2. Every caller of `pane_grid` must see the shrunken rect — the render loop (`app_impl.rs:3403`),
-   hidden-tab sizing (`hidden_sizing.rs:812`) and the window bench. Hidden-tab sizing matters:
-   Task 158 fixed a first-switch flash there.
-3. The band needs a multiplicity input, since `PaneMultiplicity::Single` returns the rect
-   unchanged today.
+The maintainer created the cache and added the repository secret, `CACHIX_DEPLOY`:
 
-Plus a new damage sample: pane **rect** changes are already covered by `ChromeLayoutSample`, but
-title, running state, CWD and PID changes are not, and need a `PaneBarSample` parallel to
-`TabBarSample` (`chrome_damage.rs:408`). Classification follows `freminal-damage-model` — a
-title change must not force a full-surface repaint by default.
+- `https://freminal.cachix.org`, public, zstd
+- `freminal.cachix.org-1:Dk3FSh3+2eo2T/KSBn/gxHAtSQI0NNXqa7kEaAIgqYM=`
 
-Data available GUI-side: `Pane::title` (`panes/mod.rs:189`, may be empty or `"Terminal"`),
-`Pane::child_pid` (`:248`, `None` on some platforms and for a held dead pane), and
-`TerminalSnapshot::cwd` (`snapshot.rs:551`, OSC 7 only — the `platform::read_cwd(pid)` fallback is
-a blocking OS probe and is **not** usable per frame). **Running command text was not confirmed to
-exist**: `CommandBlock` carries rows, exit code, cwd and timestamps, and whether a command is
-running can be inferred from `end_row: None`, but the lead must confirm the text is available
-before promising it. `extra_env` is **not** stored on `Pane` at all — it is used only at spawn —
-so the carried-over v0.9.0 idea of an `extra_env` badge needs a place to store it first.
+### Task 208 activation pass (2026-12-31)
 
-Open for the lead (`Q96.x`): always-on versus only-when-multiple-panes versus config-driven; band
-height in cells or a pixel band; focused-pane accent; and read-only versus affordances
-(close/zoom/rename). A rename affordance would fire B.75 (length caps for tab and group names).
+- **The package kept the whole Rust toolchain as a runtime dependency.** The closure on `x86_64-linux` was 2,516 MB;
+  without the toolchain it is 145 MB (both measured). The cause was 51 panic-location
+  strings in the binary that name `rust-default-1.101.0`. None of those 10 toolchain paths is on `cache.nixos.org`,
+  so a push would have uploaded them, about 458 MB compressed next to 37 MB for freminal, and every user would have
+  downloaded them. Anyone who installs freminal from the flake keeps them today. Fixed by 208.1.
+- **Why it happened, and why it can happen again.** The toolchain includes the standard library's source, so generic
+  library code compiled into freminal records its panic locations as paths inside the toolchain's store path. Nix treats
+  any store path found in an output as a runtime dependency. A build flag, environment variable or `env!` that embeds a
+  build input's path does the same, silently. `disallowedReferences` lists the toolchain, so it catches this case; a new
+  build input that must not be kept has to be added to that list.
+- **No CI job built the `aarch64-linux` Nix package**, although `docs/install.md` offers it. The arm64 runner only does
+  cargo builds and tests. `x86_64-linux` and `aarch64-darwin` are built by the `nix-build` job. The nightly and
+  release workflows build no Nix package.
+- **The flake's `nixConfig` reaches few users.** Nix ignores it when freminal is an input of someone else's flake
+  (Home Manager, overlay, NixOS) and for users the daemon does not trust. `nix.settings` is therefore the main route,
+  not the fallback. A downstream `inputs.nixpkgs.follows` usually changes the derivation and misses the cache.
+- **Runner-built paths match what users ask for.** The derivations from a git checkout and from the GitHub tarball
+  are identical, for both packages on all three systems.
+- **Users install two outputs, `freminal` and `terminfo`** (`nix flake show --all-systems`). The rest is not installed: two
+  checks, five dev shells, and the overlay and modules, which only refer to those two packages. `terminfo` is not in
+  freminal's closure, so it needs its own push.
+- **Who gets `terminfo`.** The NixOS module (`programs.freminal.terminfo.enable`) installs it, as `docs/install.md` and
+  `docs/terminfo.md` describe. The Home Manager module and the overlay install `freminal`, which carries its own copy of
+  the same files.
+- **What `terminfo` installs.** `xterm-freminal` and its alias `freminal`, each in both directory layouts:
+  `share/terminfo/x/xterm-freminal`, `78/xterm-freminal`, `f/freminal` and `66/freminal`. Run with an otherwise empty
+  environment, `tput` and `infocmp` find both names through `TERMINFO` and through `TERMINFO_DIRS`, and find neither
+  without them. That tried the letter layout; the hex one is for Apple's ncurses and was compared by bytes only.
 
-Inherited from Task 260, which owns no pane geometry: `260.C3` (Zoom Pane from the menu skips the
-`forget_sent_size` step the key path runs) and `260.C4` (the key path can mark a lone pane zoomed;
-reproduce, then guard). Details are in Task 260's cleanup entries.
+**How often the cache hits.** Calculated by replaying the 171 commits on `main` (first-parent) since 2026-11-30 against a
+simulated 06:00 UTC nightly:
 
-The cost is `rows × cell height` off every pane, roughly one row per pane at the default font,
-on every PTY resize. It has not been measured.
+| Who                            | Hit rate            | Why                                                     |
+| ------------------------------ | ------------------- | ------------------------------------------------------- |
+| CI's `nix-build` job           | 9 of 142 runs (6%)  | One derivation, so any source change rebuilds all of it |
+| Someone tracking `main`        | 52% of the time     | `main` moves on after the nightly                       |
+| A release tag or a nightly tag | Always, once pushed | The pushed commit is the tagged one                     |
+
+The cache does not speed up CI for code changes. All 9 hits were workflow or action-pin changes. The job takes 10
+minutes on Linux and 21 on macOS (CI, 2026-12-30).
+
+### Task 208 rulings
+
+By the orchestrator, 2026-12-31:
+
+- **`R208.1`** 208.1 lands first, and nothing is pushed without it. `disallowedReferences` makes a regression fail the
+  build.
+- **`R208.2`** `aarch64-linux` is published, and joins the required `nix-build` matrix. If its sandboxed tests fail, that
+  is reported, not worked around.
+- **`R208.3`** CI reads from the cache, although it rarely hits.
+- **`R208.4`** One reusable workflow, `nix-cache.yml`, pushes. The nightly and release workflows call it, and it can be
+  dispatched by hand, which pushes without creating a tag or a release. It fails when the secret is empty, and it
+  fetches every pushed path from the public cache without credentials and fails on a miss. It never runs the nightly
+  version bump, which would change the paths.
+
+By the maintainer, 2026-12-31:
+
+- **`R208.5`** Three release pins per system. Nightlies stay unpinned.
+- **`R208.6`** `CACHIX_DEPLOY` is a push token and Cachix holds the signing key, so there is no `CACHIX_SIGNING_KEY`.
+- **`R208.7`** The maintainer manages the storage quota. The cost of each push is stated below.
+- **`R208.8`** `terminfo` is pushed for all three systems and pinned on releases like `freminal`, so that an old release
+  does not lose its entry.
+- **`R208.9`** One dispatch after the merge. The orchestrator triggers it.
+
+### Task 208: what each push costs
+
+Compressed `FileSize` as the cache reports it after the first push.
+
+| Push                                 | `x86_64-linux` | `aarch64-linux` | `aarch64-darwin` | All three    |
+| ------------------------------------ | -------------- | --------------- | ---------------- | ------------ |
+| `freminal`                           | 36.8 MB        | 36.6 MB         | 34.3 MB          | 107.7 MB     |
+| Three pinned releases (calculated)   | 110 MB         | 110 MB          | 103 MB           | about 323 MB |
+| One release without 208.1, for scale | 495 MB         | not measured    | not measured     | about 1.5 GB |
+
+`terminfo` adds a few KB. The figure without 208.1 is measured for one system and multiplied.
+
+A nightly adds about 108 MB only when a package input changed since the last one; otherwise the paths are already there and
+nothing is uploaded.
+
+### Task 208: who can use the token
+
+**`R208.10`** (maintainer, 2026-12-31): `CACHIX_DEPLOY` is a secret of the `nix-cache` environment, whose deployment policy
+allows the branch `main` and tags `v*`, as `site-sync` does. The token was rotated and the repository secret deleted. As a
+repository secret, anyone who could push a branch here could have read it, because a branch can change the workflows it
+runs.
+
+Two guards look alike, and both stay:
+
+- **The environment's policy** keeps the token from every other ref, whatever the workflow on that ref says. A merge queue run
+  (`gh-readonly-queue/main/...`) matches neither rule, so a queued change cannot push.
+- **The first step of `nix-cache-push.yml`** turns a missing token into a failed run with a reason. If the `environment` line is
+  lost or misspelt, GitHub passes an empty string without an error. Its branch check names the refused ref in the log, but
+  protects nothing by itself, because a branch controls its own copy of the file.
+
+A dispatch on a `v*` tag is allowed by both, so a failed release push is retried on its tag, not from a branch.
+
+**Passing the secret by name is needed; do not tidy it away.**
+
+- **`R208.11`** (orchestrator, 2026-12-31, **withdrawn the same day**) removed the secret from the callers, because the job
+  names the environment and seemed able to read it alone. GitHub's documentation says otherwise: with `environment` on the job
+  of a called workflow, the caller must still pass the secret, and one that is not passed arrives as an empty string without
+  an error. A direct dispatch would have worked while the nightly and the release got no token.
+- **`R208.12`** (orchestrator, 2026-12-31) The job moves unchanged to `nix-cache-push.yml`, which can only be called.
+  `nix-cache.yml` keeps the dispatch and only calls it. The nightly, the release and the dispatch then take the same route to
+  the token, so one dispatch shows how the nightly will get it. The three call sites must stay in step: a change to one is
+  a change to all three. This follows the documentation; the first dispatch is the first test of it.
+
+### Task 208 subtasks
+
+- **208.1 — Keep the toolchain out of the closure.** `flake.nix`: `remove-references-to` on the installed binary, and
+  `disallowedReferences`. _Verify:_ closure size, the build failing with the removal taken out, and a panic that still
+  names its file and line.
+  **Done.** Closure 2,516,429,816 to 145,070,528 bytes, 19 paths, of which only freminal itself is not on
+  `cache.nixos.org`. With the removal taken out, the build fails and names the toolchain. The stripped binary runs and
+  reports a panic. A panic inside generic library code was tried in a small program built with the same toolchain: only
+  the hash changes to `eeee…`, and file, line and column stay. Built on `x86_64-linux` only; the pull request's CI is the
+  first build on the other two.
+- **208.2 — CI reads the cache and builds `aarch64-linux`.** `ci.yml`, job `nix-build` only. **Done;** the arm64 leg first runs on the
+  pull request.
+- **208.3 — `nix-cache.yml`.** Build, push, check, and pin on stable `v*` tags, with `cachix` from the flake's locked nixpkgs, so there is
+  no action to pin.
+  **Done.** It also refuses any branch but `main` and any tag but `v*`. The check is `assets/ci/check-nix-cache.sh`, which
+  downloads what the cache serves and verifies its hash and signature. Tried: it fails on the empty cache, on a forged key
+  of the right name and on an unknown path, and passes for a package on `cache.nixos.org`. Pins are
+  read back, and a retry does not use up a revision; that was tried against a stand-in for `cachix`, not the real one.
+  Pre-release tags (with a hyphen) are pushed but not pinned.
+  Split in two by `R208.12`: the job is in `nix-cache-push.yml`.
+- **208.4 — Call it from the nightly and release workflows.** A failed push shows as a failed run and does not hold back the
+  release. **Done.** The nightly's job is skipped only when there are no new commits or its CI job failed; the release's runs
+  on every `v*` tag. A failed push is retried by dispatching `nix-cache.yml`, on the tag for a release.
+- **208.5 — Users.** `nixConfig`, `docs/install.md`, changelog. **Done.**
+- **208.6 — Final review and full verification.** **Done.** Nothing blocking; five should-fix findings and eight nits. All are
+  fixed here but one: `208.C3`. The larger ones: the check only read the cache's listing, a failed pin lookup counted
+  as "no pin", and the install page was wrong for nix-darwin with the Determinate module and silent about older releases.
+- **208.7 — After the merge.** The dispatch (`R208.9`), then an install into an empty store with building disabled.
+
+### Task 208 verification ladder
+
+1. **On the pull request:** all three systems build. The push itself cannot be shown.
+2. **After the merge:** one dispatch on `main` proves the token, the push and the public download.
+3. **The next nightly** proves that it calls the workflow. It runs by itself, so merging authorises that push.
+4. **The v0.14.0 tag** proves the release call, and is the first time anything is pinned.
+
+An install without compiling can be checked without a clean machine, by using an empty store and `--max-jobs 0`. Tried
+before the first push: `hello` installs, and both freminal packages fail.
+
+### Task 208: the first push (2026-12-31)
+
+**The dispatch came first.** The first push was a dispatch of `nix-cache.yml` on `main` (run 52993927947, commit `48d9fb7c`),
+after the split, through the same call as the nightly. It is the first test of the caller route: the token arrived, two paths
+were uploaded for each system, and the check downloaded and verified both.
+
+**Install without compiling, `x86_64-linux`: passed.** `nix build` of both packages at `48d9fb7c` from GitHub, into an empty
+store with building disabled, took 12 seconds: both came from `freminal.cachix.org` and the 19 other paths from
+`cache.nixos.org`. The closure is 145,070,528 bytes with no toolchain in it, and `freminal --version` runs from that
+store. As a control, the same command without the freminal cache fails. With only the flake's `nixConfig` accepted, and no
+cache named on the command line, it also succeeds.
+
+**"All store paths are served" does not cover the same amount on every system.** The step lists the Nix closure of both
+packages: 20 paths on Linux and 3 on `aarch64-darwin` (freminal, `libiconv` and `terminfo`). That is expected, because on macOS
+freminal links to the system's own frameworks, which are not in the Nix store. The two pushed paths get the same full check
+everywhere: downloaded, hash and signature verified. The rest are only looked up on `cache.nixos.org`. So on macOS the step
+says nothing about the libraries freminal needs from the system, and on no system does it show that freminal starts.
+
+**Still open:** the install and launch on Apple Silicon (maintainer), the nightly's own run of the push, and pinning. The
+dispatch makes no pins, so pinning is untested until the v0.14.0 tag.
+
+### Task 208 cleanup entries
+
+- **`208.C1` — does the committed terminfo entry match its source?** _Checked 2026-12-31, for `R208.8`:_ **no drift.**
+  `tic -x` on `res/freminal.ti` into an empty directory gives the same bytes as all four committed files (ncurses
+  6.6.20251230). `res/terminfo.tar` and both built packages hold those bytes too. As a control, a source with a changed
+  colour count compiles to different bytes. CI already guards this: `source_compiles_from_stdin_to_the_committed_entry` in
+  `freminal-terminal-emulator/tests/terminfo_tree.rs` fails on a stale tree. **Closed,** nothing to fix.
+- **`208.C2` — the release procedure does not mention the cache.** _Found:_ 208.4. The `freminal-release` skill ends by
+  confirming what Deploy published, and does not say to check that the `Nix cache` job passed and that both packages are
+  pinned. _Impact:_ a failed push would show only as a red job. _Fix:_ add that check, and the retry by dispatching
+  `nix-cache.yml` on the tag. _Verify:_ by reading. **Closed** by PR #785, which added both to the `freminal-release` skill's
+  "Confirm the release published correctly" step, before the v0.14.0 tag as required.
+- **`208.C3` — `FUTURE_PLANS.md` C.7 still reads as a stub.** _Found:_ final review. It says "Stub" and lists the secret's name,
+  the systems and the pin count as open. _Fix:_ mark it activated and point here. **Closed:** C.7 now records delivery, and
+  the token's move out of a repository secret into the restricted `nix-cache` environment. Its Cachix retention facts
+  deliberately stay, because this section cites them rather than repeating them; they move to `DESIGN_DECISIONS.md` when this
+  plan is retired. **No design question is open there** — the three verification items above are tracked here, not in C.7, and
+  the Apple Silicon one is the maintainer's to run.
 
 ---
 
@@ -7824,6 +8604,80 @@ text is the same before and after, for linear and block selections. The timings 
 several runs each.
 
 **Dependencies:** Task 269 (its scaling tests). **Scope:** Small. **Owner:** Task 269's lead, once 269 is merged.
+
+---
+
+## Task 277 — Skip the Pre-Commit Test Run for Documentation
+
+**In v0.14.0** (2026-12-31), from a read-only audit of the pre-commit hooks. A commit of three documentation files ran the
+whole test suite: `xtask-check` has no file filter, so it runs `cargo xtask pc` for every commit. It was the only one of
+30 hooks at fault.
+
+### Task 277 rulings
+
+- **`R277.1`** (orchestrator) A list of files to skip, not of files to run on. An unlisted file still runs the hook, alone or beside
+  listed ones. The hook's own `files` is empty, so everything else keeps triggering it, `flake.lock` and
+  `rust-toolchain.toml` included; a list of files to run on would have to name every such trigger in advance.
+- **`R277.2`** (orchestrator) Not "skip Markdown". Tests read `docs/*.md`, `CHANGELOG.md`, the `ESCAPE_SEQUENCE_*.md` files and
+  `docs/vt/`, and `shell-integration/README.md` is compiled into the binary. All of these still run the hook.
+- **`R277.3`** (maintainer, replacing the orchestrator's first ruling) The shared repository, `pre-commit-checks`, is in scope,
+  but not inside this task. freminal takes a local override now and adopts the upstream mechanism when it exists.
+- **`R277.4`** (orchestrator) The list in `flake.nix` and the one in `ci.yml` name each other in comments. A test that starts to read a
+  listed file would be missed in both places, and freminal has less behind it than the other repositories with this hook:
+  six of the seven run it in CI over all files, while freminal's CI skips it (`SKIP=xtask-check`) and filters its Rust jobs by
+  the same list. The merge queue does not filter by path, but it skips every job when the pull request is up to date and
+  first in the queue. The first run certain to catch a wrong entry is the nightly's `cargo test --all`.
+
+- **`R277.5`** (orchestrator) A commit that deletes a source file and otherwise touches only listed files skips the hook. That is
+  accepted and documented, not fixed: see `277.C2`.
+
+So the list narrows the net for deletions, and the runs that do not depend on a commit's file names are load-bearing, not
+belt and braces: CI's test jobs, a local `pre-commit run --all-files`, and the nightly's `cargo test --all`.
+
+### Task 277 subtasks
+
+- **277.1 — The override.** `flake.nix`: the bundle's own `xtask-check` with `excludes`, through `extraHooks`. The bundle defines
+  the hook in `checks/rust.nix`, and `mkCheck` merges `extraHooks` over it last, so the override is what runs. The skipped
+  files are `Documents/**/*.md` except `ESCAPE_SEQUENCE_*`, `README.md`, `agents.md`, `ATTRIBUTIONS.md`, `LICENSE` and
+  `.opencode/`. `ci.yml`: a comment only. **Done.** In the generated configuration, that hook's `exclude` is the only
+  difference among all 31 hooks.
+- **277.2 — Proof by real commits.** Not by dry run, and not by a skip alone: a partial `extraHooks` entry, without the `//`
+  merge, deletes the hook without an error, and a deleted hook is skipped too.
+  **Done.** `git commit` with the installed hooks, the documentation-only case also on this branch and the rest in a scratch
+  clone:
+
+  | Commit                                      | `xtask-check` | Time  |
+  | ------------------------------------------- | ------------- | ----- |
+  | One `.rs` file                              | ran, passed   | 468 s |
+  | A listed document and a `.rs` file          | ran, passed   | 206 s |
+  | `docs/install.md`, which a test reads       | ran, passed   | 220 s |
+  | `Documents/FUTURE_PLANS.md` and `README.md` | skipped       | 2 s   |
+  | A skill under `.opencode/`                  | skipped       | 1 s   |
+
+  The first time includes building the clone from nothing.
+
+### Task 277: nothing the hook runs reads a skipped file
+
+All 57 files were deleted from a scratch copy, and `cargo xtask pc` was run there: it passed, with 22,691 tests run and none
+failed. A search of the sources agrees: the names appear only in text and in test data. The deletion would not show a
+reader that ignores a missing file; the search would.
+
+### Task 277 cleanup entries
+
+- **`277.C1` — replace the override with the upstream mechanism.** _Found:_ 277.1. The override is deliberately temporary: it
+  builds the bundle's Rust hooks a second time only to add a filter, and repeats the xtask arguments. _Impact:_ none today;
+  a change to those arguments has to be made twice. _Fix:_ once `pre-commit-checks` can express a filter for this hook (such as an
+  optional `xtaskExcludes`, empty by default), pass the list there and delete `extraHooks.xtask-check`. _Verify:_ the
+  generated configuration does not change. **Scheduled:** with the `flake.lock` bump that brings the upstream change, which
+  the orchestrator is having audited (`R277.3`).
+- **`277.C2` — a deletion does not run the hook.** _Found:_ the audit of `pre-commit-checks`, in prek's source; confirmed here
+  with prek 0.6.1. prek passes no name for a deleted file. _Tried in a scratch clone:_ deleting a crate's `lib.rs` together
+  with an edit of `README.md` is committed with `xtask-check`, `cargo fmt` and `cargo clippy` all skipped; without the list,
+  the same change runs `xtask-check` and fails. A commit that only deletes was skipped before the list too. _Impact:_ low:
+  the commit is accepted and the fault shows later. _Caught by:_ CI's test jobs, whose path filter does see deletions (`git diff
+  --no-renames --name-only`), a local `--all-files` run, and the nightly's tests. CI's own `--all-files` run leaves this
+  hook out (`SKIP=xtask-check`). **Closed,** accepted by `R277.5`: no filter on file names can fire on a deletion, and the
+  old protection was an accident of an unrelated file being in the commit.
 
 ---
 
