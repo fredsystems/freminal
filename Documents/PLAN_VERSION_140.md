@@ -77,8 +77,13 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
-| 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
-| 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
+| 266 | Keys Reach the Shell Past a Surface  | Medium | In progress   | Task 83 (found it)    |
+| 267 | A Covered Dialog Still Answers Keys  | Medium | In progress   | Task 83 (found it)    |
+| 268 | URL Detection Cost and Caps          | Medium | In progress   | None (security fix)   |
+| 271 | Line Feed With Left/Right Margins    | Small  | In progress   | 142, 195, 207, 213    |
+| 273 | Held-Writer Recording Test Hang      | Small  | In progress   | Task 259 (its tests)  |
+| 274 | A Time Limit for a Batch of Output   | Small  | In progress   | None (from 271.C1)    |
+| 275 | Pane Freeze When a Program Ends      | Medium | Stub          | Task 274              |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -3802,7 +3807,8 @@ By the orchestrator, 2026-12-29.
 - **`R83.24`** — the tab group editor's lost letter (see `R83.20`) also goes to **Task 266, after `R83.23` or together
   with it, never before.** Its extra frame is what hides the stray release in that editor, so removing the frame
   alone would expose it there. It is the smaller of the two, and so the tempting one to take first.
-- **`R83.25`** — a tab left with a list open can lose the first letter typed on return: `FUTURE_PLANS.md` B.127.
+- **`R83.25`** — a tab left with a list open can lose the first letter typed on return. Was B.127; fixed by
+  Task 266 (`266.C4`), with a test of the exact steps.
 - **`R83.26`** — the Save Layout prompt lost what was typed after Enter with no name, Tab, or a click elsewhere. Found
   by CodeRabbit on PR #759, reproduced by test (`dev` typed, the name still empty), and fixed: the field takes the
   focus back in every frame, before it reads that frame's text, unless an overlay of higher priority is open.
@@ -3955,22 +3961,10 @@ at the end.
 
 **Known gaps. Not new faults if you meet them:**
 
-- **A held key goes on into the shell after a list closes** (Task 266, item 1). Holding Enter past the choice sends more
-  Enters. In command history that can run the command it only meant to insert. Also before.
-- **Typing in the same frame as the shortcut goes to the shell, Enter included** (Task 266, item 3). For the palette, the
-  preset list, the search bar and command history. Hardly possible by hand unless the machine stalls. The same code was
-  there before: from reading.
-- **A keypad or media key in the frame that closes the search bar or the right-click menu reaches the shell** (Task 266,
-  item 2). Rare. The same code was there before: from reading.
-- **A program that asks for key releases sees one with no press** when Escape or Enter closes a list (Task 266, item 4).
-  Also before, for a list that had been open a while.
-- **The tab group editor loses the first letter** typed right after a key closes it (Task 266). Also before.
-- **A dialog under a prompt answers keys too** (Task 267). If a prompt comes up over Save Layout, or over the editor of a
-  tab's or a group's name, one key can act on both. With a layout name typed, Ctrl+Enter on the prompt also confirms that
-  name, and by reading that replaces a layout of the same name without asking. **Try it only with a name you do not mind
-  losing.** The same code was there before: from reading.
-- **A tab left with a list open loses the first letter** typed on returning to it (`FUTURE_PLANS.md` B.127). Also before,
-  with the layout list.
+- **Fixed since by Task 266,** with its own steps below: a held key going on into the shell, typing in the shortcut's
+  frame, a keypad key in a closing frame, a release with no press, and the tab group editor's first letter.
+- **Fixed since by Task 267,** also with its own steps: a dialog under a prompt answering the prompt's keys.
+- **Also fixed by Task 266:** a tab left with a list open losing the first letter typed on returning to it (was B.127).
 - **An action that is not grey may still do nothing**, such as Zoom Reset at the normal size (`FUTURE_PLANS.md` B.121).
 - **Save Layout, About and Welcome belong to the application**, so with two windows Save Layout opens in both
   (`FUTURE_PLANS.md` B.120). Also before: from reading.
@@ -5932,8 +5926,13 @@ command followed by 4 Enters. A quick tap is unaffected.
 **Command history is the serious case.** That surface promises to insert a command _without_ running
 it, and a held Enter runs it — a command the user chose not to run, running. It predates the palette.
 
-**A held Escape is expected to leak the same way.** Established by reading, not reproduced; this task
-reproduces it or disproves it.
+**A held Escape leaks the same way.** Reproduced on `11dad194` after all eight surfaces tried: palette,
+preset list, layout list, Save Layout, tab rename, tab group editor, search bar and command history.
+Held Enter leaks after the ones Enter closes: palette, preset list, rename, group editor and history.
+
+**Held keypad and media keys leak too, by another queue.** They never reach egui; they wait in
+`PerWindowState::pending_raw_keys` and are sent after the pane is drawn, so a fix of the egui path alone
+leaves a held keypad Enter leaking. Reproduced.
 
 **The fix: remember keys pressed while the terminal is held back, and drop their repeats until
 release.** The broader alternative — ignore any repeat whose press the terminal never saw — is
@@ -5950,7 +5949,8 @@ arriving in the first frame after the palette opens.
 ### Item 2 — keypad and media keys as search or the right-click menu closes (`R83.18`)
 
 **Measured by Task 83 under `R83.17`, and reproduced by test:** a keypad Enter in the closing frame
-reached the shell.
+reached the shell. Reproduced again here for the search bar, and for the right-click menu **when a click
+closes it**; Escape does not close that menu.
 
 **The mechanism.** These keys are delivered after the pane is drawn, by `deliver_pending_raw_keys`. By
 then the search bar or right-click menu has closed, and `raw_key_suppression` reads its state **as it
@@ -5970,25 +5970,21 @@ first-frame leak** that `R83.15` fixed for window overlays.
 ### Item 3 — shortcut, text and Enter arriving in one frame (`R83.19`)
 
 **If the shortcut, the text and Enter all arrive in a single frame, the surface opens but the shell
-receives the text and Enter.** Reproduced by test for the palette, the preset list, the search bar and
-command history: each one opened, and the shell received `dim` and Enter. It takes a slow frame or
-scripted input, and the shell can run what was typed.
+receives the text and Enter.** Reproduced by test for all eight surfaces: each one opened, and the shell
+received `dim` and Enter. It takes a slow frame or scripted input, and the shell can run what was typed.
+
+**Switching tab does it too, and worse.** Next Tab and then `dim⏎` in one frame runs `dim` in the **old**
+tab's shell, which the user has already navigated away from. Reproduced. New Tab is read, not run.
 
 **This does not break the one-owner rule, and that is why it is here rather than in Task 83.** The
 surface only opens at the end of the frame, so when those keys are read **the terminal genuinely does
 own the keyboard**. `R83.15`'s fault was the opposite case: the surface was already open at the start of
 the frame and the terminal still received the keys.
 
-**The fix is an open decision, and it carries a hazard.** Two candidates:
-
-- **Drop the rest of that frame's typing.** Simple; loses what the user typed.
-- **Pass it to the surface that opened.** Better for text — `nt⏎` to the palette is what the user
-  meant — but **passing _Enter_ on recreates this task's own headline fault**: in command history Enter
-  lands on confirm, and a dialog's Enter commits whatever default is in the field. **A command the user
-  chose not to run, running.**
-
-**Whoever takes this task decides, possibly by treating text and Enter differently. Neither candidate
-is pre-approved.**
+**The fix, ruled (`R266.1`, `R266.2`): pass text, never Enter.** See the rulings below. Dropping the
+frame's typing would lose what the user meant; passing _Enter_ on would recreate this task's own
+headline fault, since in command history Enter lands on confirm and a dialog's Enter commits whatever
+default is in the field.
 
 ### Item 4 — a key release with no press before it (`R83.23`)
 
@@ -6023,6 +6019,193 @@ pane is drawn (item 2), keys read before the surface exists (item 3), a release 
 press (item 4), and one surface still holding an extra frame (item 5). A fix for one does not imply a
 fix for another — **except items 1 and 4, which share one fix, and item 5, which must follow item 4.**
 
+### Rulings (2026-12-30)
+
+- **`R266.1` — item 3 passes text, never Enter.** Text after the shortcut, up to the first key that is not
+  text, goes to the surface that opened. That key and everything after it in the frame are dropped: `dim⏎`
+  leaves `dim` in the filter, waiting for a deliberate Enter. If nothing opened, the text goes to whatever
+  has the keyboard next, still without Enter.
+- **`R266.2` — the same rule for shortcuts that change tab or pane.** New Tab is reproduced before it is
+  fixed, or the task says that it could not be.
+- **`R266.3` — see Task 267.** It replaces that task's rule.
+- **`R266.4` — the missing release is `FUTURE_PLANS.md` `B.132`.** A program that saw a press never gets the
+  release when the key goes up under a surface. Not fixed here: it means sending input while the terminal
+  is held back, which every item here is stopping.
+- **`R266.5` — file scope.** The test harness, `group_editor.rs`, `menu.rs` and `window_overlay.rs` are
+  added. `app_impl.rs` and `window.rs` are added on condition that the exact regions are reported before
+  either is edited, because Tasks 96 and 259 need `app_impl.rs` too. Whoever merges second re-runs the
+  whole check set.
+- **`R266.6` — Task 267's overwrite gate is met.** See there.
+- **`R266.7` — one added argument to the `deliver_pending_raw_keys` call in `app_impl.rs`,** and nothing more
+  there without asking first. It carries the window's record of withheld keys, for 266.2b.
+  _As built:_ an eighth argument trips clippy's limit, so the first argument is replaced instead of one added:
+  the queue and the window's record travel together. One line of the call, in the granted lines.
+- **`R266.9` — that replacement is within `R266.7`.**
+- **`R266.8` — `resolve_key_pass` in `window.rs` and its doc comment,** for 266.5. The comment is corrected in
+  the same change if the change makes it wrong.
+- **`R266.10` — Settings, New Window and Quit follow `R266.1`.** Settings and New Window open a separate window,
+  so the text cannot follow the keyboard there: it goes to the old terminal, where the user was looking when
+  they typed it. Enter is dropped, because nothing is ever committed on the user's behalf. Quit is the sharpest
+  case: its dialog must not take an Enter aimed at a shell.
+- **`R266.11` — a paste in the shortcut's frame is dropped,** with everything after it, as a key that is not text.
+  _Known cost:_ a user who presses a shortcut and `Ctrl+V` in one frame pastes nothing and must paste again. It
+  is rare, visible and recoverable, since the clipboard still holds the text. A command run by a pasted newline
+  is not.
+  _Two more costs, accepted by the maintainer:_ a shortcut tapped twice in one slow
+  frame runs once, because the second tap is a key that is not text. And a key first pressed in the single frame after a
+  menu closes does nothing until it is let go; before, its press was lost but its repeats arrived. Letting the repeats
+  through would send a program repeats and a release for a press it never saw, which is item 4, and that is a worse fault
+  than a lost keystroke.
+- **`R266.12` — a surface that cannot take typing in its first frame is reported, not worked around.** Holding
+  the text for another frame is a different design and the maintainer's call.
+- **`R266.13` — tab rename and the tab group editor ask for focus before their field is drawn.** They were the two
+  that lost their first frame of typing, with or without a shortcut, so it gets its own changelog entry. Rename
+  asks early in its first frame only: something else taking the focus still cancels it.
+- **`R266.14` — on macOS, text composed with Option is kept after a shortcut.** With the default
+  `macos_option_as_alt = "none"`, Option+B types `∫`. The terminal would send that as plain text, so it is kept and
+  no Alt chord ends anything. Ending the text there would lose `∫c` from `a∫c` typed right after a shortcut. With the
+  option set to `both`, Option+B is Alt+B and ends the text, as Alt+B does on every other platform.
+  _What CI found:_ on PR #770 `a_letter_typed_with_alt_ends_what_is_kept` failed in the macOS jobs only
+  (`Test macos-latest` 163606197511, `Nix package macos-latest` 163606197368), with `"abc"` against `"a"`. **The behaviour
+  was always correct.** The test had assumed the other platforms' rule. The rule itself was already covered for both
+  settings by `a_key_is_text_when_the_terminal_would_send_its_text`, which passes everywhere.
+  _Evidence, reproduced on Linux:_ the platform rule is a plain value (`HostPlatform::CURRENT`), so it was forced to
+  macOS in a separate copy. The same single test failed with the same `"abc"` against `"a"`, and the other 6,806 `freminal`
+  tests passed. The new test covers both settings and is skipped nowhere. Its prototype passed as built and with macOS
+  forced, and failed for each rule broken in turn: composed text no longer kept on macOS (`a` for `a∫c`), and Alt no longer
+  ending the text elsewhere (`abc` for `a`).
+  _What this does not prove:_ the test builds its key events by hand. That a Mac sends `∫`, or `b` with Option as Alt,
+  comes from our own documentation of winit, not from a Mac: hands-on step 8. No local check runs this code on macOS.
+  `cargo xtask check-macos` leaves out the `freminal` crate and only runs clippy. Only the macOS CI jobs run it.
+
+### Task 266 Subtasks
+
+Every new test is proved by breaking the code it covers, one break at a time, **in a separate copy of the
+tree**, so that an interruption cannot leave a break in the worktree. One did, in 266.2. The copy is
+refreshed from the worktree with new file times (`rsync -a --checksum --no-times`): with the old times cargo
+takes a restored file for unchanged and runs the last broken build again. The full diff is
+still read before each commit. What reaches the shell is
+asserted as the exact bytes, with a terminal drawn.
+
+- **266.1 — The frame harness as its own test module.** _Scope:_ `gui/command_palette.rs` (tests only), a new
+  `cfg(test)` module `gui/live_window.rs`, its `mod` line in `gui/mod.rs`. Move `Live` and its helpers; add
+  key records, keypad and media keys, and saving a confirmed layout name into a library of the test's own.
+  No existing assertion changes. _Verify:_ the same tests pass, by name and count.
+  **Done.** 55 palette tests before and after, by the same names; 6 new ones for what the harness gained.
+- **266.2 — Items 1 and 4, egui keys.** _Scope:_ `terminal/held_keys.rs` (new), `key_input.rs`, `input.rs`,
+  `widget.rs`. One window-wide record of the keys that went down while the terminal was held back. Their
+  repeats and their release are dropped, before the binding map is asked. A fresh press or the window
+  losing focus clears an entry. A key the program saw pressed keeps repeating. A bound key's release stays
+  dropped when a surface was open in between.
+  **Done.** `HeldKeys` replaces the bound-key list. Tested for held Enter and Escape on all eight surfaces, to
+  the exact bytes, with a legacy program and with one reporting event types. 11 breaks, each caught.
+- **266.2b — Items 1 and 4, keypad and media keys.** _Scope:_ as 266.2, and the one call of
+  `deliver_pending_raw_keys` in `app_impl.rs`, which has to pass the same record. Same rule, other queue.
+  **Done.** Before it, a held keypad Enter leaked in all 32 cases tried: eight surfaces, down before or in the
+  closing frame, two kinds of program. History sent `ls` and then four Enters. 9 breaks, each caught.
+- **266.3 — Item 2.** _Scope:_ `widget.rs`. Keypad and media keys are held back when a surface of the pane was
+  open as the pane was drawn, or is open now.
+  **Done,** without `app_impl.rs`: the pane's render cache remembers it. 7 breaks, each caught. A keypad key in
+  the frame whose shortcut opens search or history is item 3's, and 266.5 has to cover it (read, not run).
+- **266.4 — Item 5, only after 266.2 and 266.2b.** _Scope:_ `group_editor.rs`, and `window_overlay.rs` if the
+  hold needs it. `abc` after the editor closes is `abc`.
+  **Done** in `window_overlay.rs`: the closing frame alone is held, and the redraw report is untouched. With the
+  extra frame gone and `HeldKeys` disabled, the group editor leaks releases and repeats; with it, none.
+- **266.5 — Item 3, by `R266.1` and `R266.2`,** once the `app_impl.rs` regions are reported.
+  _As built, beyond `R266.1`:_ the release of a key the program saw pressed is still sent. Alt+letter (on macOS
+  only when Option acts as Alt, `R266.14`) and a second shortcut end the text; dead keys and Compose do not (from winit's source, not a real keyboard). An input
+  method's event ends it. Paste is itself such a shortcut, as its prompt may open: an Enter in the same frame as
+  `Ctrl+Shift+V` is dropped.
+  **Done.** New Tab reproduced: the old pane got `ls` and Enter. All nine text fields take typing in their first
+  frame. 41 breaks, each caught.
+- **266.6 — Callgrind, changelog, hands-on steps.** **Done.** Six changelog entries, all for faults in v0.13.4.
+  _Callgrind,_ instructions per headless pass of the terminal widget, `11dad194` against 266.5, two runs each, alike to
+  within seven instructions per frame. A throwaway probe, because no benchmark covers the key path:
+
+  | Pass               | Before | After  | Change |
+  | ------------------ | ------ | ------ | ------ |
+  | Nothing typed      | 30,043 | 30,450 | +1.4%  |
+  | A letter           | 35,470 | 36,005 | +1.5%  |
+  | A keypad digit     | 32,147 | 32,662 | +1.6%  |
+
+  **Not a whole frame:** one 40 by 12 pane whose content does not change, `FreminalTerminalWidget::show` inside an
+  empty egui pass, plus the test harness's own bookkeeping. No `App::update`, no tab bar or other chrome, no
+  paint callback, no GL and no present. It cannot serve as the cost of a frame.
+
+  `resolve_key_pass`, once per window pass and outside those numbers, costs a few hundred instructions either way,
+  too noisy between runs to give a change.
+
+### Task 266 hands-on steps
+
+**No one has tried any of this on a real keyboard yet** (2026-12-30). It is known from tests that draw frames without a
+window. "Before" is `main` at `11dad194`, and v0.13.4. Use the setup of Task 83's steps, with Rename Tab on a key.
+
+**A slow frame, for steps 4 to 8.** The keys have to be read together, which a hand cannot time. From a second terminal
+that is not freminal, run `sleep 3; kill -STOP PID; sleep 6; kill -CONT PID` with freminal's process id. Type while it is
+stopped. Whether the compositor keeps the keys and delivers them together is **from reading, not tried**. If they arrive one
+frame at a time, the step passes without proving anything.
+
+1. **A held Enter.** _Do:_ with `cat` running, open each of these and hold Enter for two seconds to close it: command
+   history, the layout list, Rename Tab, the tab group editor. _Expect:_ `cat` shows no empty lines, only the command
+   chosen from history. Release Enter and press it again: one empty line. _Before:_ **fails,** measured by test.
+2. **A held Escape, and keypad Enter.** _Do:_ the same with Escape, with `cat -v` running, also for the search bar. Then
+   choose an entry of a list with the ordinary Enter and keep holding it: keypad Enter does not reach a list. Last, hold
+   keypad Enter with the right-click menu open and click to close the menu, which Escape does not close. _Expect:_ no `^[` and no empty lines.
+   _Before:_ **fails,** measured by test.
+3. **First letters.** _Do:_ open Rename Tab and type at once; the same for the tab group editor. Close the editor with
+   Enter and type `abc` at once. _Expect:_ every letter in the name, and `abc` in the shell. _Before:_ **fails,** measured
+   by test, but only if the letter comes in the very next frame.
+4. **Text after a shortcut.** _Do:_ in a slow frame press `Ctrl+Shift+P`, type `zoom` and press Enter. The same with
+   `Ctrl+Shift+F`, `Ctrl+Shift+M` and `Ctrl+Shift+T`. _Expect:_ `zoom` is in the filter, the search bar, the history list
+   or the new tab's prompt. Nothing has run, and the old shell has nothing. _Before:_ **fails:** the old shell runs `zoom`.
+   Measured by test.
+5. **Settings and New Window.** _Do:_ in a slow frame open Settings, type `zoom` and press Enter. _Expect:_ the window
+   opens and `zoom` waits at the old prompt, not run. _Before:_ **fails:** it is run. Measured by test.
+6. **A paste after a shortcut.** _Do:_ in a slow frame press `Ctrl+Shift+T`, then paste. _Expect:_ nothing is pasted; pasting
+   again works. This is the known cost of `R266.11`.
+7. **Accents.** _Do:_ in a slow frame press `Ctrl+Shift+F`, then type `été` with a dead key, and again with the
+   Compose key. _Expect:_ `été`. **The tests imitate the events winit's source describes; no real keyboard has been
+   used.** With an input method such as fcitx or ibus the `é` may still be lost, because its events end the text.
+8. **Option on a Mac.** _Do:_ on macOS, in a slow frame open search by its shortcut and type `a`, Option+B, `c`. Do it with
+   `macos_option_as_alt` set to `none` and then to `both`. Then, with `none`, open search the same way and type Option+E
+   followed by `e`. _Expect:_ `a∫c` with `none`, `a` with `both`, and `é` for the dead key; nothing in the shell.
+   **The test builds its key events by hand, and no Mac has been used.** That a Mac sends `∫` comes from our own
+   documentation of winit. The test does not cover Option+E at all.
+9. **Modifiers are let go.** _Do:_ in a program that shows key releases (`kitten show-key -m kitty`), press and release
+   `Ctrl+Shift+T`, then go back to its tab. _Expect:_ normal typing there, with no Ctrl or Shift left held. _Before:_ passes;
+   this checks that Task 266 did not break it.
+10. **Rename still cancels.** _Do:_ rename a tab, type, and click the terminal. _Expect:_ the old name is back. _Before:_
+   passes; same reason.
+
+**Left out on purpose:** the wheel with Ctrl+Super under the search bar (`266.C1`) and focus loss in the frame of a keypad
+press (`266.C3`), which tests cover. A held Paste key (`B.133`) and the missing release (`B.132`) are not fixed.
+
+### Task 266 Cleanup
+
+- **`266.C1` — Ctrl+Super+wheel zoomed under the search bar.** _Found:_ 266.2, `terminal/widget.rs`. In a plain
+  terminal Super keeps the wheel from zooming. With the search bar open the scroll code was handed the key
+  table after the pane had taken it out, so it never saw Super held. _Fix:_ hand it the table that was taken.
+  _Verified:_ the test fails for the search bar without the fix and passes for the plain terminal.
+  **Fixed with 266.2.**
+- **`266.C3` — a keypad key pressed in the same held-back frame as a focus loss stays withheld.** _Found:_
+  266.2b's implementer; read, not run. The other keys are put in order with the focus loss; the keypad queue is
+  not, although its records carry their position. _Impact:_ very low: if the key is still down when the window
+  has focus again, its repeats are dropped until it is pressed anew. _Approach:_ skip a record queued before the
+  frame's last focus loss, as for the other keys. _Verify:_ by test, in both orders. **Fixed** with 266.4.
+- **`266.C4` — a pane that comes back into view loses its first frame of typing.** _Found:_ 266.5, by test. A pane
+  last drawn while held back keeps its one-frame tail while hidden. _Impact:_ low: a dialog closed in the same
+  frame as a tab switch, then `ab` typed on return, gives `b`. _Approach:_ the tail applies only if the pane was
+  drawn in the frame before, in `terminal/widget.rs`. _Verify:_ by test, for tabs and for a zoomed-out split.
+  **Fixed** with 266.5.
+- **`266.C2` — a held Paste key can paste into the terminal after a surface closes.** _Found:_ 266.2's
+  implementer; read, not run. **Home:** `FUTURE_PLANS.md` `B.133`, because the fix is in `freminal-windowing`,
+  which this task does not touch, and because the record of withheld keys cannot see it.
+
+- **`266.C5` — opening an editor with Space typed the space into its name.** _Found:_ whole-branch review, by probe: the group
+  was named with a single space. Save Layout, opened from its menu, did the same. _Fix:_ the space that the opening press
+  types is dropped. The tab's right-click menu needs nothing, because its editors first draw in the next frame.
+  **Fixed,** in its small form: see `R267.3`.
+
 ---
 
 ## Task 267 — A Covered Dialog Still Answers Keys
@@ -6044,17 +6227,22 @@ the same code, read rather than run.
 | Typing, where the prompt has no text field | Goes into the name behind it |
 
 **It can destroy a file.** If a layout called `dev` already exists, saving replaces it **without
-asking**. The harness showed the name being confirmed; the overwrite itself is read from the save code
-and must be reproduced before the fix is called complete.
+asking**. **Reproduced (`R266.6`):** an existing `dev.toml` was replaced, by `Ctrl+Enter` and also by plain
+Enter with the prompt still open. The harness passed the confirmed name to the real save function, as the
+app does; `App::update` itself was not run (`FUTURE_PLANS.md` `B.126`).
 
 **It reaches users.** From reading: a paste can arrive late, closing a window can ask for confirmation,
 and a program can raise a permission prompt at any moment.
 
-**It is not only Save Layout.** The tab rename and tab group editors do the same, and they also fight a
-paste prompt for focus, so typing reaches neither.
+**It is not only Save Layout.** The tab rename and tab group editors answer keys under a prompt too.
+`Ctrl+Enter` commits the group name; it leaves a rename open. That they fight a paste prompt for focus so
+that typing reaches neither was **not reproduced**: clicking the prompt had already closed the editor, and
+the typing reached the paste. About and Welcome ignored every key tried while covered, so three dialogs is
+the whole list.
 
-**The rule to implement: a covered dialog reads no keys and gives up its text focus.** One rule, all
-three dialogs.
+**The rule (`R266.3`): a covered dialog reads no keys, ignores clicks, and does not treat being covered as
+losing focus.** One rule, all three dialogs. The first wording, "reads no keys and gives up its text
+focus", would have made rename discard the name, because rename treats lost focus as cancel.
 
 **Two smaller faults belong with it:**
 
@@ -6063,6 +6251,1043 @@ three dialogs.
 
 **Not a security advisory.** The input is the user's own keystrokes, not terminal output, so it is not a
 trust-boundary fault — but it is data loss and that is why it is scheduled rather than deferred.
+
+### Task 267 Subtasks
+
+- **267.1 — The rule, for all three dialogs.** **Done.** _Scope:_ `menu.rs`, `group_editor.rs`, `window_overlay.rs`.
+  The overwrite of an existing layout is a regression test, against a library of the test's own. A covered dialog is
+  drawn disabled, so it is greyed out. `what_the_dialogs_do_with_a_key_agrees_with_the_owner` listed seven cases of the
+  fault as expected; it now expects none, and counts the cases that act so that it cannot pass on silence.
+- **267.2 — The two smaller faults.** **Done,** in the same commit, because both use its helpers. _Scope:_ `menu.rs`.
+- **267.3 — Changelog, hands-on steps, whole-branch review, full verification.**
+
+**Procedure, for any lane: a reviewer and a commit hook must not share a target directory.** Here the reviewer's build
+removed the test binary while the hook was running it, and 683 tests failed with "No such file or directory". It was not
+a fault in the code. A reviewer runs cargo in a copy of the worktree with a target directory of its own.
+
+### Task 267 Rulings after the review
+
+- **`R267.1` — B-numbers are given out by the orchestrator.** `B.136` and `B.137` are Task 96's; this lane's next is `B.138`.
+- **`R267.2` — every prompt needs its own key press.** A repeat must not answer a question about running pasted text that
+  the user has not read, which is what the paste guard is for. It stays in the backlog as `B.135`.
+
+- **`R267.3` — `266.C5` is reduced to dropping the space.** The first version also held whatever was typed in the opening
+  frame and handed it to the editor. It was correct, and its tests showed that the text reached neither a wrong editor nor a
+  later one. It was not worth its place in a shared module: it helps only when the opening press and the next letter share a
+  frame, which a person reaches only in a stalled window, and the cost there is one letter in a name field.
+  _What is given up:_ in such a frame, letters typed after choosing Rename Tab or Add Tab to New Group from a tab's
+  right-click menu are lost, as before. Space **held** past the key-repeat delay still types spaces into the name; they are
+  in plain sight and easy to delete.
+- **`R267.4` — that lost letter gets no backlog number,** because one would declare an intent to fix it. A user reporting it
+  is the reason to look again.
+
+- **`R267.5` — after a shortcut, a repeat is ignored only if its key was withheld and was not first pressed after the
+  shortcut.** The handoff puts every key pressed after the shortcut on the withheld list, so asking that list alone would
+  turn a held `a` from `aa` into `a`: one lost keystroke for another. One method answers for all three paths, because the
+  fault was that `HeldKeys::admit` asked and the handoff's paths did not. Pressing another key usually stops the first one
+  repeating, so it should be hard to reach by hand; that is **from memory, not a test**.
+- **`R267.6` — two keys can share an event position, and their order is then kept as far as it is known.** The windowing
+  layer takes keypad keys before egui sees them, so they add no event and do not advance the position. Within one queue
+  the order of arrival is known. When one key from each of the two queues is at the same position, it **cannot be known in
+  this code**, and the comment there says so. The guarantee is that an Enter is never carried, whichever came first.
+  Tested with one key from each queue, an Enter in either. _What it does meanwhile:_ text from egui's side is carried and
+  keypad text is dropped, whichever of the two came first.
+  _Why no test found it:_ every test with two keypad keys had a letter between them.
+- **`R267.7` — the keypad in lists and text fields is `FUTURE_PLANS.md` `B.139`,** from reading, and outside this task.
+
+**A hands-on step that cannot be done.** The second review said that keypad Enter chooses a list entry, and it went into
+step 2 of Task 266 unchecked. It never reaches a list. A step that cannot be done is worse than none: whoever tries it
+cannot tell whether the feature or the instruction is broken. A claim about what a key does is checked in the code before
+it becomes a step.
+
+### Task 267 Cleanup
+
+From the whole-branch review. All but the test in `C4` are also on `main`, by reading.
+
+- **`267.C1` — with a prompt open, Space reached past it and could close a tab.** _Found:_ whole-branch review, for menu
+  entries; by test it was every focused button of the menu bar and tab bar too: close a tab, open one, switch tabs, open a
+  menu. That is a destructive action taken while the user believes they are answering a question. _Cause:_ egui clicks a
+  focused widget on Space as well as Enter, and only Enter and Escape were kept from the bars. _Fix:_ Space is kept from
+  them as well. The prompt's own buttons and text field still get it. **Fixed.**
+- **`267.C2` — one Enter answers a prompt and also runs an entry of the terminal's right-click menu.** _Found:_ by probe,
+  with Select All; its entries include Paste. _Cause:_ `render_context_menu` in `terminal/widget.rs` knows nothing of the
+  prompt. _Fix:_ the menu is drawn disabled while anything holds the terminal, a menu or a tab drag included. A click ran
+  the entry too, and no longer does. _Verified_ by test for prompts and lists, with keys and clicks; for menus and drags
+  it follows from the same value and is not tested. **Fixed.**
+- **`267.C3` — a held Ctrl+Enter confirms one prompt and then the next one queued.** _Found:_ by probe, with a close prompt
+  and then a paste prompt. **Home:** `FUTURE_PLANS.md` `B.135`. **`R267.2`:** every prompt is to need a press of its own.
+- **`267.C4` — nothing tested that the rename editor forgets it was covered.** _Found:_ removing that line broke no test,
+  though another field taking the focus then no longer cancels a rename. **Fixed:** tested for another field, a click and Tab.
+
+**Left as it is:** letters typed while a menu is open over Save Layout go into the name. The menu uses Enter, Escape and
+Space, not letters, and the prompt is not covered by it.
+
+### Task 267 hands-on steps
+
+**No one has tried any of this by hand yet** (2026-12-30). It is known from tests that draw frames without a window.
+"Before" is `main` at `11dad194`, and v0.13.4.
+
+**Setup.** Save a layout called `dev` first and keep a copy of `dev.toml` elsewhere, because on an older build step 1
+replaces it.
+To raise a prompt over a dialog, copy some text, run the line below, and open the dialog while it sleeps. The program
+asks to read the clipboard, which prompts by default; Escape denies and Ctrl+Enter allows, after a moment. That this
+line raises the prompt is **from reading**.
+
+```sh
+sleep 5; printf '\e]5522;type=read;dGV4dC9wbGFpbg==\e\\'
+```
+
+1. **A prompt over Save Layout.** _Do:_ type `dev` in Save Layout and wait for the prompt. Type letters, press Enter, then
+   Escape. Again, answering with the prompt's confirm key. _Expect:_ Save Layout goes grey and keeps `dev`, only the
+   prompt answers, and `dev.toml` is unchanged. Then Enter saves. _Before:_ **fails:** the file is replaced. Measured by
+   test.
+2. **The same over Rename Tab and the tab group editor.** _Expect:_ the name typed so far stays, and typing goes on in the
+   field as soon as the prompt is gone. _Before:_ **fails.** Measured by test.
+3. **Clicks.** _Do:_ with the prompt up, click the greyed dialog's buttons and the terminal beside it. _Expect:_ nothing
+   happens. _Before:_ **fails.** Measured by test.
+4. **A held key.** _Do:_ answer the prompt with its key and keep holding it for two seconds. _Expect:_ the dialog
+   underneath stays open. _Before:_ **fails.** Measured by test.
+5. **A menu over Save Layout.** _Do:_ open Save Layout, then a menu, and press Escape twice. _Expect:_ the first closes the
+   menu, the second the prompt. _Before:_ **fails:** one Escape does both. Measured by test.
+6. **An empty Enter.** _Do:_ in an empty Save Layout press Enter and at once type `dev`. _Expect:_ `dev`. _Before:_ fails only
+   if the `d` comes in the same frame as the Enter.
+7. **Space past a prompt.** _Do:_ have two tabs and About open. Press Tab until the active tab's close button is focused,
+   raise the prompt (with `sleep 15`, for the time this takes), and press Space. _Expect:_ no tab closes. Then Tab to one of the prompt's own buttons: Space works it.
+   _Before:_ **fails:** the tab closes. Measured by test.
+8. **The right-click menu under a prompt.** _Do:_ open the terminal's right-click menu, raise the prompt, and click Paste
+   beside it. _Expect:_ the menu is grey and nothing is pasted. _Before:_ **fails.** Measured by test.
+9. **How it looks.** _Do:_ look at a greyed dialog under a prompt, in a light and a dark theme. _Expect:_ it is readable and
+   plainly inactive. **This is a visible change;** no test judges it.
+
+---
+
+## Task 268 — URL Detection Cost and Caps
+
+**New, 2026-12-30, found by an audit of what URL detection costs. In released versions**, so it gets a
+security advisory, written by the orchestrator and published by the maintainer. There is no backport to
+v0.13.4.
+
+**The fault.** Finding plain-text URLs took time that grew with the square of the text. Output of 411 KB
+froze its pane for over 40 seconds, and again after every later change, however small. Detection is on by
+default and needs nothing from the user.
+
+Three steps were quadratic on the pane's PTY thread, and one on the GUI thread:
+
+1. Trimming a URL's end counted its brackets again for every character trimmed.
+2. Placing found URLs searched all format tags, and all rows of a wrapped line, again for each URL.
+3. Comparing a row with the previous frame compared a URL's whole text again for every tag inside it.
+4. Shaping hashes a URL's whole text for every tag inside it (`hash_line` in `shaping.rs`). This runs on the **GUI
+   thread**, so it stops every window. The limit on a URL's length bounds it for detected URLs. The hashing itself is
+   unchanged and belongs to Task 270, because declared links reach it too.
+
+### Task 268 rulings
+
+- **`R268.1`** — the linear splice (step 2) is part of this task.
+- **`R268.2`** — limits of 8,192 bytes for one URL, 8,192 for one row and 65,536 for one wrapped line. Text over
+  a limit gets no link. A URL is never shortened to fit, because a shortened URL is a different address. The line limit
+  applies only when a URL may run from one row into the next; otherwise each row keeps its own links. `268.C4` is a
+  shortening at the window's edge, which these limits do not prevent.
+- **`R268.3`** — detection is not tied to a held modifier: the right-click menu offers "Open URL" and "Copy URL"
+  without one. The plain click that sometimes opens a link is therefore a separate defect, looked at after this task.
+- **`R268.4`** — no cache is added. Each row already keeps its URLs until it changes. Only wrapped lines are searched
+  again, and `268.C1` removed the needless repeat.
+- **`R268.5`** — whether lazy detection would change shaping is answered below. Lazy detection is not part of this task.
+- **`R268.6`** — the cost under continuous output is accepted. There is no limit per snapshot.
+- **Split with Task 270:** this task covers URLs found in text; Task 270 covers links a program declares (OSC 8).
+
+### Task 268 work
+
+| Commit subject                                         | What it does                                         |
+| ------------------------------------------------------ | ---------------------------------------------------- |
+| trim a detected URL's tail in linear time              | Step 1                                               |
+| place detected URLs in one pass over the tags and rows | Step 2                                               |
+| read a URL's text once a row when comparing frames     | Step 3, found by measuring after the first two       |
+| limit how much text is searched for URLs               | `R268.2`, with tests at each limit and one byte over |
+| search a wrapped line once when the first row changes  | `268.C1`                                             |
+| benchmark, fuzz seeds, changelog, naming               | See "Task 268 tests, benchmark and fuzzing"          |
+
+### Task 268 measurements
+
+Instructions per update in a 200x50 window. "Weak target" times are **derived**, not measured: they assume 1.5
+billion instructions a second, and the range covers 1.0 to 2.5 billion.
+
+| Update                                             | Instructions | Weak target (derived) |
+| -------------------------------------------------- | ------------ | --------------------- |
+| One changed cell in ordinary text                  | 315,233      | 0.2 ms                |
+| Full redraw of ordinary text                       | 1,556,273    | 1 ms                  |
+| One batch of an ordinary output flood (266 KB)     | 69.5 million | 46 ms (28 to 70)      |
+| Worst capped redraw found, crafted for the purpose | 88.7 million | 59 ms (35 to 89)      |
+
+- **Ordinary redraws got 6% cheaper** (1,659,538 before).
+- **The last row is the worst found, not a proven maximum**, for crafted input in one pane, on that pane's own
+  thread. The pane recovers when the output stops. A key typed meanwhile can wait for the update in progress and then
+  its own, so its echo takes up to 70 to 180 ms on the weak target (derived). The cost grows with the number of rows.
+- **Continuous output can hold a pane there.** Up to 65 reads of 4,096 bytes join one update (read, not run), but
+  nothing limits how often updates run. Rewriting all 50 rows takes only 441 bytes. That is 1.3 times the cost of an
+  ordinary flood.
+- **Whether a busy pane's own thread slows the GUI is reasoned, not measured.** Each pane has one thread and no
+  thread priority was found, so one busy pane leaves the other cores free.
+
+Before the fix, on builds of the released versions, while the machine was busy with other work:
+
+| Version | 411 KB with text sizing (OSC 66), 200x50 | One line of `)`, 400x100, no OSC 66 |
+| ------- | ---------------------------------------- | ----------------------------------- |
+| v0.13.2 | Not possible: no text sizing             | 0.53 s for each 8-byte update       |
+| v0.13.3 | 40 s, then 36 to 46 s for each update    | 0.54 s                              |
+| v0.13.4 | 43 s, then 36 to 44 s for each update    | 0.65 s                              |
+
+Shaping on the GUI thread, on v0.13.4, for one URL whose cells alternate between two colors (200x50, 4,096 bytes a
+cell). The probe calls the shaping code directly with no row keys, so this is the cost of a frame in which every row
+changed:
+
+| Output | v0.13.4             | This branch     |
+| ------ | ------------------- | --------------- |
+| 2 MB   | 40 to 60 ms a frame | Under 25 ms     |
+| 8 MB   | 0.7 to 0.9 s        | Under 40 ms     |
+| 21 MB  | 5 to 8 s            | Under 50 ms     |
+| 41 MB  | 19 to 32 s          | Under 80 ms     |
+
+These URLs are over the limit, so this branch gives them no link. The 80 ms is the first frame only and is the same with
+detection off. One URL of 8,009 bytes, just under the limit, in 8,001 colored cells costs 5.4 ms a frame.
+
+### Task 268 tests, benchmark and fuzzing
+
+- `url_work_tests.rs` counts steps and never measures time. `url_cap_tests.rs` tests each limit and one byte over.
+- `bench_flatten_url_hostile` (`prose`, `dense_urls`, `closers`, `over_limit`) in `buffer_row_bench.rs`. Its row for
+  the benchmark skill's table went to the orchestrator as a proposal, because `.opencode/` is the maintainer's.
+- **The seeds were replayed through the harness's own chunking**, printing what each snapshot sees. Two versions of
+  `url_wrapped_line_hidden_by_long_row` never showed a hidden link; the committed one does, and shows it come back.
+- **No new fuzz target.** `terminal_state` already builds snapshots with detection on, and debug assertions compare
+  each incremental merge with a full one. It gained three seeds (`url_*`) and four dictionary entries.
+- **A restart interrupted a commit.** The hook had set aside the unstaged edits of three files: the benchmark, the fuzz
+  dictionary and the skill table. They were restored from the hook's saved patch. The final review compares the first
+  two with what was intended; the skill edit was then removed from the branch.
+
+### Lazy detection and URL-dependent shaping
+
+**Yes, in rare cases** (measured with the bundled font and ligatures on, which is the default). A run of text is split
+where a URL starts or ends, so a ligature cannot form across the edge. Every pair of printable ASCII characters was tried
+directly before a URL, and as the last two characters after one, 8,836 pairs each:
+
+- Before a URL, 2 pairs are drawn differently: `/\` and `\/`.
+- At a URL's end, 17 are, among them `->`, `=>` and `|>`.
+- A URL in brackets, in quotes, in a Markdown link or followed by a full stop is drawn the same.
+
+Detecting only on hover would let those ligatures form. If detection then added its tags on hover, the text could
+change under the pointer, so a lazy design must keep its result out of the format tags.
+
+### Task 268 cleanup entries
+
+- **`268.C1` — A wrapped line was searched twice when the first row changed.** _Impact:_ needless cost.
+  _Status:_ **fixed** here. One changed cell in a URL that fills the window went from 1,516,824 to 836,438
+  instructions.
+- **`268.C2` — One shared limit for the longest link.** `MAX_DETECTED_URL_BYTES` here and
+  `MAX_DECLARED_URL_BYTES` in **Task 270** are both 8,192. _Impact:_ two constants for one rule can drift apart.
+  _Fix:_ one constant in `freminal-common`, used by both. _Verified by:_ both tasks' limit tests. _Scheduled:_
+  whichever of Tasks 268 and 270 merges second does it. Task 270 has the same entry. _Status:_ fixed in Task 270
+  (`270.C1`): the one constant is `MAX_URL_BYTES`.
+- **`268.C3` — The tooltip of a link lays out the whole address.** _Surface:_ the hover code in
+  `freminal/src/gui/terminal/widget.rs`, shared by detected and declared links. _Impact:_ a 410 KB address took 71 to
+  86 ms to lay out (measured). The limits of this task and Task 270 stop that; what is left is a tooltip of up to 8 KB
+  that can fill the window. _Fix:_ shorten only the text shown, with a visible ellipsis, never the address that opens.
+  _Verified by:_ a test that a long address is shown shortened and opened whole. _Scheduled:_ v0.14.0 as its own item,
+  after Tasks 266 and 270 merge. It is not in this task because it is a GUI change to code this task does not touch.
+- **`268.C4` — A wrapped URL cut off by the window's bottom edge links to a shortened address.** Found by the final
+  review **from reading; there is no reproduction, so reproduce it before fixing it.** _Surface:_
+  `redetect_urls_for_group` in `flatten.rs` sees only the rows in the window. _Impact:_ when the view is scrolled back so
+  that a URL's last rows are below the window, the visible part is a link that opens the wrong address. The address
+  opened is the visible text. A URL over 8,192 bytes, which has no link at the bottom, can gain such a link when scrolled
+  back. Older than this task. _Fix:_ give no link to a match that reaches the window's end when
+  the next row continues the line, or join the rows below. _Verified by:_ a test that scrolls a wrapped URL partly out of
+  view. _Scheduled:_ v0.14.0, as its own item, because it changes when links appear.
+- **`268.C5` — Splitting tags at text sizing blocks searched from the row's start for each block.** Found by the final
+  review. _Impact:_ quadratic in the blocks of a row, bounded by the window's width. _Status:_ **fixed** here with a
+  binary search in `split_tag_at`.
+- **`268.C6` — A detected URL cut up by OSC 8 links was still compared once per piece.** Found by the final review.
+  _Impact:_ step 3 again, bounded by the limits. _Status:_ **fixed** here: the comparison remembers every pair it has
+  read in the row. A test counts the comparisons with one, two and three links between the pieces, because a first fix
+  that remembered two pairs failed with two.
+- **`268.C7` — URL detection's state was a bare `bool`.** Found by the pull request's review, in `RowUrlText::new`. The
+  same `bool` ran from the config through the settings event, the pane's initial state and the buffer to every flatten
+  function. _Impact:_ none at run time; bool parameters are not allowed. _Status:_ **fixed** here: `UrlDetection` in
+  `freminal-common`, made from the config once by `UrlDetection::from_config`. The config option stays a `bool`.
+
+**Note for Task 270's merge.** `url_work_tests.rs` builds `Url { id: None, url: … }` directly, in `link`. Task 270
+makes a field of `Url` private, so that line must become `Url::new(None, name.to_string())`. Whichever task merges
+second makes the change. `flatten.rs` also builds a `Url` for each detected link.
+
+---
+
+## Task 270 — Long OSC 8 Links Stall the Terminal and Exhaust Memory
+
+**In progress.** Branch `task-270/osc8-link-hashing`. **Task 272, the scrollback memory fault, lands in this
+task (`R270.5`)** and keeps its number: "Task 272" below means that part of the work.
+
+Every styled run carries its link, and three places did work over the link's whole text for each run. The
+sender chooses both the number of runs and the length of the link (up to the 1 MiB limit on an OSC 8 sequence).
+
+| Place                                                 | Thread   | Work repeated for each run    |
+| ----------------------------------------------------- | -------- | ----------------------------- |
+| `hash_line`, `freminal/src/gui/shaping.rs`            | GUI      | hashing the link              |
+| `same_format` and `tags_same_format`                  | GUI, PTY | comparing two links           |
+| `encode_format_tag`, `decode_format_tag` (scrollback) | PTY      | writing and allocating a link |
+
+### Task 270 rulings
+
+- **`R270.1` — caps.** A URI over 8,192 bytes makes no link and is never truncated; an `id` over 250 bytes is
+  ignored. The URI number is Task 268's cap on detected URLs.
+- **`R270.2` — a stored digest.** `Url::new` digests the text once. `Hash` uses only the digest; equality
+  reads the text only when the digests match. The key is random on purpose: with a fixed one a sender could
+  build different links with one digest and bring the full comparison back.
+- **`R270.3` — memory.** Task 272 is separate unless a user can still be put out of memory with the cap in
+  place.
+- **`R270.4` — one commit** for the tests and the fix.
+- **`R270.5` — Task 272 is part of Task 270.** With the cap in place memory still grows with the whole
+  scrollback, not with one block (measurements below). The fix is under "Links in scrollback".
+- **`R270.6` — the break with Task 268.** `url_work_tests.rs` builds a `Url` directly, so merging the two
+  branches does not compile although git reports no conflict. Predicted from the code, then tried in a scratch
+  copy. At `e93788b2` one more place needs `Url::new`, the URL detection in `flatten.rs`; with both changed,
+  clippy and the workspace tests pass, and none of that commit's five renames is used here. The
+  change is made when `main` is merged, not before. Done after the merge: git's own merge already had
+  `Url::new` in `flatten.rs`, so only the test file needed it.
+- **`R270.7` — `270.C2` is backlog (`B.137`),** because no production code writes either field.
+- **`R270.8` — `268.C2` / `270.C1`** belongs to whichever task merges second.
+- **`R270.9` — the orchestrator merges `main` into this branch.**
+- **`R270.10` (maintainer: "I accept the cost.") — the cost of links that differ on every name.** The store
+  and resize costs are over this plan's +5% line, so they were escalated, not absorbed. The parse cost is under it
+  (over +2%, which needs an explanation) and was put to him as well, because it is on the read path. He had the
+  store and parse figures in front of him for this ruling, and accepted the resize figure separately (`R270.12`):
+  - **+14.1% to store**: 555,162 instructions for 251 rows, paid each time a row is stored, off the read and draw
+    paths; at most about 0.14 s, or 0.7 s on a weak machine, for a minute of paced output (derived).
+  - **+2.4% to parse, on the read path**: about 3,300 instructions a row, or about 1.4 s of a minute of parsing
+    without a break.
+  - **+11.0% to resize** (`R270.12`): 1,189,323 instructions for 301 rows; about 4 ms, or 20 ms on a weak machine,
+    for 10,000 rows (derived).
+- **`R270.11` — `R270.6` covers more than the test file:** also the construction in `flatten.rs`, and any other
+  direct one the compiler finds when `main` is merged.
+- **`R270.12` (maintainer) — the +11.0% resize cost is accepted.** Recorded with the others under `R270.10`.
+- **`R270.13` — the shared limit is named `MAX_URL_BYTES`,** because it covers declared links as well as detected
+  ones.
+- **`R270.14` — the control for merging `main` into a task branch** is accepted as written under "Task 270 merge with
+  Task 268".
+
+### Task 270: links in scrollback
+
+A block's rows name their links by number, and the block holds the links beside the compressed rows. Once the
+rows are gone, a link that nothing but the block holds is compressed too; one that something else holds
+(another block, a row, the format in use) stays the shared allocation. **So a link's text exists once,
+however the rows are cut into blocks.** The choice is made once, when the block is built. Two simpler designs were built and replaced:
+
+1. **Each link written once in each block.** The final review showed that a program which pauses after every
+   line gets a block for every line, so the text was still multiplied: 32.5 MB held for 682 KB sent.
+2. **Links always shared, never compressed.** Bounded, but 10,000 rows of `ls --hyperlink` settled at 60 MB
+   instead of 9, and 100,000 at 547 instead of 28.
+
+### Task 270 measurements
+
+Unfixed code, 300 by 120, one 1 MB link, a style change in every cell. The counts are exact: the first draw
+makes **36,000 hash calls and hashes 36.0 GB**; each scroll hashes 35.7 GB.
+
+**The hash counts are of bytes, not time.** They come from an instrumented copy of the unfixed code.
+
+#### Memory
+
+Peak resident size in MB of a headless emulator, one link, a style change in every cell, 24 rows visible.
+Every run had a hard address-space limit (`ulimit -v`): 2,500 MB, or 4,000 MB for the 100,000-row runs.
+"Unfixed" is `origin/main` at `15144e1b`; Task 268's branch gives the same numbers.
+
+| Columns | Rows   | Link bytes | Sent    | Resize, unfixed      | Resize, fixed |
+| ------- | ------ | ---------- | ------- | -------------------- | ------------- |
+| 80      | 250    | 8,192      | 115 KB  | 295                  | not run       |
+| 80      | 500    | 8,192      | 223 KB  | 474                  | not run       |
+| 80      | 1,000  | 8,192      | 439 KB  | **794**              | **15**        |
+| 80      | 300    | 16,384     | 145 KB  | 679                  | 10 (no link)  |
+| 80      | 10,000 | 8,192      | 4.3 MB  | **allocation fails** | 91            |
+| 300     | 10,000 | 8,192      | 16.1 MB | not run              | 292           |
+
+- **Paused output**, 80 columns, link text that does not compress, stored after every line. Bytes held by
+  the blocks, then by the links they share:
+
+  | Case                              | Sent      | Unfixed         | Fixed                 |
+  | --------------------------------- | --------- | --------------- | --------------------- |
+  | one link, 1,000 short lines       | 10,878    | 7,556,646       | 52,305 + 7,871        |
+  | 79 links in vertical stripes, 500 | 6,577,428 | 313,140,100     | 1,042,500 + 6,224,008 |
+
+- **Links that differ on every name** (`ls --hyperlink`, eight a row) settle at 9 MB for 10,000 rows and 32
+  for 100,000, against 9 and 28 on `main`.
+- **A resize is not needed.** For the 1,000-row case, storing the rows peaks at 176 MB, scrolling back at
+  334 MB and searching at 495 MB; fixed: 15, 10 and 11 MB.
+- **Extrapolated, not run:** at 655 KB a row (80 runs of 8,192 bytes), 10,000 rows need about 6.6 GB at 80
+  columns and 24.6 GB at 300. The 80-column run was made and died at the 2,500 MB limit.
+
+**`scrollback.limit` is not a practical mitigation.** Unfixed, 80 columns, resize peak:
+
+| Limit  | Link bytes | Peak MB |
+| ------ | ---------- | ------- |
+| 1      | 1,000,000  | 160     |
+| 100    | 100,000    | 1,537   |
+| 100    | 8,192      | 134     |
+| 1,000  | 8,192      | 809     |
+| 10,000 | 1,000      | 941     |
+
+Memory follows limit times link length, and the unfixed code takes links of up to 1 MB, so only a limit of a
+few rows bounds it. A changed limit reaches new panes only: it is read where a pane is spawned and nowhere
+else.
+
+**The `limit` text in `config_example.toml` stays true.** Fixed, 100,000 rows settle at 21 MB for ordinary
+colored text and 22 MB with a long link. A resize takes both to 849 MB until the idle pass has run;
+unfixed code does the same for ordinary text (849).
+
+#### Cost
+
+Instructions (Callgrind, so machine load does not matter), release build, 124 by 50. "Parse", "store" and
+"resize" cover 300 rows; "snapshot" and "shape" cover 20 one-line scrolls. `ls` is eight links of 60 bytes a
+row, all different, as `ls --hyperlink` prints; "long" is one 8,000-byte link under a style change in every
+cell; "two" is two such links in alternate cells.
+
+| Text  | Operation | `main`      | Fixed      | Change |
+| ----- | --------- | ----------- | ---------- | ------ |
+| plain | parse     | 21,714,548  | 21,714,550 | 0.0%   |
+| plain | store     | 2,380,420   | 1,763,062  | -25.9% |
+| plain | resize    | 10,944,712  | 11,084,517 | +1.3%  |
+| plain | snapshot  | 6,890,904   | 6,814,476  | -1.1%  |
+| plain | shape     | 5,554,183   | 5,509,184  | -0.8%  |
+| `ls`  | parse     | 41,035,602  | 42,036,490 | +2.4%  |
+| `ls`  | store     | 3,933,240   | 4,488,402  | +14.1% |
+| `ls`  | resize    | 10,824,421  | 12,013,744 | +11.0% |
+| `ls`  | snapshot  | 5,644,058   | 5,616,439  | -0.5%  |
+| `ls`  | shape     | 36,906,422  | 36,694,073 | -0.6%  |
+| long  | store     | 291,300,436 | 9,842,257  | -97%   |
+| long  | resize    | 272,602,092 | 20,089,375 | -93%   |
+| long  | shape     | 380,150,491 | 18,731,891 | -95%   |
+| two   | snapshot  | 149,246,648 | 33,325,683 | -78%   |
+| two   | shape     | 396,695,709 | 19,182,596 | -95%   |
+
+- Gate: 15%. **`ls` store is the nearest to it, at +14.1%**: two LZ4 passes instead of one. It runs in the idle
+  pass, not while output is read or drawn. The first design failed the gate (+52%), and so did this one at
+  first (+28%); borrowing the rows instead of cloning them paid for it, which is also why plain text is
+  cheaper than on `main`. `Cell` (64 bytes) and `Row` (128) are unchanged; `Url` grows by 8 bytes a link.
+- Task 268's branch does not change the "long" and "two" costs (two, snapshot: 151,439,173), so both fixes
+  are needed. It reads the text of an equal pair of links less often; this one never reads that of a
+  different pair.
+- **What is left:** equal links sent separately are still compared by their text. Two identical 8 KB links in
+  alternate cells at 300 by 120 cost 18,000 comparisons, about 147 MB read, in one full snapshot, and 387
+  after a one-cell change. The cap bounds it; `R270.2` accepts it.
+
+#### What the added cost means in use
+
+The `ls` text has eight different 60-byte links a row. **Added per row: about 3,300 instructions to parse, 2,200
+to store and 4,000 to resize.** The benchmark parses 300 rows and stores 251.
+
+- **A row pays the store cost each time it is stored, not each time the idle pass runs.** It is stored again
+  only if something unpacked it: a width change or a search (up to the whole scrollback), or scrolling back (the
+  blocks shown, up to 256 rows each). The pass needs a 100 ms gap, so rows that leave the scrollback during
+  continuous output never pay.
+- **Parsing (+2.4%) is on the read path and matters more.** If parsing kept a core busy for a minute, about
+  1.4 s of it would be the added cost.
+- **Derived times, not measured.** Both rates are assumptions: 10 billion instructions a second on the
+  development machine, 2 billion on a weak one (the 5x in the `pty.rs` comments). Storing 10,000 rows adds
+  about 2 ms or 11 ms, and resizing them 4 ms or 20 ms, if cost grows with rows. The pass handles at most 1,024
+  rows per 100 ms, so a minute of paced output adds at most about 0.14 s or 0.7 s of storing. The cost of
+  very small blocks was not measured.
+- **Proposal, for the maintainer to decide:** record one project-wide basis for turning instructions into time,
+  since several tasks have each derived one from the 5x in that comment. It should give an instructions-per-second
+  figure measured on a named machine; the 10 billion above is a guess, and so is the 5x.
+
+#### Break checks
+
+Eleven, made in a copy, each after a passing control, all recompiled, none a compile error. Every one fails a
+test: hashing the text; comparing the text first; trusting the digest alone; a fixed digest key; copying a
+link's text into a block; copying it for each run when decoding; a wrong link number; packing links that are
+shared; never packing; no URI cap; no `id` cap. A wrong number and a fixed key passed at first, and
+tests were added for both.
+
+#### Fuzzing
+
+The scrollback format changed, so fuzzing was considered. `compact_row` decodes rows against a list of two
+links and round-trips what it decodes; a new seed names one link from two runs. `terminal_state` runs the idle
+pass; a new seed puts a finished link and one still in use into scrollback, then stops scrolling so that the pass
+compresses them. A probe confirmed that it packs the first and shares the second. Bounds on
+memory and work are tests that count (`link_work_tests.rs`), not a fuzz oracle; an oracle belongs to Task 269.
+
+### Task 270 final review
+
+Two rounds, no blocking defect. All findings are fixed or answered here:
+
+- **First round (R1–R11).** R1, text multiplied by paused output: fixed by the design above. R2 and R8, what an
+  over-long sequence does: documented and tested. R3, fuzz seeds: above. R4, roadmap rows: already on `main`. R5,
+  equal links compared by text: accepted, above. R6 and R7, missing tests: added. R9 and R10, comments and an
+  odd encoding: fixed. R11, advisory ids: in the changelog entry.
+- **Second round (S1–S7).** S1, the new `terminal_state` seed never reached packing: rewritten and confirmed with a
+  probe. S2 to S4, untested `id` of a packed link, memory accounting and second packing: tests added. S5 to S7,
+  wording here, in the code and in `B.137`: fixed.
+
+### Task 270 disclosure
+
+**The hashing fault was largely public before its advisory was published, through ordinary planning text.** The
+roadmap on `main` named the area (OSC 8 hashing and comparison, unbounded work on untrusted output) and said that
+advisories existed. Task 268's plan section, public with its pull request, gave the cause, the effect and that
+declared links reach it. For the memory fault only the area was public. This was noticed only when this branch was
+ready to be opened.
+
+For the next security task: roadmap rows, plan sections, changelog fragments, commit messages and pull request
+text are all publication. Decide when to disclose before the first of them is pushed, and search what is already
+public before opening a pull request.
+
+### Task 270 merge with Task 268
+
+The merge of `main` (`3544f9ca`) did not compile, and its CI run failed: `url_work_tests.rs:27`, "cannot construct
+`Url` with struct literal syntax due to private fields". This branch had given `Url` a private field; Task 268 had
+added a test that builds one directly. Git reported no conflict in that file. The break was predicted (`R270.6`) and
+its fix agreed for after the merge, so the merge commit could not pass by itself.
+
+For the next merge of `main` into a task branch (`R270.14`): run `cargo check --workspace --all-targets --all-features
+--keep-going` before pushing it (this error was only in test code), and if a fix is already agreed for after the
+merge, do not push until it is committed. The shared `parallel-work-isolation` skill is outside this repository; the
+orchestrator will propose the control there.
+
+### Task 270 cleanup entries
+
+- **270.C1 — one limit for detected and declared links.** `MAX_DECLARED_URL_BYTES` (here) and
+  `MAX_DETECTED_URL_BYTES` (Task 268) are the same number for the same reason. Move one constant to
+  `freminal-common`. Scheduled: whichever of the two tasks merges second (`268.C2` is the same entry).
+  _Status:_ fixed here. Both now use `MAX_URL_BYTES`, in `freminal-common`'s `url.rs` (`R270.13`). Both limits counted
+  the URL's bytes and allowed exactly 8,192, so nothing changes in behavior; each task's limit tests still pass.
+- **270.C2 — writing a link's `id` or `url` would leave its digest stale.** Link equality would then be wrong.
+  Every use today is a read. _Scheduled:_ `FUTURE_PLANS.md` B.137 (`R270.7`).
+
+### Task 270 hands-on steps
+
+1. Run the command below, then scroll up and down and resize the window.
+
+   ```sh
+   python3 -c 'l="a"*1000000; print("\x1b]8;;http://"+l+"\x1b\\"+"".join(f"\x1b[3{i%7+1}mx" for i in range(36000))+"\x1b[0m\x1b]8;;\x1b\\")'
+   ```
+
+   Expect colored text with no link, and no pause. On `main` every window freezes for seconds at each
+   scroll. **On `main` do not leave it running or resize it: it can use all memory.**
+2. Run it again with `1000000` changed to `8000`. Expect the text to be a link (hover it), and scrolling and
+   resizing to stay smooth. `main` is slower here but may not visibly fail; its memory use grows.
+
+---
+
+## Task 271 — Line Feed With Left/Right Margins
+
+**New, 2026-12-30, found by Task 269's read-only audit.** With left/right margins (DECLRMM) set, a line feed at the
+bottom of the scroll region copies every cell between the margins. The copy runs on the pane's own PTY thread, which
+reads no keys until its batch of output is finished, so a flood of line feeds stops that pane, Ctrl-C included.
+
+**The cost.** It is linear in the number of line feeds, but **O(H × W) for each one**, for a region of H rows and W
+columns between the margins. An ordinary line feed pushes one row, and a full-width scroll of a region swaps whole
+rows. Measured before the fix at 300x120: 0.57 ms for each line feed with margins 11 to 290; see
+"Task 271 measurements".
+
+### Task 271 activation pass
+
+- **The path.** `Buffer::handle_lf` (`lines.rs`) reaches `scroll_slice_up_columns` (`scroll.rs`) on both screens. SU,
+  SD, RI, IL, DL and an autowrap at the bottom margin share that code, so they gain from the same fix.
+- **The work.** `copy_margin_columns` clones each cell (64 bytes, and a reference count when it has a link) into a new
+  `Vec` for each row, then stores the cells one by one and works out the block mark for each.
+- **The other steps are cheap without images, blocks or wraps.** `delete_overwritten_placements` returns at once when
+  the screen holds no sixel or iTerm2 image, and `scroll_placements` when it holds no image.
+  `erase_blocks_torn_by_scroll` reads one mark a row, and `last_wrap_column` takes constant time.
+  `raised_block_marks` always allocates two `Vec`s.
+- **The batch.** Up to 65 reads of 4,096 bytes are applied before anything is published or a key is read
+  (`drain_pty_reads` in `freminal/src/gui/pty.rs`). Nothing limits how long a batch may take.
+- **Dependencies.** Task 213 added the gate: 213.3 (`038e98f0`) and 213.4 (`6a8d0a61`), with 142.4 (`341b816a`), which
+  excludes partial margins from `region_adjoins_scrollback`. The expensive copy came from 195.C10 (`d029713b`) and
+  207.8 (`2956e487`). The roadmap's "Task 213" is right but incomplete.
+
+### Task 271 rulings
+
+All from the orchestrator, 2026-12-30.
+
+- **`R271.1`** — not a security advisory, because the fault stays in one pane and each batch is bounded. Evidence that
+  it reaches another pane or window reopens this.
+- **`R271.2`** — the audit's "linear, not quadratic" is replaced by the wording above.
+- **`R271.3`** — the benchmark comes first, and the fix is judged on it.
+- **`R271.4`** — this section is written by the task's lead.
+- **`R271.5`** — the dependency is restated as above.
+- **`R271.6`** — no correctness is given up for speed. Every existing test stays as it is.
+
+### Task 271 subtasks
+
+Strictly in order, one commit each.
+
+#### 271.1 — Benchmark a line feed between partial margins
+
+- _Done:_ `814feeb5`.
+- _Scope:_ `freminal-buffer/benches/buffer_row_bench.rs`.
+- _What:_ in `bench_region_scroll_declrmm`, four IDs that each time `REGION_OPS` line feeds at the bottom margin of the
+  300x120 fixture: `lf_wide` (margins 11 to 290), `lf_half` (margins 1 to 150), and `alt_lf_wide` and `alt_lf_half`,
+  the same on the alternate screen. Half the screen is what a side-by-side split uses.
+- _Deliverable:_ the four IDs. The existing IDs keep their names and what they measure.
+- _Verification:_ the group runs; `cargo xtask test`; clippy.
+- _Prohibitions:_ no change outside the benchmark.
+
+#### 271.2 — Measure before the fix
+
+- _Done:_ see "Task 271 measurements".
+- _Scope:_ this section. No probe is committed.
+- _What:_ the four new IDs and the six existing ones, a flood of line feeds through the real consumer thread, and
+  whether a second pane still answers while the first is busy.
+- _Deliverable:_ "Task 271 measurements", with the machine named.
+- _Stop:_ a second pane that is held up goes to the orchestrator at once (`R271.1`).
+
+#### 271.3 — Move the cells between the margins instead of copying them
+
+- _Done:_ `89360fbb`.
+- _Scope:_ `freminal-buffer/src/buffer/scroll.rs`, a new test file `margin_scroll_move_tests.rs` beside it, its `mod`
+  line in `buffer/mod.rs`, and two new methods in `freminal-buffer/src/row.rs`.
+- _What:_ `Row::swap_columns(&mut self, other: &mut Self, cols: Range<usize>)` exchanges the stored cells of `cols`
+  between two rows and nothing else of either row. Both rows are first padded with default blanks to the end of `cols`,
+  as `copy_margin_columns` pads. It exchanges whichever is fewer: the cells inside `cols`, or the two whole cell vectors
+  followed by the cells outside `cols`. `Row::blank_columns(&mut self, cols: Range<usize>, tag: &FormatTag)` pads the
+  same way and stores blanks. `scroll_slice_up_columns` and `scroll_slice_down_columns` move all wrap records first, in
+  today's order, then swap each row with the row `n` away, then blank the `n` rows left over. The edge row still goes
+  through `erase_cells_at`. `raised_block_marks` returns early when no row of the region holds a block.
+  `copy_margin_columns` goes away.
+- _Deliverable:_ the change, and a test that runs random scrolls beside a plain copy of the old cell-by-cell method and
+  compares every field of every row.
+- _Verification:_ `cargo xtask test`, clippy, `cargo machete`; each new test shown to fail when the code is broken.
+- _Prohibitions:_ no change to `Cell`, to the fields of `Row`, or to an existing test.
+
+#### 271.4 — Measure after, changelog, fuzz decision
+
+- _Done:_ see "Task 271 measurements".
+- _Scope:_ this section, `Documents/MASTER_PLAN.md` (this task's rows) and `changelog.d/`.
+- _What:_ the same measurements, Callgrind on the benchmarks that share the changed code, the changelog fragment, and
+  which fuzz target reaches the change.
+- _Verification:_ `cargo xtask changelog check` and the suite.
+
+### Task 271 measurements
+
+On an AMD Ryzen 9 9950X (32 threads), Linux 7.4.0, 300x120, 2026-12-30.
+
+**The benchmark**, `bench_region_scroll_declrmm`, middle estimates of three alternating passes. The `lf` rows are 100
+line feeds; the others are one control sequence.
+
+| ID                       | Before          | After           | Times less |
+| ------------------------ | --------------- | --------------- | ---------- |
+| `lf_wide`, `alt_lf_wide` | 46.3 to 47.2 ms | 0.51 to 0.52 ms | 89 to 92   |
+| `lf_half`, `alt_lf_half` | 25.0 to 25.5 ms | 2.16 to 2.20 ms | 11 to 12   |
+| `su_n1`, `sd_n1`         | 467 to 482 µs   | 6.0 to 7.0 µs   | 68 to 78   |
+| `su_n10`, `sd_n10`       | 461 to 473 µs   | 8.6 to 9.7 µs   | 48 to 55   |
+| `su_n120`, `sd_n120`     | 385 to 479 µs   | 39 to 40 µs     | 10 to 12   |
+
+**One full batch through the real consumer thread** (65 reads of 4,096 line feeds, 266,240 in all), with Ctrl-C sent
+while it ran. The probe is not committed. One run each.
+
+| Margins   | Ctrl-C waited, before | After  | For each line feed, before | After   |
+| --------- | --------------------- | ------ | -------------------------- | ------- |
+| 11 to 290 | 151 s                 | 1.4 s  | 567 µs                     | 5.1 µs  |
+| 1 to 150  | 66.6 s                | 5.7 s  | 250 µs                     | 21.5 µs |
+| None      | 5 ms                  | 5 ms   | 19 ns                      | 19 ns   |
+
+- **The audit's 0.5 to 0.6 ms for each line feed was right** for wide margins.
+- **Half the screen is now the worst case**, because the cost follows whichever is fewer, the cells inside the margins
+  or those outside. See `271.C1` for the seconds that remain.
+- **Text sizing blocks (OSC 66) add to it.** With one block on each row, outside the margins, a line feed takes 31.5 µs
+  at half width and 23.2 µs at 11 to 290 (timed by the reviewer over 4,000 line feeds), because `raised_block_marks`
+  reads every margin cell of a marked row. A full batch at half width would then take about 8.4 s (derived).
+- **The stall stays in one pane (`R271.1` stands).** A second consumer thread answered queries throughout. Before the
+  fix its median reply took 0.03 ms (wide) and 0.01 ms (half) while the first was busy, no worse than idle. The slowest
+  was 52 ms, on a machine busy with other work; after the fix, on a quiet one, 0.07 ms. The probe has no window. That
+  the GUI does not wait on a pane's thread was read in the code, not measured.
+
+**Callgrind on the code around it**, start-up subtracted: `bench_wide_line_edits` -3.7%; the full-width region scrolls,
+line feeds, soft wrap, inserts, flatten, erase, eviction and compaction all within 0.1%. `flood_pipeline` read 143.7 to
+145.1 million instructions before and 143.3 to 148.2 million after, over three runs each: +1.3% on the averages, but
+the ranges overlap, so no change is shown. `Cell` and `Row` keep their sizes.
+
+**Fuzzing.** `multicell_ops` already reaches the change: it sets left and right margins, sends line feeds and line moves
+on both screens, and checks that wide glyphs and blocks stay whole, that marks cover their cells and that a changed row
+is redrawn. Five minutes on the new code (123,618 inputs) found nothing. No new target or seed.
+
+### Task 271 cleanup entries
+
+- **`271.C1` — a batch of output has no time limit.** _Found:_ 271.2. _Impact:_ a flood of line feeds with margins at
+  half of a 300x120 screen still holds Ctrl-C and that pane's updates for 5.7 s for each batch, and about 8.4 s
+  (derived) with a text sizing block on each row. Any other control
+  that is slow for its size does the same. _Scope:_ `drain_pty_reads` and the consumer loop in `freminal/src/gui/pty.rs`.
+  _Approach:_ stop taking reads once a batch has run for a set time, then publish and read keys. The time is checked
+  between reads, so a batch can overrun by one read (4,096 line feeds, 88 ms here). _Verification:_ the
+  probe above as a test that counts reads for each batch with a clock the test controls, and the flood benchmarks
+  unchanged. _Status:_ outside this task's scope. It is
+  **Task 274**, in v0.14.0 (`R274.1`).
+
+### Task 271 final review
+
+Nothing blocking. The reviewer also ran the old and new emulator side by side for 60,000 random sessions with no
+difference. Each finding and what was done:
+
+- **R1** — "at most" was wrong once rows hold text sizing blocks: the changelog, the measurements and `271.C1` corrected.
+- **R2** — `Row::put_cell` had only test callers left, and a comment beside it was out of date: both fixed.
+- **R3** — the comparison test left out placements and row width: added.
+- **R4** and **R5** — two of its counters were swapped for a scroll down, and two did not say what they show: fixed.
+- **R6** — `Row::swap_columns` did not say that both rows have the same width: stated, and checked in debug builds.
+- **R7** — Task 142 was missing from the dependencies: added.
+- **R8** — two helpers used a different spelling of the same visibility: made the same.
+
+### Task 271 comparison test: what it shows about links
+
+Every link the test generated had the same address, so a link moved to the wrong cell looked right. Each linked cell now
+has its own address, naming the row and column it starts on, and the test counts the columns where two rows exchange one
+link for another. It still passes in both directions, on the code merged with Task 270.
+
+**Shown by breaking it.** `Row::swap_columns` was broken on purpose, only between cells that both held a link, and put
+back afterwards:
+
+| Break                                               | Test before         | Test now           |
+| --------------------------------------------------- | ------------------- | ------------------ |
+| The link stays on its row while the character moves | Passed, up and down | Fails, up and down |
+| The link moves one column along, on both rows       | Passed, up and down | Fails, up and down |
+
+The first try at the second break changed only the upper row. The test caught it scrolling up but not down, where the
+upper row's exchanged cells are written over or blanked, so nothing wrong was left to find.
+
+**Limits, recorded and not fixed:**
+
+- The test compares **stored rows** and placements, not flattened output or compressed scrollback. It does not exercise
+  Task 270's `flatten.rs` or `compressed_block.rs`.
+- **The fuzz run on the merged code is not evidence about links.** `multicell_ops` checks flattening and compression
+  after margin scrolls and found nothing in 27,343 inputs, but no operation that creates a link was found in it.
+
+---
+
+## Task 273 — A Held-Writer Recording Test Can Hang on macOS
+
+**In progress.** Branch `task-273/recording-stop-hang`. Found on 2026-12-30: CI on #773, which changed one
+dependency line of `Cargo.toml`, stopped `stopping_with_a_full_queue_writes_the_last_layout_of_every_window` after 120 s on
+`macos-latest` (run `52854694622`, job `163620977349`). It passed in #770's macOS run, whose
+recording code is the same.
+
+**Placed in v0.14.0 by the orchestrator, not the maintainer.** The test merged with Task 259 the same day and has not
+shipped. The maintainer may move it.
+
+**What may be claimed.** This is a real hazard, it reproduces every time when the outcome is forced, and it is the only
+wait found in the test that can last that long. **It is not proved to be what happened in that CI run:** the log does not
+say where the test was stuck. Do not write "this was the CI failure" in a commit, the pull request or here.
+
+**This task does not fix `FUTURE_PLANS.md` B.130, and is no evidence about it.** B.130 is the fault a user can meet: with
+a stuck disk, stopping a recording freezes the GUI with no limit. It is still open.
+
+### Task 273 rulings
+
+- **`R273.1` — it is a test-harness fault. The orchestrator's first theory was wrong.** The theory was a deadlock in
+  the stop: that thread scheduling could let the writer go too late, so that a stop with a full queue waited for ever,
+  in production too. It came from a sibling test's comment and the timeout. The code refutes it, not the passing runs:
+  `stop_recording` takes the handle from the panes before it waits for anything, on the same thread, and its wait for
+  room ends after 500 ms. The full argument is under "Why the stop itself cannot deadlock".
+- **`R273.2` — 273.2 goes ahead**, as a test-only change. Running the tests on Windows is a bonus, not the reason.
+- **`R273.3` — `273.C1` is in scope.** Failing at a deadline is weaker than not being able to lose the wakeup.
+
+### Task 273 findings
+
+- **The fault is in the test harness, not in the stop.** The six `endings` tests hold the writer back with a named
+  pipe, and a reader thread collects the file with `read_to_end`, which returns only when the pipe reports its end.
+  The test then joins that thread with no limit.
+- **macOS can lose that end.** This is read from Apple's published XNU source, not run on a Mac:
+  - a named pipe there is a pair of Unix sockets (`fifo_open`);
+  - a read that finds nothing checks for the end, then calls `uipc_rcvd`, which can release the socket's lock to take
+    two locks in address order (`unp_get_locks_in_order`);
+  - after that it checks again for data but not for the end (`so_should_wait`), and sleeps;
+  - if the last writer closes while the lock is free, the wakeup finds nobody asleep, and no other one comes.
+  - PX4-Autopilot #30419 reports the same loss on Unix sockets: 16 hangs in 5 million calls on macOS, none on Linux.
+- **The tests probably meet that moment more often than chance would.** This is reasoning, not a measurement: the
+  writer writes the footer and closes the file at once, while the footer has just woken the reader to read again.
+- **Reproduced on Linux by forcing that one outcome.** A preloaded `read` never returns when `held.fifo` ends. The test
+  binary is unchanged. Ten runs of each of the six tests:
+
+  | End of the pipe | Passed | Hung |
+  | --------------- | ------ | ---- |
+  | Delivered       | 60     | 0    |
+  | Lost            | 0      | 60   |
+
+  In the hung test named above no writer thread is left, `stop_recording` has returned, and the test thread is in
+  `HeldWriter::ending`, joining the reader. Without the shim the six tests passed 200 times each on Linux, on 32 cores
+  with a load average of about 20.
+
+### Why the stop itself cannot deadlock
+
+The suspicion was that the writer could be let go too late, leaving the stop waiting for ever. Read from the code:
+
+- `stop_recording` takes the handle out of the swap before it waits for anything, so the order the sibling test
+  describes is fixed by one thread and no scheduling can reverse it.
+- The wait for room is `send_deadline`, with 500 ms for all windows together. In tests it is an
+  hour, unless a test sets less.
+- The writer never waits for the GUI. It waits only for its file and its channels, and it empties the queue whenever
+  its file accepts data.
+- The join needs every handle to be gone. The panes' threads hold one for a single `emit`, which never blocks. The GUI
+  holds one while it draws a pane, and a stop runs after that, at the end of the pass.
+
+**One wait without a limit remains, and it is known:** if the file itself blocks, as on a dead network folder, the join
+freezes the GUI. That is `FUTURE_PLANS.md` B.130 (`259.C12`). It does not depend on timing and is not this fault.
+
+### Task 273 subtasks
+
+#### 273.1 — Find the cause
+
+_Scope:_ read-only, with a reproduction outside the tracked files. **Done:** the two sections above.
+
+#### 273.2 — Hold the writer without a named pipe
+
+_Scope:_ `freminal-terminal-emulator/src/recording.rs` (its `test-utils` part) and the `endings` module of
+`freminal/src/gui/recording.rs`.
+
+_What:_
+
+- Add `start_recording_held(path, metadata, channel_capacity)` beside `start_failing_recording`. It runs the real
+  writer thread, through `start_on_sink`, on a real file. Below the usual `BufWriter`, the first write to the file waits
+  until the test drops the `WriterHold` it was given.
+- `HeldWriter` uses it. The file is complete when the writer thread has been joined, so nothing waits for the end of a
+  pipe. The `mkfifo` process, the reader thread, `HEADER_PADDING` and `#[cfg(unix)]` go, so Windows runs the tests too.
+- **Changed from the version agreed in `R273.2`,** which kept the bytes in memory. That would have taken the operating
+  system's file out of these six tests; see the coverage below.
+
+_Deliverable:_ the six tests with the same assertions; a test that a held writer takes nothing from its queue until let
+go and then writes a whole file; a test that the gate waits, on one thread; a test that records to `/dev/null`;
+a round trip with a large header.
+
+_Verification:_ the suite below; the shim with the end lost, which must no longer hang any of the six; reversing the order
+in `stop_recording` and removing its last layout, which must each still fail a test; 200 runs of the six under load.
+
+_Prohibitions:_ no retry, no `#[ignore]`, no longer timeout, no platform left out, no change to production behavior, no
+other file.
+
+_Stop:_ report the files changed and the results. Do not commit or start 273.3.
+
+**Done.** With the end of a pipe forced to be lost, the six tests passed 60 of 60 runs; before, all 60 hung. Each of
+these changes fails a test: the gate removed (20 of 20 runs), the last layout not written, the order in
+`stop_recording` reversed, and a truncate on `/dev/null`.
+
+**What the six tests no longer cover, against the pipe:**
+
+| Lost with the pipe                              | Covered by                                                 |
+| ----------------------------------------------- | ---------------------------------------------------------- |
+| Opening a path that is not a regular file       | Nothing else did; the new `/dev/null` test                 |
+| A header larger than `BufWriter`'s 8 KiB        | Nothing else did; the new large-header test                |
+| A write that blocks inside the operating system | Nothing. The writer waits on a channel just above the file |
+
+The last is accepted. The thread is stuck in the same call from the writer's side, and the code under test, the queue
+and the stop, cannot tell the two apart. In return five of the six now read back a `.frec` written straight to
+disk, where before the reader thread copied the pipe into one. The sixth, about the order in a stop, never read it.
+
+**The real path from start to file is covered elsewhere too,** and was before this task. `writer_round_trip_events`,
+`integration_mixed_event_types` and `layout_events_written_by_the_writer_parse_back` write a real `.frec` with
+`start_recording` and parse it back. The other tests in `layout_pass_tests` do the same through the GUI's own toggle.
+
+#### 273.3 — Final review and full verification
+
+_Scope:_ the whole branch, read by a `reviewer`; then `cargo xtask test`, clippy with `-D warnings`, `cargo machete`,
+`cargo xtask changelog check` and `cargo xtask check-windows`, which matters because 273.2 brings the tests to Windows.
+No changelog entry is owed, because no user can meet this; the pull request needs the `no-changelog` label.
+
+_Deliverable:_ every finding fixed or scheduled. _Prohibitions:_ no push and no merge. _Stop:_ report. Only CI can run
+the result on macOS, and one green run there proves little about a fault this rare.
+
+**Done.** The review found nothing blocking, three faults worth fixing and six small ones. All are fixed: a pipe that
+`273.C1` had missed, two gaps in what this section said was no longer covered, a test name, and wording here.
+
+### Task 273 cleanup entries
+
+- **`273.C1` — three pane-teardown tests wait for the end of a named pipe too.** _Surface:_ 273.1, by reading
+  `freminal-terminal-emulator/src/io/pane_teardown.rs`: the tests for a job that ignores `SIGHUP`, for the foreground
+  job, and for the job that keeps writing. _Impact:_ the same loss on macOS would fail them at their own deadline;
+  they cannot hang the run. _Fix:_ end each report with a newline and read one line, so that a passing test never needs
+  the end. The same goes for `armed`, which a shell reads in the third test; the final review found that one. Data that arrives is checked for again after the lock is retaken. _Verification:_ the shim, pointed at their
+  pipes. _Status:_ fixed here (`R273.3`). With the end of the report and `armed` pipes forced to be lost, the three tests
+  failed 30 of 30 runs before and passed 30 of 30 after. The foreground job's test no longer sees that the job reports
+  only once, nor that it ends after its report. Both depend on the test's own script; the hangup is still proved by the
+  trap having run.
+
+---
+
+## Task 274 — A Time Limit for a Batch of Output
+
+**New, 2026-12-30, from `271.C1`.** A pane's PTY thread applies up to 65 reads of 4,096 bytes before it publishes a
+snapshot or reads a key, and nothing limits how long that takes. Task 271 made the worst known output far cheaper, but a
+flood could still hold Ctrl-C and the pane's updates for many seconds.
+
+### Task 274 activation pass
+
+- **The loop.** `drain_pty_reads` takes the reads, inside the read arm of the `select!` in `spawn_pty_consumer_thread`
+  (`freminal/src/gui/pty.rs`). One publish follows each batch.
+- **A second cause, found by measuring.** `select!` picks at random among the channels that are ready. While output is
+  always waiting, a key loses about half the time, and each loss costs another whole batch. A limit alone leaves that.
+- **Task 271's figures were wrong, because they were for one batch.** It gave 5.7 s (measured) and 8.4 s (derived, with a
+  text sizing block a row) as the wait that remained. Its probe queued one batch and sent Ctrl-C while it ran, so it could
+  not show a key losing its turn to the next batch. With more queued, 12.2 s and 18.2 s were measured here. One full batch
+  with blocks takes 8.9 s (137 ms a read), not 8.4 s.
+- **18.2 s is a minimum, not the worst case.** That probe queued 130 reads, about 18 s of work, and the key waited for all
+  of it. The figure is set by how much output the probe made, not by anything in the code. Before this task nothing in
+  the code limited the wait: each turn a key lost cost another batch, for as long as the program kept writing. Long runs
+  of lost turns were unlikely, but no number of seconds was the worst it could get.
+
+### Task 274 rulings
+
+- **`R274.1`** (maintainer) — the task ships in v0.14.0: stop a batch after a set time, then publish and read keys.
+- **`R274.2`** (task lead) — the limit is a time, not a count of bytes or of work. 4,096 bytes take from under 0.1 ms to
+  137 ms, so a byte limit safe for the worst case publishes after every read of ordinary output (81% of the time spent
+  publishing, below). A count of work would need a counter in every slow operation, and one that lacked it would escape.
+  A limit in time catches them all. The usual objection to a clock is that it cannot be tested, so the clock is passed in.
+- **`R274.3`** (task lead) — 16 ms, from the measurements. 8 and 16 ms behave the same here for all output measured, and
+  so does 33 ms for ordinary output. 33 ms doubles the key wait where one read costs about 22 ms.
+- **`R274.4`** (task lead) — after a batch, one waiting input event is served before the loop waits on all its channels
+  again. One event (or a run of resizes and the event that ends it), so that input cannot starve output or the
+  child's exit.
+
+### Task 274 subtasks
+
+#### 274.1 — Measure what a limit costs and buys
+
+- _Done:_ see "Task 274 measurements". No probe is committed.
+- _Scope:_ this section.
+
+#### 274.2 — Limit the batch and serve waiting input after it
+
+- _Done:_ in the commit `fix: 274.2`.
+- _Scope:_ `freminal/src/gui/pty.rs` and a new module `freminal/src/gui/pty/read_batch.rs`.
+- _What:_ `drain_pty_reads` checks the time before it takes each further read. The loop serves one waiting input event
+  after each batch. `spawn_pty_consumer_thread` takes the limit, so a test can set it.
+- _Verification:_ fake-clock unit tests, and tests through the real consumer thread with limits of zero, one nanosecond
+  and none. No outcome depends on how fast the machine is.
+
+#### 274.3 — Changelog and this section
+
+- _Done:_ the changelog entry is in the commit with the code. The correction below followed once
+  Task 271 was merged in.
+- _Scope:_ `changelog.d/`, this section and `Documents/MASTER_PLAN.md`.
+
+**Correction to Task 271's changelog entry**, `changelog.d/margin-scroll-stall.toml`. It said "In the same test the
+longest wait is now about six seconds". That was the 5.7 s from a test that queued only one batch, so it was wrong when
+written. 18.2 s would be wrong for a user too: this task ships in the same release and brings that wait to 188 ms. The
+entry now says "Together with the change to how keys are handled during heavy output, the longest wait measured in such a
+flood is now about 0.2 seconds."
+
+### Task 274 limits
+
+- **One slow read can overrun the 16 ms.** The time is checked before a read is taken, never during one. The slowest read
+  measured takes 137 ms, and a key that arrives as it starts waits for all of it.
+- **No test pins the production limit.** The tests pass their own. That the production call passes
+  `READ_BATCH_TIME_LIMIT`, and that it is 16 ms, is checked only by reading.
+- **Output already queued is still drawn after Ctrl-C** (`B.141`), and **output left when a program ends is applied in one
+  go** (Task 275).
+
+### Task 274 measurements
+
+On an AMD Ryzen 9 9950X (32 threads), Linux 7.4.0, 2026-12-30, on `main` plus Task 271 (`c43e5802`), through the real
+consumer thread with no window. CPU pressure was under 2% as each before-and-after run started. The machine had other
+work on it, so single outliers are likely load. A run made under heavy load was thrown away.
+The reviewer of this task ran 48 busy loops for a load test at some point between 19:47 and 19:59. No figure here was
+taken then: the probe runs ended at 19:46:34, before the review began, and the flood gates ran from 20:03.
+
+**Which limit** (batch limit only, without `R274.4`). One full batch of ordinary output takes 5 to 7 ms here, so a limit of
+8 ms or more does not cut it. The last two columns are the median and longest key wait for line feeds at 300x120.
+
+| Limit            | Redraws, 300x120 | Time spent publishing | Margins 1 to 150     | Margins 11 to 290  |
+| ---------------- | ---------------- | --------------------- | -------------------- | ------------------ |
+| One read a batch | 6.4 to 8.3 MB/s  | 81%                   | 88 and 517 ms        | 21 and 212 ms      |
+| 1 ms             | 30 to 31 MB/s    | 31 to 32%             | not run              | not run            |
+| 2 ms             | 34 to 35 MB/s    | 21 to 23%             | not run              | not run            |
+| 4 ms             | 38 MB/s          | 13 to 15%             | not run              | not run            |
+| 8 ms             | 40 to 41 MB/s    | 9 to 11%              | 86 and 519 ms        | 23 and 215 ms      |
+| 16 ms            | 39 to 40 MB/s    | 11 to 13%             | 87 and 529 ms        | 23 and 216 ms      |
+| 33 ms            | 39 MB/s          | 12%                   | 88 and 517 ms        | 55 and 449 ms      |
+| 100 ms           | 33 to 40 MB/s    | 11 to 15%             | 177 and 1,056 ms     | 102 and 611 ms     |
+| None             | 39 to 41 MB/s    | 10 to 11%             | 11,676 ms (two keys) | 2,802 and 2,837 ms |
+
+- **Publishing is the price of a tight limit.** One publish takes 0.01 ms for plain lines, 0.2 to 0.3 ms for redraws at
+  200x50 and 0.5 to 0.8 ms at 300x120. At 16 ms the count of publishes for ordinary output does not change here.
+- **On a slower machine** the same limit cuts more often. By scaling (derived, not run), 16 ms on a machine four times
+  slower acts like 4 ms here: about 5% less throughput for redraws at 300x120, and less for ordinary text.
+- **Why not 8 or 33 ms.** On that slower machine 8 ms scales to the 2 ms row, about 15% slower. 33 ms scales to the
+  8 ms row and would be about 5% faster than 16 ms, but it doubles the key wait for output such as margins 11 to 290.
+
+**Before and after**, the shipped code with 16 ms, two alternating passes. The wait is the worst of both.
+The line-feed rows give the total time of each pass instead of a rate. Their waits before the change are limited by how
+much output the probe made, so they are minimums.
+
+| Output                                  | Longest key wait, before | After  | Throughput, before | After           |
+| --------------------------------------- | ------------------------ | ------ | ------------------ | --------------- |
+| Plain lines, 200x50                     | 41 ms                    | 14 ms  | 49 to 51 MB/s      | 50 to 51 MB/s   |
+| Coloured log lines, 200x50              | 56 ms                    | 5 ms   | 51 to 53 MB/s      | 52 to 53 MB/s   |
+| Full-screen colour redraws, 200x50      | 45 ms                    | 13 ms  | 46 to 47 MB/s      | 43 to 45 MB/s   |
+| Full-screen colour redraws, 300x120     | 56 ms                    | 20 ms  | 41 MB/s            | 35 to 41 MB/s   |
+| Line feeds, margins 11 to 290           | 2.8 s                    | 76 ms  | 11.3 and 11.5 s    | 12.8 and 11.4 s |
+| Line feeds, margins 1 to 150            | 12.2 s                   | 140 ms | 20.1 and 18.0 s    | 18.3 and 17.8 s |
+| The same with a text sizing block a row | 18.2 s                   | 188 ms | 18.2 and 18.1 s    | 18.1 and 18.3 s |
+
+- **`R274.4` is what helps ordinary output.** The limit does not fire there; serving input after each batch does it.
+- **Redraws.** Eight more passes put the new build 0.9% (fastest runs) to 2.4% (medians) slower at 200x50, and 0.7% to 1.5%
+  at 300x120. With the limit off it was still 0.6% to 1.8% slower, so the limit accounts for under 1%. The rest was not
+  traced. Both probe builds read the clock before each further read; the new one adds one check of the input channel a
+  batch. `main` reads no clock; the flood gates compare with it.
+- **The flood gates**, `flood_seq` and `flood_zeros`: a real program, the real reader and this loop, ten alternating
+  passes against `main` (`3fd3ae8f`) with CPU pressure under 1%. No change beyond the spread between runs: medians 779 and
+  784 ms (+0.6%) for `seq 1 3000000`, 1,013 and 1,016 ms (+0.3%) for 64 MiB of one letter.
+- **No Callgrind run:** no buffer or emulator code changed. `Cell` and `Row` are untouched.
+
+**Break-checks**, each restored afterwards:
+
+| Break                                                    | Caught by                                                    |
+| -------------------------------------------------------- | ------------------------------------------------------------ |
+| The limit is ignored                                     | Fake-clock tests and two consumer-thread tests               |
+| The time is checked after a read is taken, so it is lost | The same                                                     |
+| Waiting input is not served after a batch                | Two consumer-thread tests                                    |
+| The clock passed in never advances                       | Only the consumer-thread test with a limit of one nanosecond |
+| All waiting input is served, not one event               | All three consumer-thread tests and a unit test              |
+
+With the third break, the random choice could still pass by luck, about once in 500,000 runs.
+
+**Fuzzing:** none. No parser, buffer or protocol code changed, and no fuzz target runs the consumer thread.
+
+### Task 274 cleanup entries
+
+- **`274.C1` — a pane keeps drawing queued output after Ctrl-C.** _Found:_ 274.1. _Status:_ moved to `FUTURE_PLANS.md`
+  as **`B.141`** (orchestrator), which has the detail. The pane updates and takes keys meanwhile.
+- **`274.C2` — output left when a program ends is applied in one go.** _Found:_ 274.2, by reading. _Status:_ moved to
+  **Task 275** (orchestrator), below.
+
+### Task 274 final review
+
+Nothing blocking, and no fault in the code's behaviour. Each finding and what was done:
+
+- **R1** — "8 to 33 ms behaved the same" was false at margins 11 to 290: the ruling, the table and a comment corrected.
+- **R2** — the flood gates had not been run and the plan said nothing covered the loop: run, and corrected.
+- **R3** — `274.C1` and `274.C2` had no home: now `B.141` and Task 275.
+- **R4** to **R7** — the case against 33 ms, two roundings, the cost of the clock and the spread of the line-feed totals:
+  corrected.
+- **R8** and **R9** — two comments were not exact: corrected.
+- **R10** — this section relies on Task 271, which had to merge first: it has (`a1987678`).
+
+---
+
+## Task 275 — A Pane Freezes When Its Program Ends During a Flood
+
+**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. Stub: not decomposed.
+
+**The fault.** When a program ends, `drain_after_child_exit` (`freminal/src/gui/pty.rs`) applies every read already queued
+in one go, with no time limit, no publish and no input in between. For output that is slow to apply, the pane stands
+still until that is done, and only then closes or shows that the program ended. Task 274 does not cover it: its limit is
+on the batches of a running program.
+
+**How long.** Up to 256 reads can be queued (`PTY_READ_QUEUE_CAPACITY`). For line feeds between margins 1 and 150 of a
+300x120 screen that is about 23 s, and about 35 s with a text sizing block on each row. **Both are calculated, not
+measured** (256 reads at the measured 90 and 137 ms). The fault was found by reading and has not been reproduced. By the
+same arithmetic ordinary output takes about 30 ms.
+
+**Why it is so today.** On purpose: a held pane must keep its program's last lines, so everything queued is applied. The
+one-second limit on output that arrives later (`EXIT_DRAIN_TOTAL`) does not apply to it.
+
+**Approach, not ruled.** Publish and serve input between batches limited as in Task 274, and still apply every read.
+Settle at activation: what keys do once the program has gone (closing the pane is the one that matters), and that the
+pane does not look ended before its last output is in.
+
+**Verification.** First reproduce and time it. Then a consumer-thread test with a limit of zero that sees publishes while
+the queue drains, the existing exit tests unchanged, and a test that a held pane keeps its last line.
+
+**Dependencies:** Task 274. **Scope:** Small to Medium.
 
 ---
 

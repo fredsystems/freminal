@@ -26,7 +26,7 @@
 
 use freminal_buffer::{
     buffer::Buffer,
-    compact_row::CompactRow,
+    compact_row::{CompactRow, LinkTable},
     row::{Row, RowJoin, RowOrigin},
 };
 use freminal_common::buffer_states::{
@@ -238,8 +238,9 @@ fn check_byte_round_trip(buffer: &Buffer) -> Result<(), Failure> {
             RowJoin::NewLogicalLine,
             row.cells().to_vec(),
         );
-        let encoded = CompactRow::from_row(&rebuilt).to_bytes();
-        let Some((decoded, consumed)) = CompactRow::from_bytes(&encoded) else {
+        let mut links = LinkTable::default();
+        let encoded = CompactRow::from_row(&rebuilt).to_bytes(&mut links);
+        let Some((decoded, consumed)) = CompactRow::from_bytes(&encoded, links.links()) else {
             return Err(Failure::ByteRoundTrip);
         };
         if consumed != encoded.len() || decoded.to_row().cells() != rebuilt.cells() {

@@ -165,10 +165,7 @@ fn a_hyperlinked_blank_row_is_kept() {
     let mut buf = Buffer::new(10, 4).with_scrollback_limit(50);
     buf.insert_text(&text("top"));
     buf.set_cursor_pos(Some(0), Some(3));
-    let url = Arc::new(Url {
-        id: None,
-        url: "https://example.com".to_owned(),
-    });
+    let url = Arc::new(Url::new(None, "https://example.com".to_owned()));
     buf.set_format(FormatTag {
         url: Some(url),
         ..FormatTag::default()

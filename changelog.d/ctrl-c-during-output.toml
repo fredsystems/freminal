@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "terminal"
+summary = "Ctrl-C and other keys reach the program quickly while it is printing a flood of output."
+details = """
+A key pressed during heavy output could wait behind a large block of it, and lose its turn several times in a row. For
+output that is slow to draw, such as very many line feeds between left and right margins, that could take many seconds,
+and the pane did not update meanwhile. Output that had already arrived is still drawn after the program stops.
+"""

@@ -373,10 +373,7 @@ fn loud_tag() -> FormatTag {
             .with_color(TerminalColor::Red)
             .with_background_color(TerminalColor::Blue),
         attributes,
-        url: Some(Arc::new(Url {
-            id: None,
-            url: "https://example.com".to_owned(),
-        })),
+        url: Some(Arc::new(Url::new(None, "https://example.com".to_owned()))),
         ..FormatTag::default()
     }
 }

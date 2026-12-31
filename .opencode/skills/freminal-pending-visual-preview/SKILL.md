@@ -25,12 +25,26 @@ a process restart.
 The fix was not a sixth variant. It was removing per-option revert as a
 concept: `VisualPreview` is a **whole-state snapshot** of the previewable
 subset of `Config`, there is exactly one
-`SettingsAction::Preview(VisualPreview, PreviewTrigger)`, and reverting is
-just "preview the committed config again"
-(`VisualPreview::from_config(&committed_config, os_dark_mode)`). A field
-that can be previewed is automatically revertible, because preview and
-revert are the same code path. A forgotten revert is now structurally
-impossible -- there is nothing per-option left to forget.
+`SettingsAction::Preview(VisualPreview, PreviewTrigger)`, and for almost
+every field reverting is just "preview the committed config again"
+(`VisualPreview::from_config(&committed_config)`). Such a field is
+automatically revertible, because preview and revert are the same code
+path, and a forgotten revert is structurally impossible -- there is
+nothing per-option left to forget.
+
+**The theme is the one exception, and it is deliberate.** It cannot be
+reverted by previewing the committed theme, because each window has its
+own -- see the doc comment on `apply_visual_preview` in
+`settings_dispatch.rs`. The theme travels on the snapshot as a
+`PreviewedTheme`: either `Pointed(SharedTheme)`, shown in every window
+while a theme name is hovered or focused, or
+`Configured { mode, dark_os, light_os }`, which carries resolved palettes
+so that editing a custom colour differs from the committed theme of the
+same name. Reverting re-sends each window's own effective theme through
+`change_preview_theme`, and a diff equal to the committed theme is treated
+as a revert. **This is still not a new `Preview*`/`Revert*` pair**: the
+theme is a field on the one snapshot, and the extra path exists because the
+value is per-window, not because the option wanted its own action.
 
 ## The core mechanism
 
@@ -51,9 +65,12 @@ entry is `Some`. Adding a previewable option means:
    reads the diff entry and carries out the side effect for the right lane
    (below), and call it from `apply_visual_preview`.
 5. Add it to the `from_config`/`diff_from` test coverage already in
-   `visual_preview.rs` (`from_config_captures_phase_*_fields`,
-   `diff_from_reports_each_phase_*_field_independently`, and a
-   reset-to-default/cleared case if the field is an `Option<T>`).
+   `visual_preview.rs`. The tests are named for the field group, not for a
+   phase -- `from_config_captures_cheap_visual_fields`, `..._font_fields`,
+   `..._background_shader_gutter_and_tab_bar_fields` and the matching
+   `diff_from_reports_each_*_field_independently` -- so add the field to the
+   group that owns it, plus a reset-to-default/cleared case if it is an
+   `Option<T>`.
 
 Do not add a `SettingsAction::PreviewX` / `RevertX` pair. Do not add a
 separate `original_x` field to stash for later. If you catch yourself
@@ -65,9 +82,13 @@ writing either, you are re-introducing the exact shape that produced the
 An option's live effect travels one of three paths; which one determines
 what the `apply_preview_*` helper actually does.
 
-1. **PTY-owned** (theme, cursor shape/blink, auto-detect-urls): broadcast an
-   `InputEvent` (e.g. `InputEvent::ThemeChange`, `InputEvent::CursorConfigChange`)
-   to every pane in every window. The PTY thread rebuilds its snapshot
+1. **PTY-owned** (theme, cursor shape/blink, auto-detect-urls): broadcast to
+   every pane in every window. The theme now goes through
+   `win.send_theme(&ThemePush::...)` (`window.rs`, `ThemePush` in
+   `pane_preset.rs`), which leaves a pane whose preset sets its own theme
+   untouched; `InputEvent::ThemeChange` still exists underneath it. Other
+   fields still broadcast an `InputEvent` directly (e.g.
+   `InputEvent::CursorConfigChange`). The PTY thread rebuilds its snapshot
    asynchronously, so an idle terminal (no cursor blink, no output) would
    otherwise only pick up the change on the next external event. Call
    `self.schedule_pty_roundtrip_repaint(handle)`, which requests an
@@ -82,12 +103,12 @@ what the `apply_preview_*` helper actually does.
    `pending_*` field (`RenderState::set_pending_bg_image`,
    `WindowPostRenderer::pending_shader`) that is only consumed inside the
    render thread's `PaintCallback`.
-3. **Chrome-only immediate override** (`preview_theme`, `gui_theme`): read
-   directly by the per-frame style hook for same-frame effect on chrome
-   widgets, independent of and in addition to lane 1's asynchronous
-   terminal-cell catch-up for the same change (a theme change is both:
-   `preview_theme` restyles chrome immediately, `InputEvent::ThemeChange`
-   catches up the terminal buffer).
+3. **Chrome-only immediate override**: `preview_theme`, an
+   `Option<PreviewedTheme>` on `FreminalGui` (`gui/mod.rs`), read directly by
+   the per-frame style hook for same-frame effect on chrome widgets,
+   independent of and in addition to lane 1's asynchronous terminal-cell
+   catch-up for the same change. `gui_theme` is no longer a sibling override:
+   it is the profile's theme and is re-derived in `settings_dispatch.rs`.
 
 ## When to debounce
 
@@ -97,9 +118,12 @@ or drives **expensive work**: font family (`FontManager::rebuild` reparses
 font files), font line height (same rebuild), background image path
 (filesystem read + GPU texture upload), and shader path (a GLSL compile
 that can fail). `FONT_PREVIEW_DEBOUNCE` and `PATH_PREVIEW_DEBOUNCE` are both
-200ms. Reuse the existing generic holder -- it is already generic over `T`
-specifically so phase D could reuse it unchanged for two more fields; do
-not write a second bespoke debounce.
+200ms. There is now a fourth use that is neither a text field nor expensive
+work: `ThemePointing::preview`, a `DebouncedPreview<Option<String>>` in
+`settings_theme.rs` that settles a theme-name hover or focus before showing
+it in every window (it also calls `apply_immediately` on its own paths).
+Reuse the existing generic holder -- it is generic over `T` precisely so a
+later field can reuse it unchanged; do not write a second bespoke debounce.
 
 Two things every debounced field needs, beyond `note()`/`poll()`:
 
@@ -241,9 +265,14 @@ destructure -- adding a field to `VisualPreview` does not force a build
 failure anywhere. The safety net is the existing test suite in
 `visual_preview.rs`, all pure and `FreminalGui`-free:
 
-- `from_config_captures_phase_*_fields` -- every field round-trips out of
-  `Config` correctly, including epsilon-aware float comparisons.
-- `diff_from_reports_each_phase_*_field_independently` /
+- `from_config_captures_cheap_visual_fields`, `..._font_fields`,
+  `..._background_shader_gutter_and_tab_bar_fields` -- every field
+  round-trips out of `Config` correctly, including epsilon-aware float
+  comparisons. (`from_config_resolves_dark_mode_directly` and its
+  neighbours cover the theme.)
+- `diff_from_reports_each_cheap_visual_field_independently` and its
+  `..._font_field_...` / `..._background_shader_gutter_and_tab_bar_field_...`
+  siblings /
   `diff_from_reports_no_changes_when_equal` -- one field changing does not
   mask or get masked by another.
 - `diff_from_reports_font_family_reset_to_default` /

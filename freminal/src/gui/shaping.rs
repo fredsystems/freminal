@@ -10,6 +10,7 @@
 //! Results are cached per-line for incremental updates.
 
 use std::hash::{BuildHasher, Hash, Hasher};
+use std::ops::Range;
 use std::sync::Arc;
 
 use rustc_hash::FxHasher;
@@ -1015,23 +1016,33 @@ fn hash_line(
 
     // Hash overlapping tags. Those that end at or before the line's start
     // cannot overlap it; skip them by binary search rather than one by one.
-    let line_end = global_offset + line_chars.len();
-    for tag in tags
-        .iter()
-        .skip(first_tag_ending_after(tags, global_offset))
-    {
-        if tag.start >= line_end {
+    hash_tags(
+        tags,
+        global_offset..global_offset + line_chars.len(),
+        &mut hasher,
+    );
+
+    hasher.finish()
+}
+
+/// Feed `hasher` every tag that overlaps the flat positions `line`.
+///
+/// Runs for every tag on screen when the lines move, so what one tag adds must
+/// not depend on anything a program can make long. Generic so a test can count
+/// the bytes.
+#[inline]
+fn hash_tags<H: Hasher>(tags: &[FormatTag], line: Range<usize>, hasher: &mut H) {
+    for tag in tags.iter().skip(first_tag_ending_after(tags, line.start)) {
+        if tag.start >= line.end {
             break; // Tags are sorted by start; no more can overlap.
         }
         // This tag overlaps our line — hash its properties.
-        tag.start.hash(&mut hasher);
-        tag.end.hash(&mut hasher);
-        tag.colors.hash(&mut hasher);
-        tag.attributes.hash(&mut hasher);
-        tag.url.hash(&mut hasher);
+        tag.start.hash(hasher);
+        tag.end.hash(hasher);
+        tag.colors.hash(hasher);
+        tag.attributes.hash(hasher);
+        tag.url.hash(hasher);
     }
-
-    hasher.finish()
 }
 
 /// Feed `hasher` the text sizing blocks of a line: their shapes and their
@@ -1966,6 +1977,42 @@ mod tests {
     }
 
     #[test]
+    fn hashing_a_line_does_not_depend_on_the_length_of_its_links() {
+        /// Counts what is written to it.
+        #[derive(Default)]
+        struct CountingHasher(usize);
+        impl Hasher for CountingHasher {
+            fn finish(&self) -> u64 {
+                0
+            }
+            fn write(&mut self, bytes: &[u8]) {
+                self.0 += bytes.len();
+            }
+        }
+
+        let bytes_hashed = |link_bytes: usize| {
+            let link = Arc::new(freminal_common::buffer_states::url::Url::new(
+                None,
+                "a".repeat(link_bytes),
+            ));
+            let tags: Vec<FormatTag> = (0..300)
+                .map(|column| FormatTag {
+                    start: column,
+                    end: column + 1,
+                    url: Some(Arc::clone(&link)),
+                    ..FormatTag::default()
+                })
+                .collect();
+            let mut hasher = CountingHasher::default();
+            hash_tags(&tags, 0..300, &mut hasher);
+            hasher.0
+        };
+
+        assert!(bytes_hashed(1) > 0);
+        assert_eq!(bytes_hashed(1), bytes_hashed(1_000_000));
+    }
+
+    #[test]
     fn segment_splits_on_format_change() {
         let mut fm = test_font_manager();
         // "AB" where A is normal and B is bold.
@@ -2374,10 +2421,10 @@ mod tests {
                 ..Default::default()
             },
             font_decorations: decorations,
-            url: Some(Arc::new(freminal_common::buffer_states::url::Url {
-                id: None,
-                url: "https://example.invalid".to_string(),
-            })),
+            url: Some(Arc::new(freminal_common::buffer_states::url::Url::new(
+                None,
+                "https://example.invalid".to_string(),
+            ))),
             blink: BlinkState::Slow,
             concealment: Concealment::Visible,
             ..make_run("hi", 7, FaceId::PrimaryRegular)

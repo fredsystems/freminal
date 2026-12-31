@@ -93,3 +93,14 @@ fn deccara_sgr_0_leaves_a_hyperlink_on_the_cells() {
     let input = format!("{OPEN}ab{CLOSE}\x1b[1;1;1;2;1$r\x1b[1;1;1;2;0$r");
     assert_links(&links_after(&input, "ab"), &[LINK, LINK]);
 }
+
+/// A URI over the link limit ends the link before it. A sequence over the
+/// parser's own limit is dropped whole, so it does not.
+#[test]
+fn an_over_long_uri_ends_the_link_unless_the_whole_sequence_is_dropped() {
+    let over = |bytes: usize| format!("\x1b]8;;{}\x1b\\", "u".repeat(bytes));
+    let input = format!("{OPEN}a{}b", over(9_000));
+    assert_links(&links_after(&input, "ab"), &[LINK, None]);
+    let input = format!("{OPEN}a{}b", over(1_100_000));
+    assert_links(&links_after(&input, "ab"), &[LINK, LINK]);
+}

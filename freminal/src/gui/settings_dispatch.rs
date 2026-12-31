@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
+use freminal_common::buffer_states::url_detection::UrlDetection;
 use freminal_common::config::Config;
 use freminal_common::send_or_log;
 use freminal_terminal_emulator::io::InputEvent;
@@ -283,7 +284,7 @@ impl FreminalGui {
 
         // Broadcast auto URL detection toggle to all panes when changed.
         if new_cfg.ui.auto_detect_urls != self.config.ui.auto_detect_urls {
-            let enabled = new_cfg.ui.auto_detect_urls;
+            let detection = UrlDetection::from_config(&new_cfg.ui);
             for win in with_current(self.windows.values(), current.as_deref()) {
                 for tab in &win.tabs {
                     match tab.pane_tree.iter_panes() {
@@ -291,7 +292,7 @@ impl FreminalGui {
                             for pane in panes {
                                 send_or_log!(
                                     pane.input_tx,
-                                    InputEvent::AutoDetectUrls(enabled),
+                                    InputEvent::AutoDetectUrls(detection),
                                     "Failed to send AutoDetectUrls to PTY thread"
                                 );
                             }

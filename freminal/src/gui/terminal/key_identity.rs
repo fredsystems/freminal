@@ -287,6 +287,12 @@ impl KeyIdentityTable {
             .map(KeyIdentity::record)
     }
 
+    /// Every record of the pass, in the order it arrived, whether or not it
+    /// produced an event.
+    pub fn records(&self) -> impl Iterator<Item = &KeyRecord> {
+        self.records.iter().map(KeyIdentity::record)
+    }
+
     /// The per-side modifier state `events[index]` is read under.
     #[must_use]
     pub fn sides_at(&self, index: usize) -> SideModifiers {
