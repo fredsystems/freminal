@@ -5234,7 +5234,7 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 | 2     | 262.3 Picker rows                        | `select_list.rs`, `command_history.rs`, the two pickers, `command_palette.rs`   |
 | 3     | 262.4 Search and command history buttons | `search.rs`, `command_history.rs`, `icons.rs`                                   |
 | 4     | 262.6 Settings pills, headings and help  | `settings.rs`, `theme_editor_panel.rs`, `menu.rs`, `chrome_paint/`              |
-| 5     | 262.5 Presets list                       | `settings_presets.rs`, `settings_theme.rs`                                      |
+| 5     | 262.5 Presets list                       | `settings_presets.rs`, `settings_theme.rs`, `theme_editor_panel.rs`             |
 | 6     | 262.7 Text-field padding                 | every file with a product text field                                            |
 | 7     | 262.8 Close-out                          | plan, docs, changelog                                                           |
 
@@ -5251,10 +5251,10 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 
 - **What:** one painter in `chrome_paint/` draws a centred label on `card_frame`, with an opacity for the
   fade. The "Drop files here" overlay uses it over a light theme-coloured scrim (`R262.2`), and the resize
-  readout uses it in place of its white-on-black box (`R262.6`, closes `261.C5`). The readout also takes
-  `MIN_COLUMNS` as its minimum, which is one half of `FUTURE_PLANS.md` B.101.
-- **Not:** no toast machinery; no other change in `app_impl.rs`; not the `pty.rs` half of B.101.
-- **Verified by:** contrast tests; the fade reaches zero; the shown size is never under two columns; the
+  readout uses it in place of its white-on-black box (`R262.6`, closes `261.C5`).
+- **Not:** no toast machinery; no other change in `app_impl.rs`; not `FUTURE_PLANS.md` B.101,
+  whose readout half 96.4 already fixed and whose `pty.rs` half is outside this task.
+- **Verified by:** contrast tests; the fade reaches zero; the shown size is still never under two columns; the
   readout's cost per frame against the box it replaces.
 
 #### 262.3 — Picker rows in the chrome idiom
@@ -5279,8 +5279,8 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 
 #### 262.5 — The Presets list
 
-- **What:** `one_stop_list` and `keys_in_lists` move out of `settings_theme.rs` into a module both tabs
-  use, and the Presets list draws its rows with `item_row_with_stop`: one Tab stop, and the arrow keys
+- **What:** `one_stop_list`, `keys_in_lists` and their types such as `ListInput` move out of
+  `settings_theme.rs` into a module both tabs use (`theme_editor_panel.rs` imports them too), and the Presets list draws its rows with `item_row_with_stop`: one Tab stop, and the arrow keys
   move and select (`R262.3`). Closes B.124.
 - **Verified by:** Tab and Shift-Tab leave the list; the arrows stop at its ends; the Theme tab's own
   tests pass unchanged.
@@ -5315,7 +5315,7 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
-  `262.C3` (done), `262.C4`, and the readout half of B.101, whose `pty.rs` half stays open.
+  `262.C3` (done), and `262.C4`. B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
 
