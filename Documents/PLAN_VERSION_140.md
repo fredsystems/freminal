@@ -2314,11 +2314,20 @@ Rulings (orchestrator, 2026-12-30):
 - **`R80.11`** The toggle's state lives in its own small module, `pane_ligatures.rs`, and a pane holds one
   value of its type. The module owns the toggle and nothing else: not the global mode, not the preset's
   value, and not the choice between them.
-- **`R80.12`** Only an Apply or a reload that changes the pane's configured value clears the toggle; a
-  preview and its Cancel leave it alone. A preview is a view of a candidate configuration and Cancel
+- **`R80.12`, extended by `R80.13`** An explicit choice about a pane's configuration clears that pane's
+  manual toggle. It has three triggers: an Apply that changes the pane's configured value, a reload that
+  does, and Switch Preset. Switch Preset clears it even when the new preset has the same mode: the user
+  has just overruled the toggle, and a matching value is no reason to keep it. A preview and its Cancel
+  leave the toggle alone. A preview is a view of a candidate configuration and Cancel
   returns to the committed one, so neither says anything about this pane. An Apply does. **An Apply that
   changes a pane's configured value therefore discards that pane's manual toggle.** That follows from
   `R80.5` and is deliberate.
+- **`R80.14`** A pane's manual toggle outranks a preview, and that is correct: a preview shows a candidate
+  configuration, and a pane the user has overridden keeps showing what they chose. The gap is
+  discoverability. A toggle equal to the configured mode is invisible, so a later preview that does not
+  show on that pane looks like a bug and not like the user's own earlier choice. If this is noticed in
+  hands-on use, the fix is to make the override visible, not to change the precedence. Cancel must not
+  clear the toggle: that would make it a statement about the pane, when it is the opposite.
 
 Subtasks, in order. 80.3 was to wait for Task 96, which edits the same render loop. It did not have to:
 Task 96 leaves `widget.rs` alone and its loop still makes one identical `show()` call per pane. 80.4 needs
@@ -2358,12 +2367,9 @@ the pane and applies the toggle last. `commit_theme`, which resolves each pane's
 pane's configured mode before and after and drops the toggle on a difference. Its "before" is the config
 being replaced, not the previewed value, which by then already equals the new one.
 
-- _Switch Preset_ also drops the toggle, even when the new preset has the same mode, because choosing a
-  preset is a choice about that pane.
 - _Toggling during a preview_ flips what the pane shows then. If the preview is cancelled, the pane can be
-  left with a toggle equal to its configured mode. It looks right, but a later preview of the other mode
-  does not show on that pane until the toggle is used twice, or an Apply changes its setting. This follows
-  from `R80.12`: Cancel does not touch the toggle.
+  left with a toggle equal to its configured mode, which is the invisible override of `R80.14`. Toggling
+  twice, switching preset, or an Apply that changes its setting ends it.
 - _Cost:_ instructions per `show()` frame against 80.3: idle 29,957 to 29,979, full rebuild 188,309 to
   about 188,750. That probe does not run the toggle lookup. One that draws a whole window does, and gave
   169,743 and 170,164 without the lookup, 169,333 and 171,280 with it: no difference above its noise.
