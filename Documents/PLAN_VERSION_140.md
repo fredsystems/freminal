@@ -4053,6 +4053,10 @@ All by the orchestrator, 2026-12-30.
 - **`R96.32`** — a title is cleaned only as far as its bar can show it, overruling this task's advice to leave it:
   work that output drives needs a bound tied to what the work is for. Measured, not extrapolated, and the bound is
   tested by counting characters.
+- **`R96.33`** — the hidden-pane count (+3,515) and the drag (about +446,000) are accepted, although both rose after
+  `R96.30`. **Neither rise is traced.**
+- **`R96.34`** — the two traps in bounding the cleaning stay written down below, because either would make a bound
+  that does nothing useful, and so does what the bound still lets through.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -4134,9 +4138,10 @@ Each new test is shown to fail with the code it covers broken.
    label and act on the press, for the reason given under 96.4. The hands-on steps check them.
 7. **96.7 — Close-out.** Callgrind comparison, `docs/`, changelog, hands-on steps, whole-branch review.
    **Done.** It also fixed `96.C5` to `96.C9` and bounded the cleaning of a title (`R96.32`). The whole-branch review
-   made twelve findings. All are fixed but two: one named an assertion that is not there, and a title of invisible
-   characters alone still leaves its bar blank instead of naming the folder, on purpose, because finding it out
-   would be work on every frame over what a program sends.
+   made twelve findings. One named an assertion that is not there. One, a title of invisible characters alone that
+   leaves its bar blank instead of naming the folder, awaits a ruling. The rest are fixed. **One would have failed
+   CI: `cargo xtask check-docs` was missing from every verification run of this task until then**, so runs reported
+   as clean had not covered it. It is in the task's set now.
 
 ### Task 96 cost
 
@@ -4173,8 +4178,10 @@ scratch copy of `main`.
 
 - **What it buys.** The check whether each shown pane's bar changed, and the bar's place in each pane's
   geometry. It grows with the number of panes.
-- **Hidden panes** gave 20,369 with `split` and 18,508 with `never` in the build before the title bound, and
-  20,776 and 19,155 after it, although the bound changes nothing that runs there (`R96.17`).
+- **Not traced:** hidden panes gave 20,369 with `split` and 18,508 with `never` in the build before the title bound,
+  and 20,776 and about 19,155 after it. The same count has moved by a similar amount before with no change to the
+  code that runs there (`R96.17`), which may be code layout again. The drag rose by about 50,000 between the same
+  two builds, with no known cause.
 - **The stop condition on `Cell` and `Row` is met** because this branch changes no file in `freminal-buffer`, so
   neither can have grown.
 
@@ -4194,6 +4201,9 @@ titles of 4,096 bytes, all four panes changing in one frame, in a window 1,200 p
 | Printable                   | 1,061,168 / 1,061,137 | 47,125 / 46,855 |
 | Only invisible characters   | 515,325 / 513,838     | 76,099 / 76,053 |
 
+- **Stopping once the bar is full is not a bound.** A title of only removed characters never fills it, so the
+  characters read are limited and not only those kept.
+- **A title cut for a narrow bar is cleaned again when the bar's size changes**, or it would stay cut in a wide one.
 - The bound grows with the width of the bar: 63 characters kept at 150 points, 264 at 600. **A bar wider than about
   2,300 points can still read the whole of a title of invisible characters**, by arithmetic.
 - Comparing and copying still take the whole title, so that a change past the visible part is not missed.
