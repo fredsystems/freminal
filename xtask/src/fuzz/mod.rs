@@ -271,9 +271,7 @@ fn parse_host_triple(rustc_vv: &str) -> Result<String> {
 /// `<root>/<target directory of its build>/<triple>/release/<target>`.
 fn binary_path(root: &Path, host_triple: &str, target: &str) -> PathBuf {
     BuildKind::of(target)
-        .target_dir()
-        .split('/')
-        .fold(root.to_path_buf(), |path, component| path.join(component))
+        .target_path(root)
         .join(host_triple)
         .join("release")
         .join(format!("{target}{}", std::env::consts::EXE_SUFFIX))

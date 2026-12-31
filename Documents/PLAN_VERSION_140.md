@@ -7793,6 +7793,12 @@ in 269.C10).
   back at the workspace's versions. **Left:** a check that fails when a package in both lockfiles has a version in
   the fuzz crate's that the workspace's does not have. **Verification:** it fails on the lockfile of `851816bd` and
   passes on this branch's. **Status:** the check is scheduled for **Task 276**.
+- **269.C11 — One `xtask` test failed on Windows.** Found by the `windows-latest` job. **Impact:** the pull request
+  could not merge; no fuzzing was affected, as the path is only passed to `cargo`. **Cause:** the test expected a
+  literal with `/` in it where the code joins the path piece by piece. Two tests beside it held such a literal too
+  and passed only because the code under them used the same one. **Fix:** one function makes the build directory for
+  all three uses, and the tests build theirs from its parts. **Verification:** the `windows-latest` test job;
+  nothing local runs a Windows test. **Status:** fixed in 269.8.
 
 ### Task 269 reviews
 

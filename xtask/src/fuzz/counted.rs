@@ -89,6 +89,14 @@ impl BuildKind {
         }
     }
 
+    /// [`Self::target_dir`] in the workspace at `root`, with the separators of
+    /// the platform.
+    pub(super) fn target_path(self, root: &Path) -> PathBuf {
+        self.target_dir()
+            .split('/')
+            .fold(root.to_path_buf(), |path, component| path.join(component))
+    }
+
     /// What goes in front of the binary's path in a command a person runs by
     /// hand.
     pub(super) fn command_prefix(self) -> String {
@@ -152,7 +160,7 @@ impl Build<'_> {
         }
         if self.kind == BuildKind::Counted {
             args.push("--target-dir".into());
-            args.push(root.join(self.kind.target_dir()).into_os_string());
+            args.push(self.kind.target_path(root).into_os_string());
         }
         args
     }
@@ -222,11 +230,7 @@ pub(super) fn builds<'a>(targets: &'a [String], requested: Option<&'a str>) -> V
 /// flags off build scripts and procedural macros, which would otherwise write
 /// counter files of their own.
 pub(super) fn scaling_test_args(root: &Path, host_triple: &str) -> Vec<OsString> {
-    let directory = BuildKind::Counted
-        .target_dir()
-        .split('/')
-        .fold(root.to_path_buf(), |path, component| path.join(component))
-        .join(SCALING_TEST);
+    let directory = BuildKind::Counted.target_path(root).join(SCALING_TEST);
     vec![
         "test".into(),
         "--release".into(),
@@ -329,6 +333,14 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz")
     }
 
+    /// `components` under `root` as an argument. An argument is compared as
+    /// text, so a literal with `/` in it would be wrong on Windows.
+    fn path_arg(root: &Path, components: &[&str]) -> OsString {
+        let mut path = root.to_path_buf();
+        path.extend(components);
+        path.into_os_string()
+    }
+
     #[test]
     fn the_table_lists_exactly_the_harnesses_that_start_the_counter() {
         let mut counting: Vec<String> = fs::read_dir(fuzz_dir().join("fuzz_targets"))
@@ -367,7 +379,7 @@ mod tests {
                 "--target".into(),
                 "x86_64-unknown-linux-gnu".into(),
                 "--target-dir".into(),
-                root.join("fuzz/target/counted/scaling").into_os_string(),
+                path_arg(root, &["fuzz", "target", "counted", "scaling"]),
                 "--test".into(),
                 "scaling".into(),
             ]
@@ -445,7 +457,7 @@ mod tests {
                 "build".into(),
                 "terminal_state".into(),
                 "--target-dir".into(),
-                root.join("fuzz/target/counted").into_os_string(),
+                path_arg(root, &["fuzz", "target", "counted"]),
             ]
         );
     }
@@ -466,7 +478,7 @@ mod tests {
                 "--features".into(),
                 "gui".into(),
                 "--target-dir".into(),
-                root.join("fuzz/target/counted").into_os_string(),
+                path_arg(root, &["fuzz", "target", "counted"]),
             ]
         );
         let targets = ["ansi_parser", "consumer_work"].map(str::to_owned);
