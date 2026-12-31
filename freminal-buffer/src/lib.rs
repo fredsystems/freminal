@@ -21,6 +21,7 @@ pub mod buffer;
 pub mod cell;
 pub mod compact_row;
 pub mod compressed_block;
+pub mod hint_detect;
 pub mod image_store;
 pub mod placement_store;
 pub mod response;

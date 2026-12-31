@@ -3775,6 +3775,12 @@ By the orchestrator, 2026-12-31.
 - **`R82.12` — a target that continues past the top or bottom of the window gets no tag,** so that a hint
   never copies part of something. The user documentation says so, because a URL on screen with no tag looks
   like a bug.
+- **`R82.13` — the number of targets in a window has its own limit, beside the limits on bytes.** Measured by the
+  audit of auto-detection: a limit on bytes also limits how many URLs come out, because a URL is long, but
+  does not do so for short targets. A number of four digits and a blank are five bytes, so 262,144 bytes can
+  hold 52,428 of them. The footer tells "more targets than tags" from "not everything was searched".
+- **`R82.14` — clean room.** The detectors come from the data formats alone. kitty is GPLv3 and freminal is MIT, so
+  no pattern of kitty's is read or used, including any that a web search shows.
 
 ### Task 82 subtasks
 
@@ -3794,8 +3800,8 @@ cargo xtask check-docs
 
 | #    | Deliverable                                 | Status      |
 | ---- | ------------------------------------------- | ----------- |
-| 82.1 | Detectors for the new kinds                 | In progress |
-| 82.2 | Targets from a snapshot, and what they cost | Planned     |
+| 82.1 | Detectors for the new kinds                 | Done        |
+| 82.2 | Targets from a snapshot, and what they cost | In progress |
 | 82.3 | Tags, typed keys and following the text     | Planned     |
 | 82.4 | The surface: labels, footer, keyboard       | Planned     |
 | 82.5 | The action, its shortcut, copy and open     | Planned     |
@@ -3813,7 +3819,8 @@ cargo xtask check-docs
   entry names that kind.
 - **Functions:** `find_hints_bytes(&[u8]) -> Vec<HintMatch>`, a call of
   `find_hints_with(len, byte_at: impl FnMut(usize) -> u8)`. The second is public so that a test or a fuzz
-  target can count the reads. `MAX_READS_PER_BYTE` is 4 for each detector.
+  target can count the reads. `MAX_READS_PER_BYTE` is 2 for each detector: once to split
+  the text, once to copy a run. (It was 4 in the first contract, too loose to notice an extra read.)
 - **Method:** each detector splits the text once into the longest runs of its own bytes, trims `.` from both
   ends of a run, skips a run over `max_run_bytes` without looking inside it, and otherwise copies it to a
   buffer on the stack for `accept`. A run is never shortened to fit. Matches come out ascending and do not
@@ -3841,7 +3848,11 @@ cargo xtask check-docs
   it is linear. The search takes the list of detectors as an argument inside the module, and a test runs it
   with a kind of detector that is not registered, to show that adding one needs no other change.
 - **Known misses, stated in the module's documentation:** an abbreviated hash with no letter is a number, and
-  one with no digit is not found.
+  one with no digit is not found; nor is an IPv6 address with no decimal digit, such as `dead::beef`.
+- **Accepted:** each kind splits the text by its own bytes, so a run that one kind refuses can hold a match of
+  another. `2001:db8:::` is no address, and the number `2001` in it is reported.
+- **Limit of the registry:** a run ends at a blank and at every byte above `0x7f`. File paths that hold either would
+  need more than a new entry.
 
 #### 82.2 — Targets from a snapshot, and what they cost
 
@@ -3852,7 +3863,8 @@ cargo xtask check-docs
   would then need 160 MB. `shown` is the text on screen. `cells` is one
   `HintCells { row: RowNumber, columns: Range<usize> }` for each row, in order. `HintPresence` is `Shown` or
   `Gone`.
-- **Functions:** `find_hints(&TerminalSnapshot) -> Vec<HintTarget>`, from the top down; and
+- **Functions:** `find_hints(&TerminalSnapshot) -> HintTargets { targets, search }`, with `targets` from the top
+  down. `HintSearch` is `Complete`, or `Incomplete` when any limit below left something out. And
   `HintTarget::presence(&self, &TerminalSnapshot) -> HintPresence`, which is `Shown` only when every one of
   its cells is in the window with the same text and the same link.
 - **Rules:** rows are joined by `row_joins`, with a blank between them where `wrap_gap_joins` says that they do
@@ -3862,9 +3874,14 @@ cargo xtask check-docs
 - **Limits:** a line with a row over `MAX_ROW_SCAN_BYTES`, or over `MAX_WRAPPED_LINE_SCAN_BYTES` in all, has no
   detected targets. `MAX_HINT_SCAN_BYTES` (262,144) covers the window: lines are searched from the bottom up,
   and the first that does not fit ends the search. An ASCII window of 400 by 100 is 40,000 bytes. Links are
-  not affected by these limits.
+  not affected by these limits on bytes.
+- **Limit on the count (`R82.13`):** `MAX_HINT_TARGETS` (4,096) covers the window, links included. The targets
+  nearest the bottom are kept, and the search ends once there is one more than that. It is above the 676 tags
+  for two reasons: targets in a fold are dropped later and must not use up the tags, and a 200 by 50 window
+  packed with four-digit numbers holds 2,000, which the footer can still count exactly.
 - **Tests:** wide characters, clusters, text sizing blocks, double-width rows, wraps with and without a gap,
-  scrollback, extra fold rows and the alternate screen; both edges; each limit and one over; `presence` after
+  scrollback, extra fold rows and the alternate screen; both edges; each limit and one over, with
+  `search` asserted on both sides; which targets the limit on the count keeps; `presence` after
   scrolling, eviction, an overwrite and a change of link under the same text.
 - **Measure:** `bench_hint_targets` with `prose`, `dense_targets`, `dense_links` and `over_limit`, at 200x50 and
   400x100, with callgrind counts. **Gate (`R82.1`):** the results go to the orchestrator before 82.3 starts if
@@ -3895,7 +3912,9 @@ cargo xtask check-docs
 - **Change:** `PaneSurface::Hints`, and hints in `OwnSurfaces`, `InputSuppressors` and the pane's focus test. The
   labels are drawn over the first cells of each target through `FoldLayout`; a target in a fold gets no tag,
   so tags are given out after that filter. The footer shows the keys, the first letter typed, how many have
-  no tag, a refusal, or the address to confirm. The start of the address is always shown, and what is cut is
+  no tag, a refusal, or the address to confirm. When the search was `Complete` it gives the exact number
+  without a tag; when it was `Incomplete` it says that the screen holds more than was searched, and gives no
+  number that could be read as a total. The start of the address is always shown, and what is cut is
   counted. A click, a scroll or a change of pane closes the mode.
 - **Input:** letters come from text events, with the Shift state of the key press beside them, and from the
   physical key when the text is not a Latin letter. The events are taken out of the frame.
