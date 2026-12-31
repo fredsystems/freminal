@@ -25,6 +25,8 @@
 //!
 //! * [`sandbox`] -- process isolation and the bubblewrap command line;
 //! * [`args`] -- libFuzzer arguments for fuzz, replay and merge runs;
+//! * [`counted`] -- the targets that count work, and how they are built and
+//!   started;
 //! * [`dictionary`] -- which target uses which `fuzz/dict/*.dict` file;
 //! * [`exit`] -- running a fuzz process and classifying how it ended;
 //! * [`worker`] -- keeping the logs of failed fork-mode jobs;
@@ -42,6 +44,7 @@ mod artifacts;
 mod audit;
 mod cmin;
 mod corpus_repo;
+mod counted;
 mod dictionary;
 mod exit;
 mod report;
@@ -77,6 +80,7 @@ use self::{
         cmin_preflight, count_files, decide_cmin_swap, plan_cmin, remove_dir_if_exists, swap_cmin,
         CminPreflight, DirPresence, SwapDecision,
     },
+    counted::{builds, Build, BuildKind, FuzzBinary},
     dictionary::dictionary_for_target,
     exit::{run_fuzz_binary, FindingsLocation},
     sandbox::ensure_inputs_visible,
@@ -263,10 +267,13 @@ fn parse_host_triple(rustc_vv: &str) -> Result<String> {
         .ok_or_else(|| eyre!("no `host:` line in `rustc -vV` output"))
 }
 
-/// Location of a built fuzz binary: `<root>/fuzz/target/<triple>/release/<target>`.
+/// Location of a built fuzz binary:
+/// `<root>/<target directory of its build>/<triple>/release/<target>`.
 fn binary_path(root: &Path, host_triple: &str, target: &str) -> PathBuf {
-    root.join("fuzz")
-        .join("target")
+    BuildKind::of(target)
+        .target_dir()
+        .split('/')
+        .fold(root.to_path_buf(), |path, component| path.join(component))
         .join(host_triple)
         .join("release")
         .join(format!("{target}{}", std::env::consts::EXE_SUFFIX))
@@ -337,9 +344,12 @@ impl FuzzContext {
         Ok(self.host_triple.get_or_init(|| triple))
     }
 
-    /// Location of the built fuzz binary for `target`.
-    fn binary(&self, target: &str) -> Result<PathBuf> {
-        Ok(binary_path(&self.root, self.host_triple()?, target))
+    /// The built fuzz binary of `target`.
+    fn binary(&self, target: &str) -> Result<FuzzBinary> {
+        Ok(FuzzBinary {
+            path: binary_path(&self.root, self.host_triple()?, target),
+            build: BuildKind::of(target),
+        })
     }
 
     /// Fail unless `target` is a known fuzz target.
@@ -389,25 +399,43 @@ fn require_tools(sandbox: Sandbox) -> Result<()> {
     Ok(())
 }
 
-/// Build one fuzz target, or every target when `target` is `None`.
+/// Build one fuzz target, or every target when `target` is `None`, each the
+/// way it is run (see [`counted`]).
 ///
 /// Never sandboxed: the build needs the network and writes `fuzz/target`.
 fn build_targets(ctx: &FuzzContext, target: Option<&str>) -> Result<()> {
-    let mut args = vec!["fuzz", "build"];
-    args.extend(target);
+    for build in builds(&ctx.targets, target) {
+        run_build(ctx, &build)?;
+    }
+    Ok(())
+}
+
+/// Run one `cargo fuzz build`.
+fn run_build(ctx: &FuzzContext, build: &Build<'_>) -> Result<()> {
+    let args = build.cargo_args(&ctx.root);
+    let rustflags = build.rustflags(std::env::var_os("RUSTFLAGS").as_deref());
     let fuzz_dir = ctx.root.join("fuzz");
+    let shown = args
+        .iter()
+        .map(|arg| arg.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let with_flags = rustflags.as_ref().map_or_else(String::new, |flags| {
+        format!(" with RUSTFLAGS=\"{}\"", flags.to_string_lossy())
+    });
     tracing::info!(
-        "running command: cargo {} (in {})",
-        args.join(" "),
+        "running command: cargo {shown} (in {}){with_flags}",
         fuzz_dir.display()
     );
     // The corpus token is for the git credential helper only; build scripts
     // of every fuzz-crate dependency must not see it.
-    cmd("cargo", args)
+    let mut command = cmd("cargo", args)
         .dir(&fuzz_dir)
-        .env_remove(corpus_repo::TOKEN_ENV)
-        .run()
-        .wrap_err("`cargo fuzz build` failed")?;
+        .env_remove(corpus_repo::TOKEN_ENV);
+    if let Some(flags) = rustflags {
+        command = command.env("RUSTFLAGS", flags);
+    }
+    command.run().wrap_err("`cargo fuzz build` failed")?;
     Ok(())
 }
 
@@ -493,7 +521,7 @@ fn fuzz_one(ctx: &FuzzContext, session: &Session, request: &FuzzRequest<'_>) -> 
     );
     let binary = ctx.binary(target)?;
     let dictionary = dictionary_for_target(&ctx.root, target);
-    let mut visible: Vec<&Path> = vec![&binary, &seeds];
+    let mut visible: Vec<&Path> = vec![&binary.path, &seeds];
     visible.extend(dictionary.as_deref());
     ensure_inputs_visible(session.sandbox, &visible)?;
     let args = fuzz_args(&FuzzArgsPlan {
@@ -610,7 +638,7 @@ fn replay_one(ctx: &FuzzContext, sandbox: Sandbox, target: &str) -> Result<()> {
             .join(", ")
     );
     let binary = ctx.binary(target)?;
-    let visible: Vec<&Path> = std::iter::once(binary.as_path())
+    let visible: Vec<&Path> = std::iter::once(binary.path.as_path())
         .chain(dirs.iter().map(PathBuf::as_path))
         .collect();
     ensure_inputs_visible(sandbox, &visible)?;
@@ -663,7 +691,7 @@ fn cmin_one(ctx: &FuzzContext, session: &Session, target: &str) -> Result<()> {
         }
     }
     let binary = ctx.binary(target)?;
-    ensure_inputs_visible(session.sandbox, &[&binary, &plan.live])?;
+    ensure_inputs_visible(session.sandbox, &[&binary.path, &plan.live])?;
     let artifacts = session.prepare_artifacts_dir(target)?;
 
     remove_dir_if_exists(&plan.fresh)?;
@@ -801,9 +829,18 @@ pub fn fuzz_smoke(args: &FuzzSmokeArgs) -> Result<()> {
 /// The checks CI runs on the `fuzz/` crate itself, as `cargo` arguments, run
 /// in `fuzz/`. The crate is outside the root workspace, so none of the
 /// workspace gates cover it.
-const FUZZ_CRATE_CHECKS: [&[&str]; 3] = [
+const FUZZ_CRATE_CHECKS: [&[&str]; 4] = [
     &["fmt", "--check"],
     &["clippy", "--all-targets", "--", "-D", "warnings"],
+    // The build with the work assertions left out has code of its own.
+    &[
+        "clippy",
+        "--all-targets",
+        "--all-features",
+        "--",
+        "-D",
+        "warnings",
+    ],
     &["test", "--lib"],
 ];
 
@@ -944,6 +981,20 @@ mod tests {
     }
 
     #[test]
+    fn a_counted_binary_path_is_under_the_counted_target_directory() {
+        let path = binary_path(
+            Path::new("/repo"),
+            "x86_64-unknown-linux-gnu",
+            "terminal_state",
+        );
+        let expected = format!(
+            "/repo/fuzz/target/counted/x86_64-unknown-linux-gnu/release/terminal_state{}",
+            std::env::consts::EXE_SUFFIX
+        );
+        assert_eq!(path, PathBuf::from(expected));
+    }
+
+    #[test]
     fn relative_paths_resolve_against_root_and_absolute_are_kept() {
         let root = Path::new("/repo");
         assert_eq!(
@@ -1029,6 +1080,7 @@ mod tests {
             vec![
                 "fmt --check",
                 "clippy --all-targets -- -D warnings",
+                "clippy --all-targets --all-features -- -D warnings",
                 "test --lib"
             ]
         );
@@ -1044,10 +1096,18 @@ mod tests {
             ctx.host_triple.get().map(String::as_str),
             Some(first.as_str())
         );
-        assert_eq!(
-            ctx.binary("t").unwrap(),
-            binary_path(Path::new("/repo"), &first, "t")
-        );
+        for (target, build) in [
+            ("t", BuildKind::Plain),
+            ("terminal_state", BuildKind::Counted),
+        ] {
+            assert_eq!(
+                ctx.binary(target).unwrap(),
+                FuzzBinary {
+                    path: binary_path(Path::new("/repo"), &first, target),
+                    build,
+                }
+            );
+        }
     }
 
     #[test]

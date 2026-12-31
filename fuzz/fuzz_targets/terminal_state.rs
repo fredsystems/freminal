@@ -151,10 +151,20 @@
 //! already part of the input, so no input decodes any differently. The legacy
 //! path delivers nothing, as before.
 //!
+//! The snapshot after the last chunk is counted: `freminal_fuzz::work` gives how
+//! much source code building it ran, and `freminal_fuzz::snapshot_work` allows a
+//! fixed amount plus a multiple of what the terminal holds. Work that grows with
+//! the square of the state fails here on any machine, however loaded. Only that
+//! one snapshot is counted, because a measurement takes over a millisecond and
+//! a small input runs in a few. The legacy path counts nothing. The binary must be
+//! built and started for counting, which `xtask` does; otherwise it panics on
+//! the first input that reaches its last snapshot.
+//!
 //! Invariants asserted: every reply passes `check_reply_bytes`, every OSC 21
 //! reply passes `check_color_control_reply`, every colour-stack report passes
 //! `check_color_stack_report`, every snapshot's command blocks pass
-//! `check_command_blocks`, and the target does not panic, hang or run out of
+//! `check_command_blocks`, the counted snapshot passes `check_snapshot_work`,
+//! and the target does not panic, hang or run out of
 //! memory.
 
 #![no_main]
@@ -176,6 +186,8 @@ use freminal_fuzz::presentation_state::{
     ReportKind, check_cursor_information_report, check_report_present, check_restore_silent,
     check_round_trip, check_tab_stop_report, is_cursor_information_report, is_tab_stop_report,
 };
+use freminal_fuzz::snapshot_work::{check_snapshot_work, held};
+use freminal_fuzz::work::Counting;
 use freminal_fuzz::{
     BelFed, check_reply_bytes, check_unrequested_bel, grid_size, legacy_grid_size,
     snapshot_spacing, split_chunks,
@@ -184,6 +196,12 @@ use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::ScrollTarget;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use libfuzzer_sys::fuzz_target;
+use std::cell::RefCell;
+
+thread_local! {
+    /// The process's work counter, opened by the first snapshot that is counted.
+    static COUNTING: RefCell<Option<Counting>> = const { RefCell::new(None) };
+}
 
 /// What the GUI feeds the emulator for the Reset Terminal action: CAN, CAN, then
 /// `ESC <` and RIS. Copied from `RESET_TERMINAL_BYTES` in the `freminal` binary
@@ -387,10 +405,38 @@ fn assert_restore_is_identity(
     }
 }
 
-/// Build a snapshot and assert the command-block invariants on it.
-fn snapshot_and_check(emulator: &mut TerminalEmulator) -> TerminalSnapshot {
+/// Whether the work of building a snapshot is counted.
+#[derive(Clone, Copy)]
+enum SnapshotWork {
+    Counted,
+    Uncounted,
+}
+
+/// Build a snapshot, counting the work it takes, and assert its limit.
+fn counted_snapshot(emulator: &mut TerminalEmulator) -> TerminalSnapshot {
+    let (snapshot, counted) = COUNTING.with_borrow_mut(|counting| {
+        counting
+            .get_or_insert_with(Counting::start)
+            .measure(|| emulator.build_snapshot())
+    });
+    if let Some(counted) = counted {
+        assert_eq!(
+            check_snapshot_work(counted, held(&snapshot)),
+            Ok(()),
+            "building a snapshot ran more code than its state accounts for"
+        );
+    }
+    snapshot
+}
+
+/// Build a snapshot and assert the command-block invariants on it, and its work
+/// limit when `work` is counted.
+fn snapshot_and_check(emulator: &mut TerminalEmulator, work: SnapshotWork) -> TerminalSnapshot {
     let cap = emulator.internal.handler.buffer().scrollback_limit();
-    let snapshot = emulator.build_snapshot();
+    let snapshot = match work {
+        SnapshotWork::Counted => counted_snapshot(emulator),
+        SnapshotWork::Uncounted => emulator.build_snapshot(),
+    };
     assert_eq!(
         check_command_blocks(&snapshot.command_blocks, cap),
         Ok(()),
@@ -441,7 +487,7 @@ fn run_legacy(seed: u8, cols_byte: u8, rows_byte: u8, stream: &[u8]) {
         emulator.internal.window_commands.clear();
         check_replies(bel, write_rx.try_iter());
         if index % 4 == 3 || index == last {
-            snapshot_and_check(&mut emulator);
+            snapshot_and_check(&mut emulator, SnapshotWork::Uncounted);
         }
     }
 }
@@ -553,7 +599,12 @@ fuzz_target!(|data: &[u8]| {
                 emulator.set_requested_scroll_window(offset, extra_rows);
                 None
             };
-            let snapshot = snapshot_and_check(&mut emulator);
+            let work = if index == last {
+                SnapshotWork::Counted
+            } else {
+                SnapshotWork::Uncounted
+            };
+            let snapshot = snapshot_and_check(&mut emulator, work);
             assert!(
                 snapshot.scroll_offset <= snapshot.max_scroll_offset,
                 "scroll offset {} exceeds the maximum {}",

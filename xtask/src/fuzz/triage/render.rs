@@ -13,7 +13,10 @@
 //! other thing taken from a log is a duration, as a number.
 
 use super::{
-    super::worker::{slow_unit_reports, LOG_DIR_NAME},
+    super::{
+        counted::BuildKind,
+        worker::{slow_unit_reports, LOG_DIR_NAME},
+    },
     excerpt::{extract, fenced, Excerpt, ExcerptKind},
     list::Finding,
     outcome::Outcome,
@@ -103,6 +106,7 @@ fn reproduced_blocks(input: &FragmentInput<'_>) -> Vec<String> {
 /// from a log.
 fn timed_blocks(input: &FragmentInput<'_>) -> Vec<String> {
     let finding = input.finding;
+    let build = BuildKind::of(&finding.target);
     let found = input.worker_log.and_then(|log| {
         slow_unit_reports(log)
             .into_iter()
@@ -118,8 +122,10 @@ fn timed_blocks(input: &FragmentInput<'_>) -> Vec<String> {
             "Run the input again, with the finding in `fuzz/artifacts/` and `<host-triple>` \
              replaced by the output of `rustc -vV | sed -n 's/^host: //p'`:\n\n\
              ```bash\n\
-             fuzz/target/<host-triple>/release/{target} fuzz/artifacts/{target}/{name}\n\
+             {prefix}{target_dir}/<host-triple>/release/{target} fuzz/artifacts/{target}/{name}\n\
              ```",
+            prefix = build.command_prefix(),
+            target_dir = build.target_dir(),
             target = finding.target,
             name = finding.name,
         ),
@@ -386,10 +392,35 @@ mod tests {
              Run the input again, with the finding in `fuzz/artifacts/` and `<host-triple>` \
              replaced by the output of `rustc -vV | sed -n 's/^host: //p'`:\n\n\
              ```bash\n\
-             fuzz/target/<host-triple>/release/terminal_state \
+             LLVM_PROFILE_FILE='/tmp/freminal-work-%p%c.profraw' \
+             fuzz/target/counted/<host-triple>/release/terminal_state \
              fuzz/artifacts/terminal_state/slow-unit-aa\n\
              ```\n"
         );
+    }
+
+    #[test]
+    fn a_target_that_counts_nothing_is_run_without_the_variable() {
+        let f = Finding {
+            target: "ansi_parser".to_owned(),
+            name: "slow-unit-aa".to_owned(),
+            kind: FindingKind::SlowUnit,
+        };
+        let out = render_fragment(&FragmentInput {
+            finding: &f,
+            outcome: &Outcome::Timed { millis: 3901 },
+            replay_log: None,
+            worker_log: None,
+            paths: &PathRedaction::none(),
+        });
+        assert!(
+            out.contains(
+                "```bash\nfuzz/target/<host-triple>/release/ansi_parser \
+                 fuzz/artifacts/ansi_parser/slow-unit-aa\n```"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("LLVM_PROFILE_FILE"), "{out}");
     }
 
     #[test]

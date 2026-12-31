@@ -62,6 +62,7 @@ use super::{
     args::replay_args,
     artifacts::FindingKind,
     build_targets,
+    counted::FuzzBinary,
     exit::run_captured,
     require_tools, resolve_against,
     sandbox::{ensure_inputs_visible, Sandbox},
@@ -133,8 +134,8 @@ pub struct FuzzTriageArgs {
 /// Whether a target's binary can be run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TargetBuild {
-    /// Built; the binary is here.
-    Ready(PathBuf),
+    /// Built; this is the binary.
+    Ready(FuzzBinary),
     /// The build failed.
     Failed,
 }
@@ -211,10 +212,10 @@ fn read_capped(path: &Path, limit: u64) -> Option<String> {
 /// Replay `input` with `binary`.
 fn replay(
     context: &ReplayContext<'_>,
-    binary: &Path,
+    binary: &FuzzBinary,
     input: &Path,
 ) -> (Outcome, Option<ReplayLog>) {
-    let run = ensure_inputs_visible(context.sandbox, &[binary, input]).and_then(|()| {
+    let run = ensure_inputs_visible(context.sandbox, &[&binary.path, input]).and_then(|()| {
         run_captured(
             context.sandbox,
             binary,
@@ -503,12 +504,20 @@ pub fn fuzz_triage(args: &FuzzTriageArgs) -> Result<()> {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use super::*;
+    use super::{super::counted::BuildKind, *};
 
     /// A fuzz-binary stand-in: `sh` runs the input file as a script, so each
     /// finding's behaviour is the text of its artifact. Nothing freshly written
     /// is ever executed, so there is no exec-while-open race with other tests.
     const SHELL: &str = "/bin/sh";
+
+    /// [`SHELL`] as a binary that counts no work.
+    fn shell() -> FuzzBinary {
+        FuzzBinary {
+            path: PathBuf::from(SHELL),
+            build: BuildKind::Plain,
+        }
+    }
 
     const CRASH_SCRIPT: &str = "echo \"Running: $0\" >&2\n\
         echo \"thread '<unnamed>' panicked at src/x.rs:1:2:\" >&2\n\
@@ -529,7 +538,7 @@ mod tests {
     }
 
     fn ready() -> BTreeMap<String, TargetBuild> {
-        BTreeMap::from([("demo".to_owned(), TargetBuild::Ready(PathBuf::from(SHELL)))])
+        BTreeMap::from([("demo".to_owned(), TargetBuild::Ready(shell()))])
     }
 
     fn read(root: &Path, relative: &str) -> String {

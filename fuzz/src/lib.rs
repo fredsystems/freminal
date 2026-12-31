@@ -17,6 +17,7 @@ mod log_spellings;
 pub mod multicell_ops;
 pub mod presentation_state;
 pub mod sgr_attributes;
+pub mod snapshot_work;
 pub mod string_caps;
 #[cfg(test)]
 mod string_caps_osc52;
