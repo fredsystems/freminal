@@ -52,12 +52,12 @@ jobs:
           fi
 
       # "Do rust things iff rust things have changed." Gates coverage, check,
-      # test, nix-build, deny, fuzz-replay and fuzz-smoke on whether the
-      # change touches anything other than plain documentation. `paths`
-      # filters are not honoured on `merge_group`, so this never runs on
-      # that event -- the result there is always `true`. Any file this
-      # allowlist does not recognise runs the full suite. Several
-      # documentation-shaped paths are deliberately excluded because
+      # test, nix-build, deny, fuzz-replay, fuzz-smoke and the clippy hook in
+      # build-and-check on whether the change touches anything other than
+      # plain documentation. `paths` filters are not honoured on
+      # `merge_group`, so this never runs on that event -- the result there is
+      # always `true`. Any file this allowlist does not recognise runs the
+      # full suite. Several documentation-shaped paths are deliberately excluded because
       # something in the build reads them: Documents/ESCAPE_SEQUENCE_*.md
       # (`cargo xtask vt check`), docs/** (`cargo xtask site-data`, and
       # docs/vt/** is read by xtask's own tests), shell-integration/README.md
@@ -133,6 +133,10 @@ jobs:
             fi
           done <<< "${changed_files}"
 
+          if [ "${rust_needed}" = "false" ]; then
+            echo "rust_needed=false: every changed file is on the safe allowlist"
+          fi
+
           echo "rust_needed=${rust_needed}" >> "$GITHUB_OUTPUT"
 
   build-and-check:
@@ -169,18 +173,67 @@ jobs:
       # suite, which the `test` matrix already runs on Linux. The rest of what
       # it covers runs explicitly after the hooks.
       #
-      # `cargo xtask lint-typos`: the hooks run codespell, not typos, so this is
-      # the only place typos (and `typos.toml`) is checked in CI.
-      - name: Run checks in devShell
+      # SKIP=cargo-clippy: on a pull request that changes only files on the
+      # safe allowlist, clippy is skipped because it is the only step here that
+      # compiles the workspace. The comparison is with 'false', so an empty or
+      # unexpected value runs everything, and merge_group always reports
+      # 'true'. Everything else in this job, `cargo fmt` included, always runs.
+      - name: Run the hooks in devShell
         env:
           # Lets the lychee link check use the GitHub API for github.com links
           # instead of being rate limited.
           GITHUB_TOKEN: ${{ github.token }}
-          SKIP: xtask-check
+          SKIP: ${{ needs.skip-if-clean.outputs.rust_needed == 'false' && 'xtask-check,cargo-clippy' || 'xtask-check' }}
+          RUST_NEEDED: ${{ needs.skip-if-clean.outputs.rust_needed }}
+        # pipefail is essential: the default shell does not set it, and `tee`
+        # would hide a failing hook.
+        run: |
+          set -euo pipefail
+          echo "rust_needed=${RUST_NEEDED} SKIP=${SKIP}"
+          nix develop --impure .#ci --command pre-commit run --all-files 2>&1 |
+            tee "${RUNNER_TEMP}/hooks.log"
+
+      # This deliberately does not read rust_needed, so it catches a wrong
+      # answer from the classification as well as a wrong SKIP or a hook that
+      # has vanished: it reads the hooks' own output, not the intent. `*.rs` is
+      # the clippy hook's own `files` pattern, not a list of what is safe: a
+      # wrong answer for another file (Cargo.toml, say) is not caught here.
+      - name: Check that clippy ran, or had nothing to check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+
+          if grep -Eq '^cargo clippy\.+Passed$' "${RUNNER_TEMP}/hooks.log"; then
+            echo "The clippy hook ran and passed."
+            exit 0
+          fi
+
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            echo "::error::the clippy hook did not run on a ${EVENT_NAME} event, which never skips it"
+            exit 1
+          fi
+
+          if ! rust_files="$(git diff --no-renames --name-only "${BASE_SHA}...HEAD" -- '*.rs')"; then
+            echo "::error::could not enumerate the changed Rust files"
+            exit 1
+          fi
+
+          if [ -n "${rust_files}" ]; then
+            echo "::error::the clippy hook did not run although Rust files changed"
+            echo "${rust_files}"
+            exit 1
+          fi
+
+          echo "The clippy hook was skipped and no .rs file changed."
+
+      # `cargo xtask lint-typos`: the hooks run codespell, not typos, so this is
+      # the only place typos (and `typos.toml`) is checked in CI.
+      - name: Run the other checks in devShell
         run: |
           nix develop --impure .#ci --command bash -e -c '
             set -euxo pipefail
-            pre-commit run --all-files
             cargo xtask changelog check
             cargo xtask lint-typos
             cargo xtask vt check
