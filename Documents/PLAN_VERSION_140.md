@@ -6303,8 +6303,8 @@ the harnesses disagree. `terminal_state` is the first: it counts its last snapsh
   triage reproduced it with both numbers. With today's code the same input counts 813,645, and an
   equal run of letters passes on both.
 - **It has room.** Over all 19,841 pulled inputs, the nearest came to 25% of its limit.
-- **It needs the input.** The three URL seeds from Task 268 pass on the old code as well: they were
-  written for correctness. A 60-second fork run was given the long input; it did not find it.
+- **It needs the input.** The three URL seeds from Task 268 pass on the old code as well, so replaying
+  the committed seeds would not have caught this fault. A 60-second fork run was given the long input; it did not find it.
 
 What counting costs, in executions per second against a plain build, over three seeds and two starting
 corpora on a shared machine:
