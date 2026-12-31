@@ -22,7 +22,6 @@ use freminal_common::buffer_states::{
     kitty_graphics::{KittyParseError, parse_kitty_graphics},
     osc::{AnsiOscType, UrlResponse},
     osc_terminator::OscTerminator,
-    url::Url,
     window_manipulation::{NotificationKind, Osc52Selection, WindowManipulation},
 };
 use freminal_common::host_capabilities::ClipboardRead;
@@ -177,10 +176,7 @@ impl TerminalHandler {
         match osc {
             // Hyperlink: OSC 8 ; params ; url ST  (start) / OSC 8 ; ; ST  (end)
             AnsiOscType::Url(UrlResponse::Url(url)) => {
-                self.current_format.url = Some(Arc::new(Url {
-                    id: url.id.clone(),
-                    url: url.url.clone(),
-                }));
+                self.current_format.url = Some(Arc::new(url.clone()));
                 self.buffer.set_format(self.current_format.clone());
             }
             AnsiOscType::Url(UrlResponse::End) => {

@@ -15,6 +15,9 @@
 //!    the same bytes. `CompactRow` does not derive `PartialEq`, so equality is
 //!    checked on the encoding.
 //!
+//! Hyperlinks are not in the bytes: a run names one by number in a list held
+//! beside them. The input is decoded against a list of two.
+//!
 //! The byte-level round trip is asserted only from a decoded row, not that
 //! `to_bytes` reproduces the fuzz input: the decoder accepts non-canonical
 //! encodings, which the module does not promise to preserve.
@@ -38,9 +41,11 @@
 
 #![no_main]
 
+use std::sync::Arc;
+
 use freminal_buffer::{
     cell::{Cell, natural_cluster},
-    compact_row::CompactRow,
+    compact_row::{CompactRow, LinkTable},
     row::{Row, RowJoin, RowOrigin},
 };
 use freminal_common::buffer_states::{
@@ -49,6 +54,7 @@ use freminal_common::buffer_states::{
     format_tag::FormatTag,
     tchar::TChar,
     text_sizing::{FractionalScale, HorizontalAlign, MulticellGeometry, TextScale, VerticalAlign},
+    url::Url,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -93,8 +99,9 @@ fn assert_cluster_row_round_trips(text: &str) {
     let mut table = ClusterTable::new();
     let row = row_of_clusters(text, &mut table);
     let compact = CompactRow::from_row(&row);
-    let encoded = compact.to_bytes();
-    let Some((decoded, consumed)) = CompactRow::from_bytes(&encoded) else {
+    let mut links = LinkTable::default();
+    let encoded = compact.to_bytes(&mut links);
+    let Some((decoded, consumed)) = CompactRow::from_bytes(&encoded, links.links()) else {
         panic!("a row produced by to_bytes failed to decode");
     };
     assert_eq!(
@@ -185,8 +192,9 @@ fn assert_multicell_row_round_trips(data: &[u8]) {
         row.cells(),
         "multicell cells changed across the in-memory round trip"
     );
-    let encoded = compact.to_bytes();
-    let Some((decoded, consumed)) = CompactRow::from_bytes(&encoded) else {
+    let mut links = LinkTable::default();
+    let encoded = compact.to_bytes(&mut links);
+    let Some((decoded, consumed)) = CompactRow::from_bytes(&encoded, links.links()) else {
         panic!("a row with multicell cells failed to decode");
     };
     assert_eq!(
@@ -219,7 +227,10 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    let Some((row, consumed)) = CompactRow::from_bytes(data) else {
+    // Two links for the runs of the input to name; any other number is malformed.
+    let links = ["https://example.com/x", "https://example.com/y"]
+        .map(|url| Arc::new(Url::new(None, url.to_string())));
+    let Some((row, consumed)) = CompactRow::from_bytes(data, &links) else {
         return;
     };
     assert!(
@@ -230,8 +241,10 @@ fuzz_target!(|data: &[u8]| {
 
     let _ = row.to_row();
 
-    let encoded = row.to_bytes();
-    let Some((decoded, decoded_consumed)) = CompactRow::from_bytes(&encoded) else {
+    let mut written = LinkTable::default();
+    let encoded = row.to_bytes(&mut written);
+    let Some((decoded, decoded_consumed)) = CompactRow::from_bytes(&encoded, written.links())
+    else {
         panic!("a row produced by from_bytes failed to decode after to_bytes");
     };
     assert_eq!(
@@ -240,7 +253,7 @@ fuzz_target!(|data: &[u8]| {
         "from_bytes must consume every byte to_bytes wrote"
     );
     assert_eq!(
-        decoded.to_bytes(),
+        decoded.to_bytes(&mut LinkTable::default()),
         encoded,
         "re-encoding a decoded row changed its bytes"
     );

@@ -42,10 +42,7 @@ fn loud_tag() -> FormatTag {
             .with_background_color(TerminalColor::Blue)
             .with_reverse_video(ReverseVideo::On),
         attributes: TextAttributes::new(FontWeight::Bold, decorations, BlinkState::Slow),
-        url: Some(Arc::new(Url {
-            id: None,
-            url: "https://example.com".to_owned(),
-        })),
+        url: Some(Arc::new(Url::new(None, "https://example.com".to_owned()))),
         ..FormatTag::default()
     }
 }

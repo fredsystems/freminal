@@ -5589,10 +5589,7 @@ mod tests {
     fn the_hyperlink_is_left_alone_across_a_vt52_round_trip() {
         let mut handler = handler_with_every_vt52_cleared_mode_set();
         handler.process_outputs(&[TerminalOutput::OscResponse(AnsiOscType::Url(
-            UrlResponse::Url(Url {
-                id: None,
-                url: "https://example.com".to_string(),
-            }),
+            UrlResponse::Url(Url::new(None, "https://example.com".to_string())),
         ))]);
         let url = handler.current_format.url.clone();
         assert!(url.is_some());
@@ -5850,10 +5847,10 @@ mod tests {
     #[test]
     fn osc_url_start_and_end() {
         let mut handler = TerminalHandler::new(80, 24);
-        handler.handle_osc(&AnsiOscType::Url(UrlResponse::Url(Url {
-            id: Some("myid".to_string()),
-            url: "https://example.com".to_string(),
-        })));
+        handler.handle_osc(&AnsiOscType::Url(UrlResponse::Url(Url::new(
+            Some("myid".to_string()),
+            "https://example.com".to_string(),
+        ))));
         assert!(handler.current_format().url.is_some());
         handler.handle_osc(&AnsiOscType::Url(UrlResponse::End));
         assert!(handler.current_format().url.is_none());

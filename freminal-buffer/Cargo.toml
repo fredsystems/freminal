@@ -18,6 +18,7 @@ freminal-common = { path = "../freminal-common" }
 conv2.workspace = true
 lz4_flex.workspace = true
 regex.workspace = true
+rustc-hash.workspace = true
 
 # dev dependencies
 [features]

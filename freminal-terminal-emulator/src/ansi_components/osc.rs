@@ -2341,10 +2341,10 @@ mod tests {
     // ── OSC 8 parsed from the raw body ──────────────────────────────────────
 
     fn hyperlink(id: Option<&str>, url: &str) -> TerminalOutput {
-        TerminalOutput::OscResponse(AnsiOscType::Url(UrlResponse::Url(Url {
-            id: id.map(str::to_owned),
-            url: url.to_owned(),
-        })))
+        TerminalOutput::OscResponse(AnsiOscType::Url(UrlResponse::Url(Url::new(
+            id.map(str::to_owned),
+            url.to_owned(),
+        ))))
     }
 
     fn hyperlink_end() -> TerminalOutput {
