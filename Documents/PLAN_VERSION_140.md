@@ -70,7 +70,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
-| 96  | Per-Pane Title Bar                   | Medium | In progress   | Tasks 58, 261, 265    |
+| 96  | Per-Pane Title Bar                   | Medium | Pending merge | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Medium | In progress   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
@@ -4132,6 +4132,10 @@ Each new test is shown to fail with the code it covers broken.
    **Not covered by a test:** the lines of `update()` that paint the bars, choose the focused one, place the
    label and act on the press, for the reason given under 96.4. The hands-on steps check them.
 7. **96.7 — Close-out.** Callgrind comparison, `docs/`, changelog, hands-on steps, whole-branch review.
+   **Done.** It also fixed `96.C5` to `96.C9` and bounded the cleaning of a title (`R96.32`). The whole-branch review
+   made twelve findings. All are fixed but two: one named an assertion that is not there, and a title of invisible
+   characters alone still leaves its bar blank instead of naming the folder, on purpose, because finding it out
+   would be work on every frame over what a program sends.
 
 ### Task 96 cost
 
@@ -4146,21 +4150,21 @@ scratch copy of `main`.
 
 | Benchmark                                  | `main`                | `split` (default)     | Change                     |
 | ------------------------------------------ | --------------------- | --------------------- | -------------------------- |
-| `pane_frame`, four panes, nothing changed  | 2,319                 | 3,584 / 3,603         | +1,265 / +1,284 (+55%)     |
-| `pane_frame`, an inactive title changed    | 2,319                 | 5,081 / 5,054         | +2,762 / +2,735 (+118%)    |
+| `pane_frame`, four panes, nothing changed  | 2,319                 | 3,626 / 3,647         | +1,307 / +1,328 (+57%)     |
+| `pane_frame`, an inactive title changed    | 2,319                 | 5,032 / 5,065         | +2,713 / +2,746 (+118%)    |
 | `steady/16x4`, 60 hidden panes             | 17,261                | 20,776                | +3,515 (+20%)              |
 | `active_grid/4`                            | 1,187                 | 1,400                 | +213 (+18%)                |
-| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,539,043 / 6,538,877 | about +446,000 (+7%)       |
-| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,617 / 1,609         | +77 to +93 (+5% to +6%)    |
+| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,539,054 / 6,538,903 | about +446,000 (+7%)       |
+| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,601                 | +69 to +77 (+5%)           |
 
 | Benchmark                                  | `main`                | `never`               | Change                     |
 | ------------------------------------------ | --------------------- | --------------------- | -------------------------- |
-| `pane_frame`, four panes, nothing changed  | 2,319                 | 2,704 / 2,745         | +385 / +426 (+17% to +18%) |
-| `pane_frame`, an inactive title changed    | 2,319                 | 2,692 / 2,750         | +373 / +431 (+16% to +19%) |
-| `steady/16x4`, 60 hidden panes             | 17,261                | 19,155                | +1,894 (+11%)              |
+| `pane_frame`, four panes, nothing changed  | 2,319                 | 2,673 / 2,686         | +354 / +367 (+15% / +16%)  |
+| `pane_frame`, an inactive title changed    | 2,319                 | 2,795 / 2,721         | +476 / +402 (+21% / +17%)  |
+| `steady/16x4`, 60 hidden panes             | 17,261                | 19,158 / 19,155       | +1,897 / +1,894 (+11%)     |
 | `active_grid/4`                            | 1,187                 | 1,315                 | +128 (+11%)                |
-| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,323,744 / 6,323,683 | about +231,000 (+4%)       |
-| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,601                 | +69 to +77 (+5%)           |
+| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,323,639 / 6,323,624 | about +231,000 (+4%)       |
+| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,609 / 1,625         | +77 to +101 (+5% to +7%)   |
 
 `damage_decision`, measured just before the title bound, which it does not run: `unchanged_frame` (231) and
 `cursor_only_*` (297) are the same on both. The other two vary between runs of one binary: `aggregate_mixed_panes`
@@ -4186,8 +4190,8 @@ titles of 4,096 bytes, all four panes changing in one frame, in a window 1,200 p
 
 | Titles                      | Whole title cleaned   | Bounded         |
 | --------------------------- | --------------------- | --------------- |
-| Printable                   | 1,061,168 / 1,061,137 | 46,582 / 46,497 |
-| Only invisible characters   | 515,325 / 513,838     | 76,437 / 76,112 |
+| Printable                   | 1,061,168 / 1,061,137 | 47,125 / 46,855 |
+| Only invisible characters   | 515,325 / 513,838     | 76,099 / 76,053 |
 
 - The bound grows with the width of the bar: 63 characters kept at 150 points, 264 at 600. **A bar wider than about
   2,300 points can still read the whole of a title of invisible characters**, by arithmetic.
