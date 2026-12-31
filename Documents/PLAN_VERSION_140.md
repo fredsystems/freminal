@@ -111,9 +111,10 @@ in this version is withheld pending the maintainer's approval.
 | 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
 | 208 | Nix Binary Cache (Cachix)            | Medium | In progress   | None                  |
 | 277 | Docs Filter for `xtask-check`        | Small  | In progress   | None                  |
+| 278 | Build Script Churn, `vergen` Removed | Small  | In progress   | None (was B.145)      |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
-Task 258 absorbs B.79 and Task 259 absorbs B.36.
+Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
 
 Two scopes were corrected at activation against the code:
 
@@ -8053,6 +8054,103 @@ reader that ignores a missing file; the search would.
   --no-renames --name-only`), a local `--all-files` run, and the nightly's tests. CI's own `--all-files` run leaves this
   hook out (`SKIP=xtask-check`). **Closed,** accepted by `R277.5`: no filter on file names can fire on a deletion, and the
   old protection was an accident of an unrelated file being in the commit.
+
+---
+
+## Task 278 — Build Script Churn and `vergen` Necessity
+
+**In v0.14.0** (2026-12-31). A warning in a Nix build (`Unable to set VERGEN_SYSINFO_NAME`) raised the question whether
+`vergen` is needed at all. It is not, and it is removed. `FUTURE_PLANS.md` **B.145 landed here**: a commit or a fetch in one
+worktree no longer rebuilds `freminal-terminal-emulator` and `freminal` in the others.
+
+Nothing a user sees changes, so there is no changelog entry (the pull request needs the `no-changelog` label if the check
+asks for one).
+
+### Task 278 findings
+
+1. **No `vergen` value is read.** Searched: every `env!` and `option_env!`, macros, `xtask` and its site-data export, the
+   workflows, Nix, TOML and scripts. The only `VERGEN_*` value read is `VERGEN_GIT_DESCRIBE`, in `lib.rs` (`GIT_DESCRIBE`,
+   shown by the About dialog) and `io/pty.rs` (`TERM_PROGRAM_VERSION`). The build script gets it from its own `git describe`
+   or from the environment, never from `vergen`. The user name and CPU data were passed to the compiler but did not reach
+   the binary: the old release binary holds none of the CPU strings.
+2. **A varying value was not the cause; the re-run is.** In a two-crate test workspace (cargo 1.101.0):
+
+   | Case                                  | Script's crate | Crate above it |
+   | ------------------------------------- | -------------- | -------------- |
+   | Value would differ, script not re-run | fresh          | fresh          |
+   | Script re-run, value differs          | rebuilt        | rebuilt        |
+   | Script re-run, value identical        | rebuilt        | rebuilt        |
+
+   So removing `vergen` alone would not have saved one rebuild, and B.145's suggested stamp file could not work: by the time
+   the script can compare values, Cargo has already decided to rebuild. What matters is what the script watches.
+3. **The script watched `HEAD`, `packed-refs` and all of `refs/`.** The last two are shared by every worktree.
+
+### Task 278 design
+
+`paths_to_watch` (`freminal-terminal-emulator/build_support/git_watch.rs`) returns only what can move `git describe` for this
+checkout: `HEAD`; `logs/HEAD`, which is per worktree and grows with every move of `HEAD`; the checked-out branch's ref file; and
+`refs/tags`. If the first two or `refs/tags` do not exist, for example with the reflog switched off, it returns the old wide set.
+
+**Why dropping `packed-refs` and the rest of `refs/` is safe.** They were there to notice commits and tags. A commit here
+always writes `logs/HEAD`, whether the branch is loose or packed. Creating or deleting a tag always touches `refs/tags`, even
+for a tag that is only in `packed-refs`, because git takes its lock there. The reasoning of the old comments is kept in the
+new module: why the directives exist, why the paths go through `--git-path`, and why a missing path is skipped.
+
+With `VERGEN_GIT_DESCRIBE` set, no git file is watched, because the value does not depend on git then. The variable keeps its
+name: `flake.nix` sets it, and other packagers may.
+
+### Task 278 measurements
+
+`cargo build -p freminal`, debug, in scratch clones. A fetch or a commit on another branch writes the same shared files
+whichever worktree it is run in. "Both" is `freminal-terminal-emulator` and `freminal`.
+
+| Event                                     | Rebuilt before | Rebuilt after  | Version after  |
+| ----------------------------------------- | -------------- | -------------- | -------------- |
+| Nothing                                   | nothing, 0.1 s | nothing        | correct        |
+| **Fetch that moves a remote branch**      | both, 14.3 s   | nothing, 0.1 s | correct        |
+| **Commit on another branch**              | both, 4.3 s    | nothing, 0.1 s | correct        |
+| Deletion of a packed remote branch        | both, 4.5 s    | nothing, 0.1 s | correct        |
+| Commit here, loose or packed branch       | both           | both           | correct        |
+| New tag; deletion of a packed tag         | both           | both           | correct        |
+| `git stash` after a `-dirty` build        | both           | both           | correct        |
+| `git pack-refs`; reflog expiry (`git gc`) | both           | both, once     | correct        |
+| Edit of a file no crate reads, no commit  | nothing        | nothing        | lacks `-dirty` |
+
+The times vary with how much incremental state is reused, so only "both" against "nothing" is the result.
+
+- **Linked worktree:** built in this one. It watches its own `HEAD` and `logs/HEAD` under `.git/worktrees/`, the shared
+  `refs/tags` and its own branch, and its version followed the commit of 278.1.
+- **Submodule:** a real one was built. The rows above that were repeated there gave the same results.
+- **Branch switch, detached `HEAD`:** covered by the tests, not repeated in a full build after the change.
+- **Nix package:** built in the sandbox, with its test run. It embeds `v0.14.0-beta.1`, as `flake.nix` sets it.
+- **Release build:** at the same commit, before and after, the binary holds the same `TERM_PROGRAM_VERSION`,
+  `0.14.0-beta.1 (nightly-20261231-90-g48d9fb7c)`, and the same two copies of the describe string. The About dialog was not
+  opened: its string is one of those two, and `freminal/src/` is unchanged.
+
+### Task 278 rulings
+
+Proposed by the task lead; for the orchestrator to confirm.
+
+- **`R278.1`** `vergen` is removed, not gated: nothing reads it.
+- **`R278.2`** A new tag still rebuilds every worktree once, and so does a fetch that brings one, such as the nightly tag. A
+  tag can change the version, and Cargo cannot ask git whether this one does. "A fetch elsewhere rebuilds nothing" therefore
+  holds for a fetch without new tags.
+- **`R278.3`** `git gc` and `git pack-refs` may still cost one rebuild. Avoiding the `pack-refs` one means not watching the
+  branch's ref file, and so missing a branch moved from outside its worktree.
+- **`R278.4`** `-dirty` is worked out only when the script runs, as before. The old script also re-ran on unrelated ref
+  changes, which refreshed the flag by accident; that no longer happens.
+- **`R278.5`** One case is less exact than before: the checked-out branch exists only in `packed-refs`, and `git update-ref`
+  moves it from another worktree. Git refuses the ordinary commands that would do this.
+
+### Task 278 subtasks
+
+- **278.1 — Remove `vergen`, watch the precise set.** `build.rs`, the new module, 19 tests against real git that apply Cargo's
+  staleness rule, and `gitMinimal` for the Nix test run. **Done** (`64fb7df0`). Dropping any one member of the set, or returning
+  the wide set, fails at least one test.
+- **278.2 — This section, and B.145 out of `FUTURE_PLANS.md`.** **Done.**
+
+`Cargo.lock` loses 11 packages and `fuzz/Cargo.lock` 40; no version changes. **Renovate's pending `vergen` 10.2.1 goes with it:**
+the dependency bump task has nothing to do for `vergen`.
 
 ---
 
