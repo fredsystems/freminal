@@ -4080,6 +4080,10 @@ All by the orchestrator, 2026-12-30.
   bounded, and what the change leaves is stated as measured.
 - **`R96.39`** — what `96.C10` leaves is accepted: about 17,000 a pane for a new long path, 56,000 for the dearest found.
   The work is bounded for each path reported, so a program that reports one a frame gets one bounded unit a frame.
+- **`R96.40`** — no pointing hand on a bar, answering a review of the pull request. With `focus_follows_mouse` on, the
+  default, moving onto a bar has already focused its pane, so a hand would appear and vanish in one motion; it would be
+  right only with the option off. A plain arrow matches the pane's text, where a press also focuses. The cursor skill
+  now lists the exception.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -4293,9 +4297,12 @@ Nobody has seen any of this on screen. Completed in 96.7.
   `R96.3`, and no test can settle it. _Decide:_ is a solid strip right, or should it be quieter, such as accent
   text on a plain bar? Look with a dark and a light theme, with two panes and with four. _On `main`:_ there is
   no bar.
-- **Focus from a bar.** Click the bar of an unfocused pane, then turn on focus following the mouse and move
-  onto another bar. _Expect:_ both focus the pane. A middle click, a right click and the wheel on a bar do
-  nothing. Dragging the divider just above a bar still resizes. _On `main`:_ there is no bar.
+- **Focus from a bar.** **First set `focus_follows_mouse = false`** under `[tabs]`. Click the bar of an unfocused
+  pane. _Expect:_ moving onto the bar changes nothing, and the click focuses the pane. Then set the option back to
+  `true` and move onto another bar without clicking. _Expect:_ that pane is focused. A middle click, a right click and
+  the wheel on a bar do nothing. Dragging the divider just above a bar still resizes. _On `main`:_ there is no bar.
+  **Do not drop the first setting.** This step used to say to click and then turn the option on, but it is on by
+  default, so the pointer had focused the pane before the click, and the step passed even with clicks broken.
 - **The pointer over a bar.** In a split pane run `printf '\033]22;crosshair\033\\'` and move slowly between
   its bar and its content. _Expect:_ a plain arrow on the bar and a crosshair on the content, changing at the
   edge. _On `main`:_ there is no bar.
@@ -4378,8 +4385,9 @@ Nobody has seen any of this on screen. Completed in 96.7.
   - A press on the 2.5 points resizes and does not focus. The case accepted under `96.C7` is another one: a press
     elsewhere on the bar whose pointer reaches the divider in the same frame does both. The pointer now has to
     reach the sensor itself, so it is rarer.
-  - **The bar sets no cursor, on purpose.** Nothing on it is a link or a button, and the divider keeps its resize
-    cursor exactly where a press would resize.
+  - **The bar sets no cursor, on purpose** (`R96.40`). The divider keeps its resize cursor exactly where a press would
+    resize. The cursor tests use an unfocused bar only: that a focused one behaves the same is read from the code,
+    where the cursor does not depend on the focus, and no test pins it.
   - **It asks for no extra frame.** The same 181 frames of moving over a bar, resting, pressing, holding and leaving
     were compared with a bar that senses nothing, and egui asked for the same in every one. A bar is painted the
     same with the pointer on it. The instruction counts of 96.5 cannot show this: they are of frames in which

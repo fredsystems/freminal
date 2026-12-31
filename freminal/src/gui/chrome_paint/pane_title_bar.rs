@@ -72,6 +72,13 @@ pub(in crate::gui) enum PaneStanding {
 /// `press_area` is the part of the bar that senses drags, so that no other
 /// widget's reach takes a press there; the bar never takes keyboard focus.
 /// With no such part it senses nothing.
+///
+/// The bar shows no pointing hand, although a press on it focuses its pane. A
+/// press on the pane's text does the same without one, and while focus follows
+/// the mouse, as it does by default, moving onto the bar has already focused
+/// the pane: a hand would appear and vanish in one motion, then sit over a
+/// press that does nothing. It would be right only with that option off, and an
+/// arrow that always matches the pane is easier to predict.
 pub(in crate::gui) fn title_bar(
     ui: &egui::Ui,
     id: egui::Id,
