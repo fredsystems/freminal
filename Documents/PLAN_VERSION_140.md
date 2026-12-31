@@ -8003,6 +8003,12 @@ whole test suite: `xtask-check` has no file filter, so it runs `cargo xtask pc` 
   the same list. The merge queue does not filter by path, but it skips every job when the pull request is up to date and
   first in the queue. The first run certain to catch a wrong entry is the nightly's `cargo test --all`.
 
+- **`R277.5`** (orchestrator) A commit that deletes a source file and otherwise touches only listed files skips the hook. That is
+  accepted and documented, not fixed: see `277.C2`.
+
+So the list narrows the net for deletions, and the runs that do not depend on a commit's file names are load-bearing, not
+belt and braces: CI's test jobs, a local `pre-commit run --all-files`, and the nightly's `cargo test --all`.
+
 ### Task 277 subtasks
 
 - **277.1 — The override.** `flake.nix`: the bundle's own `xtask-check` with `excludes`, through `extraHooks`. The bundle defines
@@ -8039,6 +8045,14 @@ reader that ignores a missing file; the search would.
   optional `xtaskExcludes`, empty by default), pass the list there and delete `extraHooks.xtask-check`. _Verify:_ the
   generated configuration does not change. **Scheduled:** with the `flake.lock` bump that brings the upstream change, which
   the orchestrator is having audited (`R277.3`).
+- **`277.C2` — a deletion does not run the hook.** _Found:_ the audit of `pre-commit-checks`, in prek's source; confirmed here
+  with prek 0.6.1. prek passes no name for a deleted file. _Tried in a scratch clone:_ deleting a crate's `lib.rs` together
+  with an edit of `README.md` is committed with `xtask-check`, `cargo fmt` and `cargo clippy` all skipped; without the list,
+  the same change runs `xtask-check` and fails. A commit that only deletes was skipped before the list too. _Impact:_ low:
+  the commit is accepted and the fault shows later. _Caught by:_ CI's test jobs, whose path filter does see deletions (`git diff
+  --no-renames --name-only`), a local `--all-files` run, and the nightly's tests. CI's own `--all-files` run leaves this
+  hook out (`SKIP=xtask-check`). **Closed,** accepted by `R277.5`: no filter on file names can fire on a deletion, and the
+  old protection was an accident of an unrelated file being in the commit.
 
 ---
 
