@@ -256,11 +256,9 @@ pub(super) fn gui_with_startup(
     let mut ids = PaneIdGenerator::new(0);
     let mut panes = Vec::new();
     for (n, &count) in (1_u64..).zip(tab_counts) {
-        // Not production's constructor: that one reads the installed fonts, so
-        // a test would depend on the host.
-        let widget =
-            FreminalTerminalWidget::new_for_tests(&ctx, config, gui.fallback_index.clone())
-                .expect("build a terminal widget from the bundled fonts");
+        // The widget comes from the method production uses, which in a test
+        // build takes the bundled fonts only.
+        let widget = gui.new_terminal_widget_or_exit(&ctx);
         let (first, first_rx) = tab_with_input_rx(TabId::first(), ids.next_id());
         let mut window = FreminalGui::new_per_window_state(
             first,
@@ -830,8 +828,8 @@ mod fixture_font_tests {
                 "the chrome fonts of window {id:?} read the host"
             );
             assert_eq!(
-                win.terminal_widget.font_database_len(),
-                0,
+                win.terminal_widget.terminal_font_source(),
+                FontSource::Test,
                 "the terminal fonts of window {id:?} read the host"
             );
         }

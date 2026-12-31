@@ -5314,8 +5314,8 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 
 - **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
   and docs pages; the whole-branch review with every finding settled.
-- **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` and
-  `262.C2` (both done), and the readout half of B.101, whose `pty.rs` half stays open.
+- **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
+  `262.C3` (done), `262.C4`, and the readout half of B.101, whose `pty.rs` half stays open.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -5345,7 +5345,7 @@ which reads the installed fonts, although `DESIGN_DECISIONS.md` says font tests 
 - **Verified by:** the whole suite, and a run with no system fonts installed.
 - **Status: done (2026-12-31).** The fixture was not the only path: 12 tests scanned through
   `new_terminal_widget_or_exit` and 2 through the tab-width helpers, so those are fixed too. One test
-  still scans, on purpose. Guard tests cover the fixture, a window built from a layout and the Settings
+  still scans, on purpose (two since `262.C3`). Guard tests cover the fixture, a window built from a layout and the Settings
   window's fonts. No assertion needed the host's fonts: all tests pass with none installed.
 
 **`262.C2` — two tests are large enough to hit the 120 s limit under load.** Found while timing
@@ -5361,6 +5361,28 @@ which reads the installed fonts, although `DESIGN_DECISIONS.md` says font tests 
   test per font family. The 54 cases and the icon counts are unchanged. Alone, at load about 50, each
   menu part takes about 2 s. The slowest part is the proportional icons: 4 to 14 s alone, depending on
   the load, and up to 19 s in a full run.
+
+**`262.C3` — the production font constructors lost their only test.** Found by the review of `262.C1`
+and `262.C2`. Two Settings font tests had covered `ChromeFonts::new` indirectly; after `262.C1` they
+checked only the line a test build compiles. No assertion had changed.
+
+- **Impact:** tests only. A `ChromeFonts::new` that ignored the configured family passed the suite.
+- **Fix:** one named test runs the production widget constructor with a font given as a file, so it holds
+  on any host. The guards now check which constructor was used and not how many fonts were found, so
+  they also work on a host with no fonts. The fixture is back on the method production uses, and the
+  comment in `.config/nextest.toml` about the slowest test is corrected.
+- **Verified by:** breaking each constructor in turn; the matching test fails each time.
+- **Status: done (2026-12-31).**
+
+**`262.C4` — a graphics test is now the closest to the 120 s limit.** Found by the same review:
+`instances_sample_their_own_glyph_from_a_small_gpu_atlas` takes 13 to 22 s alone, and took over 30 s in
+one full run.
+
+- **Impact:** a possible sporadic failure on a very busy machine. It has not failed.
+- **Fix:** it runs 24 cases, 8 seeds at each of 3 atlas sizes. Split it into one test per size, with the
+  same cases and the same limit, as `262.C2` did.
+- **Verified by:** the case count before and after, and the time of the slowest part.
+- **Scheduled:** the first subtask on the restyle branch, before 262.2.
 
 **Open for the maintainer (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already

@@ -2301,8 +2301,8 @@ mod spawn_site_tests {
             "the chrome fonts read the host"
         );
         assert_eq!(
-            win.terminal_widget.font_database_len(),
-            0,
+            win.terminal_widget.terminal_font_source(),
+            crate::gui::fonts::FontSource::Test,
             "the terminal fonts read the host"
         );
     }

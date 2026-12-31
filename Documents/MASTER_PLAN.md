@@ -1153,7 +1153,7 @@ Update this section as tasks complete:
 | 275  | 2026-12-31 |            | freeze measured at 22.3-33.6 s before any fix; R275.2-R275.5; absorbs 274.C1                              |
 | 277  | 2026-12-31 | 2026-12-31 | docs excluded from the whole-workspace hook; R277.1-R277.5; 277.C2 accepted; PR #784                      |
 | 278  | 2026-12-31 |            | vergen emits four groups, only GIT_DESCRIBE is read; CPU_FREQUENCY varies; absorbs B.145                  |
-| 262  | 2026-12-31 |            | 262.1, C1, C2 done; 262.2-262.8 in the plan, one editor at a time; R262.1-R262.6; Q262.1 open             |
+| 262  | 2026-12-31 |            | 262.1 (Settings chrome font, R261.9, R79.4) ahead of the rest, which waits on rulings; Q262.1, C1         |
 
 ---
 

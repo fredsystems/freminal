@@ -1133,9 +1133,10 @@ impl FreminalGui {
         // Test builds skip the system-font lookup, so that a test does not
         // depend on which fonts the host has installed.
         #[cfg(test)]
-        let fonts = ChromeFonts::without_system_fonts(ctx, self.config.font.family.as_deref());
+        let build = ChromeFonts::without_system_fonts;
         #[cfg(not(test))]
-        let fonts = ChromeFonts::new(ctx, self.config.font.family.as_deref());
+        let build = ChromeFonts::new;
+        let fonts = build(ctx, self.config.font.family.as_deref());
         self.settings_fonts = Some(SettingsFonts::new(fonts));
     }
 
