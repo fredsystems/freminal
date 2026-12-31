@@ -2312,14 +2312,16 @@ Rulings (orchestrator, 2026-12-30):
   `config_example.toml` in 80.4, `docs/`, `LAYOUT_FORMAT.md` and `changelog.d/presets.toml` in 80.5. A
   mention in a file no subtask owns is reported, not added to the nearest one.
 
-Subtasks, in order. 80.3 onward waits for Task 96, which edits the same render loop; Task 82 waits for
-this task, because both take actions out of the same two "does nothing yet" tests.
+Subtasks, in order. 80.3 was to wait for Task 96, which edits the same render loop. It did not have to:
+Task 96 leaves `widget.rs` alone and its loop still makes one identical `show()` call per pane. 80.4 needs
+80.3, and 80.5 needs both. Task 82 waits for this task, because both take actions out of the same two
+"does nothing yet" tests.
 
 | Subtask | Scope                                                                      | Status  |
 | ------- | -------------------------------------------------------------------------- | ------- |
 | 80.1    | The `ligatures` preset key: config, example, Nix, site data, fuzz seeds    | Done    |
 | 80.2    | Presets tab (editable and read-only) and the preset list's summary         | Done    |
-| 80.3    | Each pane shapes in its own mode; the widget toggle and its setter go away | Planned |
+| 80.3    | Each pane shapes in its own mode; the widget toggle and its setter go away | Done    |
 | 80.4    | Toggle Ligatures works on the focused pane                                 | Planned |
 | 80.5    | Docs, changelog, branch review                                             | Planned |
 | 80.C1   | `clig` follows the setting                                                 | Done    |
@@ -2328,8 +2330,20 @@ this task, because both take actions out of the same two "does nothing yet" test
 implementer caught it and reported it, and it was fixed in 80.2. Later contracts for this task list the
 notes a window shows as well as its rows.
 
+**80.3, as built.** `show()` takes the pane's mode, and `PaneRenderCache` remembers the mode its rows were
+shaped in, beside the theme they were drawn with. `show()` clears the pane's content when the two differ,
+so no place that changes the setting has to. No new module and no field on `Pane` was needed.
+`FreminalGui::pane_ligatures` is the one place that combines the preset with the global value.
+
+- _Cost:_ instructions per `show()` frame (callgrind, uncommitted probe, two runs each): idle 29,982 to
+  29,957, full rebuild 188,799 to 188,309. No committed benchmark covers a whole `show()` frame.
+- _Not covered by a test:_ the render loop's own call in `app_impl.rs`, because no test runs the real
+  `update` (leaving the per-pane call out altogether fails clippy as unused code); and the fold
+  placeholder's mode, because its text does not ligate in the bundled font.
+
 **Cross-platform checks.** `check-msrv`, `check-macos` and `check-windows` ran once, on the tree after
 80.2. 80.1 had no run of its own.
+`check-docs` first ran on the tree after `80.C1`, and is part of every subtask's checks from 80.3.
 
 - **`80.C1` — "ligatures off" left contextual ligatures (`clig`) on. Done 2026-12-30.** Surface point:
   `ligature_shaping.rs`, whose feature list set `liga` and `calt` only, while the option's descriptions
