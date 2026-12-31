@@ -8459,9 +8459,25 @@ Not done: matches across lines, and searching a whole tab or window.
 
 ## Presets (Task 78)
 
-A preset is a named bundle of theme, shell, startup command, environment and bell, chosen when a
-tab or pane is opened or switched to on a live pane. It is called a preset because `[chrome]
-profile` already means something else and "workspace" would read as a layout.
+A preset is a named bundle of theme, shell, startup command, environment, bell and ligatures,
+chosen when a tab or pane is opened or switched to on a live pane. It is called a preset because
+`[chrome] profile` already means something else and "workspace" would read as a layout.
+
+### Ligatures belong to a pane
+
+The font belongs to the window, but ligatures belong to a pane: they change which glyphs are drawn
+and not the size of a cell. Each pane's render cache records the mode its rows were shaped in and
+clears itself when it is asked to draw in another, so no place that changes a setting has to
+remember to invalidate anything.
+
+A pane's mode can also be toggled by hand. One rule covers when that ends: an explicit choice about
+the pane's configuration clears it. Three things are such a choice: a Settings Apply or a config
+reload that changes the pane's configured value, and Switch Preset.
+
+The toggle outranks a preview by design, so previewing and cancelling leave it alone. The gap that
+remains is that an override equal to the configured value, which a toggle made during a preview can
+leave behind, cannot be seen. The fix for that is to show the override, never to change the
+precedence or to make Cancel clear it.
 
 ### Not a configuration layer
 

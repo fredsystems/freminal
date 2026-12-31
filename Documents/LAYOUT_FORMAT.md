@@ -311,8 +311,8 @@ self-contained and easy to add, remove, or reorder.
 ## Presets
 
 A leaf may name a preset from the config (`preset = "work"`). The pane takes the
-preset's theme and bell, and is spawned with its shell, command and environment
-under the leaf's own values:
+preset's theme, bell and ligature setting, and is spawned with its shell, command
+and environment under the leaf's own values:
 
 - the leaf's `shell` and `command` replace the preset's;
 - the leaf's `env` is merged over the preset's by name;
@@ -333,7 +333,8 @@ value the preset holds. `preset` on a split node is ignored.
 
 A name the config does not have is not an error. The pane opens without the
 preset, a message says so, and the pane keeps the name, so that it is saved
-again and takes the preset's theme and bell if a config reload provides it.
+again and takes the preset's theme, bell and ligature setting if a config reload
+provides it.
 
 The preset's command is typed when the user opens the layout (command line,
 `[startup] layout`, menu or picker), even if the file is `last_session.toml`,

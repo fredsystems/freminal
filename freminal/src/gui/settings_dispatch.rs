@@ -3539,12 +3539,13 @@ mod tests {
 
     mod ligatures {
         use super::*;
-        use crate::gui::live_window::open_unsettled;
+        use crate::gui::live_window::{Sent, open_unsettled, text};
         use crate::gui::pane_ligatures::LigatureToggle;
         use crate::gui::pane_preset::PanePreset;
         use crate::gui::panes::PaneId;
         use crate::gui::preset_picker::{PresetPickerOutcome, PresetSelection};
         use crate::gui::renderer::PaneFrameDamage;
+        use crate::gui::test_support::tap;
         use egui::{Event, Key, Modifiers};
         use freminal_common::keybindings::{BindingKey, BindingModifiers, KeyAction, KeyCombo};
 
@@ -3757,19 +3758,95 @@ mod tests {
             toggle_focused(live);
         }
 
+        /// Press and release `key` with `modifiers`, in one frame.
+        fn press(live: &mut Live, key: Key, modifiers: Modifiers) {
+            let event = |pressed| Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            live.frame(vec![event(true), event(false)]);
+        }
+
         /// Press and release a shortcut bound to Toggle Ligatures.
         fn press_the_shortcut(live: &mut Live) {
             let modifiers = BindingModifiers::CTRL_SHIFT;
             let combo = KeyCombo::new(BindingKey::J, modifiers);
             let _ = live.gui.binding_map.bind(combo, KeyAction::ToggleLigatures);
-            let event = |pressed| Event::Key {
-                key: Key::J,
-                physical_key: Some(Key::J),
-                pressed,
-                repeat: false,
-                modifiers: Modifiers::CTRL | Modifiers::SHIFT,
-            };
-            live.frame(vec![event(true), event(false)]);
+            press(live, Key::J, Modifiers::CTRL | Modifiers::SHIFT);
+        }
+
+        /// The config freminal loads from a file holding `toml`.
+        fn loaded(toml: &str) -> Config {
+            let dir = tempfile::tempdir().expect("a temporary directory");
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, toml).expect("the file is written");
+            let (config, warnings) =
+                freminal_common::config::load_config_layers(&[path]).expect("the config loads");
+            assert_eq!(warnings, Vec::<String>::new());
+            config
+        }
+
+        #[test]
+        fn a_shortcut_bound_in_the_config_file_toggles_the_focused_pane() {
+            let (mut live, first, second) = split();
+            let shortcut = Modifiers::CTRL | Modifiers::ALT;
+            press(&mut live, Key::F, shortcut);
+            live.frame(Vec::new());
+            assert_eq!(
+                live.glyph_quads(first),
+                drawn_alone(ON),
+                "setup: not bound by default"
+            );
+
+            let edited = loaded("[keybindings]\ntoggle_ligatures = \"Ctrl+Alt+F\"\n");
+            reload(&mut live, edited);
+            live.settle();
+            live.keys_sent();
+            press(&mut live, Key::F, shortcut);
+            live.frame(Vec::new());
+
+            assert_eq!(live.glyph_quads(first), drawn_alone(OFF));
+            assert_eq!(live.glyph_quads(second), drawn_alone(ON));
+            assert_eq!(live.keys_sent(), [], "the program is sent nothing");
+        }
+
+        #[test]
+        fn the_command_palette_toggles_the_focused_pane_from_the_keyboard() {
+            let (mut live, first, second) = split();
+            assert_eq!(
+                live.gui.binding_map.combo_for(KeyAction::ToggleLigatures),
+                None,
+                "setup: nothing is bound to the action"
+            );
+            live.win.tabs.active_tab_mut().active_pane = second;
+            live.settle();
+            live.keys_sent();
+
+            press(&mut live, Key::P, Modifiers::CTRL | Modifiers::SHIFT);
+            assert!(live.win.command_palette.is_open());
+            live.settle();
+            live.frame(vec![text("toggle lig")]);
+            let shown = live.settle();
+            assert!(shown.shows("Toggle Ligatures"), "{:?}", shown.texts);
+            assert!(!shown.shows("New Tab"), "{:?}", shown.texts);
+
+            live.frame(tap(Key::Enter));
+            assert!(!live.win.command_palette.is_open());
+            live.frame(Vec::new());
+
+            assert_eq!(live.glyph_quads(second), drawn_alone(OFF));
+            assert_eq!(live.glyph_quads(first), drawn_alone(ON));
+            assert_eq!(live.keys_sent(), [], "the program is sent nothing");
+            live.settle();
+            live.frame(vec![text("x")]);
+            assert_eq!(
+                live.keys_sent(),
+                [Sent::Typed(b"x".to_vec())],
+                "the terminal has the keyboard back"
+            );
         }
 
         #[test]
