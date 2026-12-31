@@ -882,7 +882,9 @@ fn read_arm_for<'a>(
 /// fails and its staged file is deleted) and act on the output that was
 /// waiting behind it with OSC 5113 ignored, so its last words reach the
 /// snapshot instead of being dropped with the pane. Calling it again is
-/// harmless, and output read afterwards is applied directly, never kept back.
+/// harmless. Output read afterwards is applied directly, unless a change of the
+/// image-file policy served later lets an image-file request ask the user
+/// again and hold it; the drain of an ended program calls this again then.
 fn finish_before_pane_ends(emulator: &mut TerminalEmulator) {
     emulator.finish_deferred_output();
 }
@@ -2648,10 +2650,12 @@ fn spawn_pty_consumer_thread(
                     let outcome = input_outcome(emulator, &event, child_life);
 
                     match event {
-                        // The child has ended: nothing reads these, and the
-                        // GUI already closes the pane on input meant for it,
-                        // so one that still arrives is dropped without a PTY
-                        // write or an error.
+                        // The child has ended: nothing reads these, so one
+                        // that arrives is dropped without a PTY write or an
+                        // error. The GUI closes a held pane on input meant for
+                        // the child, but while the last output is still being
+                        // applied it takes the pane for a running one and
+                        // sends input as usual.
                         InputEvent::Key(_)
                         | InputEvent::KeyReport(_)
                         | InputEvent::PointerInput(_)
@@ -2980,7 +2984,17 @@ fn spawn_pty_consumer_thread(
                                     },
                                 );
                                 if let Some(drain) = exit_drain.as_mut() {
-                                    drain.note_batch(reads, std::time::Instant::now());
+                                    drain.note_batch(
+                                        reads,
+                                        pty_read_rx.len(),
+                                        std::time::Instant::now(),
+                                    );
+                                    // Output of an ended program is never held:
+                                    // nobody can be asked about it, and reads
+                                    // left unread would be lost.
+                                    if emulator.internal.handler.input_hold() == InputHold::Held {
+                                        finish_before_pane_ends(&mut emulator);
+                                    }
                                 }
                                 // The idle deadline is re-armed after the
                                 // trailing `post_event` at the bottom of the loop.
@@ -3006,9 +3020,9 @@ fn spawn_pty_consumer_thread(
                         recv(input_rx) -> msg => Some(msg),
                         recv(child_exit) -> status => {
                             info!("Child process exited; draining remaining PTY output");
-                            // Nothing can hold the output any more, so what is
-                            // queued is applied as it is read instead of piling
-                            // up behind a held packet.
+                            // Let go of anything held, so that what is queued is
+                            // applied as it is read instead of piling up behind
+                            // it. The read arm does the same for a later hold.
                             finish_before_pane_ends(&mut emulator);
                             exit_drain = Some(ExitDrain::start(
                                 status.unwrap_or(ChildExitStatus::Unknown),
@@ -4916,6 +4930,8 @@ mod tests {
         inputs: Vec<InputEvent>,
         input_channel: InputChannel,
         exit: Option<ChildExitStatus>,
+        /// Where finished commands are reported; `None` leaves them unread.
+        command_events: Option<Sender<CommandFinishedEvent>>,
     }
 
     /// What becomes of the input channel once `Prequeued::inputs` are on it.
@@ -4977,7 +4993,7 @@ mod tests {
             recording_swap,
             7,
             exit_policy,
-            command_event_tx,
+            queued.command_events.unwrap_or(command_event_tx),
             Arc::clone(&reader_shutdown),
             Arc::new(AtomicBool::new(false)),
             WindowCommandBudget::default(),
@@ -5498,28 +5514,6 @@ mod tests {
         );
     }
 
-    /// Everything queued when the drain starts is applied, even when applying
-    /// it takes longer than the total bound: the bound is for output that
-    /// arrives later.
-    #[test]
-    fn the_drain_applies_every_read_queued_when_it_starts() {
-        let (tx, rx) = unbounded::<PtyRead>();
-        let queued = 50;
-        for _ in 0..queued {
-            tx.send(pty_read("x")).unwrap();
-        }
-        let mut now = std::time::Instant::now();
-        let mut drain = ExitDrain::start(ChildExitStatus::Exited(0), rx.len(), now);
-        let mut applied = 0;
-        while drain.status_if_over(now, rx.len()).is_none() && rx.try_recv().is_ok() {
-            applied += 1;
-            // 50 reads at 30 ms each outlast the 1 s total bound.
-            now += std::time::Duration::from_millis(30);
-            drain.note_batch(1, now);
-        }
-        assert_eq!(applied, queued);
-    }
-
     /// Run the consumer thread over a full read channel whose program has
     /// already exited, one read to a batch, with `inputs` waiting too.
     fn exited_over_a_full_channel(
@@ -5540,6 +5534,7 @@ mod tests {
                 inputs,
                 input_channel,
                 exit: Some(ChildExitStatus::Exited(0)),
+                command_events: None,
             },
             policy,
             recording_swap,
@@ -5569,8 +5564,8 @@ mod tests {
 
     /// The exit is ready from the start, beside the reads and the input, and
     /// `select!` picks among them at random. It could stay unpicked until the
-    /// 157th read only by losing at least 156 picks of one in three or better,
-    /// odds of under 1 in 10^27. So the last hundred reads are applied after
+    /// 157th read only by losing at least 156 picks of one in four or better,
+    /// odds of under 1 in 10^19. So the last hundred reads are applied after
     /// the program has ended.
     #[test]
     fn input_is_served_between_the_reads_applied_after_the_program_ended() {
@@ -5602,8 +5597,8 @@ mod tests {
 
     /// Closing the pane ends its thread, however much output is left. The exit
     /// could stay unpicked while all 100 events are taken only by losing at
-    /// least 50 picks, odds of under 1 in 10^8, and the thread ends early then
-    /// too.
+    /// least 50 picks of one in four or better, odds of under 1 in 10^6, and
+    /// the thread ends early then too.
     #[test]
     fn a_pane_closed_during_the_drain_leaves_the_rest_of_the_output() {
         let recording = test_recording_holding(4096);
@@ -5627,10 +5622,10 @@ mod tests {
     }
 
     /// The key waits behind 200 other events. The exit could stay unpicked
-    /// until they are taken only by losing at least 100 picks of two in three,
-    /// odds of under 1 in 10^17, so the key is served during the drain: at most
-    /// one event is served per read here beyond those `select!` picks, and 256
-    /// reads are queued.
+    /// until they are taken only by losing at least 100 picks of one in four or
+    /// better, odds of under 1 in 10^12. At least one event is served per read,
+    /// and 256 reads are queued, so the key is served while the drain is still
+    /// under way.
     #[test]
     fn a_key_served_during_the_drain_is_not_input_the_program_received() {
         let recording = test_recording_holding(4096);
@@ -5682,6 +5677,118 @@ mod tests {
             let text = visible_text(&h.arc_swap.load());
             assert!(text.contains("ZZMARKER"), "{policy:?}: {text}");
         }
+    }
+
+    /// A policy change served while the drain is under way lets the next
+    /// image-file request in the ended program's output ask the user again,
+    /// which holds the output. It is let go at once: nothing is left unread.
+    ///
+    /// The change waits behind 200 other events, so as for the key above it is
+    /// served after the exit was noticed (odds against of under 1 in 10^12)
+    /// and before the request, the 251st of 256 reads.
+    #[test]
+    fn output_of_an_ended_program_is_not_held_after_a_policy_change() {
+        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
+
+        let capacity = freminal_terminal_emulator::io::PTY_READ_QUEUE_CAPACITY;
+        let request = format!(
+            "\x1b_Ga=T,t=f,f=32,s=1,v=1,i=7;{}\x1b\\",
+            freminal_common::base64::encode(b"/nonexistent/image.png")
+        );
+        let mut reads: Vec<PtyRead> = std::iter::repeat_with(|| pty_read("x\r\n"))
+            .take(capacity - 6)
+            .collect();
+        reads.push(pty_read(&request));
+        reads.extend(std::iter::repeat_with(|| pty_read("x\r\n")).take(4));
+        reads.push(pty_read("ZZMARKER"));
+        let mut inputs = clears(200);
+        inputs.push(InputEvent::HostCapabilitiesChange(HostCapabilities {
+            kitty_file_transmission: KittyFileTransmission::Ask,
+            ..HostCapabilities::default()
+        }));
+
+        let recording = test_recording_holding(4096);
+        let h = exit_harness_over(
+            TerminalEmulator::new_headless(None),
+            Prequeued {
+                reads,
+                inputs,
+                exit: Some(ChildExitStatus::Exited(0)),
+                ..Prequeued::default()
+            },
+            PaneExitPolicy::Hold,
+            Arc::clone(&recording.swap),
+            std::time::Duration::ZERO,
+        );
+        // A hang guard, shorter than the time a request waits for its answer.
+        assert_eq!(
+            h.pty_dead_rx
+                .recv_timeout(std::time::Duration::from_secs(20)),
+            Ok(PaneDeath::Held(ChildInput::Never))
+        );
+
+        assert_eq!(count_of(&recording.finish(), is_output), capacity);
+        let text = visible_text(&h.arc_swap.load());
+        assert!(text.contains("ZZMARKER"), "{text}");
+    }
+
+    /// The number on the last `L<number>` line a snapshot shows.
+    fn last_numbered_line(snap: &TerminalSnapshot) -> usize {
+        visible_text(snap)
+            .rsplit('L')
+            .next()
+            .and_then(|number| number.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The pane keeps publishing while the drain applies its output.
+    ///
+    /// Each read prints its number and completes a command. The command
+    /// channel holds nothing, so the thread waits in each publish until the
+    /// command is taken here, and the publish before it is done by then. The
+    /// exit could stay unpicked until the 157th read only by losing at least
+    /// 156 picks of one in four or better, odds of under 1 in 10^19.
+    #[test]
+    fn each_read_applied_after_the_program_ended_is_published() {
+        let capacity = freminal_terminal_emulator::io::PTY_READ_QUEUE_CAPACITY;
+        let mark = |letter: &str| format!("\x1b]133;{letter};aid=freminal-7\x07");
+        let reads = (1..=capacity)
+            .map(|number| {
+                pty_read(&format!(
+                    "{}{}{}L{number}\r\n{}",
+                    mark("A"),
+                    mark("B"),
+                    mark("C"),
+                    mark("D;0")
+                ))
+            })
+            .collect();
+        let (command_event_tx, command_event_rx) =
+            crossbeam_channel::bounded::<CommandFinishedEvent>(0);
+
+        let h = exit_harness_over(
+            TerminalEmulator::new_headless(None),
+            Prequeued {
+                reads,
+                exit: Some(ChildExitStatus::Exited(0)),
+                command_events: Some(command_event_tx),
+                ..Prequeued::default()
+            },
+            PaneExitPolicy::Close,
+            freminal_terminal_emulator::recording::empty_recording_swap(),
+            std::time::Duration::ZERO,
+        );
+        for number in 1..=capacity {
+            command_event_rx
+                .recv_timeout(EXIT_WAIT)
+                .expect("a finished command for each read");
+            let shown = last_numbered_line(&h.arc_swap.load());
+            assert!(
+                number <= capacity - 100 || shown + 1 >= number,
+                "after read {number} the pane still showed line {shown}"
+            );
+        }
+        assert_death_flagged(&h, PaneDeath::Closed(ChildInput::Never));
     }
 
     /// The read channel can close while the drain of an ended program is under
