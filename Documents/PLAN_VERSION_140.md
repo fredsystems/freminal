@@ -70,7 +70,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
-| 96  | Per-Pane Title Bar                   | Medium | Pending merge | Tasks 58, 261, 265    |
+| 96  | Per-Pane Title Bar                   | Medium | In progress   | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Medium | In progress   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
