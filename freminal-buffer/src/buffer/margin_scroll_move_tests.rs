@@ -216,10 +216,7 @@ fn random_tag(rng: &mut Rng) -> FormatTag {
             ..FormatTag::default()
         },
         2 => FormatTag {
-            url: Some(Arc::new(Url {
-                id: None,
-                url: "https://example.com/".to_owned(),
-            })),
+            url: Some(Arc::new(Url::new(None, "https://example.com/".to_owned()))),
             ..FormatTag::default()
         },
         _ => FormatTag::default(),
