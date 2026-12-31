@@ -2374,6 +2374,12 @@ being replaced, not the previewed value, which by then already equals the new on
   about 188,750. That probe does not run the toggle lookup. One that draws a whole window does, and gave
   169,743 and 170,164 without the lookup, 169,333 and 171,280 with it: no difference above its noise.
 
+**`R80.7`, shown and not assumed.** Two tests go from keys to glyphs. In one, a config file with a
+`toggle_ligatures` line is loaded by the production loader and applied, and pressing its keys changes the
+focused pane. In the other nothing is bound: the palette's default shortcut, typing and Enter do the same.
+The program in the pane receives nothing in either. They do not cover winit's own key events, the Reload
+Config action (the config is applied directly), or the real `update` (`B.126`).
+
 **Cross-platform checks.** `check-msrv`, `check-macos` and `check-windows` ran once, on the tree after
 80.2. 80.1 had no run of its own.
 `check-macos` leaves out the `freminal` crate, so it says nothing about 80.3 or 80.4. Only the macOS `Test`
