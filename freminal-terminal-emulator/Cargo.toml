@@ -79,9 +79,6 @@ test-log.workspace = true
 # assert_cmd.workspace = true
 # predicates.workspace = true
 
-[build-dependencies]
-vergen.workspace = true
-
 [features]
 default = []
 # `test-utils` exposes `test_support` (the keyboard golden vectors and their

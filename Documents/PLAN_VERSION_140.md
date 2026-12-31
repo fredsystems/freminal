@@ -114,9 +114,10 @@ in this version is withheld pending the maintainer's approval.
 | 208 | Nix Binary Cache (Cachix)            | Medium | Complete      | None                  |
 | 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
 | 278 | Build Script Churn and `vergen`      | Medium | In progress   | None                  |
+| 279 | The Right Checks for the Change      | Small  | In progress   | None (from Task 277)  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
-Task 258 absorbs B.79 and Task 259 absorbs B.36.
+Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
 
 Two scopes were corrected at activation against the code:
 
@@ -8705,6 +8706,237 @@ reader that ignores a missing file; the search would.
   --no-renames --name-only`), a local `--all-files` run, and the nightly's tests. CI's own `--all-files` run leaves this
   hook out (`SKIP=xtask-check`). **Closed,** accepted by `R277.5`: no filter on file names can fire on a deletion, and the
   old protection was an accident of an unrelated file being in the commit.
+
+---
+
+## Task 278 — Build Script Churn and `vergen` Necessity
+
+**In v0.14.0** (2026-12-31). A warning in a Nix build (`Unable to set VERGEN_SYSINFO_NAME`) raised the question whether
+`vergen` is needed at all. It is not, and it is removed. `FUTURE_PLANS.md` **B.145 landed here**: a commit or a fetch in one
+worktree no longer rebuilds `freminal-terminal-emulator` and `freminal` in the others.
+
+Nothing a user sees changes, so there is no changelog entry (the pull request needs the `no-changelog` label if the check
+asks for one).
+
+### Task 278 findings
+
+1. **No `vergen` value is read.** Searched: every `env!` and `option_env!`, macros, `xtask` and its site-data export, the
+   workflows, Nix, TOML and scripts. The only `VERGEN_*` value read is `VERGEN_GIT_DESCRIBE`, in `lib.rs` (`GIT_DESCRIBE`,
+   shown by the About dialog) and `io/pty.rs` (`TERM_PROGRAM_VERSION`). The build script gets it from its own `git describe`
+   or from the environment, never from `vergen`. The rest was passed to the compiler as environment variables that no code
+   reads; the old release binary holds none of the CPU strings.
+2. **A varying value was not the cause; the re-run is.** In a two-crate test workspace (cargo 1.101.0):
+
+   | Case                                  | Script's crate | Crate above it |
+   | ------------------------------------- | -------------- | -------------- |
+   | Value would differ, script not re-run | fresh          | fresh          |
+   | Script re-run, value differs          | rebuilt        | rebuilt        |
+   | Script re-run, value identical        | rebuilt        | rebuilt        |
+
+   What matters is therefore what the script watches, not what it prints.
+
+   - **A stamp file cannot work. Do not propose it again.** B.145 suggested that the script keep the last value in a file and
+     have an effect only when the value changes. The last row of the table is the test of that idea: the value is the same, and
+     both crates are rebuilt all the same. By the time the script can compare anything, Cargo has decided. A script that watched
+     only its own stamp would never run again, and the version would go stale.
+   - **Removing `vergen` is not the performance fix.** Its CPU frequency, which differs between runs, was the first suspect and
+     is innocent: removing `vergen` alone would not have saved one rebuild. It goes because nothing read it, it warned in the Nix
+     sandbox, and it looked up the build user's name for no purpose.
+3. **The script watched `HEAD`, `packed-refs` and all of `refs/`.** The last two are shared by every worktree.
+
+### Task 278 design
+
+`paths_to_watch` (`freminal-terminal-emulator/build_support/git_watch.rs`) returns only what can move `git describe` for this
+checkout: `HEAD`; `logs/HEAD`, which is per worktree and grows with every move of `HEAD`; the checked-out branch's ref file; and
+`refs/tags`. If the first two or `refs/tags` do not exist, for example with the reflog switched off, it returns the old wide set.
+
+**Why dropping `packed-refs` and the rest of `refs/` is safe.** They were there to notice commits and tags. A commit here
+always writes `logs/HEAD`, whether the branch is loose or packed. Creating or deleting a tag always touches `refs/tags`, even
+for a tag that is only in `packed-refs`, because git takes its lock there. The reasoning of the old comments is kept in the
+new module: why the directives exist, why the paths go through `--git-path`, and why a missing path is skipped.
+
+With `VERGEN_GIT_DESCRIBE` set, no git file is watched, because the value does not depend on git then. The variable keeps its
+name: `flake.nix` sets it, and other packagers may.
+
+### Task 278 measurements
+
+`cargo build -p freminal`, debug, in scratch clones. A fetch or a commit on another branch writes the same shared files
+whichever worktree it is run in. "Both" is `freminal-terminal-emulator` and `freminal`.
+
+| Event                                     | Rebuilt before | Rebuilt after  | Version after  |
+| ----------------------------------------- | -------------- | -------------- | -------------- |
+| Nothing                                   | nothing, 0.1 s | nothing        | correct        |
+| **Fetch that moves a remote branch**      | both, 14.3 s   | nothing, 0.1 s | correct        |
+| **Commit on another branch**              | both, 4.3 s    | nothing, 0.1 s | correct        |
+| Deletion of a packed remote branch        | both, 4.5 s    | nothing, 0.1 s | correct        |
+| Commit here, loose or packed branch       | both           | both           | correct        |
+| New tag; deletion of a packed tag         | both           | both           | correct        |
+| Plain `git stash` after `-dirty`          | both           | both           | correct        |
+| `git pack-refs`; reflog expiry (`git gc`) | both           | both, once     | correct        |
+| Edit of a file no crate reads, no commit  | nothing        | nothing        | lacks `-dirty` |
+
+The times vary with how much incremental state is reused, so only "both" against "nothing" is the result.
+
+- **Linked worktree:** built in this one. It watches its own `HEAD` and `logs/HEAD` under `.git/worktrees/`, the shared
+  `refs/tags` and its own branch, and its version followed the commit of 278.1.
+- **Submodule:** a real one was built. The rows above that were repeated there gave the same results.
+- **Branch switch, detached `HEAD`:** covered by the tests, not repeated in a full build after the change.
+- **Nix package:** built in the sandbox, with its test run. It embeds `v0.14.0-beta.1`, as `flake.nix` sets it.
+- **Release build:** at the same commit, before and after, the binary holds the same `TERM_PROGRAM_VERSION`,
+  `0.14.0-beta.1 (nightly-20261231-90-g48d9fb7c)`, and the same two copies of the describe string. The About dialog was not
+  opened: its string is one of those two, and `freminal/src/` is unchanged.
+
+### Task 278 rulings
+
+All confirmed by the orchestrator (2026-12-31).
+
+- **`R278.1`** `vergen` is removed, not gated: nothing reads it.
+- **`R278.2`** A new tag rebuilds every worktree once, and so does a fetch that brings one, such as the nightly tag. **This is
+  deliberate; do not optimise it away.** A tag can change the version, and Cargo cannot ask git whether this one does, so
+  rebuilding is the only answer that keeps the version honest. Not watching `refs/tags` would bring back a stale version. The
+  price is one rebuild per worktree per nightly tag.
+- **`R278.3`** `git gc` and `git pack-refs` may still cost one rebuild. Avoiding the `pack-refs` one means not watching the
+  branch's ref file, and so missing a branch moved from outside its worktree.
+- **`R278.4`** `-dirty` is worked out only when the script runs, as before, but it is refreshed less often. `git stash pop` and
+  `git stash push -- <path>` used to re-run the script through `refs/stash` and no longer do. **Observed** in a test that runs
+  the real script under the real Cargo and reads the version out of the built program:
+
+  | Step                                         | In the program       | `git describe`       |
+  | -------------------------------------------- | -------------------- | -------------------- |
+  | Edit, plain `git stash`, build               | `v1`                 | `v1`                 |
+  | `git stash pop`, build                       | `v1`                 | `v1-dirty`           |
+  | Commit another file, edit still there, build | `v1-1-g<hash>-dirty` | `v1-1-g<hash>-dirty` |
+  | `git stash push -- file`, build              | `v1-1-g<hash>-dirty` | `v1-1-g<hash>`       |
+  | Another commit, build                        | `v1-2-g<hash>`       | `v1-2-g<hash>`       |
+
+  So the flag can be wrong either way until the next commit, tag, switch or plain `git stash`. `refs/stash` is shared, so
+  watching it would bring back the rebuilds in other worktrees.
+- **`R278.5`** Two rare cases are missed that the old script noticed: `git replace`, which can change the history that `git
+  describe` walks; and `git update-ref` run in another worktree on this one's branch while that branch exists only in
+  `packed-refs`. Git refuses the ordinary commands that would do the second.
+- **`R278.6`** A test may run `git worktree add` inside its own temporary repository, which is removed with the test's
+  temporary directory.
+
+### Task 278 subtasks
+
+- **278.1 — Remove `vergen`, watch the precise set.** `build.rs`, the new module, 19 tests against real git that apply Cargo's
+  staleness rule, and `gitMinimal` for the Nix test run. **Done** (`64fb7df0`). Dropping any one member of the set, or returning
+  the wide set, fails at least one test.
+- **278.2 — This section, and B.145 out of `FUTURE_PLANS.md`.** **Done.**
+
+### Task 278 cleanup entries
+
+- **`278.C1` — no test used a real linked worktree.** _Found:_ the final review (R2). **Fixed** in this task (`R278.6`): seven
+  tests run `git worktree add` in their temporary repository. A commit and a fetch in the main worktree leave the linked one
+  alone; a commit in the linked one, a tag, and a move of its branch from the main worktree do not. _Checked by breaking it:_
+  the first two fail with the wide set, and reading `HEAD` and its log from the shared directory fails four tests, among them
+  a commit on a packed branch, which only the worktree's own log can show.
+
+### Task 278 final review
+
+Nothing blocking. **R1** (two stash forms) and **R5** (`git replace`): accepted and written into `R278.4` and `R278.5`. **R2**:
+`278.C1`. **R3** (reftable, which the old script missed too) and **R4** (the tests now ask for the files format): fixed.
+**R6** (a duplicate summary row) and **R7** (a claim about the user name without evidence): corrected here.
+
+`Cargo.lock` loses 11 packages and `fuzz/Cargo.lock` 40; no version changes. **Renovate's pending `vergen` 10.2.1 goes with it:**
+the dependency bump task has nothing to do for `vergen`.
+
+---
+
+## Task 279 — The Right Checks for the Change
+
+**In v0.14.0** (2026-12-31). CI's `build-and-check` job runs for every pull request, and has to: it is the only job that checks
+links, Markdown, spelling, typos, the changelog and the escape-sequence data. But one of its hooks, clippy, compiles the
+whole workspace even when only documentation changed. Every other job that compiles the whole workspace already skips such a
+pull request.
+
+### Task 279 rulings
+
+- **`R279.1`** (maintainer) How the checks are chosen is open. What matters is that the appropriate checks run at the appropriate
+  times for the appropriate changes.
+- **`R279.2`** (maintainer) "If we get in to having edge cases on edge cases then we just leave it how it is since it is the safe
+  default."
+- **`R279.3`** (task lead) Clippy is the only thing skipped, by adding its name to the hooks' `SKIP`. The condition is the
+  existing `rust_needed`, so there is no new classification.
+- **`R279.4`** (task lead) A step after the hooks checks that the skip was right, and does not take `rust_needed` alone for it.
+
+**Where the `R279.2` line is.** The change is one hook behind one existing answer. These would each have been the next step,
+and were not taken:
+
+- _Skipping `cargo fmt`, `test-decoder` and `cargo-machete` too._ No documentation change can affect them, but they take seconds, and
+  each would need its own proof of having run.
+- _Skipping clippy for `docs/`, `CHANGELOG.md` or `changelog.d/`._ Clippy reads none of them, but tests do. It would need a second list
+  that differs from the first, so these pull requests still run everything.
+- _Checking the skip for files other than `.rs`._ That is the list written a third time, inverted.
+
+### Task 279 subtasks
+
+- **279.1 — Skip the clippy hook when no Rust-relevant file changed.** `ci.yml` only. `SKIP` gains `cargo-clippy` when `rust_needed`
+  is exactly `false`; an empty or unexpected value runs everything, and so does `merge_group`, where it is always `true`. The
+  classification now prints its reason in both cases, and the hooks step prints `rust_needed` and `SKIP`. The job's one step is
+  now three: the hooks, the check below, and the other checks, which always run (`lint-typos` among them). **Done.**
+- **279.2 — Fail when clippy did not run and should have.** The new step reads the hooks' output. Unless clippy passed, it fails
+  except when all of this holds: the event is `pull_request`, `rust_needed` is `false`, the output says that clippy was skipped, and
+  no `.rs` file changed. **Done.**
+- **279.3 — Do not save the job's cargo cache when clippy is skipped.** rust-cache does not replace a cache it restored in full,
+  so a pull request whose first push is documentation would leave later Rust pushes a cache without clippy's output. **Done,**
+  from how the cache works; not observed in a run.
+
+### Task 279: what clippy reads
+
+rustc lists every file it reads in its dep-info. A clippy run of the workspace read 2,880 files outside the crate registry and
+the Nix store. **None is on the skip list.** `shell-integration/README.md`, which is built into the binary and is not on the list,
+does appear, so the search can find a document. The one build script in the workspace reads git's state and no document.
+
+### Task 279: break-checks
+
+The step scripts were taken out of `ci.yml` and run in a scratch clone, against real commits and real hook output:
+
+| Case                                                        | `rust_needed` | Check  |
+| ----------------------------------------------------------- | ------------- | ------ |
+| `f7771f3c`, a plan document only                            | `false`       | passes |
+| `90a2e80e`, `.rs` files and a skill                         | `true`        | passes |
+| `95c9ed89`, `docs/install.md`, workflows and others         | `true`        | passes |
+| `f7771f3c` as `merge_group`, clippy run                     | `true`        | passes |
+| Broken: every path called safe, `90a2e80e`                  | `false`       | fails  |
+| Broken: `SKIP` the wrong way round, `90a2e80e`              | `true`        | fails  |
+| Broken: clippy skipped on `merge_group`                     | `true`        | fails  |
+| Broken: the hook missing from the configuration, `90a2e80e` | `true`        | fails  |
+| Broken: clippy skipped for a `flake.lock` change            | `true`        | fails  |
+| Broken: the hook missing, `f7771f3c`                        | `false`       | fails  |
+
+`build-and-check` is required and always runs, so the first break is now also caught for the other jobs behind `rust_needed`.
+Before, `CI Success` accepted their being skipped on the word of the same wrong answer.
+
+**Not caught:** a wrong answer for a file that is not `.rs`, such as `Cargo.toml` or a file that a test starts to read. That
+risk is as it was (`R277.4`). GitHub's evaluation of the `SKIP` expression was not run locally; the first pull requests
+show it.
+
+### Task 279 measurements
+
+Local, on 4 CPUs of a machine that was busy with other work, with third-party crates already built, as with a warm cache. A pull
+request's first run may well start cold. Hooks and the other checks together, two runs each. CPU time is the figure to trust here; wall time varied widely.
+
+| `build-and-check`'s checks                | CPU time      | Wall time     |
+| ----------------------------------------- | ------------- | ------------- |
+| Before, for any change                    | 224 and 240 s | 111 and 166 s |
+| After, for documentation on the skip list | 106 and 81 s  | 93 and 36 s   |
+
+About 60% less CPU time. A change to a `.rs` file runs what it ran before, plus a check that takes no measurable time.
+**CI minutes were not measured:** the lane could not read the run history. The job also spends time that this does not touch,
+on installing Nix and fetching the dev shell, so its share of the saving is smaller than 60%.
+
+### Task 279 final review
+
+Nothing blocking. Each finding and what was done:
+
+- **R1, R2** — a skip was accepted for a change to `Cargo.lock` or `flake.lock` with `rust_needed` true, and a missing hook passed as a
+  skipped one: both fixed in 279.2, with the last two break-checks.
+- **R3** — no `MASTER_PLAN.md` rows: the orchestrator adds them.
+- **R4, R5, R8** — two loose claims about what compiles, and a comment's line breaks: fixed.
+- **R6** — the cache premise, and a cache saved without clippy's output: reworded, and fixed in 279.3.
+- **R7** — a `.rs` file under `.opencode/` would be called safe and then fail the check. No change: there is none, and failing is
+  the right result, because the classification would then be wrong.
 
 ---
 
