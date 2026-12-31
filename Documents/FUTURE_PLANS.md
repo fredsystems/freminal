@@ -2279,27 +2279,6 @@ code.
 
 ---
 
-### B.145 — A Commit in One Worktree Marks Two Crates Stale in Every Other
-
-**Severity: Medium** | **Reference: the pre-commit audit, 2026-12-31. From the build script's recorded triggers**
-
-`freminal-terminal-emulator`'s build script watches `HEAD` and the shared `.git/refs` so that the
-embedded version follows the checked-out commit. Worktrees share those refs, so **any commit or even
-a `git fetch` in one worktree marks `freminal-terminal-emulator` and `freminal` stale in all of
-them** — including worktrees whose own source has not changed. With several worktrees in use this is
-paid repeatedly, and it is pure churn: the version string is identical in every one of them.
-
-**Approach:** watch something that changes only when the embedded value changes. The value is
-derived, so the build script can compute it and compare, rerunning only on a real difference
-(`cargo:rerun-if-env-changed` for an override, plus a stamp file holding the last value), or the
-version can come from an environment variable that CI and the dev shell set. **Measure before and
-after:** the claim to beat is that a fetch in one worktree no longer rebuilds anything in another.
-**Trigger:** any work on the build script, or the next time parallel worktrees are in use.
-**Scope:** Small to Medium (build script, plus a check that the embedded version is still correct in
-a release build).
-
----
-
 ### B.136 — The Framebuffer Height Is Worked Out in Two Places
 
 **Severity: Low** | **Reference: Task 96, `96.C4`, `R96.19`. From reading the code, not run**

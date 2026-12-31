@@ -246,6 +246,11 @@
 
             buildInputs = runtimeLibs;
 
+            # The test suite drives real git to check which files the build
+            # script watches. The build itself does not call git, because
+            # VERGEN_GIT_DESCRIBE is set above.
+            nativeCheckInputs = [ pkgs.gitMinimal ];
+
             # Fail the build if the output refers to the toolchain again, so
             # that a regression cannot silently bring it back into the closure.
             disallowedReferences = [ rustToolchain ];
