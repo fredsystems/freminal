@@ -290,7 +290,7 @@ interactive-only, and remain `Full`.
 **Severity: Low** | **Reference: Task 112 (v0.10.0), subtasks 112.3b and 112.15, never delivered**
 
 **Status: closed by Task 261 (v0.14.0, 2026-12-27).** The chrome font is delivered: IBM Plex Sans in
-Modern and the terminal's own font in Retro (the Settings window follows in Task 262). The menu-bar
+Modern and the terminal's own font in Retro (the Settings window followed in Task 262). The menu-bar
 half needed no code: on the current egui, hovering a sibling while a menu is open switches to it, and
 hovering with none open opens nothing. A headless test over the real menu bar pins both
 (`hovering_a_menu_opens_it_only_while_another_menu_is_open`). The original findings, for history:
@@ -412,6 +412,9 @@ guaranteed (raised in the PR #622 review).
 ### B.21 — Settings Font Preview Ignores the Drafted Family
 
 **Severity: Low** | **Reference: Task 167.C4 correction (PR #622 review, 2026-12-13)**
+
+**Status: closed by Task 262 (262.1, v0.14.0).** The Settings window has its own chrome fonts, and they
+follow the drafted family while the window is open. The original finding, for history:
 
 The Settings window runs in its own egui context, which never receives the chrome fonts, so the
 font tab's sample is drawn in the window's default monospace face, not in the family being

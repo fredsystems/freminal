@@ -1266,6 +1266,7 @@ impl freminal_windowing::App for FreminalGui {
             // off `settings_owner` to find the owning terminal window.
             // Don't create a PerWindowState — the settings window renders
             // only the settings UI via show_standalone().
+            self.register_settings_fonts(ctx);
             return;
         }
 
@@ -2266,8 +2267,11 @@ impl FreminalGui {
             // `SettingsAction::Preview` on its own -- the scheduled
             // `request_repaint_after` wake that fires once a debounce
             // interval elapses relies entirely on this call to actually
-            // apply the settled value.
-            self.tick_visual_preview_debounces(handle);
+            // apply the settled value. The window's chrome fonts then follow
+            // the family that settled. The time is sampled here because that
+            // wake is not repeated, so one arriving a hair early must not be
+            // judged by a time taken before the frame was drawn.
+            self.finish_settings_frame(ctx, handle, std::time::Instant::now());
 
             // Track the settings window's current geometry so we can restore
             // it the next time it is opened.  We query the windowing layer

@@ -3702,10 +3702,13 @@ A font-size change stalled about 230 ms, once for the Settings preview and once 
   colour-font check tests the face that is drawn.
 - Measured: size change 143 / 234 ms (default / named family) → 0.007 ms; warm family change
   0.5–2.2 ms. The first construction (about 185 ms) is paid once at startup, as before.
-- The Settings window has its own egui context without the chrome fonts, so its sample does not show
-  the drafted family (`FUTURE_PLANS.md` B.21).
-- Tests never scan the host's fonts (about 0.8 s and host-dependent): they construct the font
-  manager on an empty database, and one named test keeps the real constructor. Benches keep the scan
+- **The Settings window owns a `ChromeFonts` of its own**, because it has its own egui context. It
+  is built with the window and refreshed while the window is open, once a drafted family settles, so
+  the font sample shows the draft. The refresh has to wake the window itself: a settled preview
+  repaints only the terminal windows.
+- Tests of fonts do not scan the host's fonts (about 0.8 s and host-dependent): they construct the
+  font manager on an empty database, and one named test keeps the real constructor. The shared
+  `gui_with_windows` fixture is the exception: it builds the widget as production does. Benches keep the scan
   in untimed setup.
 
 ---
