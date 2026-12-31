@@ -7886,6 +7886,7 @@ In order, one commit each.
     Input is handled as for an ended child, so a key does not count as input the program received.
   - The drain is over when the total limit has passed, when the idle limit has passed **and** the queue is empty, or when
     the read channel closes. It is never over while a read queued at the exit is still to be applied.
+    (After the review: nor while one that was waiting when those were done is. The two limits start after both rounds.)
   - The pane ends in one place in the loop, for the closed read channel and for the finished drain, with the same steps
     in the same order as today for each `PaneExitPolicy`. (One step moved: a held pane whose read channel closes now
     waits up to 500 ms for the exit status before it finishes held output, not after. The reader has ended by then.)
@@ -7935,14 +7936,16 @@ channels filled before it starts, so that no outcome depends on speed:
 
 **Review.** An independent review found nothing blocking. What it found, and what became of it:
 
-- **A settings change could make an ended program's output be held again** (reproduced). The loop now serves input during
-  the drain, so a change of the image-file policy to `ask` made the next request prompt for a dead program: a stall of up
-  to 30 s, then output lost. Fixed: held output is let go at once during the drain. The prompt is taken back in the same
+- **A settings change could make an ended program's output be held again** (a stall of over 10 s reproduced). The loop now serves input during
+  the drain, so a change of the image-file policy to `ask` made the next request prompt for a dead program. By reading: a
+  stall of up to 30 s for each request, and lost output if it came after the queued reads. Fixed: held output is let go at once during the drain. The prompt is taken back in the same
   step as it is raised, so it can show for one frame at most, as when a program ends with a prompt open.
 - **The program's very last reads could be lost** (by reading). Only the reads queued at the exit had no time limit; those
   still with the blocked reader shared one second with publishing and input. Fixed: the reads waiting when the first ones
   are done are also applied without a limit, once. This relies on the reader having run meanwhile. It is covered by unit
-  tests of `ExitDrain`, not by a test of the thread.
+  tests of `ExitDrain`, not by a test of the thread. **Its cost, accepted:** a background job that keeps printing slow
+  output after the program has ended can fill the queue again meanwhile, so the drain can take about twice as long (by
+  reading). The pane scrolls and can be closed, and the drain still ends.
 - **No test failed when nothing was published during the drain.** Fixed with a test.
 - **Smaller ones:** a stale comment, a test that drove its own copy of the loop (removed), the odds in the test comments,
   the changelog's figure, a sentence in `docs/shell-integration.md`, and one in the contract of 275.3. All fixed.

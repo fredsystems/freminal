@@ -63,8 +63,9 @@ impl DrainProgress {
 /// 1. the reads queued at the exit;
 /// 2. the reads waiting when those are done. The reader may have been blocked
 ///    on a full channel at the exit, with the program's last output still in
-///    its hand or in the kernel. It goes on reading while the first round is
-///    applied, so that output is on the channel by then.
+///    its hand or in the kernel. It can go on reading while the first round is
+///    applied, so that output is normally on the channel by then. If the reader
+///    has not run meanwhile, the output falls under the limits below.
 ///
 /// There is no third round, so a background job that writes for ever cannot
 /// keep the drain going; the channel's capacity bounds each round. Reads that
