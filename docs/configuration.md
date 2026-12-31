@@ -108,7 +108,8 @@ Appearance changes such as the theme and the font preview live as you make them,
 them before you commit. On the Theme tab you do not have to choose a theme to see it: rest the pointer
 on one, or move to it with the arrow keys, and your open terminals show it until you move away. The
 Theme tab is also where you [make themes of your own](#custom-themes). A terminal whose
-[preset](#presets) sets the theme it shows keeps that one.
+[preset](#presets) sets the theme it shows keeps that one. Likewise, a terminal whose preset sets
+`ligatures` does not follow a preview of the ligature setting.
 
 The buttons at the bottom of the window decide what happens to your changes:
 

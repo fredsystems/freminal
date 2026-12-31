@@ -958,8 +958,8 @@ limit = 10000
 #                                       focused pane for this session; not
 #                                       saved, and dropped when Settings or a
 #                                       config reload changes that pane's
-#                                       ligature setting, or the pane is given
-#                                       a preset)
+#                                       ligature setting, or Switch Preset is
+#                                       used on the pane)
 #
 #   Window management:
 #     new_window      = "Ctrl+Shift+N"  (open a new OS window with an initial tab)

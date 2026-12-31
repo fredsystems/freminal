@@ -129,10 +129,17 @@ sub-pixel drift and ensures cursor-within-ligature positioning is always correct
 
 ### Feature set
 
-`liga` + `calt` enabled (standard + contextual alternates). `dlig` always disabled (too
-aggressive for terminal use — produces unexpected substitutions in code). When ligatures are
-turned off in config, all three features are _explicitly disabled_ (not just unset), because
-some programming fonts enable them by default.
+`liga`, `clig` and `calt` are enabled (standard ligatures, contextual ligatures and contextual
+alternates). `dlig` is always explicitly disabled (too aggressive for terminal use — produces
+unexpected substitutions in code). With ligatures off, `liga`, `clig` and `calt` are _explicitly
+disabled_ too (not just unset), because fonts can enable them by default.
+
+Khmer keeps `clig` whatever the setting, because its script specification needs it: harfrust turns
+it back on after applying the caller's features. A test pins this, so an upgrade cannot undo it
+unnoticed. Other scripts need no exemption. OpenType puts ligatures "required for correct display
+of a script" in `rlig`, which freminal never sets and harfrust enables for every script, while
+`clig` is a "discretionary feature" open to user control. The known limit is a font for another
+script that puts a required form in `clig`: turning ligatures off loses it.
 
 ### Color-break policy
 
@@ -1899,7 +1906,7 @@ fix it:
 
 ### Why CaskaydiaCove Nerd Font is the bundled face
 
-The ligature feature (`liga` + `calt`, on by default) did nothing with the previous bundled MesloLGS
+The ligature feature (`liga`, `clig` and `calt`, on by default) did nothing with the previous bundled MesloLGS
 Nerd Font Mono: its GSUB table held only `rtla`. CaskaydiaCove NF is a superset of MesloLGS (full Nerd
 set plus Braille) and makes ligatures work out of the box. Constraints for any future font change:
 

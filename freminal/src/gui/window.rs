@@ -973,18 +973,18 @@ impl PerWindowState {
         self.for_every_pane_mut(|pane| pane.render_cache.invalidate_theme_cache());
     }
 
-    /// Resolve every pane's preset again, against `config`, and give the panes
-    /// this window's theme under it, where `before` is the theme the window had
-    /// under the config being replaced and `replaced_ligatures` that config's
-    /// global ligature mode. A pane whose configured ligature mode changes
-    /// loses the one toggled for it.
-    pub(super) fn commit_theme(
+    /// Bring every pane from `replaced` to `config`, which takes its place:
+    /// resolve the pane's preset again, end the ligature mode toggled for it
+    /// if its configured mode changes, and give it this window's theme if
+    /// `resend` asks for every pane or its palette changes.
+    pub(super) fn commit_presets_and_theme(
         &mut self,
         config: &Config,
-        before: &EffectiveTheme,
-        replaced_ligatures: LigatureShaping,
+        replaced: &Config,
         resend: ThemeResend,
     ) {
+        let before = self.effective_theme(replaced);
+        let replaced_ligatures = LigatureShaping::from_config(&replaced.font);
         let after = self.effective_theme(config);
         let push = ThemePush::Effective(after.clone());
         let ligatures = LigatureShaping::from_config(&config.font);

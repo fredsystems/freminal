@@ -901,7 +901,7 @@ pub enum KeyAction {
     ///
     /// The choice lasts for the session and is not saved. It is dropped when
     /// applying Settings or reloading the config changes that pane's ligature
-    /// setting, and when the pane is given a preset.
+    /// setting, and when Switch Preset is used on the pane.
     ///
     /// No default binding. Users who want a shortcut should add one in
     /// `[keybindings]`.
