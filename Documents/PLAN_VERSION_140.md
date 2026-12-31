@@ -4672,12 +4672,18 @@ nothing is uploaded.
   reports a panic. A panic inside generic library code was tried in a small program built with the same toolchain: only
   the hash changes to `eeee…`, and file, line and column stay. Built on `x86_64-linux` only; the pull request's CI is the
   first build on the other two.
-- **208.2 — CI reads the cache and builds `aarch64-linux`.** `ci.yml`, job `nix-build` only.
+- **208.2 — CI reads the cache and builds `aarch64-linux`.** `ci.yml`, job `nix-build` only. **Done;** the arm64 leg first runs on the
+  pull request.
 - **208.3 — `nix-cache.yml`.** Build, push, check, and pin on request, with the `cachix` from the flake's dev shell, so there is
   no action to pin.
+  **Done.** It also refuses any branch but `main` and any tag but `v*`. The check is `assets/ci/check-nix-cache.sh`. Tried: it
+  fails on the empty cache, on a wrong key and on an unknown path, and passes for a package on `cache.nixos.org`. Pins are
+  read back, and a retry does not use up a revision; that was tried against a stand-in for `cachix`, not the real one.
+  Pre-release tags (with a hyphen) are pushed but not pinned.
 - **208.4 — Call it from the nightly and release workflows.** A failed push shows as a failed run and does not hold back the
-  release.
-- **208.5 — Users.** `nixConfig`, `docs/install.md`, changelog.
+  release. **Done.** The nightly's job is skipped only when there are no new commits or its CI job failed; the release's runs
+  on every `v*` tag. A failed push is retried by dispatching `nix-cache.yml`, on the tag for a release.
+- **208.5 — Users.** `nixConfig`, `docs/install.md`, changelog. **Done.**
 - **208.6 — Final review and full verification.**
 - **208.7 — After the merge.** The dispatch (`R208.9`), then an install into an empty store with building disabled.
 
@@ -4698,6 +4704,11 @@ before the first push: `hello` installs, and both freminal packages fail.
   6.6.20251230). `res/terminfo.tar` and both built packages hold those bytes too. As a control, a source with a changed
   colour count compiles to different bytes. CI already guards this: `source_compiles_from_stdin_to_the_committed_entry` in
   `freminal-terminal-emulator/tests/terminfo_tree.rs` fails on a stale tree. **Closed,** nothing to fix.
+- **`208.C2` — the release procedure does not mention the cache.** _Found:_ 208.4. The `freminal-release` skill ends by
+  confirming what Deploy published, and does not say to check that the `Nix cache` job passed and that both packages are
+  pinned. _Impact:_ a failed push would show only as a red job. _Fix:_ add that check, and the retry by dispatching
+  `nix-cache.yml` on the tag. _Verify:_ by reading. **Scheduled:** the orchestrator's next skills change, before the v0.14.0
+  tag, because skills are not this task's to edit.
 
 ---
 

@@ -1,6 +1,16 @@
 {
   description = "Consumer repo using shared base + rust precommit system";
 
+  # Offers the binary cache that serves this flake's packages. Nix ignores this
+  # when the flake is an input of another flake, and for users the daemon does
+  # not trust; docs/install.md has the `nix.settings` form for those.
+  nixConfig = {
+    extra-substituters = [ "https://freminal.cachix.org" ];
+    extra-trusted-public-keys = [
+      "freminal.cachix.org-1:Dk3FSh3+2eo2T/KSBn/gxHAtSQI0NNXqa7kEaAIgqYM="
+    ];
+  };
+
   inputs = {
     precommit.url = "github:FredSystems/pre-commit-checks";
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";

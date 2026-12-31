@@ -41,6 +41,39 @@ nix run github:fredsystems/freminal#freminal
 nix profile install github:fredsystems/freminal#freminal
 ```
 
+### Download instead of compiling
+
+Release and nightly packages are in a binary cache, `freminal.cachix.org`, for all three systems. Without the cache, Nix compiles freminal and runs its tests on your machine.
+
+`nix run`, `nix build` and `nix profile install` on this flake ask whether to use the cache. Nix accepts your answer only if you are a trusted user. It never asks when freminal is an input of your own flake, as in the Home Manager, overlay and NixOS setups below, so add the cache to your system's settings.
+
+On NixOS and nix-darwin:
+
+```nix
+{
+  nix.settings = {
+    extra-substituters = [ "https://freminal.cachix.org" ];
+    extra-trusted-public-keys = [
+      "freminal.cachix.org-1:Dk3FSh3+2eo2T/KSBn/gxHAtSQI0NNXqa7kEaAIgqYM="
+    ];
+  };
+}
+```
+
+On other systems, add this to `/etc/nix/nix.conf` and restart the Nix daemon. With Determinate Nix, use `/etc/nix/nix.custom.conf`, also under nix-darwin if it does not manage Nix for you.
+
+```text
+extra-substituters = https://freminal.cachix.org
+extra-trusted-public-keys = freminal.cachix.org-1:Dk3FSh3+2eo2T/KSBn/gxHAtSQI0NNXqa7kEaAIgqYM=
+```
+
+Apply the setting before you install freminal, so that the first install already uses it.
+
+Two things make Nix compile freminal even with the cache set up:
+
+- **Following a different nixpkgs.** With `inputs.freminal.inputs.nixpkgs.follows = "nixpkgs"`, your freminal is a different build from the one in the cache. Leave that line out to download it.
+- **Using the latest commit.** `github:fredsystems/freminal` is the newest commit on `main`, which may be newer than the last nightly. Name a release or nightly tag from the [releases page](https://github.com/fredsystems/freminal/releases) instead, as in `github:fredsystems/freminal/nightly-YYYYMMDD#freminal`. Old packages are removed from the cache over time, so use a recent tag.
+
 ### Home Manager
 
 The Home Manager module installs freminal and writes `config.toml` from your Nix settings:
