@@ -8694,8 +8694,13 @@ lockfile at the workspace's versions (269.C10), and the measured build time repl
 - **Renovate does not update the fuzz crate's lockfile.** No Renovate commit has ever touched it, and its last eight
   Cargo updates changed `Cargo.lock` alone. 69 of the 84 external crates the workspace names are in both lockfiles, so
   most of its Cargo pull requests would fail the check until someone runs the printed command on them.
-- **Its monthly lockfile maintenance is not known.** It merges itself when green, and has not run since the fuzz crate
-  was added. The next one is due on 2027-01-01 from 00:00 UTC; what it does to the two lockfiles is to be read from it.
+- **No setting of ours excludes the fuzz crate.** Renovate's source (`manager/cargo/artifacts.ts`) runs `cargo update`
+  for the manifests that name the crate it updates, and `fuzz/Cargo.toml` names five of its own. The rest reach its
+  lockfile through freminal's crates, which Renovate does not follow. Listing them again under
+  `[workspace.dependencies]` in `fuzz/Cargo.toml` should make it do so, at the price of a second list of 69 crates to
+  keep in step. Not tried.
+- **Its monthly lockfile maintenance should update both**, since by the same source it runs for each manifest. It
+  merges itself when green, and has not run since the fuzz crate was added. The next one is due on 2027-01-01 from 00:00 UTC; what it does to the two lockfiles is to be read from it.
 - **Reading B.146's scan:** neither fault goes near `raised_block_marks`, so nothing about it changes.
 
 ### Task 276 rulings
@@ -8705,17 +8710,13 @@ lockfile at the workspace's versions (269.C10), and the measured build time repl
   Renovate can be made to keep both lockfiles itself, which is looked into first. **What it costs:** a pull request of
   Renovate's that merges itself when green, as the monthly lockfile maintenance does, stops doing so when it leaves the
   lockfiles apart. It then waits for a person to run the printed command. That is the check working, not broken.
-- **`R276.3` (orchestrator, 2026-12-31) — the breakdown is approved**, with 276.0 put before 276.1. 276.3 to 276.5 go
-  first; 276.0 to 276.2 share code, are designed together and wait for a ruling.
+- **`R276.3` (orchestrator, 2026-12-31) — the breakdown is approved.** 276.3 to 276.5 go first; 276.1 and 276.2 share
+  code and are designed together.
 
 ### Task 276 subtasks
 
-Order: 276.3, then 276.4 and 276.5; then 276.0, 276.1 and 276.2 (all three edit `compression.rs`). One implementer at
+Order: 276.3, then 276.4 and 276.5; then 276.1 and 276.2 (both edit `compression.rs`). One implementer at
 a time, on one branch. 276.6 waits for a nightly run and 276.7 is last.
-
-#### 276.0 — Unpack each block once in the attach path
-
-Scope and design: written when it starts, with 276.1 and 276.2.
 
 #### 276.1 — Copy each compressed block once
 
@@ -8740,8 +8741,7 @@ crosses from one block into the next; a test that a block that cannot be read co
 Verification: `cargo xtask test`, clippy, `fuzz-replay`; `bench_extract_text`, and `search_bench` `extract` and
 `bench_search_corpus` because they share the reader (5% gate, two passes on a quiet machine).
 
-Prohibitions: do not change `ensure_decompressed`, `previous_cell_for_attach` or the `multicell` callers; do not change
-a limit.
+Prohibitions: change only the code that copying uses; do not change a limit.
 
 #### 276.2 — Find each block's rows once
 
@@ -8781,6 +8781,10 @@ Verification: it fails on the lockfiles of `851816bd` and names its eight packag
 command it prints for that commit works as printed.
 
 Prohibitions: no network; do not change `renovate.json` (`R276.2`).
+
+**Done (2026-12-31).** On the lockfiles of `851816bd` it names those eight packages, and the printed commands, run in a
+scratch copy, leave nothing. Cargo ignores `--precise` for a crate of this repository and updates all of them in one
+go, so those get one plain command.
 
 #### 276.4 — Let `fuzz-report` judge a run while it is going
 

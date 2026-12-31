@@ -37,7 +37,9 @@
 //! * [`cmin`] -- corpus minimisation planning and the directory swap;
 //! * [`corpus_repo`] -- persisting the working corpus in a separate git
 //!   repository (`fuzz-corpus pull|push`);
-//! * [`report`] -- summarising downloaded nightly logs (`fuzz-report`).
+//! * [`report`] -- summarising downloaded nightly logs (`fuzz-report`);
+//! * `lockfiles` -- the test that keeps `fuzz/Cargo.lock` at the workspace's
+//!   versions.
 
 mod args;
 mod artifacts;
@@ -47,6 +49,8 @@ mod corpus_repo;
 mod counted;
 mod dictionary;
 mod exit;
+#[cfg(test)]
+mod lockfiles;
 mod report;
 mod sandbox;
 mod triage;

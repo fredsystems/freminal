@@ -9,6 +9,12 @@ image formats and the scrollback row format.
   `Cargo.toml`) and has its own `[workspace]` table and its own `Cargo.lock`
   (tracked). Nightly compiler flags and sanitizer instrumentation therefore can
   never leak into a normal `cargo build` / `cargo xtask ci`.
+- Its lockfile is kept at the workspace's versions, so that the targets test
+  what freminal ships. An `xtask` test fails when a package in both lockfiles
+  has drifted to another compatible version, and prints the commands that fix
+  it. So a pull request that updates such a package, Renovate's included, has to
+  update both lockfiles. Where Cargo refuses, something only the fuzz crate uses
+  needs the newer version, and the workspace moves to it instead.
 - It needs a **nightly toolchain** (`-Zsanitizer=address`, libFuzzer
   instrumentation). The toolchain, `cargo-fuzz` and (on Linux) `bubblewrap` live
   in a dedicated dev shell: `nix develop .#fuzz`. The shell is separate from
