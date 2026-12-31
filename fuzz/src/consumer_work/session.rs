@@ -88,7 +88,8 @@ pub(super) fn line_feed_bound(plan: &Plan) -> Bounded {
 ///
 /// A line feed scrolls only from the bottom margin of the scrolling region,
 /// and only between the left and right margins, so the cursor is put there
-/// first, by bytes that are not counted.
+/// first, by bytes that are not counted. Origin mode is turned off before
+/// that, so that the position sent is the one on the screen.
 ///
 /// Covered: whatever the input left behind, on the screen it left in use, with
 /// its region, margins and line sizes. Not covered: the other screen, and the
@@ -101,7 +102,7 @@ pub(super) fn feed_line_feeds(
     let buffer = emulator.internal.handler.buffer();
     let (_, bottom) = buffer.scroll_region();
     let (left, _) = buffer.left_right_margins();
-    let park = format!("\x1b[{};{}H", bottom + 1, left + 1);
+    let park = format!("\x1b[?6l\x1b[{};{}H", bottom + 1, left + 1);
     emulator.handle_incoming_data(park.as_bytes());
     let (columns, rows) = emulator.win_size();
     let feeds = [b'\n'; LINE_FEEDS];
@@ -807,6 +808,21 @@ mod tests {
     }
 
     #[test]
+    fn the_cursor_is_put_at_the_left_margin_with_origin_mode_on() {
+        let (mut emulator, _replies) = TerminalEmulator::new_headless(None);
+        emulator.handle_resize_event(10, 6, CELL_PX.0, CELL_PX.1);
+        emulator.handle_incoming_data(&[b'x'; 60]);
+        // With origin mode on, a position is counted from the margin and the
+        // top of the region.
+        emulator.handle_incoming_data(b"\x1b[?69h\x1b[3;8s\x1b[2;5r\x1b[?6h");
+        let before = grid(&emulator, (10, 6));
+        let _ = feed_line_feeds(&mut emulator, &mut Counting::LeftOut);
+        let cursor = emulator.build_snapshot().cursor_pos;
+        assert_eq!((cursor.x, cursor.y), (2, 4));
+        assert_emptied(&before, &grid(&emulator, (10, 6)), (2, 8), 1..5);
+    }
+
+    #[test]
     fn sized_text_sent_in_any_step_picks_the_higher_line_feed_bound() {
         let bound = |operations: &[[u8; 3]]| {
             let data: Vec<u8> = [0, 0, 0]
@@ -840,6 +856,20 @@ mod tests {
         assert_eq!(check(Bounded::Blocks, count(held), expanded), Ok(()));
         let copied = held + blocks * MAX_URL_BYTES;
         assert!(check(Bounded::Blocks, count(copied), expanded).is_err());
+    }
+
+    #[test]
+    fn three_extra_copies_of_the_longest_link_are_over_the_bound() {
+        let data = [0, 0, 0, Token::LinkedCells.byte(), 0, 13];
+        let plan = decode(&data).unwrap();
+        let expanded = count(plan.steps.last().unwrap().expanded);
+        let emulator = replay(&plan);
+        let held = emulator.internal.handler.buffer().heap_bytes().url_bytes;
+        assert_eq!(held, MAX_URL_BYTES);
+
+        assert_eq!(check(Bounded::LinkText, count(held), expanded), Ok(()));
+        let copied = held + 3 * MAX_URL_BYTES;
+        assert!(check(Bounded::LinkText, count(copied), expanded).is_err());
     }
 
     #[test]

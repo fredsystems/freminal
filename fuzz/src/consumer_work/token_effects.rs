@@ -16,7 +16,7 @@ use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use crate::consumer_work::input::{
-    COLUMN_CHOICES, ROW_CHOICES, Step, Token, decode, link_url, margin_columns,
+    COLUMN_CHOICES, NAMED_TOKENS, ROW_CHOICES, Step, Token, decode, link_url, margin_columns,
 };
 use crate::consumer_work::session::{CELL_PX, apply};
 
@@ -431,5 +431,41 @@ fn the_margin_shapes_are_wide_half_and_narrow() {
         assert_eq!(widths(2), BTreeSet::from([at_least_two(columns / 2 + 1)]));
         let narrow = (2..=5).map(|width: usize| width.min(columns)).collect();
         assert_eq!(widths(3), narrow, "{columns}");
+    }
+}
+
+/// The test above of what each token does. A new token does not compile here
+/// until it has one.
+fn effect_test(token: Token) -> fn() {
+    match token {
+        Token::Scheme => every_scheme_is_written,
+        Token::LineBreak => every_line_break_moves_as_it_says,
+        Token::Wide => every_wide_character_takes_two_columns,
+        Token::Combining => every_combining_choice_changes_the_text_after_a_letter,
+        Token::Style => every_style_changes_how_a_cell_looks,
+        Token::StyledCells => styled_cells_alternate,
+        Token::LinkOpen => every_link_argument_opens_a_link_of_its_length,
+        Token::LinkClose => a_link_close_ends_the_link,
+        Token::LinkedCells | Token::LinkPairCells => {
+            linked_cells_carry_a_link_each_time_and_pairs_carry_two
+        }
+        Token::Repeat => repeat_repeats_the_character_before_it,
+        Token::Region => every_region_argument_sets_its_region_and_zero_clears_it,
+        Token::CursorTo => cursor_to_moves_the_cursor,
+        Token::Edit => every_edit_argument_changes_the_screen_the_history_or_the_cursor,
+        Token::LineSize => every_line_size_is_set_on_the_cursor_row,
+        Token::Screen => every_screen_choice_switches_or_resets,
+        Token::Block => every_block_scale_draws_a_block,
+        Token::Draw | Token::Scroll => draw_ends_a_step_and_scroll_shows_history,
+        Token::Resize => every_resize_argument_resizes_the_grid,
+        Token::Idle => idle_compresses_the_history,
+        Token::Margins => every_margin_argument_sets_margins_and_zero_turns_the_mode_off,
+    }
+}
+
+#[test]
+fn every_token_has_an_effect_test() {
+    for &token in NAMED_TOKENS {
+        effect_test(token)();
     }
 }

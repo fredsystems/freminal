@@ -73,11 +73,19 @@ pub enum Bounded {
     /// 40, and 198,085 for 122,880 on 80 by 24. The bound is over three times
     /// every count measured.
     ///
-    /// Caught: rows between left and right margins copied cell by cell, which
-    /// counts from 2,171,670 on 80 by 24 and 5,880,510 on 132 by 40 with
-    /// margins a column or two short of the grid, and from 1,103,906 and
-    /// 2,964,194 with margins half of it. Not caught: the same on grids of 10
-    /// columns or so, or a scroll that does not cross the margins.
+    /// Caught: rows between left and right margins copied cell by cell, when
+    /// the area scrolled is large enough for the copying to pass the fixed
+    /// part. That area is the columns between the margins times the rows of
+    /// the scrolling region. Each of its cells counts about 17 for each line
+    /// feed, and over a full screen the copying is caught from between 672 and
+    /// 696 cells on 80 columns by 24 rows, and between 800 and 840 on 132 by
+    /// 40. Margins a column or two short of those grids count from 2,171,670
+    /// and 5,880,510.
+    ///
+    /// Not caught: the same over a smaller area, such as margins 2 to 5
+    /// columns wide on any grid, half the width of 40 by 24 or of 80 by 12, any
+    /// grid of 4 rows or of 10 columns, and a short scrolling region. Nor a
+    /// scroll that does not cross the margins.
     LineFeeds,
     /// The same when the input sent sized text. A row that holds or has held
     /// it has every cell between the margins read by each scroll, so the
@@ -87,10 +95,15 @@ pub enum Bounded {
     /// 25,600 on 10 by 40, and 567,114 for 122,880 on 80 by 24. The bound is
     /// three times every count measured, or more.
     ///
-    /// Caught: the copying above with margins a column or two short of the
-    /// grid, when most of the screen has held sized text: 2,662,372 on 80 by 24
-    /// and 7,299,252 on 132 by 40. Not caught, or only barely: margins half of
-    /// the grid, a screen that has held little sized text, and narrow grids.
+    /// Caught: the copying above, over a larger area than the other bound
+    /// needs. Each cell of it counts about 22 for each line feed, and over a
+    /// screen full of sized text the copying is caught from between 1,584 and
+    /// 1,632 cells on 80 columns by 24 rows, and between 2,640 and 2,800 on 132
+    /// by 40.
+    ///
+    /// Not caught: a smaller area, which half the width of either grid is, and
+    /// narrow grids. A screen that has held less sized text counts less, and
+    /// needs a larger area still.
     SizedTextLineFeeds,
 }
 
@@ -200,6 +213,24 @@ mod tests {
         ] {
             assert_eq!(check(what, now, items), Ok(()), "{what:?} {items}");
             assert!(check(what, copying, items).is_err(), "{what:?} {items}");
+        }
+    }
+
+    /// Counts of the copying over a full screen, on areas just under and just
+    /// over what each bound catches: 28 and 29 columns of 24 rows, 20 and 21 of
+    /// 40, and with sized text 66 and 68 of 24, and 66 and 70 of 40.
+    #[test]
+    fn copying_over_a_small_area_is_under_the_line_feed_bounds() {
+        let large = 64 * 132 * 40;
+        let small = 64 * 80 * 24;
+        for (what, items, missed, caught) in [
+            (Bounded::LineFeeds, small, 804_962, 830_114),
+            (Bounded::LineFeeds, large, 1_011_298, 1_053_858),
+            (Bounded::SizedTextLineFeeds, small, 2_174_825, 2_235_429),
+            (Bounded::SizedTextLineFeeds, large, 3_743_273, 3_953_115),
+        ] {
+            assert_eq!(check(what, missed, items), Ok(()), "{what:?} {items}");
+            assert!(check(what, caught, items).is_err(), "{what:?} {items}");
         }
     }
 
