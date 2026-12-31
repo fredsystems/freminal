@@ -26,7 +26,7 @@ use freminal_common::config::{
 };
 use freminal_common::config_reference::SettingsGroup;
 pub use freminal_common::config_reference::SettingsTab;
-use freminal_common::keybindings::{BindingMap, KeyAction, KeyCombo};
+use freminal_common::keybindings::{BindingKey, BindingMap, KeyAction, KeyCombo};
 use freminal_common::term_name::{TermPlatform, validate_term_name};
 use freminal_common::themes::SharedTheme;
 use std::path::PathBuf;
@@ -3164,7 +3164,7 @@ impl SettingsModal {
             });
 
         // Scan this frame's events for a key press.
-        let captured = ui.input(|input| Self::scan_key_events(&input.raw.events));
+        let captured = ui.input(|input| Self::scan_key_events(&input.raw.events, input.modifiers));
 
         match captured {
             Some(KeyCapture::Cancelled) => {
@@ -3191,10 +3191,26 @@ impl SettingsModal {
     /// Returns `Some(KeyCapture::Cancelled)` for Escape,
     /// `Some(KeyCapture::Combo(..))` for a valid binding, or `None` if no
     /// relevant key was pressed this frame.
-    fn scan_key_events(events: &[egui::Event]) -> Option<KeyCapture> {
+    fn scan_key_events(events: &[egui::Event], held: egui::Modifiers) -> Option<KeyCapture> {
         use crate::gui::terminal::input::{egui_key_to_binding_key, egui_mods_to_binding_mods};
 
         for event in events {
+            // egui-winit gives Ctrl+C and Ctrl+X as these, not as key events.
+            // Windows Ctrl+Insert arrives as a copy too and cannot be told
+            // apart here; the confirm dialog shows what was taken.
+            let clipboard_key = match event {
+                egui::Event::Copy => Some(BindingKey::C),
+                egui::Event::Cut => Some(BindingKey::X),
+                _ => None,
+            };
+            if let Some(key) = clipboard_key
+                && held.command_only()
+            {
+                return Some(KeyCapture::Combo(KeyCombo::new(
+                    key,
+                    egui_mods_to_binding_mods(held),
+                )));
+            }
             if let egui::Event::Key {
                 key,
                 pressed: true,
@@ -5266,6 +5282,16 @@ mod tests {
         modal: &mut SettingsModal,
         events: Vec<egui::Event>,
     ) -> Vec<(String, egui::Rect, usize)> {
+        keybindings_frame_holding(ctx, modal, egui::Modifiers::NONE, events)
+    }
+
+    /// [`keybindings_frame`] with `held` as the modifiers down.
+    fn keybindings_frame_holding(
+        ctx: &egui::Context,
+        modal: &mut SettingsModal,
+        held: egui::Modifiers,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect, usize)> {
         fn collect(shape: &egui::epaint::Shape, into: &mut Vec<(String, egui::Rect, usize)>) {
             match shape {
                 egui::epaint::Shape::Text(text) => into.push((
@@ -5282,6 +5308,10 @@ mod tests {
             }
         }
 
+        // egui learns what is held from this event, as egui-winit sends it.
+        let events = std::iter::once(egui::Event::ModifiersChanged(held))
+            .chain(events)
+            .collect();
         let raw_input = egui::RawInput {
             events,
             screen_rect: Some(egui::Rect::from_min_size(
@@ -5500,20 +5530,27 @@ mod tests {
         key: egui::Key,
         modifiers: egui::Modifiers,
     ) -> Vec<String> {
+        let press = egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        record_event_through_the_tab(modal, action, press, modifiers)
+    }
+
+    /// [`record_through_the_tab`] for any event, with `held` down.
+    fn record_event_through_the_tab(
+        modal: &mut SettingsModal,
+        action: KeyAction,
+        event: egui::Event,
+        held: egui::Modifiers,
+    ) -> Vec<String> {
         let ctx = egui::Context::default();
         modal.key_recording = KeyRecordingState::Recording { action };
         keybindings_frame(&ctx, modal, Vec::new());
-        keybindings_frame(
-            &ctx,
-            modal,
-            vec![egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed: true,
-                repeat: false,
-                modifiers,
-            }],
-        );
+        keybindings_frame_holding(&ctx, modal, held, vec![event]);
         // The dialog's first frame only measures it.
         keybindings_frame(&ctx, modal, Vec::new());
         let texts = keybindings_frame(&ctx, modal, Vec::new());
@@ -5554,6 +5591,34 @@ mod tests {
         assert_eq!(drawn_shortcut(&mut modal, KeyAction::Paste), "Ctrl+Alt+F12");
         assert_eq!(drawn_shortcut(&mut modal, KeyAction::CloseTab), "unbound");
         assert_eq!(drawn_shortcut(&mut modal, KeyAction::NewTab), "unbound");
+    }
+
+    #[test]
+    fn ctrl_c_and_ctrl_x_can_be_recorded() {
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        for (event, combo) in [(egui::Event::Copy, "Ctrl+C"), (egui::Event::Cut, "Ctrl+X")] {
+            let mut modal = modal_with_keybindings(&[]);
+            record_event_through_the_tab(&mut modal, KeyAction::NewTab, event, ctrl);
+            assert_eq!(drawn_shortcut(&mut modal, KeyAction::NewTab), combo);
+        }
+    }
+
+    /// A copy made some other way, as a Copy key would, is not Ctrl+C.
+    #[test]
+    fn a_copy_event_without_ctrl_alone_records_nothing() {
+        let held = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            shift: true,
+            ..egui::Modifiers::NONE
+        };
+        for held in [egui::Modifiers::NONE, held] {
+            assert!(SettingsModal::scan_key_events(&[egui::Event::Copy], held).is_none());
+        }
     }
 
     #[test]

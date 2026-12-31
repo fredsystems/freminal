@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "keyboard"
+summary = "Shortcuts on Ctrl+X now work, and Settings can record Ctrl+C and Ctrl+X."
+details = """
+A shortcut set to Ctrl+X was ignored and the key went to the running program. On Windows,
+shortcuts using Ctrl+Insert or Shift+Delete now work too, including Reset Terminal's default
+Ctrl+Shift+Delete.
+"""

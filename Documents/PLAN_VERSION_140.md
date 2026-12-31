@@ -9343,16 +9343,21 @@ In order, one branch, no parallel work.
   `freminal/src/gui/welcome.rs`. It says that `Ctrl+Shift+M` hides the menu bar; that key opens the command history, and
   `toggle_menu_bar` has none. It says that `Ctrl+,` opens Settings; the default is `Ctrl+Shift+,`. _Impact:_ the first thing a new user
   reads is wrong, and a moved shortcut would make any fixed text wrong again. _Fix:_ take both from the binding map, and name
-  the menu alone when there is no shortcut. _Verify:_ tests with the defaults, a moved shortcut and none. **Scheduled:** this task,
-  after 281.3.
+  the menu alone when there is no shortcut. _Verify:_ tests with the defaults, a moved shortcut and none. **Fixed** in
+  this task, with two more false statements: where layouts are kept off Linux, and that a layout opens in a new tab.
 - **`281.C2` — a shortcut on `Ctrl+X` never works.** _Found:_ while checking the example for 281.3. `egui-winit` turns `Ctrl+X` into a cut
   event, and `KeyInput::bound_action` looks up only key and copy events. _Impact:_ Settings shows the shortcut as bound, but the key goes to the
   program. On Windows, `egui-winit` also makes a cut of Shift+Delete and a copy of Ctrl+Insert, whatever else is held, so by the code a
   shortcut on those is lost as well, and `Ctrl+Shift+Delete`, the default of `reset_terminal`, with it. _Fix:_ take the key from the event's
-  key record. _Verify:_ tests that feed those events with their records. **Scheduled:** this task, after `281.C1`.
+  key record. _Verify:_ tests that feed those events with their records. **Fixed** in this task.
 - **`281.C3` — Settings cannot record `Ctrl+C` or `Ctrl+X`.** _Found:_ with `281.C2`; the recorder ignores copy and cut events. _Impact:_ nothing
   happens when the keys are pressed; the file still takes them. _Fix:_ read both events in `scan_key_events`. _Verify:_ a test through the
-  drawn tab. **Scheduled:** this task, after `281.C2`.
+  drawn tab. **Fixed** in this task.
+- **`281.C4` — the window layer takes some paste keys before any shortcut is looked up.** _Found:_ in review of `281.C2`. On macOS it pastes on Cmd+V
+  with anything else held, and on Windows on Shift+Insert with anything but Ctrl. _Impact:_ by the code, on macOS a moved `paste` still pastes on
+  Cmd+Shift+V, which breaks `R281.1`, and another action set to one of these keys never runs. _Fix:_ ask the application first; a key that is a
+  shortcut, or is being recorded in Settings, is passed on as a key. _Verify:_ tests of the decision for each platform. **Scheduled:** this task,
+  after `281.C3`.
 
 ---
 
