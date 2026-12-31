@@ -2311,6 +2311,14 @@ Rulings (orchestrator, 2026-12-30):
   by a sweep of its own: `panes/mod.rs` and `pane_preset.rs` in 80.3, `keybindings.rs` and
   `config_example.toml` in 80.4, `docs/`, `LAYOUT_FORMAT.md` and `changelog.d/presets.toml` in 80.5. A
   mention in a file no subtask owns is reported, not added to the nearest one.
+- **`R80.11`** The toggle's state lives in its own small module, `pane_ligatures.rs`, and a pane holds one
+  value of its type. The module owns the toggle and nothing else: not the global mode, not the preset's
+  value, and not the choice between them.
+- **`R80.12`** Only an Apply or a reload that changes the pane's configured value clears the toggle; a
+  preview and its Cancel leave it alone. A preview is a view of a candidate configuration and Cancel
+  returns to the committed one, so neither says anything about this pane. An Apply does. **An Apply that
+  changes a pane's configured value therefore discards that pane's manual toggle.** That follows from
+  `R80.5` and is deliberate.
 
 Subtasks, in order. 80.3 was to wait for Task 96, which edits the same render loop. It did not have to:
 Task 96 leaves `widget.rs` alone and its loop still makes one identical `show()` call per pane. 80.4 needs
@@ -2337,12 +2345,17 @@ so no place that changes the setting has to. No new module and no field on `Pane
 
 - _Cost:_ instructions per `show()` frame (callgrind, uncommitted probe, two runs each): idle 29,982 to
   29,957, full rebuild 188,799 to 188,309. No committed benchmark covers a whole `show()` frame.
-- _Not covered by a test:_ the render loop's own call in `app_impl.rs`, because no test runs the real
-  `update` (leaving the per-pane call out altogether fails clippy as unused code); and the fold
-  placeholder's mode, because its text does not ligate in the bundled font.
+- _Not covered by a test, the render loop's own call:_ nothing runs the real `update` (`B.126`). Dropping
+  the per-pane call altogether fails clippy as dead code, but a subtler mistake, such as passing the
+  global mode, would pass every check.
+- _Not covered by a test, the fold placeholder's mode:_ its text has no ligatures in the bundled font, so
+  a wrong mode there cannot be seen with it. That depends on the font: with one that ligates the
+  placeholder's text, a user could see it.
 
 **Cross-platform checks.** `check-msrv`, `check-macos` and `check-windows` ran once, on the tree after
 80.2. 80.1 had no run of its own.
+`check-macos` leaves out the `freminal` crate, so it says nothing about 80.3 or 80.4. Only the macOS `Test`
+job on the pull request runs that code there.
 `check-docs` first ran on the tree after `80.C1`, and is part of every subtask's checks from 80.3.
 
 - **`80.C1` — "ligatures off" left contextual ligatures (`clig`) on. Done 2026-12-30.** Surface point:
