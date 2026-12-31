@@ -111,7 +111,6 @@ in this version is withheld pending the maintainer's approval.
 | 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
 | 208 | Nix Binary Cache (Cachix)            | Medium | In progress   | None                  |
 | 277 | Docs Filter for `xtask-check`        | Small  | In progress   | None                  |
-| 278 | Build Script Churn, `vergen` Removed | Small  | In progress   | None (was B.145)      |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -8071,8 +8070,8 @@ asks for one).
 1. **No `vergen` value is read.** Searched: every `env!` and `option_env!`, macros, `xtask` and its site-data export, the
    workflows, Nix, TOML and scripts. The only `VERGEN_*` value read is `VERGEN_GIT_DESCRIBE`, in `lib.rs` (`GIT_DESCRIBE`,
    shown by the About dialog) and `io/pty.rs` (`TERM_PROGRAM_VERSION`). The build script gets it from its own `git describe`
-   or from the environment, never from `vergen`. The user name and CPU data were passed to the compiler but did not reach
-   the binary: the old release binary holds none of the CPU strings.
+   or from the environment, never from `vergen`. The rest was passed to the compiler as environment variables that no code
+   reads; the old release binary holds none of the CPU strings.
 2. **A varying value was not the cause; the re-run is.** In a two-crate test workspace (cargo 1.101.0):
 
    | Case                                  | Script's crate | Crate above it |
@@ -8112,7 +8111,7 @@ whichever worktree it is run in. "Both" is `freminal-terminal-emulator` and `fre
 | Deletion of a packed remote branch        | both, 4.5 s    | nothing, 0.1 s | correct        |
 | Commit here, loose or packed branch       | both           | both           | correct        |
 | New tag; deletion of a packed tag         | both           | both           | correct        |
-| `git stash` after a `-dirty` build        | both           | both           | correct        |
+| Plain `git stash` after `-dirty`          | both           | both           | correct        |
 | `git pack-refs`; reflog expiry (`git gc`) | both           | both, once     | correct        |
 | Edit of a file no crate reads, no commit  | nothing        | nothing        | lacks `-dirty` |
 
@@ -8137,10 +8136,13 @@ Proposed by the task lead; for the orchestrator to confirm.
   holds for a fetch without new tags.
 - **`R278.3`** `git gc` and `git pack-refs` may still cost one rebuild. Avoiding the `pack-refs` one means not watching the
   branch's ref file, and so missing a branch moved from outside its worktree.
-- **`R278.4`** `-dirty` is worked out only when the script runs, as before. The old script also re-ran on unrelated ref
-  changes, which refreshed the flag by accident; that no longer happens.
-- **`R278.5`** One case is less exact than before: the checked-out branch exists only in `packed-refs`, and `git update-ref`
-  moves it from another worktree. Git refuses the ordinary commands that would do this.
+- **`R278.4`** `-dirty` is worked out only when the script runs, as before, but it is refreshed less often. `git stash pop`
+  and `git stash push -- <path>` used to re-run the script through `refs/stash` and no longer do (from git's source, not run:
+  neither writes `logs/HEAD`), so the flag can stay wrong until the next commit, tag, switch or plain `git stash`. An unrelated ref change
+  used to refresh it by accident too. `refs/stash` is shared, so watching it would bring back the rebuilds in other worktrees.
+- **`R278.5`** Two rare cases are missed that the old script noticed: `git replace`, which can change the history that `git
+  describe` walks; and `git update-ref` run in another worktree on this one's branch while that branch exists only in
+  `packed-refs`. Git refuses the ordinary commands that would do the second.
 
 ### Task 278 subtasks
 
@@ -8148,6 +8150,21 @@ Proposed by the task lead; for the orchestrator to confirm.
   staleness rule, and `gitMinimal` for the Nix test run. **Done** (`64fb7df0`). Dropping any one member of the set, or returning
   the wide set, fails at least one test.
 - **278.2 — This section, and B.145 out of `FUTURE_PLANS.md`.** **Done.**
+
+### Task 278 cleanup entries
+
+- **`278.C1` — no test uses a real linked worktree.** _Found:_ the final review (R2). The tests make the "elsewhere" events in
+  one repository, so none pins that `HEAD` and its log resolve per worktree while the tags are shared. _Impact:_ low: the real
+  layout was checked by building in one. _Fix:_ a test that runs `git worktree add` in its temporary repository, then commits
+  and fetches in one tree and checks the other. _Verify:_ it fails with the wide set. **Scheduled:** in this task, before its
+  pull request, once the orchestrator allows it: task leads may not create worktrees, and the rule does not say whether a
+  test's temporary repository counts.
+
+### Task 278 final review
+
+Nothing blocking. **R1** (two stash forms) and **R5** (`git replace`): accepted and written into `R278.4` and `R278.5`. **R2**:
+`278.C1`. **R3** (reftable, which the old script missed too) and **R4** (the tests now ask for the files format): fixed.
+**R6** (a duplicate summary row) and **R7** (a claim about the user name without evidence): corrected here.
 
 `Cargo.lock` loses 11 packages and `fuzz/Cargo.lock` 40; no version changes. **Renovate's pending `vergen` 10.2.1 goes with it:**
 the dependency bump task has nothing to do for `vergen`.
