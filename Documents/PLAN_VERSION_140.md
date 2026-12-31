@@ -6168,9 +6168,9 @@ Nightly fuzzing ran the code behind a quadratic stall every night and never repo
 builds the instruments that would have. It fixes none of the faults it was opened for: those are
 Tasks 268, 270 and 271.
 
-**Disclosure.** Those faults are published as advisories together with their fixes. This section
-describes them, so the branch is not pushed until the fixes for Tasks 268 and 270 are on `main`.
-Task 271's trigger appears in neither this section nor a committed seed until its own fix lands.
+**Disclosure.** The advisories for Tasks 268 and 270 are published and their fixes are on `main`
+(2026-12-30). Task 271's trigger appears in neither this section nor a committed seed until its own fix
+lands.
 
 ### Task 269 audit results
 
@@ -6222,6 +6222,24 @@ source. Their blind spot is bulk byte operations, where an in-code counter is th
   `SAFETY:` comments; an entry in `DESIGN_DECISIONS.md`; no `#[allow]`; and fail loudly rather than
   return a doubtful number. No crate is adequate, but LLVM's mapped counter file needs no
   `unsafe` and passed its check on Linux, so the grant was **returned unused**.
+
+- **Q269.2 — May the fuzz crate link the GUI crate? Open, for the maintainer.** No fuzz target links
+  `freminal`, so shaping, selection, extraction and search are not fuzzed. 269.4 cannot be built
+  without this. Measured in a scratch copy on 2026-12-30, nothing committed:
+
+  | What                                  | Without the GUI crate | With it |
+  | ------------------------------------- | --------------------- | ------- |
+  | Crates in the fuzz lock file          | 173                   | 451     |
+  | Clean counted build of any one target | about 63 s            | 160 s   |
+  | Size of one binary                    | 144 MB                | 401 MB  |
+  | One work measurement                  | 1.4 ms                | 1.4 ms  |
+
+  Counting works there: shaping 25, 50 and 100 lines counted 213,590, 436,078 and 881,102, and a repeat
+  of the last two differed by 6 and 10. Building the font manager takes 0.24 s, once per process.
+  **Recommendation: yes, as an optional dependency** that only the targets needing it turn on, so
+  that every other target keeps today's build time. The cost is then about 100 s more for the
+  jobs that build those targets, and the GUI's dependencies in the fuzz lock file for Renovate to
+  update. Not tried: whether `cargo fuzz build` skips a target whose feature is off.
 
 ### Task 269 subtasks
 
@@ -6275,8 +6293,30 @@ maps them into, and `xtask` building the fuzz crate and starting its binaries ac
 fails unless the layout is the known one and loops in the harness and in the parser count exactly in
 proportion; `measure` fails if a count falls. Neither ever skips.
 
-**Part done.** `fuzz/src/work.rs`, the `uncounted` feature and their tests are committed. No target uses
-them yet, and `xtask` sets neither the build flags nor the variable: that and the questions below remain.
+**Done (2026-12-30).** `xtask` builds the targets that count into `fuzz/target/counted/` with the flags
+and starts them with the variable; every other target is built as before. A test fails if that list and
+the harnesses disagree. `terminal_state` is the first: it counts its last snapshot and allows
+2,000,000 plus 1,000 for each cell, byte of text and row held.
+
+- **It catches the real fault.** With the emulator crates from before Task 268, a run of 16,000 closing
+  brackets counted 256,939,574 against a limit of 54,118,000. The fork-mode run reported it and
+  triage reproduced it with both numbers. With today's code the same input counts 813,645, and an
+  equal run of letters passes on both.
+- **It has room.** Over all 19,841 pulled inputs, the nearest came to 25% of its limit.
+- **It needs the input.** The three URL seeds from Task 268 pass on the old code as well: they were
+  written for correctness. A 60-second fork run was given the long input; it did not find it.
+
+What counting costs, in executions per second against a plain build, over three seeds and two starting
+corpora on a shared machine:
+
+| Build                          | Slower by    |
+| ------------------------------ | ------------ |
+| Flags only                     | 10% to 29%   |
+| One snapshot counted per input | 13% to 37%   |
+| Every snapshot counted         | 3 to 4 times |
+
+One measurement takes 1.4 ms, so only the last snapshot is counted. `fuzz-replay` and `fuzz-smoke` build
+`terminal_state` twice, about a minute more from clean.
 
 **Linux check: passed (2026-12-30, 11 minutes).** Under the sanitizer, in the sandbox, and in
 sandboxed fork jobs, 1,000, 2,000 and 4,000 parser steps counted 113,005, 222,197 and 436,197 in
@@ -6290,9 +6330,8 @@ fired in libFuzzer's opening merge, before any fork job, so it said nothing abou
 that can look passed because it never ran. `xcover`'s frozen copy and the 127 in the audit results
 are the same class.
 
-**To answer before this subtask closes:** what the flags cost in fuzzing throughput, and whether a
-target that links the GUI crate behaves the same. Either could make the design unaffordable. Also not
-run yet: `fredhub`, hosted CI runners, and `cargo fuzz coverage` itself.
+`cargo fuzz coverage --features uncounted terminal_state` was run in the sandbox and gave a profile.
+Whether a target may link the GUI crate is Q269.2. Not run: `fredhub` and the hosted CI runners.
 
 Each refusal was paired with a run that had to succeed, and accepted on its message, not its exit
 code; later checks do the same. Nothing runs as a system or user service without the maintainer's
@@ -6303,9 +6342,6 @@ input if the variable is absent or any check fails. The only way to leave counti
 `uncounted` build feature, for `cargo fuzz coverage`, which sets the same variable for its own use.
 No environment variable turns counting off, `xtask` never enables the feature, and an `uncounted`
 binary panics if it is started for counting, as `xtask` starts every one.
-
-Record the executions per second lost to the flags and the cost of one read, and place the reads
-accordingly.
 
 #### 269.3 — Scaling tests
 
@@ -6318,7 +6354,7 @@ fault nobody owns is reported, not fixed.
 #### 269.4 — The direct consumer target
 
 `consumer_work`, in `fuzz/fuzz_targets/` and `fuzz/src/consumer_work/`. The fuzz crate gains a
-dependency on `freminal`.
+dependency on `freminal`, which waits for Q269.2.
 
 - **Input:** a header (grid size, operation mix), then three-byte (token, repeat count) operations.
   Tokens: every printable ASCII character, URL schemes, line breaks, styles, wide and combining
@@ -6339,7 +6375,7 @@ dependency on `freminal`.
 
 #### 269.5 — Counted assertion and growth feedback in `terminal_state`
 
-The snapshot assertion as a backstop. Then one experiment: publish the logarithm of the work done
+The snapshot assertion landed with 269.2. What remains is one experiment: publish the logarithm of the work done
 as one branch per power of two, which libFuzzer's edge coverage sees, so an input that does more work
 counts as new coverage. That needs no `unsafe`, unlike libFuzzer's extra counters. The audit
 found input shape to be the constraint, and this is the only item that addresses it for existing
