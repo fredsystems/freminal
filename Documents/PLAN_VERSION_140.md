@@ -7804,7 +7804,8 @@ one-second limit on output that arrives later (`EXIT_DRAIN_TOTAL`) does not appl
 A real program under `/bin/sh`, the real reader thread and the production consumer loop, with no window. The program
 fills a 300x120 screen, sets the margins, prints line feeds, prints a last line and ends. The probe watched the published
 snapshots and kept asking the pane a question (a copy of its text for the search). AMD Ryzen 9 9950X, Linux 7.4.0, on
-`main` at `91ddb587`; CPU pressure under 2% as each run started. The probe is not committed.
+`main` at `91ddb587`; CPU pressure under 2% as each run started. The probe is not part of the test suite; it is kept in
+`assets/profiling/exit-drain/`.
 
 | Output                                                               | Runs | Longest time with no update and no answer |
 | -------------------------------------------------------------------- | ---- | ----------------------------------------- |
@@ -7901,7 +7902,7 @@ In order, one commit each.
 
 #### 275.4 — Measure again, changelog, review
 
-- **Open:** the measurements after the change. They wait for a quiet machine (orchestrator).
+- _Done:_ measured on 2026-12-31. See "Task 275 measurements".
 - _Scope:_ this section, `Documents/MASTER_PLAN.md` (this task's rows) and `changelog.d/`.
 
 **Verification.** The probe above, before and after, for every row. Tests of the real consumer thread with all of its
@@ -7955,6 +7956,61 @@ channels filled before it starts, so that no outcome depends on speed:
 
 **Dependencies:** Task 274. **Scope:** Small to Medium.
 
+### Task 275 measurements
+
+**The pane no longer stands still while an ended program's output is applied. The output is not finished any sooner.** That
+is by design (`R275.3`: all of it is kept). In the first table, "freeze" is what the task changes; "program end to pane
+end" is the time the output takes, and it is about the same before and after.
+
+Each figure is the range over 3 runs per build. "Freeze" is the longest time with no published update. The longest wait for
+an answer from the pane was within 1 ms of it in every run.
+
+| Workload                                        | Freeze before      | Freeze after  | Program end to pane end, before | Program end to pane end, after |
+| ----------------------------------------------- | ------------------ | ------------- | ------------------------------- | ------------------------------ |
+| Line feeds, margins 11 to 290                   | 5.22 to 5.32 s     | 0.031-0.033 s | 5.24 to 5.34 s                  | 5.27 to 5.33 s                 |
+| Line feeds, margins 1 to 150                    | 22.39 to 22.48 s   | 0.087-0.096 s | 22.48 to 22.58 s                | 22.08 to 22.29 s               |
+| The same, CR LF                                 | 10.81 to 11.13 s   | 0.054-0.058 s | 10.83 to 11.26 s                | 10.39 to 11.03 s               |
+| Margins 1 to 150 with a text sizing block a row | 32.96 to 33.27 s   | 0.132-0.134 s | 33.48 to 33.79 s                | 33.25 to 33.45 s               |
+| Plain lines, 20 MB, 200x50                      | 1 to 2 ms (2 runs) | 1 to 2 ms     | 1 ms or less                    | 1 ms or less                   |
+
+The last line was on screen at the end of every completed run.
+
+| Check                                                  | Runs per build | Before              | After               |
+| ------------------------------------------------------ | -------------- | ------------------- | ------------------- |
+| The thread runs on after the user closes the pane      | 3              | 20.4 to 21.0 s      | 0.025 to 0.031 s    |
+| Longest step once an image-file prompt ends (`275.C1`) | 3              | 5.45 to 5.55 s      | 0.086 to 0.087 s    |
+| Ordinary output, `flood_seq`, median (range)           | 10             | 792 ms (768 to 814) | 783 ms (756 to 804) |
+| Ordinary output, `flood_zeros`, median (range)         | 10             | 852 ms (846 to 882) | 848 ms (842 to 856) |
+
+`flood_seq` and `flood_zeros` show no slowdown for ordinary output.
+
+**Why the worst case is 0.13 s and not 16 ms, or zero.** The 16 ms limit of Task 274 is looked at between reads, never
+inside one. One read of up to 4 KB of this output takes about 90 to 130 ms to apply and cannot be split, so a batch is then
+one read long and the pane updates about 8 to 11 times a second. A shorter limit would change nothing; only applying such
+a read faster, or in parts, would.
+
+**Method.** Headless: a real program under `/bin/sh` on a PTY, the real reader thread and the production consumer loop. No
+window and no desktop input. The `275.C1` check drives the emulator and the batch code without the thread. The machine is
+the one of the reproduction, just restarted and otherwise idle. The two builds alternated, and the one that went first
+changed each pass.
+
+- **82 runs:** 30 for the first table, 12 for the two checks with 3 runs per build, 40 for ordinary output. (The first
+  report to the orchestrator said 76. That was wrong.)
+- **Load average** 1.61 at the start, 2.39 at the end, 1.37 to 2.39 throughout. CPU stall was under 0.1% in the slow runs
+  and under 1% in the short ones.
+- **Builds:** "before" is `91ddb587` plus the probe. "After" is the code of `23758d12` plus the probe; the tree it was built
+  from differed from that commit in comments and documents only.
+- **Evidence:** `assets/profiling/exit-drain/` has the script, its raw output and the probe as a diff for each build.
+
+**Limits.**
+
+- One "before" run (plain lines, second pass) ended in a panic of the probe and gave no figure. It is a race in the probe,
+  not a fault in the fix (`275.C2`).
+- The "freeze" is taken over the whole run, the time before the program ended included. After the change its longest gap
+  often fell there, so it is an upper bound for the drain.
+- **Not measured:** the background job that keeps printing. That it can make the drain take about twice as long still rests
+  on reading the code.
+
 ### Task 275 cleanup entries
 
 - **`275.C1` — output held behind a prompt is applied in one go.** _Found:_ 275, by reading, then timed. _Impact:_ while a
@@ -7965,6 +8021,16 @@ channels filled before it starts, so that no outcome depends on speed:
   _Scope:_ `drain_pty_reads` in `freminal/src/gui/pty/read_batch.rs`. _Approach:_ end a batch once output is held; the
   rest stays queued and is applied in batches later. _Verification:_ a test that counts the reads taken after such a
   request. _Status:_ fixed in 275.2 (`R275.4`).
+- **`275.C2` — the probe can panic when a pane closes under it.** _Found:_ 275.4, one run of 82. _Impact:_ a pane that closes
+  reports its end and then drops its input channel. If both happen between the probe's check for the end and its next
+  question, sending that question fails and the probe unwraps the error. **It can lose a run but not change a figure:**
+  the panic comes before anything is printed, so there is no partial result. It needs a pane that closes (not one that is
+  held) and no question open at that moment, so it cannot strike a frozen pane, whose question is open until the end.
+  Which runs are lost therefore depends on half a millisecond of timing, not on the length of a freeze. Only the
+  plain-lines row lost one. _Scope:_ `probe_exit` in `assets/profiling/exit-drain/`; no product code and no test of the
+  suite. _Approach:_ take a failed send as the end of the pane and read the reported end. _Verification:_ repeated runs of the
+  plain-lines workload. _Status:_ recorded, and left as it ran, because the diffs are the evidence for the figures above. To be
+  fixed by whoever next uses the probe, before the first run.
 
 ---
 
