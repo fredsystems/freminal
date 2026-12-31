@@ -388,7 +388,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 268 | URL Detection Cost and Caps                 | `PLAN_VERSION_140.md` (Task 268)              | In progress | None (from the 83a audit)     |
 | 269 | Fuzz Coverage of Buffer Consumers           | `PLAN_VERSION_140.md` (Task 269)              | In progress | None (from Task 268)          |
 | 270 | OSC 8 Link Hashing and Comparison           | `PLAN_VERSION_140.md` (Task 270)              | In progress | None (from Task 269)          |
-| 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | Stub        | Task 213; from Task 269       |
+| 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | In progress | 142, 195, 207, 213; from 269  |
 | 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | In progress | Lands in Task 270 (R270.5)    |
 | 273 | Held-Writer Recording Test Hang (macOS)     | `PLAN_VERSION_140.md` (Task 273)              | In progress | Task 259 (its tests)          |
 
@@ -1123,6 +1123,7 @@ Update this section as tasks complete:
 | 266  | 2026-12-30 |            | 266.1-266.6, C1-C5 (C2 B.133), R266.1-R266.13; B.132, B.134; closes B.127; PR pending                     |
 | 267  | 2026-12-30 |            | 267.1-267.3, C1-C4 (C3 B.135), R267.1-R267.4; two review passes; PR pending                               |
 | 268  | 2026-12-30 |            | linear URL detection, limits; C1-C6 (C2 with Task 270, C3/C4 own items), R268.1-R268.6                    |
+| 271  | 2026-12-30 |            | margin cells moved, not copied; line feed 11 to 92 times cheaper; C1 (batch time limit) is Task 274       |
 | 273  | 2026-12-30 |            | macOS can lose a named pipe's end; test harness, not the stop; C1                                         |
 
 ---
