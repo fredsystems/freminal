@@ -72,14 +72,22 @@ pub(super) fn spawn_size_for_grid(
     }
 }
 
-/// Whether the focused pane of `win` has a title bar now, as the last frame
-/// laid it out under `setting`. Before a frame has been drawn it has none.
+/// Whether the focused pane of `win` has a title bar now, as the last frame's
+/// area lays the current panes out under `setting`. Before a frame has been
+/// drawn it has none.
 fn current_title_bar(win: &PerWindowState, setting: PaneTitleBar) -> TitleBarPresence {
     let tab = win.tabs.active_tab();
-    let (Some(central_rect), Some(inputs)) = (
-        win.published.cached_central_rect(),
-        win.published.pane_pointer_report_inputs(tab.active_pane),
-    ) else {
+    // The display scale is the window's, and any pane of the tab that has been
+    // drawn has published it. The focused one may not have been: it may have
+    // been split off since the last frame.
+    let drawn = || {
+        tab.pane_tree
+            .iter_panes()
+            .ok()?
+            .into_iter()
+            .find_map(|pane| win.published.pane_pointer_report_inputs(pane.id))
+    };
+    let (Some(central_rect), Some(inputs)) = (win.published.cached_central_rect(), drawn()) else {
         return TitleBarPresence::Absent;
     };
     let ppp = inputs.pixels_per_point;
@@ -1140,6 +1148,22 @@ mod spawn_site_tests {
         if let Some(pane) = win.tabs.active_tab_mut().pane_tree.find_mut(focused) {
             pane.view_state.last_sent_size = last_sent;
         }
+    }
+
+    /// A pane split off in this frame has published nothing, and splitting it
+    /// again must still allow for its bar. With 31 rows sent, the first split
+    /// gives 32 / 2 - 1 = 15 rows and the second (15 + 1) / 2 - 1 = 7.
+    #[test]
+    fn a_second_split_before_a_frame_allows_for_the_new_panes_bar() {
+        let (gui, mut win) = gui_with_one_window();
+        drawn(&mut win, 32, (80, 32));
+        let split = panes::SplitDirection::Vertical;
+
+        gui.spawn_split_pane(&mut win, split);
+        assert_eq!(split_of(&win).view_state.last_sent_size, (80, 15));
+
+        gui.spawn_split_pane(&mut win, split);
+        assert_eq!(split_of(&win).view_state.last_sent_size, (80, 7));
     }
 
     /// The estimate reads whether the focused pane has a bar from the last

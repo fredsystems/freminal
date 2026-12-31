@@ -598,8 +598,9 @@ fn painted_texts(output: &mut egui::FullOutput) -> Vec<(String, Pos2)> {
 }
 
 /// The panes of the active tab, laid out as the app lays them out but for the
-/// row a title bar takes from each pane of a split tab: each one's terminal, which draws its search bar, then its history list.
-/// Returns what the terminals deferred.
+/// row a title bar takes from each pane of a split tab: each one's terminal,
+/// which draws its search bar, then its history list. Returns what the
+/// terminals deferred.
 fn draw_panes(
     ui: &mut egui::Ui,
     gui: &FreminalGui,

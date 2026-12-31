@@ -8530,10 +8530,8 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(raw, |ui| {
-                {
-                    let sampled = sample_tab_bar(&gui, &mut win, &status_look);
-                    gui.show_tab_bar(&mut win, ui, &status_look, sampled)
-                };
+                let sampled = sample_tab_bar(&gui, &mut win, &status_look);
+                gui.show_tab_bar(&mut win, ui, &status_look, sampled);
             });
             let style = ctx.global_style();
             let belled = output
@@ -8729,10 +8727,8 @@ mod tests {
                     ..Default::default()
                 };
                 ctx.run_ui(raw, |ui| {
-                    {
-                        let sampled = sample_tab_bar(&gui, win, &status_look);
-                        gui.show_tab_bar(win, ui, &status_look, sampled)
-                    };
+                    let sampled = sample_tab_bar(&gui, win, &status_look);
+                    gui.show_tab_bar(win, ui, &status_look, sampled);
                 })
             };
             let settled = draw(&ctx, &mut win, Vec::new());
@@ -8798,10 +8794,8 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(raw, |ui| {
-                {
-                    let sampled = sample_tab_bar(&gui, &mut win, &status_look);
-                    gui.show_tab_bar(&mut win, ui, &status_look, sampled)
-                };
+                let sampled = sample_tab_bar(&gui, &mut win, &status_look);
+                gui.show_tab_bar(&mut win, ui, &status_look, sampled);
             });
             let style = ctx.global_style();
             let icon = output.shapes.iter().find_map(|clipped| {
@@ -9137,10 +9131,8 @@ mod tests {
         };
         let status_look = crate::gui::program_status_watch::refresh_program_status(&mut win.tabs);
         let output = ctx.run_ui(raw_input, |ui| {
-            {
-                let sampled = sample_tab_bar(gui, win, &status_look);
-                gui.show_tab_bar(win, ui, &status_look, sampled)
-            };
+            let sampled = sample_tab_bar(gui, win, &status_look);
+            gui.show_tab_bar(win, ui, &status_look, sampled);
         });
         let update = output.platform_output.accesskit_update.clone();
         output.drop_without_applying_deltas();

@@ -407,9 +407,9 @@ pub struct TabBarSample {
     /// Whether the bar was drawn.
     pub(super) visibility: TabBarVisibility,
     /// The password lock the **menu** bar drew for the active pane: read
-    /// before it drew, and the value it was handed to draw. A menu-bar value lives in the tab bar's sample because
-    /// the menu bar draws the same lock a tab does ([`Self::lock_of`]) and
-    /// this sample is its only damage signal.
+    /// before it drew, and the value it was handed to draw. A menu-bar value
+    /// lives in the tab bar's sample because the menu bar draws the same lock a
+    /// tab does ([`Self::lock_of`]) and this sample is its only damage signal.
     ///
     /// It is never read again for the sample. The menu bar draws first, so a
     /// later read could record a lock it did not draw, and no later frame

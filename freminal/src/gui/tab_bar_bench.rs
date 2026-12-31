@@ -40,7 +40,7 @@
 //! * `FreminalGui::show_tab_bar(&self, &mut PerWindowState, &mut egui::Ui, &ProgramStatusLook, ChromeSnapshotStart)`
 //!   exists and is visible from `gui`. What it returns is dropped, so a
 //!   `TabBarAction` and a `TabBarOutput` both work. A version whose tab bar
-//!   draws from the live panes takes no sample, and needs [`sample_tab_bar`]
+//!   draws from the live panes takes no sample, and needs `sample_tab_bar`
 //!   and the last argument dropped.
 //! * `PerWindowState::dragging_tab` exists and has an `is_some` (an
 //!   `Option` of anything).

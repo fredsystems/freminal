@@ -4404,15 +4404,18 @@ mod tests {
     }
 
     #[test]
-    fn pane_title_bar_setting_persists_through_draft_apply() {
-        let mut modal = SettingsModal::new(None);
-        let mut cfg = Config::default();
-        cfg.tabs.pane_title_bar = PaneTitleBar::Never;
-        modal.open(&cfg, Vec::new());
-        assert_eq!(modal.draft.tabs.pane_title_bar, PaneTitleBar::Never);
-        modal.draft.tabs.pane_title_bar = PaneTitleBar::Split;
-        let applied = modal.draft.clone();
-        assert_eq!(applied.tabs.pane_title_bar, PaneTitleBar::Split);
+    fn pane_title_bar_setting_is_saved_by_apply_and_reloads() {
+        let (mut modal, dir) = modal_with_temp_config();
+        let path = dir.path().join("config.toml");
+        for setting in [PaneTitleBar::Never, PaneTitleBar::Split] {
+            modal.draft.tabs.pane_title_bar = setting;
+
+            assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+
+            assert_eq!(modal.applied_config().tabs.pane_title_bar, setting);
+            let reloaded = config::load_config(Some(&path)).expect("the saved config loads");
+            assert_eq!(reloaded.tabs.pane_title_bar, setting);
+        }
     }
 
     #[test]

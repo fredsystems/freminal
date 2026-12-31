@@ -7,9 +7,9 @@
 //!
 //! The bar is an opaque strip in the colour of its pane's borders, so it says
 //! which pane has the focus, and turns to the warning yellows while input is
-//! broadcast. It is read-only; what a click on it does is the pane's business.
-//! The bar senses one only so that egui gives the press to it rather than to a
-//! divider beside it, and nothing here acts on it.
+//! broadcast. It is read-only; what a press on it does is the pane's business.
+//! The bar senses drags, and not clicks, only so that egui gives the press to
+//! it rather than to a divider beside it, and nothing here acts on them.
 
 use conv2::ConvUtil;
 use conv2::RoundToNearest;
@@ -26,8 +26,9 @@ const PADDING_X: f32 = 4.0;
 
 /// The narrowest advance worth making room for, as a fraction of the text
 /// size. It bounds how much of a title is cleaned and laid out: the characters
-/// that could fit the bar if each were this narrow. Only a title made of marks
-/// that take no room is cut while it still had some.
+/// that could fit the bar if each were this narrow. A title of narrower
+/// characters, such as thin and hair spaces or marks that take no room, is cut
+/// while there is still room for more of it.
 const NARROWEST_ADVANCE_OF_SIZE: f32 = 0.2;
 
 /// What stands for the part of a title that was cut off.
@@ -69,8 +70,8 @@ pub(in crate::gui) enum PaneStanding {
 ///
 /// `id` names the bar to screen readers, so it must be the pane's own.
 /// `press_area` is the part of the bar that senses drags, so that no other
-/// widget's reach takes a press there; the bar never takes keyboard focus. With no
-/// such part it senses nothing.
+/// widget's reach takes a press there; the bar never takes keyboard focus.
+/// With no such part it senses nothing.
 pub(in crate::gui) fn title_bar(
     ui: &egui::Ui,
     id: egui::Id,
