@@ -3938,21 +3938,30 @@ cargo xtask check-docs
 
 #### 82.3 — Tags, typed keys and following the text
 
-- **Files:** new `freminal/src/gui/hints.rs`; `view_state.rs`; the `mod` line in `gui/mod.rs`.
-- **Tags:** `HintTag`, two letters. `TAG_LETTERS` is the home row and then the other letters. Of `n` targets,
-  tags use only the first `ceil(sqrt(n))` letters, so up to 81 targets need the home row alone.
-  `MAX_HINT_TAGS` is 676. The rest are counted.
-- **State:** `HintsState`, in the pane's `ViewState`: the tagged targets, the count without a tag, the first
-  letter typed, the stage (`Choosing`, or `Confirming` one link), and the reflow generation and screen it
-  opened on.
-- **Keys:** `HintInput` is a letter with its Shift state, `Backspace`, `Enter` or `Escape`. `HintEffect` is
-  `Stay`, `Close`, `Copy(..)` or `Open(..)`. A letter that fits no tag does nothing. If every tag with the
-  typed first letter disappears, that letter stays typed: the next one must not be taken for a first letter.
-  One function maps Shift to copy or open (`R82.4`). Shift on something that is not a link copies it. Shift on
-  a link that `classify_link` refuses does nothing but say so. Only a first press of Enter confirms.
-- **Following:** `follow(&TerminalSnapshot)` applies `R82.3`. It does no work while the snapshot's text is the
-  same allocation.
+- **Files:** new `freminal/src/gui/hints.rs`; the `mod` line in `gui/mod.rs`. `ViewState` gets its field in 82.4.
+- **Tags:** `HintTag`, two letters. `TAG_LETTERS` is the 26 letters, home row first. Tags go to the targets from
+  the last one up. Of `n` targets, tags use only the first `ceil(sqrt(n))` letters, so up to 81 targets need
+  the home row alone. `MAX_HINT_TAGS` is 676. The rest are counted.
+- **State:** `HintsState::open(HintTargets, &TerminalSnapshot, may_label)`, where `may_label` answers for each target
+  whether it can have a tag (82.4 refuses those in a fold; they are not counted as having none). It holds the
+  tagged targets, the count without a tag, `HintSearch`, the first letter typed, the stage, the reason of the
+  last refusal, and the screen and reflow generation it opened on.
+- **Stages:** `Choosing`, or `Confirming`, which holds the address itself. Confirming is about that address and no
+  longer about the screen, so nothing on the screen ends it: if a spinner erased the link and the mode closed,
+  the Enter meant to confirm would run whatever is typed at the prompt. Escape in either stage closes the mode.
+- **Keys:** `HintInput` is a key, which is a letter with its Shift state, `Backspace`, `Enter` or `Escape`, and
+  whether it is a first press or a repeat. A repeat does nothing, so that holding `a` does not pick `aa`.
+  `HintEffect` is `Stay`, `Close`, `Copy(String)` or `Open(String)`; the last two close the mode. A letter that
+  fits no tag does nothing. If every tag with the typed first letter disappears, that letter stays typed: the
+  next one must not be taken for a first letter. Backspace takes the first letter back. One function maps Shift
+  to copy or open (`R82.4`). Shift on something that is not a link copies it. Shift on a link that
+  `classify_link` refuses keeps the mode open, clears the typed letter and holds the reason until the next key.
+- **Following:** `follow(&TerminalSnapshot) -> HintEffect` applies `R82.3` while `Choosing`. It does no work while
+  the text, the tags and the place of the window are the ones it last looked at; the text alone is not enough,
+  because a link can change under the same text and the window can scroll over rows that read the same. Any newer
+  reflow generation closes the mode, although some only move rows.
 - **Tests:** all without drawing, and every rule above from both sides.
+- The dead-code lint rejects this file until 82.4 and 82.5 use it, so it is committed with them.
 
 #### 82.4 — The surface
 
