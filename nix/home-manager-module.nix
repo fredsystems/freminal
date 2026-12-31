@@ -1693,11 +1693,11 @@ in
       };
 
       keybindings = mkOption {
-        type = types.attrsOf types.str;
+        type = types.attrsOf (types.either types.str (types.listOf types.str));
         default = { };
         example = lib.literalExpression ''
           {
-            copy = "Ctrl+Shift+C";
+            copy = [ "Ctrl+Shift+C" "Ctrl+Insert" ];
             paste = "Ctrl+Shift+V";
             new_tab = "Ctrl+Shift+T";
             zoom_in = "Ctrl+Plus";

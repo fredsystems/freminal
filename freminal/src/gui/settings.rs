@@ -3356,7 +3356,7 @@ impl SettingsModal {
 
         // Clear button to unbind this action.
         if ui.small_button("X").on_hover_text("Unbind").clicked() {
-            self.draft.keybindings.set(action, None);
+            self.draft.keybindings.set(action, &[]);
             self.key_recording = KeyRecordingState::Idle;
         }
     }
@@ -3900,6 +3900,7 @@ fn startup_layout_is_missing(
 mod tests {
     use super::*;
     use freminal_common::config::ThemeMode;
+    use freminal_common::shortcut_setting::ShortcutSetting;
 
     /// The raw text of the string literal that starts right after its opening
     /// quote in `after_quote`, and what follows its closing quote.
@@ -5325,11 +5326,10 @@ mod tests {
     fn modal_with_keybindings(entries: &[(&str, &str)]) -> SettingsModal {
         let mut modal = SettingsModal::new(None);
         for (name, combo) in entries {
-            modal
-                .draft
-                .keybindings
-                .overrides
-                .insert((*name).to_string(), (*combo).to_string());
+            modal.draft.keybindings.overrides.insert(
+                (*name).to_string(),
+                ShortcutSetting::One((*combo).to_string()),
+            );
         }
         modal
     }
@@ -5364,8 +5364,47 @@ mod tests {
         assert_eq!(combos, ["Ctrl+Equals", "Ctrl+Plus"]);
     }
 
-    /// No config can give an action two combos this long, so the row is drawn
-    /// from a map that has them.
+    fn shortcut_list(combos: &[&str]) -> ShortcutSetting {
+        ShortcutSetting::Several(combos.iter().map(|c| (*c).to_string()).collect())
+    }
+
+    #[test]
+    fn every_combo_of_a_configured_list_is_drawn() {
+        let mut modal = modal_with_keybindings(&[]);
+        modal.draft.keybindings.overrides.insert(
+            "copy".to_string(),
+            shortcut_list(&["Ctrl+Alt+F12", "Ctrl+Alt+F11"]),
+        );
+        assert_eq!(
+            drawn_shortcut(&mut modal, KeyAction::Copy),
+            "Ctrl+Alt+F11, Ctrl+Alt+F12"
+        );
+    }
+
+    #[test]
+    fn recording_over_lists_takes_only_that_combo_and_replaces_the_recorded_list() {
+        let mut modal = modal_with_keybindings(&[]);
+        for (name, combos) in [
+            ("close_tab", ["Ctrl+Alt+F12", "Ctrl+Alt+F11"]),
+            ("new_tab", ["Ctrl+Alt+F12", "Ctrl+Alt+F10"]),
+            ("paste", ["Ctrl+Alt+F9", "Ctrl+Alt+F8"]),
+        ] {
+            modal
+                .draft
+                .keybindings
+                .overrides
+                .insert(name.to_string(), shortcut_list(&combos));
+        }
+        record_through_the_tab(&mut modal, KeyAction::Paste, egui::Key::F12, CTRL_ALT);
+        for (action, drawn) in [
+            (KeyAction::Paste, "Ctrl+Alt+F12"),
+            (KeyAction::CloseTab, "Ctrl+Alt+F11"),
+            (KeyAction::NewTab, "Ctrl+Alt+F10"),
+        ] {
+            assert_eq!(drawn_shortcut(&mut modal, action), drawn);
+        }
+    }
+
     #[test]
     fn a_long_pair_of_combos_is_drawn_inside_the_button() {
         fn shapes(
@@ -5391,12 +5430,14 @@ mod tests {
         }
 
         let action = KeyAction::ZoomIn;
-        let mut map = BindingMap::empty();
-        for combo in ["Ctrl+Shift+Alt+Backspace", "Ctrl+Shift+Alt+PageDown"] {
-            map.bind(combo.parse().expect("combo"), action);
-        }
-        let wanted = shortcut_text(&map, action);
         let mut modal = SettingsModal::new(None);
+        modal.draft.keybindings.overrides.insert(
+            action.name().to_string(),
+            shortcut_list(&["Ctrl+Shift+Alt+Backspace", "Ctrl+Shift+Alt+PageDown"]),
+        );
+        let map = modal.draft.build_binding_map().expect("binding map");
+        let wanted = shortcut_text(&map, action);
+        assert!(wanted.contains(", "), "both are bound: {wanted}");
         let ctx = egui::Context::default();
         let mut texts = Vec::new();
         let mut rects = Vec::new();
@@ -5518,11 +5559,10 @@ mod tests {
     #[test]
     fn a_recorded_shortcut_replaces_every_spelling_and_survives_a_reload() {
         let (mut modal, dir) = modal_with_temp_config();
-        modal
-            .draft
-            .keybindings
-            .overrides
-            .insert("Copy".to_string(), "Ctrl+Alt+F11".to_string());
+        modal.draft.keybindings.overrides.insert(
+            "Copy".to_string(),
+            ShortcutSetting::One("Ctrl+Alt+F11".to_string()),
+        );
 
         record_through_the_tab(&mut modal, KeyAction::Copy, egui::Key::F12, CTRL_ALT);
         assert_eq!(modal.draft.keybindings.overrides.len(), 1);

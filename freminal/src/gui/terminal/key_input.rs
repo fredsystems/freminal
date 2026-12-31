@@ -1173,6 +1173,29 @@ mod tests {
     }
 
     #[test]
+    fn a_default_listed_beside_another_key_is_kept() {
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::NONE
+        };
+        let both = configured("[keybindings]\nnew_tab = [\"Ctrl+Shift+T\", \"Ctrl+Alt+F12\"]\n");
+        let second = configured("[keybindings]\nnew_tab = [\"Ctrl+Alt+F12\"]\n");
+        let bound = KeyOutcome::Bound(KeyAction::NewTab);
+
+        for (map, default_outcome) in [(both, bound), (second, KeyOutcome::Sent)] {
+            for (key, modifiers, outcome) in [
+                (egui::Key::T, CTRL_SHIFT, default_outcome),
+                (egui::Key::F12, ctrl_alt, bound),
+            ] {
+                let mut harness =
+                    Harness::new(vec![key_event(key, true, modifiers)], vec![]).bound(map.clone());
+                assert_eq!(harness.run().0, vec![outcome], "{key:?}");
+            }
+        }
+    }
+
+    #[test]
     fn an_unbound_copy_and_cut_are_ctrl_c_and_ctrl_x() {
         let ctrl = SideModifiers {
             control: ModifierSide::Left,
