@@ -1,6 +1,7 @@
 kind = "fixed"
 area = "fonts"
 summary = "Turning ligatures off now also turns off contextual ligatures, which only the uncommon fonts that have them kept drawing."
+prs = [779]
 details = """
 This applies to fonts with a contextual-ligature (`clig`) feature. Khmer text keeps these
 ligatures, because its spelling needs them.
