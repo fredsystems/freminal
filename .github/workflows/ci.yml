@@ -57,7 +57,8 @@ jobs:
       # plain documentation. `paths` filters are not honoured on
       # `merge_group`, so this never runs on that event -- the result there is
       # always `true`. Any file this allowlist does not recognise runs the
-      # full suite. Several documentation-shaped paths are deliberately excluded because
+      # full suite. Several documentation-shaped paths are deliberately
+      # excluded because
       # something in the build reads them: Documents/ESCAPE_SEQUENCE_*.md
       # (`cargo xtask vt check`), docs/** (`cargo xtask site-data`, and
       # docs/vt/** is read by xtask's own tests), shell-integration/README.md
@@ -161,8 +162,14 @@ jobs:
 
       # clippy (a hook) and the explicit cargo steps below build the workspace
       # with the Nix toolchain; without this every run starts cold.
+      #
+      # A run that skips clippy does not save: a saved cache is never replaced,
+      # so later runs of the pull request would restore one without clippy's
+      # output.
       - name: Cache cargo build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ needs.skip-if-clean.outputs.rust_needed != 'false' }}
 
       # `.#ci`, not the default shell: `default` carries the interactive-only
       # tools (cargo-bundle compiled from source, the Windows cross toolchain,
@@ -175,7 +182,7 @@ jobs:
       #
       # SKIP=cargo-clippy: on a pull request that changes only files on the
       # safe allowlist, clippy is skipped because it is the only step here that
-      # compiles the workspace. The comparison is with 'false', so an empty or
+      # compiles the whole workspace. The comparison is with 'false', so an empty or
       # unexpected value runs everything, and merge_group always reports
       # 'true'. Everything else in this job, `cargo fmt` included, always runs.
       - name: Run the hooks in devShell
@@ -193,15 +200,18 @@ jobs:
           nix develop --impure .#ci --command pre-commit run --all-files 2>&1 |
             tee "${RUNNER_TEMP}/hooks.log"
 
-      # This deliberately does not read rust_needed, so it catches a wrong
-      # answer from the classification as well as a wrong SKIP or a hook that
-      # has vanished: it reads the hooks' own output, not the intent. `*.rs` is
-      # the clippy hook's own `files` pattern, not a list of what is safe: a
-      # wrong answer for another file (Cargo.toml, say) is not caught here.
+      # A skipped clippy is accepted only if all of this holds: the event is a
+      # pull request, rust_needed is 'false', the hooks' own output says that
+      # clippy was skipped (so the hook still exists), and no `.rs` file
+      # changed. The last does not depend on the classification, so it catches
+      # a wrong answer from it. `*.rs` is the clippy hook's own `files` pattern,
+      # not a list of what is safe: a classification that is wrong about
+      # another file (Cargo.toml, say) is not caught here.
       - name: Check that clippy ran, or had nothing to check
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RUST_NEEDED: ${{ needs.skip-if-clean.outputs.rust_needed }}
         run: |
           set -euo pipefail
 
@@ -212,6 +222,16 @@ jobs:
 
           if [ "${EVENT_NAME}" != "pull_request" ]; then
             echo "::error::the clippy hook did not run on a ${EVENT_NAME} event, which never skips it"
+            exit 1
+          fi
+
+          if [ "${RUST_NEEDED}" != "false" ]; then
+            echo "::error::the clippy hook did not run although rust_needed=${RUST_NEEDED}"
+            exit 1
+          fi
+
+          if ! grep -Eq '^cargo clippy\.+Skipped$' "${RUNNER_TEMP}/hooks.log"; then
+            echo "::error::the hooks' output has no result for the clippy hook"
             exit 1
           fi
 
@@ -226,7 +246,7 @@ jobs:
             exit 1
           fi
 
-          echo "The clippy hook was skipped and no .rs file changed."
+          echo "The clippy hook was skipped: rust_needed=false and no .rs file changed."
 
       # `cargo xtask lint-typos`: the hooks run codespell, not typos, so this is
       # the only place typos (and `typos.toml`) is checked in CI.
