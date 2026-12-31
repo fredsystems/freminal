@@ -1705,9 +1705,14 @@ in
         '';
         description = ''
           Key binding overrides. Each key is an action name (snake_case) and
-          each value is a combo string like "Ctrl+Shift+T". Set a value to
-          "" or "none" to unbind an action. Only overridden actions need to
-          be listed — all others keep their defaults.
+          each value is a combo string like "Ctrl+Shift+T" or a list of
+          them. Set a value to "", "none" or [ ] to unbind an action. What
+          you set replaces the action's default: list the default too to
+          keep it. Actions you leave out keep their defaults.
+
+          If the same combo is set for two actions, the action whose name
+          comes first in the alphabet gets it, and the other does not go
+          back to its default.
 
           Every action, with its default shortcut, is listed in the
           keybindings reference: https://freminal.com/docs/keybindings/

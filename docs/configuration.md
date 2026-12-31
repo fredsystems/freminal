@@ -88,7 +88,8 @@ file can set a default `[font]` and your user file can set only `[theme]`. When 
 contain the same section, the later file's section replaces the earlier one completely: keys the
 later file leaves out go back to their defaults rather than keeping the earlier file's value.
 `[keybindings]` is the exception. It merges action by action, so a later layer replaces only the
-actions it names.
+actions it names. See [Change a keyboard shortcut](#change-a-keyboard-shortcut) for how your shortcuts
+and the defaults combine.
 
 Passing `--config` replaces steps 2 to 4 with that one file.
 
@@ -154,6 +155,36 @@ Reload Config has no default shortcut. Bind one with the `reload_config` action,
 above. A reload re-reads the config files only. `--shell` stays in force for as long as freminal
 runs, so a changed `[shell] path` reaches panes opened after the reload only if you started
 freminal without it. `--hide-menu-bar` no longer applies after a reload.
+
+## Change a keyboard shortcut
+
+Set a shortcut on the Keybindings tab of the Settings window, or under `[keybindings]` in your config
+file. The value is a key combination, a list of them, or `"none"` for no shortcut:
+
+```toml
+[keybindings]
+copy = ["Ctrl+Shift+C", "Ctrl+Insert"]
+new_tab = "Ctrl+Alt+N"
+quit_all = "none"
+```
+
+What you set replaces the default. Here `Ctrl+Shift+T` no longer opens a tab. To keep a default and add
+your own, list both, as `copy` does. Actions you leave out keep their defaults. Recording a shortcut in
+the Settings window replaces everything the action had, so to give an action several, edit the file.
+
+A combination runs one action. When two actions want the same one:
+
+- One that you set wins over another action's default. The other action loses only that combination.
+- If you set it for two actions, the one whose name comes first in the alphabet gets it, wherever the
+  lines are and whichever file they are in. The other does not go back to its default. For example, if
+  `paste` and `copy` are both `"Ctrl+Alt+X"`, it copies, and `paste` has no shortcut.
+
+The Settings window shows the shortcuts each action really has, so look there if one does not work.
+
+A combination that no action has goes to the program in the terminal. If you move `copy` away from
+`Ctrl+Shift+C` and press it out of habit, nothing is copied: the program receives the key, and a shell
+that does not know it may print a few characters, such as `9;6u`, on the command line. Delete them and
+carry on.
 
 ## Find and run an action by name
 

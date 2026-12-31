@@ -9300,14 +9300,23 @@ Also found:
 
   The alphabet, because it can be explained in one line and checked by reading the file. The order of the lines is not kept by the
   map, and could not decide between two files.
-- **`R281.3`** (task lead, **for the maintainer to confirm**) An action also takes a list: `copy = ["Ctrl+Shift+C", "Ctrl+Insert"]`.
+- **`R281.3`** (task lead, **confirmed** 2026-12-31) An action also takes a list: `copy = ["Ctrl+Shift+C", "Ctrl+Insert"]`.
   Before this task a user could have the default and one of their own. Replacing alone would take that away, and would leave no way
   to keep both `zoom_in` defaults next to another key. It is a second form for the value of an existing option, not a new
-  option. It has its own commit (281.2), so it can be dropped without the rest.
+  option. It has its own commit (281.2).
 - **`R281.4`** (task lead) If one action is written with two spellings in one file, the lower-case one counts, and otherwise the first
   in byte order. A later file's entry replaces an earlier file's whatever the spelling, and Settings removes the other
   spellings when it writes one.
 - **`R281.5`** (task lead) Settings shows what the binding map holds and nothing else: every combination, or "unbound".
+- **`R281.6`** (task lead) Recording a combination in Settings takes it from every action that lists it, not only from the one that has it.
+  Otherwise the next one in the alphabet could win it, and the action just recorded would show "unbound". The dialog names them all.
+
+### Task 281: what a freed Ctrl+Shift+C does
+
+It was expected to send `0x03` and interrupt the running program. **It does not.** freminal encodes Ctrl+Shift and a letter as
+`ESC [ 99 ; 6 u`, with no kitty flags as well as with them; a test in `key_input.rs` pins the bytes. That sequence, written to an
+idle prompt in a pseudo-terminal, left `9;6u` on the command line in bash 5.3 and in zsh 5.9. fish 4.10 gave no output to judge
+by. The changelog, `config_example.toml` and `docs/configuration.md` say so.
 
 ### Task 281 subtasks
 
@@ -9317,13 +9326,16 @@ In order, one branch, no parallel work.
   `freminal/src/gui/settings.rs`, and tests in `freminal/src/gui/terminal/key_input.rs`. `apply_overrides` reads every entry first, then
   drops the defaults of every listed action, then binds by `R281.2`. An error leaves the map unchanged. `KeybindingsConfig::set`
   is the one way Settings writes a shortcut. One function in `settings.rs` turns the binding map into the text of a row and of
-  the Tabs page's broadcast shortcut.
+  the Tabs page's broadcast shortcut. **Done** (`6a1bfffc`). _Checked by breaking it:_ leaving the default bound fails 20 tests,
+  showing the configured text in Settings fails 2, and dropping the alphabetical rule fails 3.
 - **281.2 — Several combinations for one action.** _Scope:_ as 281.1, plus a new `freminal-common/src/shortcut_setting.rs` with
   `ShortcutSetting`, `lib.rs`, and `nix/home-manager-module.nix`. A single string means what it did. An empty list means none. Every
   entry of a list has to be a combination. Recording a combination in Settings that another action has takes only that one from it,
-  where it used to unbind the action.
+  where it used to unbind the action. A configuration with several bad entries now always reports the same one. **Done**
+  (`ba24d42b`). _Checked by breaking it:_ a loser that drops its whole list fails 1 test, a recording that unbinds the whole holder
+  fails 4, and checking the entries in map order fails 1.
 - **281.3 — What users read.** _Scope:_ `config_example.toml`, `docs/configuration.md`, the comments of `keybindings` in `config.rs`, the
-  Nix option's description and the changelog fragment.
+  Nix option's description and two changelog fragments, one for the change and one for lists. **Done.**
 
 ### Task 281 cleanup entries
 
@@ -9333,6 +9345,14 @@ In order, one branch, no parallel work.
   reads is wrong, and a moved shortcut would make any fixed text wrong again. _Fix:_ take both from the binding map, and name
   the menu alone when there is no shortcut. _Verify:_ tests with the defaults, a moved shortcut and none. **Scheduled:** this task,
   after 281.3.
+- **`281.C2` — a shortcut on `Ctrl+X` never works.** _Found:_ while checking the example for 281.3. `egui-winit` turns `Ctrl+X` into a cut
+  event, and `KeyInput::bound_action` looks up only key and copy events. _Impact:_ Settings shows the shortcut as bound, but the key goes to the
+  program. On Windows, `egui-winit` also makes a cut of Shift+Delete and a copy of Ctrl+Insert, whatever else is held, so by the code a
+  shortcut on those is lost as well, and `Ctrl+Shift+Delete`, the default of `reset_terminal`, with it. _Fix:_ take the key from the event's
+  key record. _Verify:_ tests that feed those events with their records. **Scheduled:** this task, after `281.C1`.
+- **`281.C3` — Settings cannot record `Ctrl+C` or `Ctrl+X`.** _Found:_ with `281.C2`; the recorder ignores copy and cut events. _Impact:_ nothing
+  happens when the keys are pressed; the file still takes them. _Fix:_ read both events in `scan_key_events`. _Verify:_ a test through the
+  drawn tab. **Scheduled:** this task, after `281.C2`.
 
 ---
 

@@ -83,7 +83,7 @@ pub struct Config {
     /// Colour themes of your own, one `[custom_themes.NAME]` table each. `foreground`, `background` and `ansi` (16 colours) are required; `cursor`, `cursor_text`, `selection_bg` and `selection_fg` are optional. Every colour is written `"#rrggbb"`. A theme is named wherever a built-in one can be, by exactly the name of its table. A name must not be blank. One that a built-in theme has, whatever the case, is accepted with a warning in the log; where it is the built-in theme's name as written in `[theme]`, yours is used in its place. When more than one configuration file has a `[custom_themes]` section, the one read last is used on its own: themes from different files are not combined. There are none by default.
     // Always written, even when empty, for the same reason as `presets`.
     pub custom_themes: CustomThemesConfig,
-    /// Keyboard shortcut overrides. Each key is an action name and each value is a key combination; only the shortcuts you list change.
+    /// Keyboard shortcut overrides. Each key is an action name and each value is a key combination, a list of them, or `"none"` for no shortcut. What you set replaces the action's default, so list the default too if you want to keep it. A combination you set is taken from any other action that has it by default. If you set the same one for two actions, the action whose name comes first in the alphabet gets it, and the other does not go back to its default.
     #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
     pub keybindings: KeybindingsConfig,
     // New sections go above this comment.
