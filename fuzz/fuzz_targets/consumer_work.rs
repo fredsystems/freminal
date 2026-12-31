@@ -19,6 +19,11 @@
 //!   are each at most a fixed amount plus a multiple of the bytes that built
 //!   them.
 //!
+//! Asserted once, after the last step, as it changes the state: the counted
+//! work of a batch of line feeds at the bottom margin is at most a fixed
+//! amount plus a multiple of the grid's cells for each, with a higher bound
+//! for an input that sent sized text.
+//!
 //! Not seen by the work counter: bulk byte operations such as the `memcmp`
 //! that compares two links. The work of building a snapshot is not counted
 //! here; `terminal_state` counts it.

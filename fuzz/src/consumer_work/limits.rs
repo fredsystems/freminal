@@ -22,7 +22,8 @@ impl Limit {
 /// fill the expansion cap: each kind of content the input format can write, in
 /// narrow and wide grids, with and without ligatures, and random operations.
 /// Work is in executed counter increments; items are the cells read and the
-/// bytes of text past one in each, with each link's text once.
+/// bytes of text past one in each, with each link's text once. The two line
+/// feed bounds say their own measurements and items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bounded {
     /// Shaping through the cache kept from the step before.
@@ -63,6 +64,34 @@ pub enum Bounded {
     ///
     /// [`MAX_URL_BYTES`]: freminal_common::buffer_states::url::MAX_URL_BYTES
     Blocks,
+    /// The work of the line feeds fed to the state an input leaves, when the
+    /// input sent no sized text. Items are the cells of the grid once for each
+    /// line feed: a scroll has each cell to move at most once or so.
+    ///
+    /// Largest measured, with debug assertions as the target is built: 330,869
+    /// for 337,920 items on 132 columns by 40 rows, 211,142 for 25,600 on 10 by
+    /// 40, and 198,085 for 122,880 on 80 by 24. The bound is over three times
+    /// every count measured.
+    ///
+    /// Caught: rows between left and right margins copied cell by cell, which
+    /// counts from 2,171,670 on 80 by 24 and 5,880,510 on 132 by 40 with
+    /// margins a column or two short of the grid, and from 1,103,906 and
+    /// 2,964,194 with margins half of it. Not caught: the same on grids of 10
+    /// columns or so, or a scroll that does not cross the margins.
+    LineFeeds,
+    /// The same when the input sent sized text. A row that holds or has held
+    /// it has every cell between the margins read by each scroll, so the
+    /// legitimate counts are several times higher.
+    ///
+    /// Largest measured: 1,207,660 for 337,920 items on 132 by 40, 457,026 for
+    /// 25,600 on 10 by 40, and 567,114 for 122,880 on 80 by 24. The bound is
+    /// three times every count measured, or more.
+    ///
+    /// Caught: the copying above with margins a column or two short of the
+    /// grid, when most of the screen has held sized text: 2,662,372 on 80 by 24
+    /// and 7,299,252 on 132 by 40. Not caught, or only barely: margins half of
+    /// the grid, a screen that has held little sized text, and narrow grids.
+    SizedTextLineFeeds,
 }
 
 impl Bounded {
@@ -73,6 +102,8 @@ impl Bounded {
             Self::Search => (1_000_000, 400),
             Self::LinkText => (16_384, 1),
             Self::Blocks => (16_384, 3),
+            Self::LineFeeds => (700_000, 1),
+            Self::SizedTextLineFeeds => (1_200_000, 8),
         };
         Limit { fixed, per_item }
     }
@@ -120,12 +151,14 @@ pub const fn check(what: Bounded, amount: u64, items: u64) -> Result<(), Over> {
 mod tests {
     use super::*;
 
-    const ALL: [Bounded; 5] = [
+    const ALL: [Bounded; 7] = [
         Bounded::KeptShaping,
         Bounded::NewShaping,
         Bounded::Search,
         Bounded::LinkText,
         Bounded::Blocks,
+        Bounded::LineFeeds,
+        Bounded::SizedTextLineFeeds,
     ];
 
     #[test]
@@ -150,6 +183,23 @@ mod tests {
         let items = 40_000;
         for what in ALL {
             assert!(check(what, items * items, items).is_err(), "{what:?}");
+        }
+    }
+
+    /// Counts measured for 64 line feeds: what the scroll counts, and what it
+    /// counts with each row between the margins copied cell by cell.
+    #[test]
+    fn copying_the_rows_between_the_margins_is_over_the_line_feed_bounds() {
+        let large = 64 * 132 * 40;
+        let small = 64 * 80 * 24;
+        for (what, items, now, copying) in [
+            (Bounded::LineFeeds, large, 330_869, 2_964_194),
+            (Bounded::LineFeeds, small, 198_085, 2_197_843),
+            (Bounded::SizedTextLineFeeds, large, 1_207_660, 7_299_252),
+            (Bounded::SizedTextLineFeeds, small, 567_114, 2_662_372),
+        ] {
+            assert_eq!(check(what, now, items), Ok(()), "{what:?} {items}");
+            assert!(check(what, copying, items).is_err(), "{what:?} {items}");
         }
     }
 

@@ -74,6 +74,7 @@ tokens!(
     Scroll,
     Resize,
     Idle,
+    Margins,
 );
 
 impl Token {
@@ -322,7 +323,8 @@ fn repeated_unit(token: Token, arg: u8, index: usize) -> Option<Unit> {
         | Token::Draw
         | Token::Scroll
         | Token::Resize
-        | Token::Idle => return None,
+        | Token::Idle
+        | Token::Margins => return None,
     };
     Some(unit)
 }
@@ -358,8 +360,14 @@ fn edit_unit(arg: u8, count: usize) -> Unit {
 
 /// What a token that sends one sequence, with the count as its parameter,
 /// sends.
-fn single_unit(token: Token, arg: u8, count: usize) -> Option<Unit> {
+fn single_unit(token: Token, arg: u8, count: usize, columns: usize) -> Option<Unit> {
     let unit = match token {
+        // Left and right margins on a grid this wide, or the mode off.
+        Token::Margins if arg == 0 => b"\x1b[?69l".as_slice().into(),
+        Token::Margins => {
+            let (left, right) = margin_columns(arg, columns);
+            format!("\x1b[?69h\x1b[{left};{right}s").into_bytes().into()
+        }
         Token::Repeat => {
             let bytes = format!("\x1b[{count}b").into_bytes();
             Unit {
@@ -400,8 +408,40 @@ fn action(token: Token, count: usize, arg: u8) -> Option<Action> {
     }
 }
 
+/// How many shapes of left and right margins an argument picks among.
+const MARGIN_SHAPES: u8 = 4;
+
+/// The left and right margin columns, 1-based, that `arg` (not 0) asks for on a
+/// grid `columns` wide. They are always a pair the terminal accepts: the left
+/// before the right and the right on the grid.
+///
+/// The low two bits less one pick the width: nearly all of the grid, half of
+/// it, one column over half, or a few columns. The rest moves the margins, and
+/// for the first shape narrows it by up to two columns.
+#[must_use]
+pub fn margin_columns(arg: u8, columns: usize) -> (usize, usize) {
+    let shift = usize::from(arg / MARGIN_SHAPES);
+    let width = match arg.wrapping_sub(1) % MARGIN_SHAPES {
+        0 => columns.saturating_sub(shift % 3),
+        1 => columns / 2,
+        2 => columns / 2 + 1,
+        _ => 2 + shift % 4,
+    }
+    .clamp(2, columns.max(2));
+    let left = shift % (columns.saturating_sub(width) + 1);
+    (left + 1, left + width)
+}
+
 /// Append what one operation sends to `bytes`, up to the expansion left.
-fn expand(token: u8, count: usize, arg: u8, bytes: &mut Vec<u8>, expanded: &mut usize) {
+/// `columns` is the width of the grid the bytes are applied to.
+fn expand(
+    token: u8,
+    count: usize,
+    arg: u8,
+    columns: usize,
+    bytes: &mut Vec<u8>,
+    expanded: &mut usize,
+) {
     let mut push = |unit: Unit| {
         let total = expanded.saturating_add(unit.expanded);
         if total > EXPANDED_CAP {
@@ -422,7 +462,7 @@ fn expand(token: u8, count: usize, arg: u8, bytes: &mut Vec<u8>, expanded: &mut 
     let Some(&named) = NAMED_TOKENS.get(usize::from(token - PRINTABLE)) else {
         return;
     };
-    if let Some(unit) = single_unit(named, arg, count) {
+    if let Some(unit) = single_unit(named, arg, count, columns) {
         push(unit);
         return;
     }
@@ -443,6 +483,8 @@ pub fn decode(data: &[u8]) -> Option<Plan> {
     let mut steps = Vec::new();
     let mut bytes = Vec::new();
     let mut expanded = 0;
+    // The width the bytes being collected are applied at.
+    let mut width = choose(&COLUMN_CHOICES, columns);
     for &[token, count, arg] in operations.as_chunks::<OPERATION_BYTES>().0 {
         let token = token % token_count();
         let count = repeat_count(count);
@@ -451,6 +493,9 @@ pub fn decode(data: &[u8]) -> Option<Plan> {
             .and_then(|index| NAMED_TOKENS.get(usize::from(index)));
         match named.and_then(|&named| action(named, count, arg)) {
             Some(action) => {
+                if let Action::Resize { columns, .. } = action {
+                    width = columns;
+                }
                 steps.push(Step {
                     bytes: std::mem::take(&mut bytes),
                     expanded,
@@ -460,7 +505,7 @@ pub fn decode(data: &[u8]) -> Option<Plan> {
                     break;
                 }
             }
-            None => expand(token, count, arg, &mut bytes, &mut expanded),
+            None => expand(token, count, arg, width, &mut bytes, &mut expanded),
         }
     }
     if steps.len() < MAX_STEPS && (!bytes.is_empty() || steps.is_empty()) {

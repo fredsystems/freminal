@@ -62,6 +62,53 @@ const fn counted_enough(
     }
 }
 
+/// Line feeds fed to the state the last step left. More than the tallest grid,
+/// so that rows cross the whole of any scrolling region.
+pub(super) const LINE_FEEDS: usize = 64;
+
+/// How an input that sends sized text opens each piece of it.
+const SIZED_TEXT: &[u8] = b"\x1b]66;";
+
+/// The bound the line feeds after `plan` are held to.
+pub(super) fn line_feed_bound(plan: &Plan) -> Bounded {
+    let sized = plan.steps.iter().any(|step| {
+        step.bytes
+            .windows(SIZED_TEXT.len())
+            .any(|bytes| bytes == SIZED_TEXT)
+    });
+    if sized {
+        Bounded::SizedTextLineFeeds
+    } else {
+        Bounded::LineFeeds
+    }
+}
+
+/// Feed [`LINE_FEEDS`] line feeds to `emulator` as it is, and count that call
+/// alone: the count, and the cells the grid has, once for each line feed.
+///
+/// A line feed scrolls only from the bottom margin of the scrolling region,
+/// and only between the left and right margins, so the cursor is put there
+/// first, by bytes that are not counted.
+///
+/// Covered: whatever the input left behind, on the screen it left in use, with
+/// its region, margins and line sizes. Not covered: the other screen, and the
+/// other scrolls (reverse index, insert and delete lines, scroll up and down,
+/// the wrap).
+pub(super) fn feed_line_feeds(
+    emulator: &mut TerminalEmulator,
+    counting: &mut Counting,
+) -> (Option<u64>, u64) {
+    let buffer = emulator.internal.handler.buffer();
+    let (_, bottom) = buffer.scroll_region();
+    let (left, _) = buffer.left_right_margins();
+    let park = format!("\x1b[{};{}H", bottom + 1, left + 1);
+    emulator.handle_incoming_data(park.as_bytes());
+    let (columns, rows) = emulator.win_size();
+    let feeds = [b'\n'; LINE_FEEDS];
+    let ((), work) = counting.measure(|| emulator.handle_incoming_data(&feeds));
+    (work, count(LINE_FEEDS * columns * rows))
+}
+
 /// What a step got wrong. None of them says what the terminal holds: that is
 /// the program's output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,6 +330,14 @@ impl Session {
                     .map_err(|over| fail(Fault::Bound(over)))?;
             }
         }
+        // Last, as it changes the state every check above reads.
+        let (work, items) = feed_line_feeds(&mut emulator, &mut self.counting);
+        if let Some(work) = work {
+            check(line_feed_bound(plan), work, items).map_err(|over| Failure {
+                step: plan.steps.len() - 1,
+                fault: Fault::Bound(over),
+            })?;
+        }
         Ok(())
     }
 
@@ -438,10 +493,11 @@ mod tests {
     use freminal::gui::font_manager::{FaceId, GlyphStyle};
 
     use freminal_buffer::row::Row;
+    use freminal_common::buffer_states::modes::declrmm::Declrmm;
     use freminal_common::buffer_states::url::{MAX_URL_BYTES, Url};
 
     use super::*;
-    use crate::consumer_work::input::{Step, link_url};
+    use crate::consumer_work::input::{ROW_CHOICES, Step, Token, link_url};
     use crate::corpus_files::seeds;
 
     fn seed(name: &str) -> Plan {
@@ -633,6 +689,139 @@ mod tests {
         assert_eq!(heap.url_bytes, url.len());
         assert!(heap.blocks_bytes > 0);
         assert!(heap.blocks_bytes < url.len(), "{}", heap.blocks_bytes);
+    }
+
+    /// The character and the link of every column of the last `rows` rows.
+    fn grid(
+        emulator: &TerminalEmulator,
+        (columns, rows): (usize, usize),
+    ) -> Vec<Vec<(TChar, Option<String>)>> {
+        let buffer = emulator.internal.handler.buffer();
+        let screen = buffer.rows().len() - rows;
+        buffer
+            .rows()
+            .iter()
+            .skip(screen)
+            .map(|row| {
+                let mut cells: Vec<_> = row
+                    .cells()
+                    .iter()
+                    .map(|cell| {
+                        let url = cell.tag().url.as_ref().map(|url| url.url.clone());
+                        (*cell.tchar(), url)
+                    })
+                    .collect();
+                cells.resize(columns, (TChar::Space, None));
+                cells
+            })
+            .collect()
+    }
+
+    /// That `after` is `before` with nothing left between the columns `left`
+    /// and `right` of the rows `region`, and everything else as it was.
+    fn assert_emptied(
+        before: &[Vec<(TChar, Option<String>)>],
+        after: &[Vec<(TChar, Option<String>)>],
+        (left, right): (usize, usize),
+        region: std::ops::Range<usize>,
+    ) {
+        assert_eq!(after.len(), before.len());
+        for (row, cells) in after.iter().enumerate() {
+            if region.contains(&row) {
+                assert_eq!(cells[..left], before[row][..left], "row {row}");
+                assert_eq!(cells[right..], before[row][right..], "row {row}");
+                assert!(cells[left..right].iter().all(|cell| cell.0 == TChar::Space));
+            } else {
+                assert_eq!(*cells, before[row], "row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_margins_seed_scrolls_only_between_its_margins() {
+        let plan = seed("line-feeds-between-margins");
+        let size = (plan.columns, plan.rows);
+        assert_eq!(size, (132, 40));
+        // 40 rows of 132 columns, margins at columns 35 to 100, then 8 line
+        // feeds on the bottom row. No wide character straddles a margin, so
+        // every cell outside them stays as it was.
+        let (left, right, feeds) = (34, 100, 8);
+        let mut first = plan.clone();
+        first.steps.truncate(1);
+        let before = grid(&replay(&first), size);
+        assert_eq!(before.len(), 40);
+        assert!(
+            before
+                .iter()
+                .all(|row| row.iter().any(|cell| cell.0 != TChar::Space))
+        );
+        let linked = |rows: &[Vec<(TChar, Option<String>)>]| {
+            rows.iter()
+                .flat_map(|row| &row[left..right])
+                .filter(|cell| cell.1.is_some())
+                .count()
+        };
+        assert!(linked(&before[feeds..]) > 0);
+
+        let emulator = replay(&plan);
+        let buffer = emulator.internal.handler.buffer();
+        assert_eq!(buffer.is_declrmm_enabled(), Declrmm::Enabled);
+        assert_eq!(buffer.left_right_margins(), (left, right - 1));
+        let after = grid(&emulator, size);
+        assert_ne!(after, before);
+        for (row, cells) in after.iter().enumerate() {
+            assert_eq!(cells[..left], before[row][..left], "row {row}");
+            assert_eq!(cells[right..], before[row][right..], "row {row}");
+            match before.get(row + feeds) {
+                Some(from) => assert_eq!(cells[left..right], from[left..right], "row {row}"),
+                None => assert!(cells[left..right].iter().all(|cell| cell.0 == TChar::Space)),
+            }
+        }
+        assert!(linked(&after) > 0);
+    }
+
+    #[test]
+    fn the_counted_line_feeds_reach_a_scroll_between_the_margins() {
+        // More line feeds than the tallest grid has rows.
+        assert!(ROW_CHOICES.iter().all(|&rows| rows < LINE_FEEDS));
+
+        let plan = seed("line-feeds-between-margins");
+        let size = (plan.columns, plan.rows);
+        let mut emulator = replay(&plan);
+        let before = grid(&emulator, size);
+        let (work, items) = feed_line_feeds(&mut emulator, &mut Counting::LeftOut);
+        assert_eq!(work, None);
+        assert_eq!(items, 64 * 132 * 40);
+        assert_emptied(&before, &grid(&emulator, size), (34, 100), 0..40);
+
+        // The cursor left above the region and left of the margins, where a
+        // line feed would only move it.
+        let (mut emulator, _replies) = TerminalEmulator::new_headless(None);
+        emulator.handle_resize_event(10, 6, CELL_PX.0, CELL_PX.1);
+        emulator.handle_incoming_data(&[b'x'; 60]);
+        emulator.handle_incoming_data(b"\x1b[?69h\x1b[3;8s\x1b[2;5r\x1b[1;1H");
+        let before = grid(&emulator, (10, 6));
+        let (_, items) = feed_line_feeds(&mut emulator, &mut Counting::LeftOut);
+        assert_eq!(items, 64 * 10 * 6);
+        assert_emptied(&before, &grid(&emulator, (10, 6)), (2, 8), 1..5);
+    }
+
+    #[test]
+    fn sized_text_sent_in_any_step_picks_the_higher_line_feed_bound() {
+        let bound = |operations: &[[u8; 3]]| {
+            let data: Vec<u8> = [0, 0, 0]
+                .into_iter()
+                .chain(operations.iter().flatten().copied())
+                .collect();
+            line_feed_bound(&decode(&data).unwrap())
+        };
+        let block = [Token::Block.byte(), 0, 0];
+        let link = [Token::LinkedCells.byte(), 3, 5];
+        let draw = [Token::Draw.byte(), 0, 0];
+        assert_eq!(bound(&[link, draw]), Bounded::LineFeeds);
+        assert_eq!(bound(&[block]), Bounded::SizedTextLineFeeds);
+        assert_eq!(bound(&[block, draw, link]), Bounded::SizedTextLineFeeds);
+        assert_eq!(bound(&[link, draw, block]), Bounded::SizedTextLineFeeds);
     }
 
     /// A copy of the link in each compressed block, held uncompressed, is over

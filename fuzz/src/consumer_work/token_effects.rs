@@ -9,12 +9,15 @@ use freminal_buffer::row::LineWidth;
 use freminal_buffer::url_detect::AUTO_DETECT_SCHEMES;
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::cluster_table::ClusterLookup;
+use freminal_common::buffer_states::modes::declrmm::Declrmm;
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::buffer_states::url::Url;
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
-use crate::consumer_work::input::{COLUMN_CHOICES, ROW_CHOICES, Step, Token, decode, link_url};
+use crate::consumer_work::input::{
+    COLUMN_CHOICES, ROW_CHOICES, Step, Token, decode, link_url, margin_columns,
+};
 use crate::consumer_work::session::{CELL_PX, apply};
 
 /// One operation of an input.
@@ -34,7 +37,12 @@ fn after(operations: &[Operation]) -> (TerminalEmulator, Arc<TerminalSnapshot>) 
         .into_iter()
         .chain(operations.iter().flatten().copied())
         .collect();
-    let plan = decode(&data).unwrap();
+    run(&data)
+}
+
+/// The emulator after the input `data`, and its snapshot.
+fn run(data: &[u8]) -> (TerminalEmulator, Arc<TerminalSnapshot>) {
+    let plan = decode(data).unwrap();
     let (mut emulator, _replies) = TerminalEmulator::new_headless(Some(plan.scrollback));
     emulator.handle_resize_event(plan.columns, plan.rows, CELL_PX.0, CELL_PX.1);
     for Step { bytes, action, .. } in &plan.steps {
@@ -358,4 +366,70 @@ fn idle_compresses_the_history() {
     };
     assert_eq!(held(&[lines]), 0);
     assert!(held(&[lines, token(Token::Idle, 0, 0)]) > 0);
+}
+
+#[test]
+fn every_margin_argument_sets_margins_and_zero_turns_the_mode_off() {
+    for (header, columns) in (0_u8..).zip(COLUMN_CHOICES) {
+        for arg in 0..=u8::MAX {
+            let data = [header, 0, 0, Token::Margins.byte(), 0, arg];
+            let (emulator, _) = run(&data);
+            let buffer = emulator.internal.handler.buffer();
+            let (left, right) = buffer.left_right_margins();
+            if arg == 0 {
+                assert_eq!(buffer.is_declrmm_enabled(), Declrmm::Disabled);
+                continue;
+            }
+            assert_eq!(buffer.is_declrmm_enabled(), Declrmm::Enabled, "{arg}");
+            let asked = margin_columns(arg, columns);
+            assert_eq!((left + 1, right + 1), asked, "{columns} columns, {arg}");
+        }
+    }
+    let (emulator, _) = after(&[token(Token::Margins, 0, 1), token(Token::Margins, 0, 0)]);
+    let buffer = emulator.internal.handler.buffer();
+    assert_eq!(buffer.is_declrmm_enabled(), Declrmm::Disabled);
+    assert_eq!(buffer.left_right_margins(), (0, 79));
+}
+
+#[test]
+fn margins_fit_the_grid_a_resize_left() {
+    // Margin argument 42 starts at column 11 on 80, which a narrower grid would
+    // refuse. Resize arguments 1 and 2 are 2 and 10 columns. On 2 a refused
+    // pair leaves what an accepted one sets, so only 10 tells them apart.
+    for (resize, columns, margins) in [(1, 2, (0, 1)), (2, 10, (4, 8))] {
+        let (emulator, snapshot) = after(&[
+            token(Token::Resize, 0, resize),
+            token(Token::Margins, 0, 42),
+        ]);
+        assert_eq!(snapshot.term_width, columns);
+        let buffer = emulator.internal.handler.buffer();
+        assert_eq!(buffer.is_declrmm_enabled(), Declrmm::Enabled);
+        assert_eq!(buffer.left_right_margins(), margins);
+    }
+}
+
+#[test]
+fn the_margin_shapes_are_wide_half_and_narrow() {
+    for columns in COLUMN_CHOICES {
+        let widths = |shape: u8| {
+            (0..=u8::MAX)
+                .filter(|arg| *arg != 0 && arg.wrapping_sub(1) % 4 == shape)
+                .map(|arg| {
+                    let (left, right) = margin_columns(arg, columns);
+                    assert!(1 <= left && left < right && right <= columns, "{arg}");
+                    right - left + 1
+                })
+                .collect::<BTreeSet<_>>()
+        };
+        let at_least_two = |width: usize| width.max(2);
+        assert_eq!(
+            widths(0),
+            BTreeSet::from([columns, columns - 1, columns - 2].map(at_least_two)),
+            "{columns}"
+        );
+        assert_eq!(widths(1), BTreeSet::from([at_least_two(columns / 2)]));
+        assert_eq!(widths(2), BTreeSet::from([at_least_two(columns / 2 + 1)]));
+        let narrow = (2..=5).map(|width: usize| width.min(columns)).collect();
+        assert_eq!(widths(3), narrow, "{columns}");
+    }
 }
