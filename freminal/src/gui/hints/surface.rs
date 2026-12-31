@@ -6,15 +6,17 @@
 //! Hints mode in a pane's frame: searching as it opens, reading its keys,
 //! leaving on the pointer, and drawing the labels and footer.
 
+use std::time::Duration;
+
 use conv2::ApproxFrom;
-use egui::{Color32, Event, FontId, Order, Pos2, Rect, Ui, Vec2};
+use egui::{Color32, Event, FontId, Galley, Order, Pos2, Rect, Ui, Vec2};
 use freminal_common::themes::black_or_white_on;
 use freminal_terminal_emulator::{hints::find_hints, snapshot::TerminalSnapshot};
 
 use super::TaggedTarget;
 use super::{
     HintEffect, HintStage, HintsMode, HintsState, QuestionView,
-    footer::{FooterSide, TOO_SMALL, footer_text},
+    footer::{FooterSide, asking, footer_text},
     input::take_inputs,
     labels::{first_cell_on_screen, labels},
 };
@@ -29,6 +31,9 @@ const FOOTER_PADDING: f32 = 6.0;
 const FOOTER_FONT_SIZE: f32 = 12.0;
 /// The room, in points, either side of a label's tag.
 const LABEL_PADDING: f32 = 2.0;
+/// How soon to draw again while what hints mode shows is held back by
+/// something that may go without asking for a frame.
+const RECHECK: Duration = Duration::from_millis(250);
 
 /// What a frame of hints mode asks of the pane.
 #[derive(Debug, Default)]
@@ -50,7 +55,8 @@ enum Drawing {
 /// Search the screen if the mode is opening, drop what has gone from it, and
 /// then act on the frame's keys.
 ///
-/// Keys are read, and the mode is closed, only with [`ListInput::Takes`].
+/// Keys are read, the mode is closed and anything is drawn only with
+/// [`ListInput::Takes`].
 pub(in crate::gui) fn advance(
     ui: &Ui,
     mode: &mut HintsMode,
@@ -59,44 +65,42 @@ pub(in crate::gui) fn advance(
     input: ListInput,
 ) -> HintsFrame {
     let mut frame = HintsFrame::default();
-    let followed = match mode {
+    match mode {
         HintsMode::Closed => return frame,
         HintsMode::Opening => {
             let state = HintsState::open(find_hints(snapshot), snapshot, |target| {
                 first_cell_on_screen(target, snapshot, layout).is_some()
             });
             *mode = HintsMode::Open(Box::new(state));
-            HintEffect::Stay
         }
         HintsMode::Open(state) => state.follow(snapshot),
-    };
+    }
     let HintsMode::Open(state) = mode else {
         return frame;
     };
     if input == ListInput::Leaves {
-        // What no longer matches the screen is not drawn over it.
-        if followed == HintEffect::Stay {
-            frame.drawing = Drawing::Overlay;
-        }
+        // Nothing is drawn: no tag can be typed and Enter cannot open. A
+        // question has to be seen again before it can be answered.
+        state.question_drawn(QuestionView::NotDrawn);
+        // The overlay is due as soon as the keyboard is back, and what had it
+        // may close without asking for a frame.
+        ui.ctx().request_repaint_after(RECHECK);
         return frame;
     }
     // What was on screen over the question is known only now: a toast, say,
     // is drawn after the panes.
     if let HintStage::Confirming(question) = state.stage()
-        && let QuestionView::InFull(at) = question.view
+        && let QuestionView::Asked(at) = question.view
         && is_covered(ui.ctx(), at)
     {
-        state.question_drawn(QuestionView::NotShown);
+        state.question_drawn(QuestionView::Covered);
     }
     let keys = ui.input_mut(take_inputs);
-    let effect = if followed == HintEffect::Stay {
-        keys.into_iter()
-            .map(|key| state.handle(key))
-            .find(|effect| *effect != HintEffect::Stay)
-            .unwrap_or(HintEffect::Stay)
-    } else {
-        followed
-    };
+    let effect = keys
+        .into_iter()
+        .map(|key| state.handle(key))
+        .find(|effect| *effect != HintEffect::Stay)
+        .unwrap_or(HintEffect::Stay);
     match effect {
         HintEffect::Stay => {
             frame.drawing = Drawing::Overlay;
@@ -318,35 +322,53 @@ fn draw_footer(
             FOOTER_PADDING.mul_add(-2.0, pane_rect.width()),
         )
     };
-    let mut galley = set(footer_text(state));
-    let fit = matches!(state.stage(), HintStage::Confirming(_)).then(|| {
+    let height_of = |galley: &Galley| FOOTER_PADDING.mul_add(2.0, galley.size().y);
+    let question = match state.stage() {
+        HintStage::Confirming(question) => Some(set(asking(question))),
+        HintStage::Choosing => None,
+    };
+    let mut view = question.as_deref().map(|galley| {
         let ink = Vec2::new(galley.mesh_bounds.right(), galley.size().y);
-        fit_of(ink, pane_rect.size())
-    });
-    if fit == Some(TextFit::TooBig) {
-        galley = set(TOO_SMALL.to_owned());
-    }
-    let height = FOOTER_PADDING.mul_add(2.0, galley.size().y);
-    let side = state.footer_side(|tagged| side_for(tagged, height, snapshot, layout, geometry));
-    let mut rect = footer_rect(pane_rect, height, side);
-    match fit {
-        Some(TextFit::Fits) => {
-            let text_on = |footer: Rect| {
-                galley
-                    .mesh_bounds
-                    .translate(footer.min.to_vec2() + Vec2::splat(FOOTER_PADDING))
-            };
-            // The question alone moves off what covers it; the footer's own
-            // side is kept.
-            let other = footer_rect(pane_rect, height, side.other());
-            if is_covered(ui.ctx(), text_on(rect)) && !is_covered(ui.ctx(), text_on(other)) {
-                rect = other;
-            }
-            state.question_drawn(QuestionView::InFull(text_on(rect)));
+        match fit_of(ink, pane_rect.size()) {
+            TextFit::Fits => QuestionView::Asked(galley.mesh_bounds),
+            TextFit::TooBig => QuestionView::TooSmall,
         }
-        Some(TextFit::TooBig) => state.question_drawn(QuestionView::NotShown),
-        None => {}
+    });
+    let mut moved_to = None;
+    if let (Some(QuestionView::Asked(ink)), Some(galley)) = (view, question.as_deref()) {
+        // Judged by where the question would be on each side. The question
+        // alone moves off what covers it; the footer's own side is kept.
+        let height = height_of(galley);
+        let side = state.footer_side(|tagged| side_for(tagged, height, snapshot, layout, geometry));
+        let at = |side| {
+            let footer = footer_rect(pane_rect, height, side);
+            ink.translate(footer.min.to_vec2() + Vec2::splat(FOOTER_PADDING))
+        };
+        view = Some(if !is_covered(ui.ctx(), at(side)) {
+            QuestionView::Asked(at(side))
+        } else if !is_covered(ui.ctx(), at(side.other())) {
+            moved_to = Some(side.other());
+            QuestionView::Asked(at(side.other()))
+        } else {
+            QuestionView::Covered
+        });
     }
+    if let Some(view) = view {
+        state.question_drawn(view);
+    }
+    // What is said follows what was just recorded, as Enter will.
+    let galley = match (view, question) {
+        (Some(QuestionView::Asked(_)), Some(galley)) => galley,
+        _ => set(footer_text(state)),
+    };
+    if view == Some(QuestionView::Covered) {
+        // A cover that goes may ask for no frame of its own, as when the last
+        // toast expires, and the notice would stay up.
+        ui.ctx().request_repaint_after(RECHECK);
+    }
+    let height = height_of(&galley);
+    let side = state.footer_side(|tagged| side_for(tagged, height, snapshot, layout, geometry));
+    let rect = footer_rect(pane_rect, height, moved_to.unwrap_or(side));
     painter.rect_filled(rect, 0.0, fill);
     painter.galley(rect.min + Vec2::splat(FOOTER_PADDING), galley, text_color);
 }

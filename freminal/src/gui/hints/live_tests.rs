@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use conv2::ConvUtil;
 use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Vec2};
+use freminal_common::keybindings::KeyAction;
 use freminal_terminal_emulator::{interface::TerminalEmulator, snapshot::TerminalSnapshot};
 
 use crate::gui::live_window::{
@@ -249,7 +250,7 @@ fn what_a_fold_hides_is_not_tagged() {
     live.settle();
     open_hints(&mut live);
     let ran = live.settle();
-    assert!(footer(&ran).is_some_and(|text| text.starts_with("Nothing")));
+    assert_eq!(footer(&ran), Some(NOTHING_FOUND));
     let ran = live.frame(vec![text("a"), text("a")]);
     assert_eq!(ran.copied, Vec::<String>::new());
 }
@@ -292,7 +293,7 @@ fn a_screen_with_nothing_to_pick_keeps_the_keys() {
     live.program_prints(b"hello");
     open_hints(&mut live);
     let ran = live.settle();
-    assert!(footer(&ran).is_some_and(|text| text.starts_with("Nothing")));
+    assert_eq!(footer(&ran), Some(NOTHING_FOUND));
     live.keys_sent();
     type_word(&mut live, "as");
     assert!(is_open(&live));
@@ -704,6 +705,21 @@ fn a_toast_raised_since_the_question_was_drawn_holds_enter() {
     let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
     assert_eq!(ran.opened, Vec::<String>::new());
     assert!(is_open(&live));
+    // The frame that refuses already shows the question out from under it.
+    let moved = question(&ran);
+    assert!(moved.y > at.y + 100.0, "{at:?} {moved:?}");
+}
+
+#[test]
+fn a_toast_over_both_sides_is_said_by_the_frame_that_refuses_enter() {
+    let (mut live, _) = asking_at_the_top(short(), false);
+    live.settle();
+    raise_toasts(&live, 5);
+    let ran = live.frame(Vec::new());
+    assert!(offers_enter(&ran), "setup: it was not known yet");
+    let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
+    assert_eq!(ran.opened, Vec::<String>::new());
+    assert_eq!(footer(&ran), Some(COVERED));
 }
 
 #[test]
@@ -729,13 +745,131 @@ fn the_panes_own_search_bar_covers_the_question() {
     assert_eq!(ran.opened, [address]);
 }
 
+/// A pane short enough for the stack of toasts to reach down both its sides.
+fn short() -> Live {
+    let mut live = stacked();
+    resize(&mut live, -0.2);
+    live
+}
+
+const NOTHING_FOUND: &str = "Nothing to pick was found. Esc leaves.";
+const NOTHING_LEFT: &str = "Nothing is left to pick. Esc leaves.";
+const COVERED: &str = "Something covers the address, so it will not be opened. Esc leaves.";
+
+/// Whether the frame's footer offers Enter.
+fn offers_enter(ran: &Ran) -> bool {
+    footer(ran).is_some_and(|text| text.contains("Enter opens it."))
+}
+
+/// Press Enter after `last`, the last drawn frame, and check that it opened
+/// exactly if that frame offered it.
+#[track_caller]
+fn assert_enter_is_as_offered(live: &mut Live, last: &Ran, offered: bool, state: &str) {
+    assert_eq!(offers_enter(last), offered, "{state}: {:?}", footer(last));
+    let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
+    live.stroke(TestKey::ENTER, KeyStroke::Release);
+    assert_eq!(!ran.opened.is_empty(), offered, "{state}");
+    assert_eq!(is_open(live), !offered, "{state}");
+}
+
+/// Open the mode and ask about the link again, after an Enter that opened it.
+fn ask_again(live: &mut Live) -> Ran {
+    open_hints(live);
+    live.settle();
+    type_word(live, "a");
+    live.frame(typed_with(Key::A, "a", Modifiers::SHIFT));
+    live.settle()
+}
+
+#[test]
+fn in_every_state_of_the_question_enter_is_offered_exactly_when_it_works() {
+    let mut live = short();
+    let (mut emulator, rows) = filling(&mut live);
+    let address = format!("https://a.example/{}", "b".repeat(450));
+    let targets = format!("1234 5678 {}", link(&address, "here"));
+    write_row(&mut live, &mut emulator, rows, &targets);
+
+    // Asked and answered in the same frame: no question has been drawn.
+    open_hints(&mut live);
+    let last = live.settle();
+    assert!(!offers_enter(&last), "never drawn");
+    let mut events = typed_with(Key::A, "a", Modifiers::NONE);
+    events.extend(typed_with(Key::A, "a", Modifiers::SHIFT));
+    events.extend([key(Key::Enter, true), key(Key::Enter, false)]);
+    let ran = live.frame(events);
+    assert_eq!(ran.opened, Vec::<String>::new(), "never drawn");
+
+    let last = live.settle();
+    let top = question(&last);
+    live.gui.about_window_open = true;
+    let last = live.settle();
+    assert_enter_is_as_offered(&mut live, &last, false, "a dialog has the keyboard");
+    live.gui.about_window_open = false;
+
+    let last = live.settle();
+    assert_enter_is_as_offered(&mut live, &last, true, "in full");
+
+    ask_again(&mut live);
+    resize(&mut live, -0.2);
+    let last = live.settle();
+    assert!(footer(&last).is_some_and(|text| text.contains("too small")));
+    assert_enter_is_as_offered(&mut live, &last, false, "too small");
+    resize(&mut live, 0.2);
+
+    // One toast is over the top alone.
+    live.settle();
+    raise_toasts(&live, 1);
+    live.settle();
+    let last = live.settle();
+    assert!(a_toast_is_over(&live, top), "setup: {top:?}");
+    assert!(question(&last).y > top.y + 50.0, "setup: moved");
+    assert_enter_is_as_offered(&mut live, &last, true, "covered on one side");
+
+    ask_again(&mut live);
+    raise_toasts(&live, 4);
+    live.settle();
+    let last = live.settle();
+    assert_eq!(footer(&last), Some(COVERED));
+    assert_enter_is_as_offered(&mut live, &last, false, "covered on both sides");
+
+    *live.gui.toasts.borrow_mut() = ToastStack::default();
+    let last = live.frame(Vec::new());
+    assert_eq!(
+        footer(&last),
+        Some(COVERED),
+        "setup: not yet known to be clear"
+    );
+    let last = live.settle();
+    assert_enter_is_as_offered(&mut live, &last, true, "clear again");
+}
+
+#[test]
+fn the_clear_side_is_judged_by_where_the_question_would_be() {
+    // Three toasts reach the question at the bottom of this pane, but stop
+    // well above where the shorter notice would be there.
+    let (mut live, _) = asking_at_the_top(short(), false);
+    live.settle();
+    raise_toasts(&live, 3);
+    live.settle();
+    let last = live.settle();
+    let (rect, _) = grid(&live);
+    let toasts_end = (0..3)
+        .filter_map(|n| {
+            live.ctx
+                .memory(|memory| memory.area_rect(click_area_layer(n).id))
+        })
+        .map(|area| area.bottom())
+        .fold(rect.top(), f32::max);
+    assert!(
+        toasts_end < rect.bottom() - 60.0,
+        "setup: {toasts_end} {rect:?}"
+    );
+    assert_eq!(footer(&last), Some(COVERED));
+}
+
 #[test]
 fn a_question_covered_on_both_sides_is_not_answered_until_it_is_clear() {
-    // A pane short enough for the stack of toasts to reach down both its
-    // sides.
-    let mut short = stacked();
-    resize(&mut short, -0.2);
-    let (mut live, address) = asking_at_the_top(short, false);
+    let (mut live, address) = asking_at_the_top(short(), false);
     let top = question(&live.settle());
     let (rect, _) = grid(&live);
     let bottom = egui::pos2(top.x, rect.bottom() - (top.y - rect.top()));
@@ -748,16 +882,27 @@ fn a_question_covered_on_both_sides_is_not_answered_until_it_is_clear() {
     let ran = live.settle();
     assert!(a_toast_is_over(&live, top), "setup: {top:?}");
     assert!(a_toast_is_over(&live, bottom), "setup: {bottom:?}");
-    assert_eq!(question(&ran), top, "with nowhere to go it stays");
-    assert!(footer(&ran).is_some_and(|text| !text.contains("too small")));
+    assert_eq!(footer(&ran), Some(COVERED));
     let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
     live.stroke(TestKey::ENTER, KeyStroke::Release);
     assert_eq!(ran.opened, Vec::<String>::new());
     assert!(is_open(&live));
 
     *live.gui.toasts.borrow_mut() = ToastStack::default();
-    // The frame that takes the toasts off the screen.
-    live.frame(Vec::new());
+    // The frame that takes the toasts off the screen still counts them, and
+    // asks for another, as nothing else may.
+    let ran = live.frame(Vec::new());
+    assert_eq!(footer(&ran), Some(COVERED), "setup");
+    let ran = live.frame(Vec::new());
+    assert!(
+        live.ctx
+            .repaint_causes()
+            .iter()
+            .any(|cause| cause.file.ends_with("surface.rs") && cause.file.contains("hints")),
+        "{:?}",
+        live.ctx.repaint_causes()
+    );
+    assert_eq!(question(&ran), top);
     let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
     assert_eq!(ran.opened, [address]);
 }
@@ -1022,7 +1167,7 @@ fn a_pane_taken_off_the_screen_leaves() {
 }
 
 #[test]
-fn the_screen_changing_under_a_dialog_leaves_once_the_dialog_has_gone() {
+fn the_screen_changing_under_a_dialog_leaves_the_mode_open() {
     let mut harness = ShowHarness::new();
     let mut live = Live::new(1);
     publish(&mut live, harness.feed(b"1234"));
@@ -1032,9 +1177,234 @@ fn the_screen_changing_under_a_dialog_leaves_once_the_dialog_has_gone() {
     live.settle();
     publish(&mut live, harness.feed(b"\x1b[2J\x1b[Hgone"));
     let ran = live.settle();
-    assert!(is_open(&live), "not while the dialog has the keyboard");
-    assert_eq!(tags(&ran), []);
+    assert!(is_open(&live));
+    assert_nothing_painted(&ran);
     live.gui.about_window_open = false;
-    live.settle();
+    let ran = live.settle();
+    assert!(is_open(&live));
+    assert_eq!(tags(&ran), []);
+    assert_eq!(footer(&ran), Some(NOTHING_LEFT));
+    live.stroke(TestKey::ESCAPE, KeyStroke::Press);
     assert!(!is_open(&live));
+}
+
+// ── Something else has the keyboard ─────────────────────────────
+
+/// Neither a tag nor a footer.
+#[track_caller]
+fn assert_nothing_painted(ran: &Ran) {
+    assert_eq!((tags(ran), footer(ran)), (Vec::new(), None));
+}
+
+/// Open the dialog that renames the tab, which Enter answers.
+fn open_rename(live: &mut Live) -> Ran {
+    live.gui
+        .apply_deferred_action(KeyAction::RenameTab, &mut live.win, window_id());
+    live.settle()
+}
+
+/// Whether hints mode asked for the frame now being drawn, or a later one.
+fn hints_asked_for_a_frame(live: &Live) -> bool {
+    live.ctx
+        .repaint_causes()
+        .iter()
+        .any(|cause| cause.file.ends_with("surface.rs") && cause.file.contains("hints"))
+}
+
+/// What is on screen when something takes the keyboard.
+#[derive(Debug, Clone, Copy)]
+enum Showing {
+    Tags,
+    Question,
+}
+
+/// A window in hints mode, showing `showing`.
+fn showing(program: &[u8], showing: Showing) -> (Live, Ran) {
+    let output = link("https://a.example/x", "here");
+    // Two tabs, so that there is a tab bar to rename one in.
+    let mut live = Live::new(2);
+    live.program_prints([program, output.as_bytes()].concat().as_slice());
+    open_hints(&mut live);
+    live.settle();
+    live.keys_sent();
+    if matches!(showing, Showing::Question) {
+        type_word(&mut live, "a");
+        live.frame(typed_with(Key::A, "a", Modifiers::SHIFT));
+    }
+    let ran = live.settle();
+    match showing {
+        Showing::Tags => assert_eq!(tags(&ran).len(), 1, "setup"),
+        Showing::Question => assert!(offers_enter(&ran), "setup"),
+    }
+    (live, ran)
+}
+
+/// The overlay is back as `before` had it, and a question can be answered.
+fn assert_back(live: &mut Live, before: &Ran, what: Showing) {
+    let ran = live.settle();
+    assert_eq!(tags(&ran), tags(before), "{what:?}");
+    assert_eq!(footer(&ran), footer(before), "{what:?}");
+    if matches!(what, Showing::Question) {
+        let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
+        assert_eq!(ran.opened, ["https://a.example/x"]);
+    }
+}
+
+#[test]
+fn a_dialog_hides_the_overlay_and_its_answer_opens_nothing() {
+    for program in PROGRAMS {
+        for what in [Showing::Tags, Showing::Question] {
+            let context = format!("{program:?}, {what:?}");
+            let (mut live, before) = showing(program, what);
+            let ran = open_rename(&mut live);
+            assert_nothing_painted(&ran);
+            live.frame(Vec::new());
+            assert!(hints_asked_for_a_frame(&live), "{context}");
+
+            let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
+            live.stroke(TestKey::ENTER, KeyStroke::Release);
+            assert_eq!(ran.opened, Vec::<String>::new(), "{context}");
+            assert!(is_open(&live), "{context}");
+            assert_eq!(live.keys_sent(), [], "{context}");
+            assert_back(&mut live, &before, what);
+            assert_eq!(live.keys_sent(), [], "{context}");
+        }
+    }
+}
+
+#[test]
+fn an_enter_in_the_first_frame_after_a_dialog_closes_opens_nothing() {
+    let (mut live, _) = showing(b"", Showing::Question);
+    live.gui.about_window_open = true;
+    let ran = live.settle();
+    assert_nothing_painted(&ran);
+    // Gone before the frame that holds the Enter.
+    live.gui.about_window_open = false;
+    let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
+    assert_eq!(ran.opened, Vec::<String>::new());
+    assert!(offers_enter(&ran), "that frame shows the question");
+    live.stroke(TestKey::ENTER, KeyStroke::Release);
+    let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
+    assert_eq!(ran.opened, ["https://a.example/x"]);
+}
+
+#[test]
+fn the_search_bar_taking_the_keyboard_hides_the_overlay() {
+    for what in [Showing::Tags, Showing::Question] {
+        let (mut live, before) = showing(b"", what);
+        let focused = live.focused();
+        PaneSurface::SearchBar.open(&mut live.pane_mut(focused).view_state);
+        let ran = live.settle();
+        assert_nothing_painted(&ran);
+        let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
+        live.stroke(TestKey::ENTER, KeyStroke::Release);
+        assert_eq!(ran.opened, Vec::<String>::new(), "{what:?}");
+        live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+        live.stroke(TestKey::ESCAPE, KeyStroke::Release);
+        assert!(!live.pane(focused).view_state.search_state.is_open, "setup");
+        assert!(is_open(&live), "{what:?}");
+        assert_back(&mut live, &before, what);
+        assert_eq!(live.keys_sent(), [], "{what:?}");
+    }
+}
+
+// ── When output takes the tags ──────────────────────────────────
+
+/// What a program does that takes every tag.
+#[derive(Debug, Clone, Copy)]
+enum Loss {
+    Cleared,
+    Reflow,
+    OtherScreen,
+}
+
+/// Two panes with every key broadcast to both, the focused one showing a link,
+/// with the first letter of its tag typed, and then `loss`.
+fn emptied(program: &[u8], loss: Loss) -> (Live, Ran) {
+    let mut live = Live::split();
+    live.settle();
+    let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+    emulator.set_win_size(40, 6, 8, 16).expect("a usable size");
+    emulator.handle_incoming_data(program);
+    emulator.handle_incoming_data(link("https://a.example/", "https://a.example/").as_bytes());
+    publish(&mut live, emulator.build_snapshot());
+    live.win.tabs.active_tab_mut().broadcast_input = true;
+    live.settle();
+    open_hints(&mut live);
+    live.settle();
+    let ran = type_word(&mut live, "a");
+    assert!(footer(&ran[0]).is_some(), "setup");
+    live.keys_sent();
+    match loss {
+        Loss::Cleared => emulator.handle_incoming_data(b"\x1b[2J"),
+        Loss::Reflow => emulator.set_win_size(30, 6, 8, 16).expect("a usable size"),
+        Loss::OtherScreen => emulator.handle_incoming_data(b"\x1b[?1049h"),
+    }
+    publish(&mut live, emulator.build_snapshot());
+    let ran = live.settle();
+    (live, ran)
+}
+
+#[test]
+fn keys_typed_after_the_tags_have_gone_reach_nothing() {
+    for program in PROGRAMS {
+        for loss in [Loss::Cleared, Loss::Reflow, Loss::OtherScreen] {
+            let context = format!("{program:?}, {loss:?}");
+            let (mut live, ran) = emptied(program, loss);
+            assert_eq!(tags(&ran), [], "{context}");
+            assert_eq!(footer(&ran), Some(NOTHING_LEFT), "{context}");
+            for events in [
+                typed_with(Key::A, "a", Modifiers::NONE),
+                typed_with(Key::A, "a", Modifiers::SHIFT),
+                typed_with(Key::S, "s", Modifiers::NONE),
+                vec![key(Key::Enter, true), key(Key::Enter, false)],
+            ] {
+                let ran = live.frame(events);
+                assert_eq!(
+                    (ran.copied, ran.opened),
+                    (Vec::new(), Vec::new()),
+                    "{context}"
+                );
+            }
+            type_word(&mut live, "qz");
+            live.stroke(TestKey::ENTER, KeyStroke::Press);
+            live.stroke(TestKey::ENTER, KeyStroke::Release);
+            assert!(is_open(&live), "{context}");
+            assert_eq!(live.keys_sent(), [], "{context}");
+
+            live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+            live.stroke(TestKey::ESCAPE, KeyStroke::Release);
+            assert!(!is_open(&live), "{context}");
+            assert_eq!(live.keys_sent(), [], "{context}");
+            live.stroke(TestKey::letter('q'), KeyStroke::Press);
+            assert!(live.keys_sent().len() >= 2, "{context}");
+        }
+    }
+}
+
+#[test]
+fn a_click_a_wheel_turn_and_a_change_of_pane_leave_an_emptied_mode() {
+    let at = egui::pos2(30.0, 50.0);
+    for leave in [
+        vec![press(at, PointerButton::Primary, true, Modifiers::NONE)],
+        vec![wheel()],
+        Vec::new(),
+    ] {
+        let (mut live, _) = emptied(b"", Loss::Cleared);
+        let hinted = live.focused();
+        assert!(open_in(&live, hinted), "setup");
+        if leave.is_empty() {
+            let other = live
+                .panes
+                .iter()
+                .map(|(id, _)| *id)
+                .find(|id| *id != hinted);
+            live.win.focus_pane_in_active_tab(other.expect("two panes"));
+            live.settle();
+        } else {
+            live.frame(vec![Event::PointerMoved(at)]);
+            live.frame(leave.clone());
+        }
+        assert!(!open_in(&live, hinted), "{leave:?}");
+    }
 }

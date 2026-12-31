@@ -3754,7 +3754,8 @@ By the orchestrator, 2026-12-31.
 - **`R82.3` — a target is what was on screen when the mode opened, followed by `RowNumber`.** A tag goes when
   its text is no longer there. No tag is ever added, moved or ranked again: a tag that changes meaning under
   the user's fingers is worse than one that disappears. The mode closes on a reflow, a change of screen or
-  pane, and when no tag is left. Closing on any output would make it useless beside a spinner.
+  pane, and when no tag is left. Closing on any output would make it useless beside a spinner. **When it closes
+  was amended by `R82.15`.**
 - **`R82.4` — the tag copies; Shift on the second letter opens a link. Confirmed by the maintainer,
   2026-12-31,** over opening by default as kitty does. A mistyped tag must not launch anything. The choice
   stays one branch.
@@ -3783,6 +3784,16 @@ By the orchestrator, 2026-12-31.
   hold 52,428 of them. The footer tells "more targets than tags" from "not everything was searched".
 - **`R82.14` — clean room.** The detectors come from the data formats alone. kitty is GPLv3 and freminal is MIT, so
   no pattern of kitty's is read or used, including any that a web search shows.
+- **`R82.15` — amends `R82.3`: output never closes the mode.** When the last tag goes, on a reflow, and on a change
+  of screen, the tags go, the mode stays open, and the footer says that nothing is left to pick. Only Escape, a
+  click, a scroll or a change of pane closes it, besides picking something. Closing it because of output puts the
+  user's next key into the shell, which is the fault that Tasks 266 and 267 fixed in this version: a program that
+  clears the screen between the two letters of a tag would make the second one a shell command. The cost is one key
+  to leave an empty mode. **Flagged for the maintainer, and reversible:** the old behaviour is a small change.
+- **`R82.16` — the footer offers Enter only when Enter works** (orchestrator). When something covers the address on
+  both sides of the pane, the footer says that instead of the question.
+  By the same rule (lead), hints mode draws nothing while something else, such as a dialog, has the keyboard: typing a
+  tag or pressing Enter would not do what it says. It is drawn again when the keyboard comes back.
 
 ### Task 82 subtasks
 
@@ -3800,15 +3811,16 @@ cargo machete
 cargo xtask check-docs
 ```
 
-| #    | Deliverable                                 | Status      |
-| ---- | ------------------------------------------- | ----------- |
-| 82.1 | Detectors for the new kinds                 | Done        |
-| 82.2 | Targets from a snapshot, and what they cost | Done        |
-| 82.3 | Tags, typed keys and following the text     | Done        |
-| 82.4 | The surface: labels, footer, keyboard       | Done        |
-| 82.5 | The action, its shortcut, copy and open     | Done        |
-| 82.6 | Fuzz target (after Task 269, `R82.8`)       | Planned     |
-| 82.7 | Docs, changelog, branch review              | Planned     |
+| #     | Deliverable                                            | Status      |
+| ----- | ------------------------------------------------------ | ----------- |
+| 82.1  | Detectors for the new kinds                            | Done        |
+| 82.2  | Targets from a snapshot, and what they cost            | Done        |
+| 82.3  | Tags, typed keys and following the text                | Done        |
+| 82.4  | The surface: labels, footer, keyboard                  | Done        |
+| 82.5  | The action, its shortcut, copy and open                | Done        |
+| 82.C2 | A mode that output cannot close, and a truthful footer | Done        |
+| 82.6  | Fuzz target (after Task 269, `R82.8`)                  | Planned     |
+| 82.7  | Docs, changelog, branch review                         | Planned     |
 
 #### 82.1 — Detectors for the new kinds
 
@@ -3999,7 +4011,7 @@ cargo xtask check-docs
     says so instead of asking, and Enter then does nothing.
   - An address that something is drawn over was not shown in full. A program can raise a toast with words of its own,
     and the pane's search bar can be on the same side. If the question is covered, it moves to the other side of the
-    pane; if it is covered on both, Enter does nothing until it is clear.
+    pane; if it is covered on both, Enter does nothing until it is clear, and the footer says so (`R82.16`).
 - **Input:** one function turns the frame's events into `HintInput`s. A letter comes from a text event. Its Shift
   state and whether it is a repeat come from the key press just before it; text with no key press before it was
   carried over from an earlier frame, and is a first press without Shift. A letter that is not ASCII is replaced
@@ -4031,6 +4043,18 @@ cargo xtask check-docs
   through the palette with nothing bound. Each ends at the clipboard and at the open request, which the test
   captures so that no browser starts, and **asserts that the program in the pane received nothing.**
 
+#### 82.C2 — A mode that output cannot close, and a truthful footer
+
+- **Found:** `Q82.9`, and the orchestrator's reading of the report on 82.5. **Impact:** a key typed for a tag could
+  reach the shell; the footer offered an Enter that did nothing.
+- **Scope:** `freminal/src/gui/hints/`. **Scheduled:** before 82.7.
+- **Change:** `R82.15` and `R82.16`. What the footer says stays true as the screen changes: one that opened with
+  nothing to pick does not claim that nothing can be picked now, and once the tags have gone it gives no count of
+  targets without one.
+- **Tests:** for each of the last tag going, a reflow and a change of screen: typed letters, Enter included, reach
+  no program, nothing is copied, and Escape still leaves. In every state of the question, whether the footer offers
+  Enter and whether Enter opens agree.
+
 #### 82.6 — Fuzz target
 
 - **After Task 269 merges (`R82.8`).** **Files:** `fuzz/`, and `xtask/src/fuzz/` if a dictionary is added.
@@ -4039,12 +4063,49 @@ cargo xtask check-docs
   window and do not share a cell; that every limit holds; that the detectors read no more than `MAX_READS_PER_BYTE`; and
   that `Shown` is never said of other text.
 - **Seeds:** one for each kind and edge. A test asserts that each committed seed produces the target it is for.
+- **From Task 269** (orchestrator, 2026-12-31):
+  - A seed that is meant to be refused is listed with the error it is expected to give, as config seeds are in
+    `fuzz/src/config_toml.rs`. Otherwise `fuzz-replay` fails.
+  - Work is counted, not timed, on the model of `consumer_work`. That counter does not see inside the precompiled
+    standard library, so it misses the comparing and hashing of long strings. Comparing re-sent link addresses is
+    the costliest case found in 82.2, so this target must not claim to bound it. 82.6 names what does.
 
 #### 82.7 — Docs, changelog, branch review
 
 - **Files:** `docs/`, `changelog.d/hints-mode.toml`, this section.
 - **Change:** user documentation, with `R82.12` stated; the changelog entry; hands-on steps for the maintainer;
-  `ci`, `check-windows`, `check-macos`, `site-data`, `changelog check`; a review of the whole branch.
+  `ci`, `check-windows`, `check-macos`, `site-data`, `changelog check`; Callgrind on the code that runs while the
+  mode is closed.
+- **Two reviews, by plan** (orchestrator): 82.7 starts before Task 269 merges. The first covers the whole branch
+  without 82.6. The second covers the fuzz target alone, and says so.
+
+### Task 82 hands-on steps
+
+**No one has seen any of this on screen yet.** It is known from tests that draw frames without a window. For the
+maintainer's validation run of v0.14.0. All of it is new.
+
+**Setup.** Paste both lines at once. The `clear` takes the command itself off the screen:
+
+```sh
+clear; printf 'https://example.com/a 192.0.2.7 fe80::1 deadbeef1 12345\n'; \
+  printf '\033]8;;https://example.com/hidden\033\\a link with other text\033]8;;\033\\\n'
+```
+
+1. **Look.** _Do:_ press `Ctrl+Shift+E`, over a light theme and over a dark one. _Expect:_ a tag on each of the six
+   targets (the prompt may add more), each on the first
+   cell of its target, none taller than a row, all easy to read, and a footer that hides none of them.
+2. **Copy.** _Do:_ type the tag on `192.0.2.7`, then paste. _Expect:_ a "Copied to clipboard" notice, the address at the
+   prompt, and nothing of the tag there.
+3. **Open.** _Do:_ enter the mode and type the tag of the first link with Shift on the second letter. _Expect:_ the
+   browser opens it at once.
+4. **Confirm.** _Do:_ the same with "a link with other text". _Expect:_ the footer shows
+   `https://example.com/hidden` and the browser opens it only after Enter. Escape opens nothing.
+5. **Output while it is open.** _Do:_ run `sleep 5; clear`, enter the mode before the screen clears, type one letter,
+   wait, and type more letters and Enter. _Expect:_ the tags go, the footer says that nothing is left to pick, and the
+   shell gets none of it. Escape leaves. **This is `R82.15`, which is yours to reverse.**
+6. **Leave.** _Do:_ enter the mode and click in the pane; again, and turn the wheel; again, and focus another pane.
+   _Expect:_ each leaves, and does nothing else on the first two.
+7. **The palette.** _Do:_ press `Ctrl+Shift+P`, type `hints`, press Enter and pick a tag. _Expect:_ as in step 2.
 
 ---
 

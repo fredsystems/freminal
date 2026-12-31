@@ -111,7 +111,7 @@ fn confirming() -> (TerminalEmulator, TerminalSnapshot, HintsState) {
     let (emu, snapshot, mut state) = opened(&link("https://real.example/x", "harmless text"));
     assert_eq!(pick_aa(&mut state, HintShift::Down), HintEffect::Stay);
     assert_confirming(&state, "https://real.example/x");
-    state.question_drawn(QuestionView::InFull(Rect::ZERO));
+    state.question_drawn(QuestionView::Asked(Rect::ZERO));
     (emu, snapshot, state)
 }
 
@@ -141,7 +141,7 @@ fn a_screen_without_targets_has_no_tags_and_stays_open() {
     assert_eq!(first_press(&mut state, key('a')), HintEffect::Stay);
     assert_eq!(state.typed(), None);
     let next = feed(&mut emu, " and 12345 arrives");
-    assert_eq!(state.follow(&next), HintEffect::Stay);
+    state.follow(&next);
     assert_eq!(state.looks, 1, "setup: the change was looked at");
     assert_eq!(tags(&state), pairs(&[]), "no tag is ever added");
 }
@@ -297,14 +297,16 @@ fn enter_does_nothing_while_choosing() {
 fn enter_answers_only_a_question_the_last_frame_showed() {
     let (_, _, mut state) = confirming();
     for view in [
-        QuestionView::NotShown,
-        QuestionView::InFull(Rect::ZERO),
-        QuestionView::NotShown,
+        QuestionView::NotDrawn,
+        QuestionView::TooSmall,
+        QuestionView::Covered,
+        QuestionView::Asked(Rect::ZERO),
+        QuestionView::Covered,
     ] {
         state.question_drawn(view);
         let effect = first_press(&mut state, HintKey::Enter);
         let opened = matches!(effect, HintEffect::Open(_));
-        assert_eq!(opened, matches!(view, QuestionView::InFull(_)), "{view:?}");
+        assert_eq!(opened, matches!(view, QuestionView::Asked(_)), "{view:?}");
         assert_confirming(&state, "https://real.example/x");
     }
 }
@@ -454,7 +456,7 @@ fn a_tag_goes_with_its_text_and_the_others_stay_as_they_were() {
         pairs(&[("sa", "1111"), ("as", "2222"), ("aa", "3333")])
     );
     let next = feed(&mut emu, "\x1b[2;1Hgone");
-    assert_eq!(state.follow(&next), HintEffect::Stay);
+    state.follow(&next);
     assert_eq!(tags(&state), pairs(&[("sa", "1111"), ("aa", "3333")]));
     assert_eq!(state.untagged(), 0);
 }
@@ -465,7 +467,7 @@ fn a_typed_letter_stays_when_every_tag_that_starts_with_it_goes() {
     first_press(&mut state, key('s'));
     assert_eq!(state.typed(), Some('s'), "setup");
     let next = feed(&mut emu, "\x1b[1;1Hgone");
-    assert_eq!(state.follow(&next), HintEffect::Stay);
+    state.follow(&next);
     assert_eq!(tags(&state), pairs(&[("as", "2222"), ("aa", "3333")]));
     assert_eq!(state.typed(), Some('s'));
     assert_eq!(first_press(&mut state, key('a')), HintEffect::Stay);
@@ -479,50 +481,74 @@ fn a_typed_letter_stays_when_every_tag_that_starts_with_it_goes() {
 }
 
 #[test]
-fn the_mode_closes_when_the_last_tag_goes() {
+fn the_last_tag_goes_and_the_mode_still_takes_its_keys() {
     let (mut emu, _, mut state) = opened("1111\r\n2222");
     let next = feed(&mut emu, "\x1b[1;1Hgone");
-    assert_eq!(state.follow(&next), HintEffect::Stay);
+    state.follow(&next);
     assert_eq!(state.tagged().len(), 1, "setup");
+    first_press(&mut state, key('a'));
     let next = feed(&mut emu, "\x1b[2;1Hgone");
-    assert_eq!(state.follow(&next), HintEffect::Close);
+    state.follow(&next);
+    assert_eq!(tags(&state), pairs(&[]));
+    for typed in [key('a'), shifted('a'), HintKey::Enter, HintKey::Backspace] {
+        assert_eq!(
+            first_press(&mut state, typed),
+            HintEffect::Stay,
+            "{typed:?}"
+        );
+    }
+    assert_eq!(first_press(&mut state, HintKey::Escape), HintEffect::Close);
 }
 
 #[test]
-fn the_mode_closes_on_a_reflow() {
+fn a_reflow_takes_every_tag() {
     let (mut emu, first, mut state) = opened("1111");
     let _ = emu.set_win_size(30, 6, 8, 16);
     let next = emu.build_snapshot();
     assert!(next.reflow_latest > state.reflow, "setup: it reflowed");
-    assert_eq!(state.follow(&next), HintEffect::Close);
+    state.follow(&next);
+    assert_eq!(tags(&state), pairs(&[]));
 
-    // A reflow that leaves every target where it was closes the mode too.
+    // A reflow that leaves every target where it was takes them too, and they
+    // stay gone.
     let mut state = open(&first);
-    let mut unmoved = first;
+    let mut unmoved = first.clone();
     unmoved.reflow_latest = next.reflow_latest;
-    assert_eq!(state.follow(&unmoved), HintEffect::Close);
+    state.follow(&unmoved);
+    assert_eq!(tags(&state), pairs(&[]));
+    state.follow(&first);
+    assert_eq!(tags(&state), pairs(&[]));
 }
 
 #[test]
-fn the_mode_closes_on_a_change_of_screen() {
+fn a_change_of_screen_takes_every_tag_for_good() {
     let (mut emu, first, mut state) = opened("1111");
     let next = feed(&mut emu, "\x1b[?1049h1111");
     assert_eq!(next.active_screen, BufferType::Alternate, "setup");
     assert_eq!(next.reflow_latest, state.reflow, "setup: no reflow");
-    assert_eq!(state.follow(&next), HintEffect::Close);
+    state.follow(&next);
+    assert_eq!(tags(&state), pairs(&[]));
+    let back = feed(&mut emu, "\x1b[?1049l");
+    assert_eq!(back.active_screen, first.active_screen, "setup");
+    state.follow(&back);
+    assert_eq!(tags(&state), pairs(&[]));
 
     // The screen alone is enough.
     let mut state = open(&first);
-    let mut other = first;
+    let mut other = first.clone();
     other.active_screen = BufferType::Alternate;
-    assert_eq!(state.follow(&other), HintEffect::Close);
+    state.follow(&other);
+    assert_eq!(tags(&state), pairs(&[]));
+    state.follow(&first);
+    assert_eq!(tags(&state), pairs(&[]));
 }
 
 #[test]
-fn the_mode_closes_on_a_change_of_screen_even_with_nothing_tagged() {
+fn a_change_of_screen_with_nothing_tagged_leaves_the_mode_taking_keys() {
     let (mut emu, _, mut state) = opened("plain");
     let next = feed(&mut emu, "\x1b[?1049h");
-    assert_eq!(state.follow(&next), HintEffect::Close);
+    state.follow(&next);
+    assert_eq!(first_press(&mut state, key('a')), HintEffect::Stay);
 }
 
 #[test]
@@ -531,7 +557,7 @@ fn unrelated_output_leaves_the_mode_and_its_tags() {
     let before = tags(&state);
     for frame in ["\rspin |", "\rspin /", "\rspin -"] {
         let next = feed(&mut emu, frame);
-        assert_eq!(state.follow(&next), HintEffect::Stay);
+        state.follow(&next);
     }
     assert_eq!(state.looks, 3, "setup: each frame changed the text");
     assert_eq!(tags(&state), before);
@@ -552,7 +578,8 @@ fn nothing_on_screen_ends_a_confirmation() {
         } else {
             feed(&mut emu, output)
         };
-        assert_eq!(state.follow(&next), HintEffect::Stay, "{output:?}");
+        state.follow(&next);
+        assert_eq!(state.tagged().len(), 1, "{output:?}");
         assert_confirming(&state, "https://real.example/x");
         assert_eq!(
             first_press(&mut state, HintKey::Enter),
@@ -570,7 +597,7 @@ fn a_link_changed_under_the_same_text_loses_its_tag() {
         &format!("\r{}", link("https://two.example", "same")),
     );
     assert_eq!(next.visible_chars, first.visible_chars, "setup: same text");
-    assert_eq!(state.follow(&next), HintEffect::Stay);
+    state.follow(&next);
     assert_eq!(tags(&state), pairs(&[("aa", "5555")]));
 }
 
@@ -583,17 +610,17 @@ fn an_unchanged_screen_is_not_looked_at() {
         "setup: the text is shared"
     );
     for snapshot in [&first, &again] {
-        assert_eq!(state.follow(snapshot), HintEffect::Stay);
+        state.follow(snapshot);
     }
     assert_eq!(state.looks, 0);
     let moved_cursor = feed(&mut emu, "\r");
     assert_eq!(moved_cursor.cursor_pos.x, 0, "setup: the cursor moved");
-    assert_eq!(state.follow(&moved_cursor), HintEffect::Stay);
+    state.follow(&moved_cursor);
     assert_eq!(state.looks, 0, "the cursor is not the text");
 
     let next = feed(&mut emu, "\r\nx");
-    assert_eq!(state.follow(&next), HintEffect::Stay);
-    assert_eq!(state.follow(&next), HintEffect::Stay);
+    state.follow(&next);
+    state.follow(&next);
     assert_eq!(state.looks, 1, "a change is looked at once");
 }
 
@@ -602,12 +629,12 @@ fn new_text_or_new_tags_alone_are_looked_at() {
     let (_, first, mut state) = opened("1111");
     let mut text = first.clone();
     text.visible_chars = Arc::new(first.visible_chars.to_vec());
-    assert_eq!(state.follow(&text), HintEffect::Stay);
+    state.follow(&text);
     assert_eq!(state.looks, 1);
 
     let mut format = text.clone();
     format.visible_tags = Arc::new(first.visible_tags.to_vec());
-    assert_eq!(state.follow(&format), HintEffect::Stay);
+    state.follow(&format);
     assert_eq!(state.looks, 2);
 }
 
@@ -616,7 +643,8 @@ fn a_window_that_moves_over_the_same_text_is_looked_at() {
     let (_, first, mut state) = opened("1111");
     let mut moved = first.clone();
     moved.row_base = first.row_base.saturating_add(1);
-    assert_eq!(state.follow(&moved), HintEffect::Close);
+    state.follow(&moved);
+    assert_eq!(tags(&state), pairs(&[]));
     assert_eq!(state.looks, 1);
 
     // So is one that holds fewer rows from the same first row.
@@ -628,7 +656,7 @@ fn a_window_that_moves_over_the_same_text_is_looked_at() {
         "setup: there is a row to take away"
     );
     shorter.row_offsets = Arc::new(offsets);
-    let _ = state.follow(&shorter);
+    state.follow(&shorter);
     assert_eq!(state.looks, 1);
 }
 
@@ -645,7 +673,7 @@ fn scrolling_over_rows_that_read_the_same_takes_the_tags_of_the_rows_left() {
         scrolled.visible_chars, live.visible_chars,
         "setup: same text"
     );
-    assert_eq!(state.follow(&scrolled), HintEffect::Stay);
+    state.follow(&scrolled);
     assert_eq!(state.looks, 1);
     let left: Vec<String> = tags(&state).into_iter().map(|(tag, _)| tag).collect();
     // The bottom row left the window; the row that came in gets no tag.
@@ -661,7 +689,7 @@ fn extra_rows_flattened_above_the_window_are_looked_at() {
     emu.set_requested_scroll_window(0, 2);
     let extended = emu.build_snapshot();
     assert_eq!(extended.window_extra_rows, 2, "setup");
-    assert_eq!(state.follow(&extended), HintEffect::Stay);
+    state.follow(&extended);
     assert_eq!(state.looks, 1);
     assert_eq!(tags(&state), before);
 }

@@ -5,17 +5,24 @@
 
 //! What the footer of hints mode says, in words.
 
-use super::{HintRefusal, HintStage, HintsState, address::MAX_CONFIRM_TARGET_BYTES};
+use super::{
+    HintRefusal, HintStage, HintsState, OpenedOn, Question, QuestionView,
+    address::MAX_CONFIRM_TARGET_BYTES,
+};
 use crate::gui::link_open::LinkRefusal;
 use freminal_terminal_emulator::hints::HintSearch;
 
 const HOW_TO: &str = "Type a tag to copy it. Shift on its second letter opens a link. Esc leaves.";
-const NOTHING: &str = "Nothing on the screen can be picked. Esc leaves.";
+// Both stay true for as long as they are shown: no tag is ever added.
+const NOTHING_FOUND: &str = "Nothing to pick was found. Esc leaves.";
+const NOTHING_LEFT: &str = "Nothing is left to pick. Esc leaves.";
 const PARTLY_SEARCHED: &str = "The screen holds more than was searched.";
 const QUESTION: &str = "Open this address?";
 const ANSWERS: &str = "Enter opens it. Esc leaves.";
 /// Said in place of a question that the pane has no room for.
-pub(super) const TOO_SMALL: &str = "The pane is too small to show the address. Esc leaves.";
+const TOO_SMALL: &str = "The pane is too small to show the address. Esc leaves.";
+/// Said in place of a question that something is over.
+const COVERED: &str = "Something covers the address, so it will not be opened. Esc leaves.";
 
 /// The side of the pane the footer is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,32 +46,46 @@ impl FooterSide {
 /// The footer's text, a line to each thing said.
 pub(super) fn footer_text(state: &HintsState) -> String {
     match state.stage() {
-        HintStage::Confirming(question) => {
-            let shown = &question.shown;
-            let cut = if shown.cut == 0 {
-                String::new()
-            } else {
-                format!("\n(and {} more characters)", shown.cut)
-            };
-            format!("{QUESTION}\n{}{cut}\n{ANSWERS}", shown.text)
-        }
+        HintStage::Confirming(question) => match question.view {
+            QuestionView::NotDrawn | QuestionView::Asked(_) => asking(question),
+            QuestionView::TooSmall => TOO_SMALL.to_owned(),
+            QuestionView::Covered => COVERED.to_owned(),
+        },
         HintStage::Choosing => choosing(state),
     }
 }
 
-fn choosing(state: &HintsState) -> String {
-    let mut lines = Vec::new();
-    if state.tagged().is_empty() {
-        lines.push(NOTHING.to_owned());
+/// The question in full, with the address and the answers to it.
+pub(super) fn asking(question: &Question) -> String {
+    let shown = &question.shown;
+    let cut = if shown.cut == 0 {
+        String::new()
     } else {
-        lines.push(HOW_TO.to_owned());
+        format!("\n(and {} more characters)", shown.cut)
+    };
+    format!("{QUESTION}\n{}{cut}\n{ANSWERS}", shown.text)
+}
+
+fn choosing(state: &HintsState) -> String {
+    let refused = state
+        .refusal()
+        .map(|refusal| format!("Not opened: {}.", reason(refusal)));
+    if state.tagged().is_empty() {
+        // With no tags there is no letter to take back and nothing to count.
+        let nothing = match state.opened_on {
+            OpenedOn::Nothing => NOTHING_FOUND,
+            OpenedOn::Targets => NOTHING_LEFT,
+        };
+        return std::iter::once(nothing.to_owned())
+            .chain(refused)
+            .collect::<Vec<_>>()
+            .join("\n");
     }
+    let mut lines = vec![HOW_TO.to_owned()];
     if let Some(letter) = state.typed() {
         lines.push(format!("First letter: {letter}. Backspace takes it back."));
     }
-    if let Some(refusal) = state.refusal() {
-        lines.push(format!("Not opened: {}.", reason(refusal)));
-    }
+    lines.extend(refused);
     match state.search() {
         HintSearch::Complete if state.untagged() > 0 => {
             lines.push(format!("{} more have no tag.", state.untagged()));
@@ -127,8 +148,30 @@ mod tests {
     }
 
     #[test]
-    fn it_says_that_nothing_can_be_picked() {
-        assert_eq!(footer_text(&opened(40, 4, "hello")), NOTHING);
+    fn it_says_that_nothing_was_found() {
+        let mut state = opened(40, 4, "hello");
+        state.search = HintSearch::Incomplete;
+        assert_eq!(footer_text(&state), NOTHING_FOUND);
+    }
+
+    #[test]
+    fn once_the_tags_have_gone_it_says_only_that_and_a_refusal() {
+        let mut state = opened(40, 4, "1234");
+        typed(&mut state, HintKey::Letter('a', HintShift::Up));
+        state.tagged.clear();
+        state.untagged = 7;
+        for search in [HintSearch::Complete, HintSearch::Incomplete] {
+            state.search = search;
+            assert_eq!(footer_text(&state), NOTHING_LEFT, "{search:?}");
+        }
+        state.refusal = Some(HintRefusal::TooLongToShow);
+        assert_eq!(
+            footer_text(&state),
+            format!(
+                "{NOTHING_LEFT}\nNot opened: {}.",
+                reason(HintRefusal::TooLongToShow)
+            )
+        );
     }
 
     #[test]

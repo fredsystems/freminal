@@ -6,12 +6,12 @@
 //! The state behind hints mode: which target has which two-letter tag, what a
 //! typed key does, and which tags go as the screen changes.
 //!
-//! Nothing here reads input, draws or copies: [`HintsState::handle`] and
-//! [`HintsState::follow`] answer with a [`HintEffect`] for [`surface`] to carry
-//! out.
+//! Nothing here reads input, draws or copies: [`HintsState::handle`] answers
+//! with a [`HintEffect`] for [`surface`] to carry out.
 //!
-//! The mode stays open while output arrives, so a tag keeps its meaning for as
-//! long as it exists: tags are given out once, and are only ever taken away.
+//! Output never closes the mode: the letter typed next would reach the
+//! program. A tag keeps its meaning for as long as it exists: tags are given
+//! out once, and are only ever taken away.
 
 use std::sync::Arc;
 
@@ -122,9 +122,7 @@ pub enum HintStage {
     /// For the user to confirm that an address is to be opened.
     ///
     /// The question is about the address, which is held here, and no longer
-    /// about the screen. If a change on screen ended the mode here, the Enter
-    /// meant as the answer would go to the program and run whatever is typed
-    /// at its prompt.
+    /// about the screen, so the screen is not followed.
     Confirming(Question),
 }
 
@@ -137,19 +135,22 @@ pub struct Question {
     view: QuestionView,
 }
 
-/// What the last drawn frame showed of a question.
+/// What the last drawn frame showed of a question. It decides both what the
+/// footer says and whether Enter opens.
 ///
 /// Only a question that was seen can be answered. One frame can hold both the
-/// letter that asks and an Enter typed for something else, and a pane can be
-/// too small for the question.
+/// letter that asks and an Enter typed for something else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuestionView {
-    /// It has not been drawn, there was no room for all of it, or something
-    /// is over it.
-    NotShown,
-    /// All of it was drawn, with its text here. It was seen unless something
-    /// is drawn over that.
-    InFull(Rect),
+    /// It has not been drawn.
+    NotDrawn,
+    /// The pane has no room for all of it.
+    TooSmall,
+    /// Something is over it, on both sides of the pane.
+    Covered,
+    /// All of it was drawn, offering Enter, with its text here. It was seen
+    /// unless something is drawn over that.
+    Asked(Rect),
 }
 
 /// Whether Shift was down with a letter.
@@ -223,6 +224,13 @@ const fn pick_for(shift: HintShift) -> Pick {
     }
 }
 
+/// Whether there was anything to pick when the mode opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenedOn {
+    Targets,
+    Nothing,
+}
+
 /// The parts of a snapshot that decide whether a target is still shown.
 ///
 /// The text and the tags are held, not only their addresses, so that a new
@@ -269,8 +277,7 @@ pub struct HintsState {
     /// Where the footer is, once it has been drawn.
     footer_side: Option<FooterSide>,
     refusal: Option<HintRefusal>,
-    /// How many targets had a tag when the mode opened.
-    opened_with: usize,
+    opened_on: OpenedOn,
     screen: BufferType,
     reflow: ReflowGeneration,
     seen: Seen,
@@ -305,7 +312,11 @@ impl HintsState {
         tagged.reverse();
         Self {
             untagged: count.saturating_sub(tagged.len()),
-            opened_with: tagged.len(),
+            opened_on: if tagged.is_empty() {
+                OpenedOn::Nothing
+            } else {
+                OpenedOn::Targets
+            },
             tagged,
             search: found.search,
             typed: None,
@@ -383,7 +394,7 @@ impl HintsState {
         match (input.key, &self.stage) {
             (HintKey::Escape, _) => HintEffect::Close,
             (HintKey::Enter, HintStage::Confirming(question))
-                if matches!(question.view, QuestionView::InFull(_)) =>
+                if matches!(question.view, QuestionView::Asked(_)) =>
             {
                 HintEffect::Open(question.address.url.clone())
             }
@@ -400,25 +411,25 @@ impl HintsState {
         }
     }
 
-    /// Drop the targets that `snapshot` no longer shows.
+    /// Drop the targets that `snapshot` no longer shows, and all of them on a
+    /// change of screen or any reflow (some only move rows, and are not told
+    /// apart). The mode stays open, with no tags if none are left.
     ///
-    /// The mode closes on a change of screen, on any reflow (some only move
-    /// rows, and are not told apart), and when the last tag goes. None of this
-    /// happens while [`HintStage::Confirming`]. A caller that cannot close the
-    /// mode yet is told again on each later call.
+    /// The targets are not followed while [`HintStage::Confirming`].
     ///
     /// The first letter typed is kept even when no tag starts with it any
     /// more: the letter typed next was meant as a second letter.
-    pub fn follow(&mut self, snapshot: &TerminalSnapshot) -> HintEffect {
+    pub fn follow(&mut self, snapshot: &TerminalSnapshot) {
         if matches!(self.stage, HintStage::Confirming(_)) {
-            return HintEffect::Stay;
+            return;
         }
         if snapshot.active_screen != self.screen || snapshot.reflow_latest > self.reflow {
-            return HintEffect::Close;
+            self.tagged.clear();
+            return;
         }
         let seen = Seen::of(snapshot);
         if seen.is_same_as(&self.seen) {
-            return self.after_losses();
+            return;
         }
         self.seen = seen;
         #[cfg(test)]
@@ -431,18 +442,6 @@ impl HintsState {
         let mut shown = shown.into_iter();
         self.tagged
             .retain(|_| shown.next() == Some(HintPresence::Shown));
-
-        self.after_losses()
-    }
-
-    /// Close once every tag that was given out has gone. A mode that opened
-    /// with none stays open.
-    const fn after_losses(&self) -> HintEffect {
-        if self.tagged.is_empty() && self.opened_with > 0 {
-            HintEffect::Close
-        } else {
-            HintEffect::Stay
-        }
     }
 
     /// Act on a letter, in lower case, while choosing.
@@ -489,7 +488,7 @@ impl HintsState {
                     self.stage = HintStage::Confirming(Question {
                         address,
                         shown,
-                        view: QuestionView::NotShown,
+                        view: QuestionView::NotDrawn,
                     });
                     HintEffect::Stay
                 }
