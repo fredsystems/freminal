@@ -3744,15 +3744,18 @@ By the orchestrator, 2026-12-31.
   charge every user for every changed row and need a new snapshot field. The cost that remains is real: the
   user waits for this scan. 82.2 measures it before any UI exists, and a hostile window that does not fit in
   a frame goes back to the orchestrator.
-- **`R82.2` — no file paths.** The guard under "Not activated" is newer and more specific than B.3. The
-  detectors are a registry, so that a later task can add a kind by adding an entry. The question is with the
-  maintainer.
+- **`R82.2` — no file paths. Confirmed by the maintainer, 2026-12-31:** path detection stays with Task 83a. The
+  guard under "Not activated" is newer and more specific than B.3. **The detectors are a registry because of
+  this.** An audit of whether to expand auto-detection at all is under way, and file paths may come out of it
+  as a kind registered for hints, not as detection that always runs. A new kind must then be one variant and
+  one entry, with no change to the search, the targets, the tags or the surface.
 - **`R82.3` — a target is what was on screen when the mode opened, followed by `RowNumber`.** A tag goes when
   its text is no longer there. No tag is ever added, moved or ranked again: a tag that changes meaning under
   the user's fingers is worse than one that disappears. The mode closes on a reflow, a change of screen or
   pane, and when no tag is left. Closing on any output would make it useless beside a spinner.
-- **`R82.4` — the tag copies; Shift on the second letter opens a link. PROVISIONAL, with the maintainer.** A
-  mistyped tag must not launch anything. The choice is one branch, so that reversing it is a small change.
+- **`R82.4` — the tag copies; Shift on the second letter opens a link. Confirmed by the maintainer,
+  2026-12-31,** over opening by default as kitty does. A mistyped tag must not launch anything. The choice
+  stays one branch.
 - **`R82.5` — opening shows the address and waits for Enter when a link's text differs from its address.**
   Escape cancels. Copying takes the address. The confirmation is part of the hints surface, not a new dialog.
 - **`R82.6` — tags are always two letters,** home row first, given to the targets nearest the bottom first. A
@@ -3805,7 +3808,9 @@ cargo xtask check-docs
 - **Types:** `HintKind { Ipv6, Ipv4, Hash, Number }`; `HintMatch { kind, byte_start, byte_end }`, half open.
   A private `Detector` holds a kind, `in_run: fn(u8) -> bool`, `max_run_bytes` and
   `accept: fn(&[u8]) -> Option<usize>`, which returns how many bytes from the run's start are the match.
-  `DETECTORS` lists them in order of precedence, as `HintKind` does. A new kind is a variant and an entry.
+  `DETECTORS` lists them in order of precedence, as `HintKind` does. A new kind is a variant and an entry
+  (`R82.2`): the size of the stack buffer is worked out from `DETECTORS`, and no code outside a kind's own
+  entry names that kind.
 - **Functions:** `find_hints_bytes(&[u8]) -> Vec<HintMatch>`, a call of
   `find_hints_with(len, byte_at: impl FnMut(usize) -> u8)`. The second is public so that a test or a fuzz
   target can count the reads. `MAX_READS_PER_BYTE` is 4 for each detector.
@@ -3833,7 +3838,8 @@ cargo xtask check-docs
   reported; each precedence; text around a match (`pid=12345,` `127.0.0.1:8080` `[::1]:8080` `(abc1234)`
   `│abc1234│`). The reads are counted for at least: one run of 1 MB, single-byte runs, a run of dots, digits
   then dots, `:` and `%` alone, and matches packed as close as they can be. A count at two lengths shows that
-  it is linear.
+  it is linear. The search takes the list of detectors as an argument inside the module, and a test runs it
+  with a kind of detector that is not registered, to show that adding one needs no other change.
 - **Known misses, stated in the module's documentation:** an abbreviated hash with no letter is a number, and
   one with no digit is not found.
 
