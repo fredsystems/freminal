@@ -7848,6 +7848,9 @@ snapshots and kept asking the pane a question (a copy of its text for the search
 - **`R275.4`** (orchestrator) — `275.C1` is fixed in this task, in a commit of its own.
 - **`R275.5`** (orchestrator) — when the user closes a pane during the drain, the rest of its output may go unrecorded. It
   was recorded before. Closing a running pane already works that way. The changelog must say it in users' terms.
+- **`R275.6`** (orchestrator) — four comments in `freminal-terminal-emulator` and one sentence in
+  `KITTY_PROTOCOL_REFERENCE.md` said that nothing can hold an ended program's output again. They are corrected here, prose
+  only. The cost of the second round (a background job can about double the drain) goes in the changelog too.
 
 **The drain waits only on its own output queue, always with a limit, and recording from it never waits for the disk.** So
 this is not `B.130`, and the two must not be merged.

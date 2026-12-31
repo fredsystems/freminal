@@ -3655,8 +3655,10 @@ Caps and resources:
   from then on (parsed, dropped, no reply). No new reply is sent for the ended sessions: the
   child is gone. Replies that were already queued drain to the closed PTY. The output that
   was waiting behind the held packet, and the bytes read after it, are then applied once, in
-  order, so the program's last words still appear; nothing can hold again, so output read
-  during the exit drain is applied as it arrives. A held delta is never finished on exit,
+  order, so the program's last words still appear; no file transfer can hold again. If a
+  graphics request holds output during the exit drain (possible only after the user changes
+  `allow_kitty_file_transfer` meanwhile), its prompt is taken back and the output is applied at
+  once. A held delta is never finished on exit,
   which bounds the work (kitty finishes every packet it received).
 
 Wire and parsing:
