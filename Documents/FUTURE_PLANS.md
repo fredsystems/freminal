@@ -3055,7 +3055,7 @@ building it. Added on 2026-12-21 (maintainer) from issue #677.
 - A dedicated `freminal` Cachix cache, separate from the `fredsystems` cache the repositories
   use today (`ci-workflow-setup`).
 - The task runs in a dedicated session with the maintainer, who creates the cache and adds
-  the `CACHIX_AUTH_TOKEN` repository secret. An agent does neither.
+  the `CACHIX_DEPLOY` repository secret. An agent does neither.
 
 **Facts to design against (Cachix retention).**
 

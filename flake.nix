@@ -228,6 +228,7 @@
             nativeBuildInputs = [
               pkgs.pkg-config
               pkgs.makeWrapper
+              pkgs.removeReferencesTo
             ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               pkgs.copyDesktopItems
@@ -235,11 +236,21 @@
 
             buildInputs = runtimeLibs;
 
+            # Fail the build if the output refers to the toolchain again, so
+            # that a regression cannot silently bring it back into the closure.
+            disallowedReferences = [ rustToolchain ];
+
             desktopItems = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               desktopItem
             ];
 
             postInstall = ''
+              # The standard library's panic locations embed the toolchain's
+              # store path in the binary, which Nix counts as a runtime
+              # dependency: every install would download the whole toolchain.
+              # This runs first, while the real binary is still at this path.
+              remove-references-to -t ${rustToolchain} "$out/bin/freminal"
+
               # System-wide terminfo, so a profile or system closure that
               # contains freminal also resolves TERM=xterm-freminal.
               mkdir -p $out/share

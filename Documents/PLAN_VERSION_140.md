@@ -4563,6 +4563,144 @@ Nobody has seen any of this on screen. Completed in 96.7.
 
 ---
 
+## Task 208 — Nix Binary Cache (Cachix)
+
+**In v0.14.0** (maintainer, 2026-12-30), from `FUTURE_PLANS.md` C.7, which keeps the 2026-12-21 rulings
+and the facts about Cachix retention. From issue #677.
+
+**Goal.** Users who install freminal from the flake download it instead of building it.
+
+The maintainer created the cache and added the repository secret, `CACHIX_DEPLOY`:
+
+- `https://freminal.cachix.org`, public, zstd
+- `freminal.cachix.org-1:Dk3FSh3+2eo2T/KSBn/gxHAtSQI0NNXqa7kEaAIgqYM=`
+
+### Task 208 activation pass (2026-12-31)
+
+- **The package kept the whole Rust toolchain as a runtime dependency.** The closure on `x86_64-linux` was 2,516 MB;
+  without the toolchain it is 145 MB (both measured). The cause was 51 panic-location
+  strings in the binary that name `rust-default-1.101.0`. None of those 10 toolchain paths is on `cache.nixos.org`,
+  so a push would have uploaded them, about 458 MB compressed next to 37 MB for freminal, and every user would have
+  downloaded them. Anyone who installs freminal from the flake keeps them today. Fixed by 208.1.
+- **Why it happened, and why it can happen again.** The toolchain includes the standard library's source, so generic
+  library code compiled into freminal records its panic locations as paths inside the toolchain's store path. Nix treats
+  any store path found in an output as a runtime dependency. A build flag, environment variable or `env!` that embeds a
+  build input's path does the same, silently. `disallowedReferences` lists the toolchain, so it catches this case; a new
+  build input that must not be kept has to be added to that list.
+- **No CI job built the `aarch64-linux` Nix package**, although `docs/install.md` offers it. The arm64 runner only does
+  cargo builds and tests. `x86_64-linux` and `aarch64-darwin` are built by the `nix-build` job. The nightly and
+  release workflows build no Nix package.
+- **The flake's `nixConfig` reaches few users.** Nix ignores it when freminal is an input of someone else's flake
+  (Home Manager, overlay, NixOS) and for users the daemon does not trust. `nix.settings` is therefore the main route,
+  not the fallback. A downstream `inputs.nixpkgs.follows` usually changes the derivation and misses the cache.
+- **Runner-built paths match what users ask for.** The derivations from a git checkout and from the GitHub tarball
+  are identical, for both packages on all three systems.
+- **Users install two outputs, `freminal` and `terminfo`** (`nix flake show --all-systems`). The rest is not installed: two
+  checks, five dev shells, and the overlay and modules, which only refer to those two packages. `terminfo` is not in
+  freminal's closure, so it needs its own push.
+- **Who gets `terminfo`.** The NixOS module (`programs.freminal.terminfo.enable`) installs it, as `docs/install.md` and
+  `docs/terminfo.md` describe. The Home Manager module and the overlay install `freminal`, which carries its own copy of
+  the same files.
+- **What `terminfo` installs.** `xterm-freminal` and its alias `freminal`, each in both directory layouts:
+  `share/terminfo/x/xterm-freminal`, `78/xterm-freminal`, `f/freminal` and `66/freminal`. Run with an otherwise empty
+  environment, `tput` and `infocmp` find both names through `TERMINFO` and through `TERMINFO_DIRS`, and find neither
+  without them. That tried the letter layout; the hex one is for Apple's ncurses and was compared by bytes only.
+
+**How often the cache hits.** Calculated by replaying the 171 commits on `main` (first-parent) since 2026-11-30 against a
+simulated 06:00 UTC nightly:
+
+| Who                            | Hit rate            | Why                                                     |
+| ------------------------------ | ------------------- | ------------------------------------------------------- |
+| CI's `nix-build` job           | 9 of 142 runs (6%)  | One derivation, so any source change rebuilds all of it |
+| Someone tracking `main`        | 52% of the time     | `main` moves on after the nightly                       |
+| A release tag or a nightly tag | Always, once pushed | The pushed commit is the tagged one                     |
+
+The cache does not speed up CI for code changes. All 9 hits were workflow or action-pin changes. The job takes 10
+minutes on Linux and 21 on macOS (CI, 2026-12-30).
+
+### Task 208 rulings
+
+By the orchestrator, 2026-12-31:
+
+- **`R208.1`** 208.1 lands first, and nothing is pushed without it. `disallowedReferences` makes a regression fail the
+  build.
+- **`R208.2`** `aarch64-linux` is published, and joins the required `nix-build` matrix. If its sandboxed tests fail, that
+  is reported, not worked around.
+- **`R208.3`** CI reads from the cache, although it rarely hits.
+- **`R208.4`** One reusable workflow, `nix-cache.yml`, pushes. The nightly and release workflows call it, and it can be
+  dispatched by hand, which pushes without creating a tag or a release. It fails when the secret is empty, and it
+  fetches every pushed path from the public cache without credentials and fails on a miss. It never runs the nightly
+  version bump, which would change the paths.
+
+By the maintainer, 2026-12-31:
+
+- **`R208.5`** Three release pins per system. Nightlies stay unpinned.
+- **`R208.6`** `CACHIX_DEPLOY` is a push token and Cachix holds the signing key, so there is no `CACHIX_SIGNING_KEY`.
+- **`R208.7`** The maintainer manages the storage quota. The cost of each push is stated below.
+- **`R208.8`** `terminfo` is pushed for all three systems and pinned on releases like `freminal`, so that an old release
+  does not lose its entry.
+- **`R208.9`** One dispatch after the merge. The orchestrator triggers it.
+
+### Task 208: what each push costs
+
+Compressed, at Cachix's default (zstd level 2). Measured for `x86_64-linux`; the totals assume that the other two systems
+are the same size.
+
+| Push                                 | Per system | All three    |
+| ------------------------------------ | ---------- | ------------ |
+| `freminal`                           | 36.8 MB    | about 111 MB |
+| `terminfo`                           | 2.3 KB     | about 7 KB   |
+| Three pinned releases                | 111 MB     | about 332 MB |
+| One release without 208.1, for scale | 495 MB     | about 1.5 GB |
+
+A nightly adds about 111 MB only when a package input changed since the last one; otherwise the paths are already there and
+nothing is uploaded.
+
+### Task 208 questions
+
+- **`Q208.1`** (open, does not block) Move the secret into an environment limited to `main` and `v*` tags, as `site-sync`
+  is? Recommended: fork pull requests get no secrets, but merge-queue runs do. The workflow is written so that this is
+  one added line.
+
+### Task 208 subtasks
+
+- **208.1 — Keep the toolchain out of the closure.** `flake.nix`: `remove-references-to` on the installed binary, and
+  `disallowedReferences`. _Verify:_ closure size, the build failing with the removal taken out, and a panic that still
+  names its file and line.
+  **Done.** Closure 2,516,429,816 to 145,070,528 bytes, 19 paths, of which only freminal itself is not on
+  `cache.nixos.org`. With the removal taken out, the build fails and names the toolchain. The stripped binary runs and
+  reports a panic. A panic inside generic library code was tried in a small program built with the same toolchain: only
+  the hash changes to `eeee…`, and file, line and column stay. Built on `x86_64-linux` only; the pull request's CI is the
+  first build on the other two.
+- **208.2 — CI reads the cache and builds `aarch64-linux`.** `ci.yml`, job `nix-build` only.
+- **208.3 — `nix-cache.yml`.** Build, push, check, and pin on request, with the `cachix` from the flake's dev shell, so there is
+  no action to pin.
+- **208.4 — Call it from the nightly and release workflows.** A failed push shows as a failed run and does not hold back the
+  release.
+- **208.5 — Users.** `nixConfig`, `docs/install.md`, changelog.
+- **208.6 — Final review and full verification.**
+- **208.7 — After the merge.** The dispatch (`R208.9`), then an install into an empty store with building disabled.
+
+### Task 208 verification ladder
+
+1. **On the pull request:** all three systems build. The push itself cannot be shown.
+2. **After the merge:** one dispatch on `main` proves the token, the push and the public download.
+3. **The next nightly** proves that it calls the workflow. It runs by itself, so merging authorises that push.
+4. **The v0.14.0 tag** proves the release call, and is the first time anything is pinned.
+
+An install without compiling can be checked without a clean machine, by using an empty store and `--max-jobs 0`. Tried
+before the first push: `hello` installs, and both freminal packages fail.
+
+### Task 208 cleanup entries
+
+- **`208.C1` — does the committed terminfo entry match its source?** _Checked 2026-12-31, for `R208.8`:_ **no drift.**
+  `tic -x` on `res/freminal.ti` into an empty directory gives the same bytes as all four committed files (ncurses
+  6.6.20251230). `res/terminfo.tar` and both built packages hold those bytes too. As a control, a source with a changed
+  colour count compiles to different bytes. CI already guards this: `source_compiles_from_stdin_to_the_committed_entry` in
+  `freminal-terminal-emulator/tests/terminfo_tree.rs` fails on a stale tree. **Closed,** nothing to fix.
+
+---
+
 ## Task 258 — Remove the Legacy `freminal=1;fid=` OSC 133 Form
 
 From `FUTURE_PLANS.md` B.79 (`R140.5`). Since Task 145 freminal's shell scripts mark their OSC 133
