@@ -3858,32 +3858,45 @@ cargo xtask check-docs
 
 - **Files:** new `freminal-terminal-emulator/src/hints.rs`; its `mod` line; `benches/buffer_benches.rs` there.
 - **Types:** `HintTarget { kind, content, shown, cells }`. `HintTargetKind` is `Link(LinkText)` or
-  `Detected(HintKind)`; `LinkText` is `SameAsAddress` or `DiffersFromAddress`. `HintContent` is
-  `Address(Arc<Url>)` or `Text(String)`: an address is never copied per target, because 20,000 links of 8 KB
-  would then need 160 MB. `shown` is the text on screen. `cells` is one
+  `Detected(HintKind)`; `LinkText` is `SameAsAddress` or `DiffersFromAddress`, by exact comparison.
+  `HintContent` is `Address(Arc<Url>)` or `Text(String)`: an address is never copied per target, because
+  20,000 links of 8 KB would then need 160 MB. `shown` is the text on screen. `cells` is one
   `HintCells { row: RowNumber, columns: Range<usize> }` for each row, in order. `HintPresence` is `Shown` or
   `Gone`.
 - **Functions:** `find_hints(&TerminalSnapshot) -> HintTargets { targets, search }`, with `targets` from the top
-  down. `HintSearch` is `Complete`, or `Incomplete` when any limit below left something out. And
-  `HintTarget::presence(&self, &TerminalSnapshot) -> HintPresence`, which is `Shown` only when every one of
-  its cells is in the window with the same text and the same link.
-- **Rules:** rows are joined by `row_joins`, with a blank between them where `wrap_gap_joins` says that they do
-  not meet. Neighbouring cells of one line with the same link are one target, whatever their colours. A
-  detected match that touches a link is dropped. `R82.12` is applied to both edges, with one exception: a
-  link whose text differs from its address is kept, since its address is whole.
-- **Limits:** a line with a row over `MAX_ROW_SCAN_BYTES`, or over `MAX_WRAPPED_LINE_SCAN_BYTES` in all, has no
-  detected targets. `MAX_HINT_SCAN_BYTES` (262,144) covers the window: lines are searched from the bottom up,
-  and the first that does not fit ends the search. An ASCII window of 400 by 100 is 40,000 bytes. Links are
-  not affected by these limits on bytes.
+  down. `HintSearch` is `Complete`, or `Incomplete` when a limit below, or the rule of one target for each
+  cell, left something out. And `HintTarget::presence(&self, &TerminalSnapshot) -> HintPresence`, which is
+  `Shown` only when every one of its cells is in the window with the same text and the same link.
+- **Lines:** rows are joined by `row_joins`, with a blank between them where `wrap_gap_joins` says that they do
+  not meet. The window is every row the snapshot holds, extra fold rows included.
+- **Text sizing blocks:** the block's text, from `multicells()`, stands at its top left cell. Its other rows are
+  blank. One cell can therefore hold a target and other text, so a private offset says where `shown` starts in
+  the text of the cells, and `presence` compares at that offset. A cell belongs to one target: a later match
+  that shares a cell with an earlier one is left out.
+- **Links:** neighbouring cells of one line with the same link are one target, whatever their colours. Links are
+  compared by `Arc::ptr_eq` before `==`, which reads the whole address when they are equal. A detected match
+  that shares a cell with a link is dropped; that is not a loss, so it does not make the search `Incomplete`.
+- **Edges (`R82.12`):** when the first row continues a line above the window, or `join_below_window` says that the
+  last row continues below it, a target is dropped if there is no blank between it and that edge. Touching the
+  edge is not the test, because trimming hides it: `fe80::1:` at the edge gives `fe80::1`, and `:2` may be
+  below. A link whose text differs from its address is kept, since its address is whole. Dropping a target
+  here does not make the search `Incomplete`: the user documentation explains it.
+- **Limits on bytes, links included:** a line with a row over `MAX_ROW_SCAN_BYTES`, or over
+  `MAX_WRAPPED_LINE_SCAN_BYTES` in all, has no targets. `MAX_HINT_SCAN_BYTES` (262,144) covers the window:
+  lines are searched from the bottom up, and the first that does not fit ends the search. An ASCII window of
+  400 by 100 is 40,000 bytes. Links are included because one cell can hold a block with 4,096 bytes of text:
+  without the limit, the text of links alone could reach 160 MB. A line's size is found from the lengths of
+  its texts, without reading them.
 - **Limit on the count (`R82.13`):** `MAX_HINT_TARGETS` (4,096) covers the window, links included. The targets
   nearest the bottom are kept, and the search ends once there is one more than that. It is above the 676 tags
   for two reasons: targets in a fold are dropped later and must not use up the tags, and a 200 by 50 window
   packed with four-digit numbers holds 2,000, which the footer can still count exactly.
 - **Tests:** wide characters, clusters, text sizing blocks, double-width rows, wraps with and without a gap,
-  scrollback, extra fold rows and the alternate screen; both edges; each limit and one over, with
-  `search` asserted on both sides; which targets the limit on the count keeps; `presence` after
-  scrolling, eviction, an overwrite and a change of link under the same text.
-- **Measure:** `bench_hint_targets` with `prose`, `dense_targets`, `dense_links` and `over_limit`, at 200x50 and
+  scrollback, extra fold rows and the alternate screen; both edges, with a trimmed match at each; each limit
+  and one over, with `search` asserted on both sides; which targets the limit on the count keeps; `presence`
+  after scrolling, eviction, an overwrite and a change of link under the same text.
+- **Measure:** `bench_hint_targets` with `prose`, `dense_targets`, `dense_links`, `one_link_resent` (one long
+  address sent again for each cell, so that every comparison reads it) and `over_limit`, at 200x50 and
   400x100, with callgrind counts. **Gate (`R82.1`):** the results go to the orchestrator before 82.3 starts if
   the worst case would not fit in a frame.
 
@@ -3939,8 +3952,8 @@ cargo xtask check-docs
 
 - **After Task 269 merges (`R82.8`).** **Files:** `fuzz/`, and `xtask/src/fuzz/` if a dictionary is added.
 - **Change:** target `hint_targets`: bytes to an emulator, its snapshot, `find_hints`, then more bytes and
-  `presence`. **It asserts** that a target's `shown` is the text of its cells; that targets are in the window
-  and do not overlap; that every limit holds; that the detectors read no more than `MAX_READS_PER_BYTE`; and
+  `presence`. **It asserts** that a target's `shown` is in the text of its cells; that targets are in the
+  window and do not share a cell; that every limit holds; that the detectors read no more than `MAX_READS_PER_BYTE`; and
   that `Shown` is never said of other text.
 - **Seeds:** one for each kind and edge. A test asserts that each committed seed produces the target it is for.
 
