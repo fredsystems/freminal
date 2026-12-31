@@ -1,0 +1,9 @@
+kind = "fixed"
+area = "keyboard"
+summary = "Text typed quickly after a shortcut goes to the list, prompt, tab or pane it opens, instead of the shell you were in."
+details = """
+On a busy machine, a shortcut and what you typed after it could be read together. The old shell then got all of it,
+Enter included, and ran it. Now the text follows the keyboard, up to the first key that is not text. That key and any
+after it, Enter or a paste among them, are dropped: press them again. After a shortcut that opens another window, the
+text stays in the terminal it was typed in, also without Enter.
+"""

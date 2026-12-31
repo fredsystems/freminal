@@ -82,6 +82,7 @@ use super::{
         },
         main_cursor_color,
     },
+    held_keys::{HeldKeys, RawKeyQueue},
     input::{
         InputCarryState, PaneFocus, ResetRefusal, WriteInputParams, scroll_overlay_passthrough,
         write_input_to_terminal,
@@ -1126,6 +1127,13 @@ enum ContextMenuAction {
     },
 }
 
+/// Where the context menu sends what is chosen in it.
+#[derive(Clone, Copy)]
+struct ContextMenuSends<'a> {
+    input_tx: &'a Sender<InputEvent>,
+    primary_selection: PrimarySelectionPolicy,
+}
+
 /// Render the right-click context menu when `view_state.context_menu_pos`
 /// is `Some`.
 ///
@@ -1147,17 +1155,16 @@ fn render_context_menu(
     ui: &Ui,
     snap: &TerminalSnapshot,
     view_state: &mut ViewState,
-    input_tx: &Sender<InputEvent>,
+    sends: ContextMenuSends<'_>,
     deferred_actions: &mut Vec<freminal_common::keybindings::KeyAction>,
     copied: &mut bool,
-    primary_selection: PrimarySelectionPolicy,
+    hold: TerminalHold,
 ) {
     let Some(menu_pos) = view_state.context_menu_pos else {
         return;
     };
 
     let mut action: Option<ContextMenuAction> = None;
-    let mut close = false;
 
     let area_id = ui.scope_id().with("terminal_context_menu");
 
@@ -1165,33 +1172,24 @@ fn render_context_menu(
     // state. The `InnerResponse.response` gives us `clicked_elsewhere()`
     // which uses egui's own layer-aware hit testing — far more reliable
     // than manually checking `area_rect` from memory.
-    let area_response = render_context_menu_area(
-        ui,
-        snap,
-        view_state,
-        menu_pos,
-        area_id,
-        &mut action,
-        &mut close,
-    );
+    let area_response =
+        render_context_menu_area(ui, snap, view_state, menu_pos, area_id, &mut action, hold);
 
-    // Use egui's built-in `clicked_elsewhere()` for dismiss detection.
-    // This checks `any_click` (fires on pointer *release*, not press),
-    // so the opening right-click press does not cause a false dismissal
-    // on the same frame.
-    if area_response.response.clicked_elsewhere() {
-        close = true;
-    }
+    // Choosing an entry closes the menu, and so does a click outside it.
+    // egui's `clicked_elsewhere()` checks `any_click` (which fires on pointer
+    // release, not press), so the opening right-click press does not dismiss
+    // the menu in its own frame.
+    let close = action.is_some() || area_response.response.clicked_elsewhere();
 
     dispatch_context_menu_action(
         action,
         ui,
         view_state,
         snap,
-        input_tx,
+        sends.input_tx,
         deferred_actions,
         copied,
-        primary_selection,
+        sends.primary_selection,
     );
 
     if close {
@@ -1205,6 +1203,9 @@ fn render_context_menu(
 /// Returns the outer `InnerResponse` from `Area::show()` so the caller can
 /// use `response.clicked_elsewhere()` for dismiss detection.
 ///
+/// While the terminal is held the entries are disabled, so that the keys and
+/// clicks meant for what holds it do not run one of them as well.
+///
 /// Separated from [`render_context_menu`] to stay within the 100-line
 /// function limit.
 fn render_context_menu_area(
@@ -1214,7 +1215,7 @@ fn render_context_menu_area(
     menu_pos: Pos2,
     area_id: egui::Id,
     action: &mut Option<ContextMenuAction>,
-    close: &mut bool,
+    hold: TerminalHold,
 ) -> egui::InnerResponse<()> {
     let has_selection = view_state.selection.has_selection();
 
@@ -1267,32 +1268,32 @@ fn render_context_menu_area(
                 // be applied explicitly here.
                 egui::containers::menu::menu_style(ui.style_mut());
 
+                if hold != TerminalHold::Free {
+                    ui.disable();
+                }
+
                 // Copy — disabled when no text is selected.
                 if ui
                     .add_enabled(has_selection, egui::Button::new("Copy"))
                     .clicked()
                 {
                     *action = Some(ContextMenuAction::Copy);
-                    *close = true;
                 }
 
                 if ui.button("Paste").clicked() {
                     *action = Some(ContextMenuAction::Paste);
-                    *close = true;
                 }
 
                 ui.separator();
 
                 if ui.button("Select All").clicked() {
                     *action = Some(ContextMenuAction::SelectAll);
-                    *close = true;
                 }
 
                 ui.separator();
 
                 if ui.button("New Terminal").clicked() {
                     *action = Some(ContextMenuAction::NewTerminal);
-                    *close = true;
                 }
 
                 // "Open URL" — only shown when the clicked cell is a URL.
@@ -1307,11 +1308,9 @@ fn render_context_menu_area(
                     );
                     if ui.add_enabled(openable, egui::Button::new(label)).clicked() {
                         *action = Some(ContextMenuAction::OpenUrl(url.clone()));
-                        *close = true;
                     }
                     if ui.button("Copy URL").clicked() {
                         *action = Some(ContextMenuAction::CopyUrl(url.clone()));
-                        *close = true;
                     }
                 }
 
@@ -1324,7 +1323,6 @@ fn render_context_menu_area(
                     ui.separator();
                     if ui.button("Copy Command Output").clicked() {
                         *action = Some(ContextMenuAction::CopyCommandOutput { start_row, end_row });
-                        *close = true;
                     }
                 }
             });
@@ -1996,6 +1994,9 @@ pub struct PaneRenderCache {
     /// frame it was shown, so its first frame back may hold input back for
     /// one frame, the same as its pointer and normal key input.
     previous_live_suppression: InputSuppression,
+    /// The egui frame the pane was last drawn in. See
+    /// [`Self::note_drawn_in`].
+    drawn_in_frame: Option<u64>,
     /// Whether terminal input was held back on the most recent frame `show`
     /// ran, as `show` decided it (including the one-frame tail).
     ///
@@ -2004,6 +2005,13 @@ pub struct PaneRenderCache {
     /// `show`, by which point the latch above already describes the current
     /// frame, so it reads this instead of recomputing the decision.
     input_suppression: InputSuppression,
+    /// Whether one of the pane's own surfaces was open when the most recent
+    /// `show` took the frame's input.
+    ///
+    /// Written by every `show`. The raw-key drain runs after `show`, which may
+    /// have closed the surface, so the pane's `ViewState` alone no longer says
+    /// who had the keyboard.
+    surfaces_at_input: OwnSurfaces,
     /// Fingerprint of the search-highlight state from the most recently
     /// rendered frame (see `SearchState::render_epoch`).
     pub(super) previous_search_epoch: u64,
@@ -2226,6 +2234,27 @@ pub(in crate::gui) enum InputSuppression {
     Accepting,
 }
 
+/// Whether any of a pane's own surfaces is open: its search bar, command
+/// history or right-click menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnSurfaces {
+    Open,
+    Closed,
+}
+
+impl OwnSurfaces {
+    const fn of(view_state: &ViewState) -> Self {
+        if view_state.search_state.is_open
+            || view_state.command_history.is_open
+            || view_state.context_menu_pos.is_some()
+        {
+            Self::Open
+        } else {
+            Self::Closed
+        }
+    }
+}
+
 impl PaneRenderCache {
     /// Decide whether terminal input is held back this frame, record it, and
     /// advance the one-frame release tail.
@@ -2245,6 +2274,23 @@ impl PaneRenderCache {
         self.input_suppression
     }
 
+    /// Note that the pane is drawn in the egui frame numbered `frame`.
+    ///
+    /// The release tail is for the frame straight after the one that held
+    /// input back. A pane that was not drawn in the frame before this one (it
+    /// was on another tab, or behind a zoomed pane) has no release left to
+    /// settle, and would lose the first key typed back in it. Every pass of
+    /// one frame has the same number.
+    fn note_drawn_in(&mut self, frame: u64) {
+        if self
+            .drawn_in_frame
+            .is_some_and(|last| frame > last.saturating_add(1))
+        {
+            self.previous_live_suppression = InputSuppression::Accepting;
+        }
+        self.drawn_in_frame = Some(frame);
+    }
+
     /// Hold terminal input back in this frame alone, for an overlay that has
     /// closed in it, and record that. The frame is the release tail: none is
     /// left for the next one.
@@ -2256,19 +2302,15 @@ impl PaneRenderCache {
 
     /// Whether queued raw keys must be dropped rather than sent: the pane's
     /// input suppression as `show` decided it this frame, or one of the pane's
-    /// own overlays (search, command history, context menu) owning the
-    /// keyboard.
+    /// own surfaces (search, command history, context menu) owning the
+    /// keyboard, either as `show` took the frame's input or now.
     pub(in crate::gui) const fn raw_key_suppression(
         &self,
         view_state: &ViewState,
     ) -> InputSuppression {
-        if view_state.search_state.is_open
-            || view_state.command_history.is_open
-            || view_state.context_menu_pos.is_some()
-        {
-            InputSuppression::Suppressed
-        } else {
-            self.input_suppression
+        match (self.surfaces_at_input, OwnSurfaces::of(view_state)) {
+            (OwnSurfaces::Closed, OwnSurfaces::Closed) => self.input_suppression,
+            _ => InputSuppression::Suppressed,
         }
     }
 
@@ -2304,7 +2346,9 @@ impl PaneRenderCache {
             previous_text_blink_slow_visible: true,
             previous_text_blink_fast_visible: true,
             previous_live_suppression: InputSuppression::Accepting,
+            drawn_in_frame: None,
             input_suppression: InputSuppression::Accepting,
+            surfaces_at_input: OwnSurfaces::Closed,
             previous_search_epoch: 0,
             previous_hover_cell: None,
             previous_command_block_hover_rows: None,
@@ -3445,14 +3489,14 @@ pub struct FreminalTerminalWidget {
     /// pane is shown, and the active pane takes it out in `show`, so `show`
     /// never reads a previous pass's table.
     key_identities: KeyIdentityTable,
-    /// The physical keys whose press the binding map consumed and whose
-    /// release has not arrived (`InputCarryState`).
+    /// The keys that are down whose press no program saw
+    /// (`InputCarryState`).
     ///
-    /// It belongs to the window, not to a pane: a binding can change which
-    /// pane is active, and the key's release then reaches the new active pane,
-    /// which never saw the press. Every pane's input path reads this one
-    /// list, so that release is still not forwarded.
-    bound_keys: Vec<winit::keyboard::PhysicalKey>,
+    /// It belongs to the window, not to a pane: what takes a press can change
+    /// which pane is active, and the rest of the keystroke then reaches the
+    /// new active pane, which never saw the press. Every pane's input path
+    /// reads this one record.
+    held_keys: HeldKeys,
 }
 
 /// Hot-reloadable feature toggles [`FreminalTerminalWidget`] caches from
@@ -3602,7 +3646,7 @@ impl FreminalTerminalWidget {
             chrome_fonts,
             egui_fonts_dirty: false,
             key_identities: KeyIdentityTable::default(),
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         }
     }
 
@@ -3635,7 +3679,25 @@ impl FreminalTerminalWidget {
     /// Called once at the top of each window `update` pass, before any pane
     /// is shown; the active pane takes it in `show`.
     pub(in crate::gui) fn set_key_identities(&mut self, table: KeyIdentityTable) {
+        // A shortcut hands the keyboard on for the rest of its own pass only.
+        // Its text has been taken by now, if the window types it.
+        drop(self.held_keys.take_carried_text());
         self.key_identities = table;
+    }
+
+    /// The window's queue of keys egui never sees, paired with the record of
+    /// held keys that its other keys are judged by.
+    pub(in crate::gui) const fn raw_key_queue<'a>(
+        &'a mut self,
+        pending: &'a mut Vec<freminal_windowing::RawKeyEvent>,
+    ) -> RawKeyQueue<'a> {
+        RawKeyQueue::new(pending, &mut self.held_keys)
+    }
+
+    /// The text typed after a shortcut handed the keyboard on in the last
+    /// frame, for this one to type.
+    pub(in crate::gui) fn take_carried_text(&mut self) -> Vec<String> {
+        self.held_keys.take_carried_text()
     }
 
     /// The table installed for the current pass, so a test can check what a
@@ -3810,6 +3872,7 @@ impl FreminalTerminalWidget {
         // dismissed it (a click, a key) does not reach the terminal, and for
         // one extra frame after a menu closes or a pane-border drag-to-resize
         // ends, so that the drag-release-click does not leak through.
+        cache.note_drawn_in(ui.ctx().cumulative_frame_nr());
         let suppression = match (hold, border_drag_active) {
             (TerminalHold::Free, false) => {
                 cache.advance_input_suppression(InputSuppression::Accepting)
@@ -3839,6 +3902,8 @@ impl FreminalTerminalWidget {
         let context_menu_open = view_state.context_menu_pos.is_some();
         let search_open = view_state.search_state.is_open;
         let command_history_open = view_state.command_history.is_open;
+        // Recorded before anything below can close one of them.
+        cache.surfaces_at_input = OwnSurfaces::of(view_state);
         if !suppress_input
             && !context_menu_open
             && !search_open
@@ -4092,6 +4157,13 @@ impl FreminalTerminalWidget {
         } else {
             KeyIdentityTable::default()
         };
+        // The keys queued past egui are taken after this frame's input, and
+        // need to know where in it focus was lost.
+        if is_active_pane {
+            ui.input(|input_state| {
+                self.held_keys.note_focus_loss(&input_state.raw.events);
+            });
+        }
 
         if suppressors.any() {
             let request_scroll_repaint = if suppressors.scroll_passes_through(pane_focus_now) {
@@ -4103,7 +4175,7 @@ impl FreminalTerminalWidget {
                         view_state,
                         logical_cell_h,
                         cache.previous_scroll_amount,
-                        &self.key_identities,
+                        &key_identities,
                     )
                 });
                 cache.previous_scroll_amount = result.carry;
@@ -4127,12 +4199,15 @@ impl FreminalTerminalWidget {
                 cache.request_repaint_after(std::time::Duration::from_millis(16));
             }
 
-            // A key held through a suppressed frame is forgotten with the
-            // rest of the frame's input: its release never reaches this
-            // path. Only the active pane's input is the window's keyboard
-            // input, so only its suppression forgets the window's keys.
+            // The frame's keys are not the program's, but their repeats and
+            // releases can arrive once the terminal is free, so the keys that
+            // go down now are remembered. Only the active pane's input is the
+            // window's keyboard input.
             if is_active_pane {
-                self.bound_keys.clear();
+                ui.input(|input_state| {
+                    self.held_keys
+                        .withhold_frame(&input_state.raw.events, &key_identities);
+                });
             }
             cache.previous_mouse_state = None;
             // The same holds for a press the Shift override took: its release
@@ -4203,7 +4278,7 @@ impl FreminalTerminalWidget {
                     carry: InputCarryState {
                         last_reported_mouse_pos: cache.previous_mouse_state.clone(),
                         scroll_amount: cache.previous_scroll_amount,
-                        bound_keys: std::mem::take(&mut self.bound_keys),
+                        held_keys: std::mem::take(&mut self.held_keys),
                     },
                 })
             });
@@ -4211,7 +4286,12 @@ impl FreminalTerminalWidget {
             middle_click_paste = result.middle_click_paste;
             cache.previous_mouse_state = result.carry.last_reported_mouse_pos;
             cache.previous_scroll_amount = result.carry.scroll_amount;
-            self.bound_keys = result.carry.bound_keys;
+            self.held_keys = result.carry.held_keys;
+            // Text typed after the shortcut waits for the next frame, which
+            // must not wait for the next key.
+            if self.held_keys.has_handed_on() {
+                cache.request_repaint_after(std::time::Duration::from_millis(16));
+            }
             deferred_actions = result.deferred_actions;
             reset_refused = result.reset_refused;
         }
@@ -6426,10 +6506,13 @@ impl FreminalTerminalWidget {
             ui,
             snap,
             view_state,
-            input_tx,
+            ContextMenuSends {
+                input_tx,
+                primary_selection,
+            },
             &mut deferred_actions,
             &mut copied_to_clipboard,
-            primary_selection,
+            hold,
         );
 
         let copy_notice = if copied_to_clipboard {
@@ -13007,12 +13090,15 @@ mod show_frame_tests {
             ctrl_shift_h_record(KeyTransition::Press),
         );
         assert_eq!(
-            harness.widget.bound_keys,
-            vec![PhysicalKey::Code(KeyCode::KeyH)]
+            harness.widget.held_keys.bound_keys(),
+            [PhysicalKey::Code(KeyCode::KeyH)]
         );
 
         harness.show_frame(&snap, vec![egui::Event::WindowFocused(false)]);
-        assert_eq!(harness.widget.bound_keys, Vec::<PhysicalKey>::new());
+        assert_eq!(
+            harness.widget.held_keys.bound_keys(),
+            Vec::<PhysicalKey>::new()
+        );
     }
 
     /// A second `show` with no `set_key_identities` between the two (no

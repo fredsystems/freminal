@@ -77,8 +77,8 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
-| 266 | Keys Reach the Shell Past a Surface  | Medium | Planned       | Task 83 (found it)    |
-| 267 | A Covered Dialog Still Answers Keys  | Medium | Planned       | Task 83 (found it)    |
+| 266 | Keys Reach the Shell Past a Surface  | Medium | In progress   | Task 83 (found it)    |
+| 267 | A Covered Dialog Still Answers Keys  | Medium | In progress   | Task 83 (found it)    |
 | 268 | URL Detection Cost and Caps          | Medium | In progress   | None (security fix)   |
 | 273 | Held-Writer Recording Test Hang      | Small  | In progress   | Task 259 (its tests)  |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
@@ -3740,7 +3740,8 @@ By the orchestrator, 2026-12-29.
 - **`R83.24`** — the tab group editor's lost letter (see `R83.20`) also goes to **Task 266, after `R83.23` or together
   with it, never before.** Its extra frame is what hides the stray release in that editor, so removing the frame
   alone would expose it there. It is the smaller of the two, and so the tempting one to take first.
-- **`R83.25`** — a tab left with a list open can lose the first letter typed on return: `FUTURE_PLANS.md` B.127.
+- **`R83.25`** — a tab left with a list open can lose the first letter typed on return. Was B.127; fixed by
+  Task 266 (`266.C4`), with a test of the exact steps.
 - **`R83.26`** — the Save Layout prompt lost what was typed after Enter with no name, Tab, or a click elsewhere. Found
   by CodeRabbit on PR #759, reproduced by test (`dev` typed, the name still empty), and fixed: the field takes the
   focus back in every frame, before it reads that frame's text, unless an overlay of higher priority is open.
@@ -3893,22 +3894,10 @@ at the end.
 
 **Known gaps. Not new faults if you meet them:**
 
-- **A held key goes on into the shell after a list closes** (Task 266, item 1). Holding Enter past the choice sends more
-  Enters. In command history that can run the command it only meant to insert. Also before.
-- **Typing in the same frame as the shortcut goes to the shell, Enter included** (Task 266, item 3). For the palette, the
-  preset list, the search bar and command history. Hardly possible by hand unless the machine stalls. The same code was
-  there before: from reading.
-- **A keypad or media key in the frame that closes the search bar or the right-click menu reaches the shell** (Task 266,
-  item 2). Rare. The same code was there before: from reading.
-- **A program that asks for key releases sees one with no press** when Escape or Enter closes a list (Task 266, item 4).
-  Also before, for a list that had been open a while.
-- **The tab group editor loses the first letter** typed right after a key closes it (Task 266). Also before.
-- **A dialog under a prompt answers keys too** (Task 267). If a prompt comes up over Save Layout, or over the editor of a
-  tab's or a group's name, one key can act on both. With a layout name typed, Ctrl+Enter on the prompt also confirms that
-  name, and by reading that replaces a layout of the same name without asking. **Try it only with a name you do not mind
-  losing.** The same code was there before: from reading.
-- **A tab left with a list open loses the first letter** typed on returning to it (`FUTURE_PLANS.md` B.127). Also before,
-  with the layout list.
+- **Fixed since by Task 266,** with its own steps below: a held key going on into the shell, typing in the shortcut's
+  frame, a keypad key in a closing frame, a release with no press, and the tab group editor's first letter.
+- **Fixed since by Task 267,** also with its own steps: a dialog under a prompt answering the prompt's keys.
+- **Also fixed by Task 266:** a tab left with a list open losing the first letter typed on returning to it (was B.127).
 - **An action that is not grey may still do nothing**, such as Zoom Reset at the normal size (`FUTURE_PLANS.md` B.121).
 - **Save Layout, About and Welcome belong to the application**, so with two windows Save Layout opens in both
   (`FUTURE_PLANS.md` B.120). Also before: from reading.
@@ -5870,8 +5859,13 @@ command followed by 4 Enters. A quick tap is unaffected.
 **Command history is the serious case.** That surface promises to insert a command _without_ running
 it, and a held Enter runs it — a command the user chose not to run, running. It predates the palette.
 
-**A held Escape is expected to leak the same way.** Established by reading, not reproduced; this task
-reproduces it or disproves it.
+**A held Escape leaks the same way.** Reproduced on `11dad194` after all eight surfaces tried: palette,
+preset list, layout list, Save Layout, tab rename, tab group editor, search bar and command history.
+Held Enter leaks after the ones Enter closes: palette, preset list, rename, group editor and history.
+
+**Held keypad and media keys leak too, by another queue.** They never reach egui; they wait in
+`PerWindowState::pending_raw_keys` and are sent after the pane is drawn, so a fix of the egui path alone
+leaves a held keypad Enter leaking. Reproduced.
 
 **The fix: remember keys pressed while the terminal is held back, and drop their repeats until
 release.** The broader alternative — ignore any repeat whose press the terminal never saw — is
@@ -5888,7 +5882,8 @@ arriving in the first frame after the palette opens.
 ### Item 2 — keypad and media keys as search or the right-click menu closes (`R83.18`)
 
 **Measured by Task 83 under `R83.17`, and reproduced by test:** a keypad Enter in the closing frame
-reached the shell.
+reached the shell. Reproduced again here for the search bar, and for the right-click menu **when a click
+closes it**; Escape does not close that menu.
 
 **The mechanism.** These keys are delivered after the pane is drawn, by `deliver_pending_raw_keys`. By
 then the search bar or right-click menu has closed, and `raw_key_suppression` reads its state **as it
@@ -5908,25 +5903,21 @@ first-frame leak** that `R83.15` fixed for window overlays.
 ### Item 3 — shortcut, text and Enter arriving in one frame (`R83.19`)
 
 **If the shortcut, the text and Enter all arrive in a single frame, the surface opens but the shell
-receives the text and Enter.** Reproduced by test for the palette, the preset list, the search bar and
-command history: each one opened, and the shell received `dim` and Enter. It takes a slow frame or
-scripted input, and the shell can run what was typed.
+receives the text and Enter.** Reproduced by test for all eight surfaces: each one opened, and the shell
+received `dim` and Enter. It takes a slow frame or scripted input, and the shell can run what was typed.
+
+**Switching tab does it too, and worse.** Next Tab and then `dim⏎` in one frame runs `dim` in the **old**
+tab's shell, which the user has already navigated away from. Reproduced. New Tab is read, not run.
 
 **This does not break the one-owner rule, and that is why it is here rather than in Task 83.** The
 surface only opens at the end of the frame, so when those keys are read **the terminal genuinely does
 own the keyboard**. `R83.15`'s fault was the opposite case: the surface was already open at the start of
 the frame and the terminal still received the keys.
 
-**The fix is an open decision, and it carries a hazard.** Two candidates:
-
-- **Drop the rest of that frame's typing.** Simple; loses what the user typed.
-- **Pass it to the surface that opened.** Better for text — `nt⏎` to the palette is what the user
-  meant — but **passing _Enter_ on recreates this task's own headline fault**: in command history Enter
-  lands on confirm, and a dialog's Enter commits whatever default is in the field. **A command the user
-  chose not to run, running.**
-
-**Whoever takes this task decides, possibly by treating text and Enter differently. Neither candidate
-is pre-approved.**
+**The fix, ruled (`R266.1`, `R266.2`): pass text, never Enter.** See the rulings below. Dropping the
+frame's typing would lose what the user meant; passing _Enter_ on would recreate this task's own
+headline fault, since in command history Enter lands on confirm and a dialog's Enter commits whatever
+default is in the field.
 
 ### Item 4 — a key release with no press before it (`R83.23`)
 
@@ -5961,6 +5952,193 @@ pane is drawn (item 2), keys read before the surface exists (item 3), a release 
 press (item 4), and one surface still holding an extra frame (item 5). A fix for one does not imply a
 fix for another — **except items 1 and 4, which share one fix, and item 5, which must follow item 4.**
 
+### Rulings (2026-12-30)
+
+- **`R266.1` — item 3 passes text, never Enter.** Text after the shortcut, up to the first key that is not
+  text, goes to the surface that opened. That key and everything after it in the frame are dropped: `dim⏎`
+  leaves `dim` in the filter, waiting for a deliberate Enter. If nothing opened, the text goes to whatever
+  has the keyboard next, still without Enter.
+- **`R266.2` — the same rule for shortcuts that change tab or pane.** New Tab is reproduced before it is
+  fixed, or the task says that it could not be.
+- **`R266.3` — see Task 267.** It replaces that task's rule.
+- **`R266.4` — the missing release is `FUTURE_PLANS.md` `B.132`.** A program that saw a press never gets the
+  release when the key goes up under a surface. Not fixed here: it means sending input while the terminal
+  is held back, which every item here is stopping.
+- **`R266.5` — file scope.** The test harness, `group_editor.rs`, `menu.rs` and `window_overlay.rs` are
+  added. `app_impl.rs` and `window.rs` are added on condition that the exact regions are reported before
+  either is edited, because Tasks 96 and 259 need `app_impl.rs` too. Whoever merges second re-runs the
+  whole check set.
+- **`R266.6` — Task 267's overwrite gate is met.** See there.
+- **`R266.7` — one added argument to the `deliver_pending_raw_keys` call in `app_impl.rs`,** and nothing more
+  there without asking first. It carries the window's record of withheld keys, for 266.2b.
+  _As built:_ an eighth argument trips clippy's limit, so the first argument is replaced instead of one added:
+  the queue and the window's record travel together. One line of the call, in the granted lines.
+- **`R266.9` — that replacement is within `R266.7`.**
+- **`R266.8` — `resolve_key_pass` in `window.rs` and its doc comment,** for 266.5. The comment is corrected in
+  the same change if the change makes it wrong.
+- **`R266.10` — Settings, New Window and Quit follow `R266.1`.** Settings and New Window open a separate window,
+  so the text cannot follow the keyboard there: it goes to the old terminal, where the user was looking when
+  they typed it. Enter is dropped, because nothing is ever committed on the user's behalf. Quit is the sharpest
+  case: its dialog must not take an Enter aimed at a shell.
+- **`R266.11` — a paste in the shortcut's frame is dropped,** with everything after it, as a key that is not text.
+  _Known cost:_ a user who presses a shortcut and `Ctrl+V` in one frame pastes nothing and must paste again. It
+  is rare, visible and recoverable, since the clipboard still holds the text. A command run by a pasted newline
+  is not.
+  _Two more costs, accepted by the maintainer:_ a shortcut tapped twice in one slow
+  frame runs once, because the second tap is a key that is not text. And a key first pressed in the single frame after a
+  menu closes does nothing until it is let go; before, its press was lost but its repeats arrived. Letting the repeats
+  through would send a program repeats and a release for a press it never saw, which is item 4, and that is a worse fault
+  than a lost keystroke.
+- **`R266.12` — a surface that cannot take typing in its first frame is reported, not worked around.** Holding
+  the text for another frame is a different design and the maintainer's call.
+- **`R266.13` — tab rename and the tab group editor ask for focus before their field is drawn.** They were the two
+  that lost their first frame of typing, with or without a shortcut, so it gets its own changelog entry. Rename
+  asks early in its first frame only: something else taking the focus still cancels it.
+- **`R266.14` — on macOS, text composed with Option is kept after a shortcut.** With the default
+  `macos_option_as_alt = "none"`, Option+B types `∫`. The terminal would send that as plain text, so it is kept and
+  no Alt chord ends anything. Ending the text there would lose `∫c` from `a∫c` typed right after a shortcut. With the
+  option set to `both`, Option+B is Alt+B and ends the text, as Alt+B does on every other platform.
+  _What CI found:_ on PR #770 `a_letter_typed_with_alt_ends_what_is_kept` failed in the macOS jobs only
+  (`Test macos-latest` 163606197511, `Nix package macos-latest` 163606197368), with `"abc"` against `"a"`. **The behaviour
+  was always correct.** The test had assumed the other platforms' rule. The rule itself was already covered for both
+  settings by `a_key_is_text_when_the_terminal_would_send_its_text`, which passes everywhere.
+  _Evidence, reproduced on Linux:_ the platform rule is a plain value (`HostPlatform::CURRENT`), so it was forced to
+  macOS in a separate copy. The same single test failed with the same `"abc"` against `"a"`, and the other 6,806 `freminal`
+  tests passed. The new test covers both settings and is skipped nowhere. Its prototype passed as built and with macOS
+  forced, and failed for each rule broken in turn: composed text no longer kept on macOS (`a` for `a∫c`), and Alt no longer
+  ending the text elsewhere (`abc` for `a`).
+  _What this does not prove:_ the test builds its key events by hand. That a Mac sends `∫`, or `b` with Option as Alt,
+  comes from our own documentation of winit, not from a Mac: hands-on step 8. No local check runs this code on macOS.
+  `cargo xtask check-macos` leaves out the `freminal` crate and only runs clippy. Only the macOS CI jobs run it.
+
+### Task 266 Subtasks
+
+Every new test is proved by breaking the code it covers, one break at a time, **in a separate copy of the
+tree**, so that an interruption cannot leave a break in the worktree. One did, in 266.2. The copy is
+refreshed from the worktree with new file times (`rsync -a --checksum --no-times`): with the old times cargo
+takes a restored file for unchanged and runs the last broken build again. The full diff is
+still read before each commit. What reaches the shell is
+asserted as the exact bytes, with a terminal drawn.
+
+- **266.1 — The frame harness as its own test module.** _Scope:_ `gui/command_palette.rs` (tests only), a new
+  `cfg(test)` module `gui/live_window.rs`, its `mod` line in `gui/mod.rs`. Move `Live` and its helpers; add
+  key records, keypad and media keys, and saving a confirmed layout name into a library of the test's own.
+  No existing assertion changes. _Verify:_ the same tests pass, by name and count.
+  **Done.** 55 palette tests before and after, by the same names; 6 new ones for what the harness gained.
+- **266.2 — Items 1 and 4, egui keys.** _Scope:_ `terminal/held_keys.rs` (new), `key_input.rs`, `input.rs`,
+  `widget.rs`. One window-wide record of the keys that went down while the terminal was held back. Their
+  repeats and their release are dropped, before the binding map is asked. A fresh press or the window
+  losing focus clears an entry. A key the program saw pressed keeps repeating. A bound key's release stays
+  dropped when a surface was open in between.
+  **Done.** `HeldKeys` replaces the bound-key list. Tested for held Enter and Escape on all eight surfaces, to
+  the exact bytes, with a legacy program and with one reporting event types. 11 breaks, each caught.
+- **266.2b — Items 1 and 4, keypad and media keys.** _Scope:_ as 266.2, and the one call of
+  `deliver_pending_raw_keys` in `app_impl.rs`, which has to pass the same record. Same rule, other queue.
+  **Done.** Before it, a held keypad Enter leaked in all 32 cases tried: eight surfaces, down before or in the
+  closing frame, two kinds of program. History sent `ls` and then four Enters. 9 breaks, each caught.
+- **266.3 — Item 2.** _Scope:_ `widget.rs`. Keypad and media keys are held back when a surface of the pane was
+  open as the pane was drawn, or is open now.
+  **Done,** without `app_impl.rs`: the pane's render cache remembers it. 7 breaks, each caught. A keypad key in
+  the frame whose shortcut opens search or history is item 3's, and 266.5 has to cover it (read, not run).
+- **266.4 — Item 5, only after 266.2 and 266.2b.** _Scope:_ `group_editor.rs`, and `window_overlay.rs` if the
+  hold needs it. `abc` after the editor closes is `abc`.
+  **Done** in `window_overlay.rs`: the closing frame alone is held, and the redraw report is untouched. With the
+  extra frame gone and `HeldKeys` disabled, the group editor leaks releases and repeats; with it, none.
+- **266.5 — Item 3, by `R266.1` and `R266.2`,** once the `app_impl.rs` regions are reported.
+  _As built, beyond `R266.1`:_ the release of a key the program saw pressed is still sent. Alt+letter (on macOS
+  only when Option acts as Alt, `R266.14`) and a second shortcut end the text; dead keys and Compose do not (from winit's source, not a real keyboard). An input
+  method's event ends it. Paste is itself such a shortcut, as its prompt may open: an Enter in the same frame as
+  `Ctrl+Shift+V` is dropped.
+  **Done.** New Tab reproduced: the old pane got `ls` and Enter. All nine text fields take typing in their first
+  frame. 41 breaks, each caught.
+- **266.6 — Callgrind, changelog, hands-on steps.** **Done.** Six changelog entries, all for faults in v0.13.4.
+  _Callgrind,_ instructions per headless pass of the terminal widget, `11dad194` against 266.5, two runs each, alike to
+  within seven instructions per frame. A throwaway probe, because no benchmark covers the key path:
+
+  | Pass               | Before | After  | Change |
+  | ------------------ | ------ | ------ | ------ |
+  | Nothing typed      | 30,043 | 30,450 | +1.4%  |
+  | A letter           | 35,470 | 36,005 | +1.5%  |
+  | A keypad digit     | 32,147 | 32,662 | +1.6%  |
+
+  **Not a whole frame:** one 40 by 12 pane whose content does not change, `FreminalTerminalWidget::show` inside an
+  empty egui pass, plus the test harness's own bookkeeping. No `App::update`, no tab bar or other chrome, no
+  paint callback, no GL and no present. It cannot serve as the cost of a frame.
+
+  `resolve_key_pass`, once per window pass and outside those numbers, costs a few hundred instructions either way,
+  too noisy between runs to give a change.
+
+### Task 266 hands-on steps
+
+**No one has tried any of this on a real keyboard yet** (2026-12-30). It is known from tests that draw frames without a
+window. "Before" is `main` at `11dad194`, and v0.13.4. Use the setup of Task 83's steps, with Rename Tab on a key.
+
+**A slow frame, for steps 4 to 8.** The keys have to be read together, which a hand cannot time. From a second terminal
+that is not freminal, run `sleep 3; kill -STOP PID; sleep 6; kill -CONT PID` with freminal's process id. Type while it is
+stopped. Whether the compositor keeps the keys and delivers them together is **from reading, not tried**. If they arrive one
+frame at a time, the step passes without proving anything.
+
+1. **A held Enter.** _Do:_ with `cat` running, open each of these and hold Enter for two seconds to close it: command
+   history, the layout list, Rename Tab, the tab group editor. _Expect:_ `cat` shows no empty lines, only the command
+   chosen from history. Release Enter and press it again: one empty line. _Before:_ **fails,** measured by test.
+2. **A held Escape, and keypad Enter.** _Do:_ the same with Escape, with `cat -v` running, also for the search bar. Then
+   choose an entry of a list with the ordinary Enter and keep holding it: keypad Enter does not reach a list. Last, hold
+   keypad Enter with the right-click menu open and click to close the menu, which Escape does not close. _Expect:_ no `^[` and no empty lines.
+   _Before:_ **fails,** measured by test.
+3. **First letters.** _Do:_ open Rename Tab and type at once; the same for the tab group editor. Close the editor with
+   Enter and type `abc` at once. _Expect:_ every letter in the name, and `abc` in the shell. _Before:_ **fails,** measured
+   by test, but only if the letter comes in the very next frame.
+4. **Text after a shortcut.** _Do:_ in a slow frame press `Ctrl+Shift+P`, type `zoom` and press Enter. The same with
+   `Ctrl+Shift+F`, `Ctrl+Shift+M` and `Ctrl+Shift+T`. _Expect:_ `zoom` is in the filter, the search bar, the history list
+   or the new tab's prompt. Nothing has run, and the old shell has nothing. _Before:_ **fails:** the old shell runs `zoom`.
+   Measured by test.
+5. **Settings and New Window.** _Do:_ in a slow frame open Settings, type `zoom` and press Enter. _Expect:_ the window
+   opens and `zoom` waits at the old prompt, not run. _Before:_ **fails:** it is run. Measured by test.
+6. **A paste after a shortcut.** _Do:_ in a slow frame press `Ctrl+Shift+T`, then paste. _Expect:_ nothing is pasted; pasting
+   again works. This is the known cost of `R266.11`.
+7. **Accents.** _Do:_ in a slow frame press `Ctrl+Shift+F`, then type `été` with a dead key, and again with the
+   Compose key. _Expect:_ `été`. **The tests imitate the events winit's source describes; no real keyboard has been
+   used.** With an input method such as fcitx or ibus the `é` may still be lost, because its events end the text.
+8. **Option on a Mac.** _Do:_ on macOS, in a slow frame open search by its shortcut and type `a`, Option+B, `c`. Do it with
+   `macos_option_as_alt` set to `none` and then to `both`. Then, with `none`, open search the same way and type Option+E
+   followed by `e`. _Expect:_ `a∫c` with `none`, `a` with `both`, and `é` for the dead key; nothing in the shell.
+   **The test builds its key events by hand, and no Mac has been used.** That a Mac sends `∫` comes from our own
+   documentation of winit. The test does not cover Option+E at all.
+9. **Modifiers are let go.** _Do:_ in a program that shows key releases (`kitten show-key -m kitty`), press and release
+   `Ctrl+Shift+T`, then go back to its tab. _Expect:_ normal typing there, with no Ctrl or Shift left held. _Before:_ passes;
+   this checks that Task 266 did not break it.
+10. **Rename still cancels.** _Do:_ rename a tab, type, and click the terminal. _Expect:_ the old name is back. _Before:_
+   passes; same reason.
+
+**Left out on purpose:** the wheel with Ctrl+Super under the search bar (`266.C1`) and focus loss in the frame of a keypad
+press (`266.C3`), which tests cover. A held Paste key (`B.133`) and the missing release (`B.132`) are not fixed.
+
+### Task 266 Cleanup
+
+- **`266.C1` — Ctrl+Super+wheel zoomed under the search bar.** _Found:_ 266.2, `terminal/widget.rs`. In a plain
+  terminal Super keeps the wheel from zooming. With the search bar open the scroll code was handed the key
+  table after the pane had taken it out, so it never saw Super held. _Fix:_ hand it the table that was taken.
+  _Verified:_ the test fails for the search bar without the fix and passes for the plain terminal.
+  **Fixed with 266.2.**
+- **`266.C3` — a keypad key pressed in the same held-back frame as a focus loss stays withheld.** _Found:_
+  266.2b's implementer; read, not run. The other keys are put in order with the focus loss; the keypad queue is
+  not, although its records carry their position. _Impact:_ very low: if the key is still down when the window
+  has focus again, its repeats are dropped until it is pressed anew. _Approach:_ skip a record queued before the
+  frame's last focus loss, as for the other keys. _Verify:_ by test, in both orders. **Fixed** with 266.4.
+- **`266.C4` — a pane that comes back into view loses its first frame of typing.** _Found:_ 266.5, by test. A pane
+  last drawn while held back keeps its one-frame tail while hidden. _Impact:_ low: a dialog closed in the same
+  frame as a tab switch, then `ab` typed on return, gives `b`. _Approach:_ the tail applies only if the pane was
+  drawn in the frame before, in `terminal/widget.rs`. _Verify:_ by test, for tabs and for a zoomed-out split.
+  **Fixed** with 266.5.
+- **`266.C2` — a held Paste key can paste into the terminal after a surface closes.** _Found:_ 266.2's
+  implementer; read, not run. **Home:** `FUTURE_PLANS.md` `B.133`, because the fix is in `freminal-windowing`,
+  which this task does not touch, and because the record of withheld keys cannot see it.
+
+- **`266.C5` — opening an editor with Space typed the space into its name.** _Found:_ whole-branch review, by probe: the group
+  was named with a single space. Save Layout, opened from its menu, did the same. _Fix:_ the space that the opening press
+  types is dropped. The tab's right-click menu needs nothing, because its editors first draw in the next frame.
+  **Fixed,** in its small form: see `R267.3`.
+
 ---
 
 ## Task 267 — A Covered Dialog Still Answers Keys
@@ -5982,17 +6160,22 @@ the same code, read rather than run.
 | Typing, where the prompt has no text field | Goes into the name behind it |
 
 **It can destroy a file.** If a layout called `dev` already exists, saving replaces it **without
-asking**. The harness showed the name being confirmed; the overwrite itself is read from the save code
-and must be reproduced before the fix is called complete.
+asking**. **Reproduced (`R266.6`):** an existing `dev.toml` was replaced, by `Ctrl+Enter` and also by plain
+Enter with the prompt still open. The harness passed the confirmed name to the real save function, as the
+app does; `App::update` itself was not run (`FUTURE_PLANS.md` `B.126`).
 
 **It reaches users.** From reading: a paste can arrive late, closing a window can ask for confirmation,
 and a program can raise a permission prompt at any moment.
 
-**It is not only Save Layout.** The tab rename and tab group editors do the same, and they also fight a
-paste prompt for focus, so typing reaches neither.
+**It is not only Save Layout.** The tab rename and tab group editors answer keys under a prompt too.
+`Ctrl+Enter` commits the group name; it leaves a rename open. That they fight a paste prompt for focus so
+that typing reaches neither was **not reproduced**: clicking the prompt had already closed the editor, and
+the typing reached the paste. About and Welcome ignored every key tried while covered, so three dialogs is
+the whole list.
 
-**The rule to implement: a covered dialog reads no keys and gives up its text focus.** One rule, all
-three dialogs.
+**The rule (`R266.3`): a covered dialog reads no keys, ignores clicks, and does not treat being covered as
+losing focus.** One rule, all three dialogs. The first wording, "reads no keys and gives up its text
+focus", would have made rename discard the name, because rename treats lost focus as cancel.
 
 **Two smaller faults belong with it:**
 
@@ -6001,6 +6184,113 @@ three dialogs.
 
 **Not a security advisory.** The input is the user's own keystrokes, not terminal output, so it is not a
 trust-boundary fault — but it is data loss and that is why it is scheduled rather than deferred.
+
+### Task 267 Subtasks
+
+- **267.1 — The rule, for all three dialogs.** **Done.** _Scope:_ `menu.rs`, `group_editor.rs`, `window_overlay.rs`.
+  The overwrite of an existing layout is a regression test, against a library of the test's own. A covered dialog is
+  drawn disabled, so it is greyed out. `what_the_dialogs_do_with_a_key_agrees_with_the_owner` listed seven cases of the
+  fault as expected; it now expects none, and counts the cases that act so that it cannot pass on silence.
+- **267.2 — The two smaller faults.** **Done,** in the same commit, because both use its helpers. _Scope:_ `menu.rs`.
+- **267.3 — Changelog, hands-on steps, whole-branch review, full verification.**
+
+**Procedure, for any lane: a reviewer and a commit hook must not share a target directory.** Here the reviewer's build
+removed the test binary while the hook was running it, and 683 tests failed with "No such file or directory". It was not
+a fault in the code. A reviewer runs cargo in a copy of the worktree with a target directory of its own.
+
+### Task 267 Rulings after the review
+
+- **`R267.1` — B-numbers are given out by the orchestrator.** `B.136` and `B.137` are Task 96's; this lane's next is `B.138`.
+- **`R267.2` — every prompt needs its own key press.** A repeat must not answer a question about running pasted text that
+  the user has not read, which is what the paste guard is for. It stays in the backlog as `B.135`.
+
+- **`R267.3` — `266.C5` is reduced to dropping the space.** The first version also held whatever was typed in the opening
+  frame and handed it to the editor. It was correct, and its tests showed that the text reached neither a wrong editor nor a
+  later one. It was not worth its place in a shared module: it helps only when the opening press and the next letter share a
+  frame, which a person reaches only in a stalled window, and the cost there is one letter in a name field.
+  _What is given up:_ in such a frame, letters typed after choosing Rename Tab or Add Tab to New Group from a tab's
+  right-click menu are lost, as before. Space **held** past the key-repeat delay still types spaces into the name; they are
+  in plain sight and easy to delete.
+- **`R267.4` — that lost letter gets no backlog number,** because one would declare an intent to fix it. A user reporting it
+  is the reason to look again.
+
+- **`R267.5` — after a shortcut, a repeat is ignored only if its key was withheld and was not first pressed after the
+  shortcut.** The handoff puts every key pressed after the shortcut on the withheld list, so asking that list alone would
+  turn a held `a` from `aa` into `a`: one lost keystroke for another. One method answers for all three paths, because the
+  fault was that `HeldKeys::admit` asked and the handoff's paths did not. Pressing another key usually stops the first one
+  repeating, so it should be hard to reach by hand; that is **from memory, not a test**.
+- **`R267.6` — two keys can share an event position, and their order is then kept as far as it is known.** The windowing
+  layer takes keypad keys before egui sees them, so they add no event and do not advance the position. Within one queue
+  the order of arrival is known. When one key from each of the two queues is at the same position, it **cannot be known in
+  this code**, and the comment there says so. The guarantee is that an Enter is never carried, whichever came first.
+  Tested with one key from each queue, an Enter in either. _What it does meanwhile:_ text from egui's side is carried and
+  keypad text is dropped, whichever of the two came first.
+  _Why no test found it:_ every test with two keypad keys had a letter between them.
+- **`R267.7` — the keypad in lists and text fields is `FUTURE_PLANS.md` `B.139`,** from reading, and outside this task.
+
+**A hands-on step that cannot be done.** The second review said that keypad Enter chooses a list entry, and it went into
+step 2 of Task 266 unchecked. It never reaches a list. A step that cannot be done is worse than none: whoever tries it
+cannot tell whether the feature or the instruction is broken. A claim about what a key does is checked in the code before
+it becomes a step.
+
+### Task 267 Cleanup
+
+From the whole-branch review. All but the test in `C4` are also on `main`, by reading.
+
+- **`267.C1` — with a prompt open, Space reached past it and could close a tab.** _Found:_ whole-branch review, for menu
+  entries; by test it was every focused button of the menu bar and tab bar too: close a tab, open one, switch tabs, open a
+  menu. That is a destructive action taken while the user believes they are answering a question. _Cause:_ egui clicks a
+  focused widget on Space as well as Enter, and only Enter and Escape were kept from the bars. _Fix:_ Space is kept from
+  them as well. The prompt's own buttons and text field still get it. **Fixed.**
+- **`267.C2` — one Enter answers a prompt and also runs an entry of the terminal's right-click menu.** _Found:_ by probe,
+  with Select All; its entries include Paste. _Cause:_ `render_context_menu` in `terminal/widget.rs` knows nothing of the
+  prompt. _Fix:_ the menu is drawn disabled while anything holds the terminal, a menu or a tab drag included. A click ran
+  the entry too, and no longer does. _Verified_ by test for prompts and lists, with keys and clicks; for menus and drags
+  it follows from the same value and is not tested. **Fixed.**
+- **`267.C3` — a held Ctrl+Enter confirms one prompt and then the next one queued.** _Found:_ by probe, with a close prompt
+  and then a paste prompt. **Home:** `FUTURE_PLANS.md` `B.135`. **`R267.2`:** every prompt is to need a press of its own.
+- **`267.C4` — nothing tested that the rename editor forgets it was covered.** _Found:_ removing that line broke no test,
+  though another field taking the focus then no longer cancels a rename. **Fixed:** tested for another field, a click and Tab.
+
+**Left as it is:** letters typed while a menu is open over Save Layout go into the name. The menu uses Enter, Escape and
+Space, not letters, and the prompt is not covered by it.
+
+### Task 267 hands-on steps
+
+**No one has tried any of this by hand yet** (2026-12-30). It is known from tests that draw frames without a window.
+"Before" is `main` at `11dad194`, and v0.13.4.
+
+**Setup.** Save a layout called `dev` first and keep a copy of `dev.toml` elsewhere, because on an older build step 1
+replaces it.
+To raise a prompt over a dialog, copy some text, run the line below, and open the dialog while it sleeps. The program
+asks to read the clipboard, which prompts by default; Escape denies and Ctrl+Enter allows, after a moment. That this
+line raises the prompt is **from reading**.
+
+```sh
+sleep 5; printf '\e]5522;type=read;dGV4dC9wbGFpbg==\e\\'
+```
+
+1. **A prompt over Save Layout.** _Do:_ type `dev` in Save Layout and wait for the prompt. Type letters, press Enter, then
+   Escape. Again, answering with the prompt's confirm key. _Expect:_ Save Layout goes grey and keeps `dev`, only the
+   prompt answers, and `dev.toml` is unchanged. Then Enter saves. _Before:_ **fails:** the file is replaced. Measured by
+   test.
+2. **The same over Rename Tab and the tab group editor.** _Expect:_ the name typed so far stays, and typing goes on in the
+   field as soon as the prompt is gone. _Before:_ **fails.** Measured by test.
+3. **Clicks.** _Do:_ with the prompt up, click the greyed dialog's buttons and the terminal beside it. _Expect:_ nothing
+   happens. _Before:_ **fails.** Measured by test.
+4. **A held key.** _Do:_ answer the prompt with its key and keep holding it for two seconds. _Expect:_ the dialog
+   underneath stays open. _Before:_ **fails.** Measured by test.
+5. **A menu over Save Layout.** _Do:_ open Save Layout, then a menu, and press Escape twice. _Expect:_ the first closes the
+   menu, the second the prompt. _Before:_ **fails:** one Escape does both. Measured by test.
+6. **An empty Enter.** _Do:_ in an empty Save Layout press Enter and at once type `dev`. _Expect:_ `dev`. _Before:_ fails only
+   if the `d` comes in the same frame as the Enter.
+7. **Space past a prompt.** _Do:_ have two tabs and About open. Press Tab until the active tab's close button is focused,
+   raise the prompt (with `sleep 15`, for the time this takes), and press Space. _Expect:_ no tab closes. Then Tab to one of the prompt's own buttons: Space works it.
+   _Before:_ **fails:** the tab closes. Measured by test.
+8. **The right-click menu under a prompt.** _Do:_ open the terminal's right-click menu, raise the prompt, and click Paste
+   beside it. _Expect:_ the menu is grey and nothing is pasted. _Before:_ **fails.** Measured by test.
+9. **How it looks.** _Do:_ look at a greyed dialog under a prompt, in a light and a dark theme. _Expect:_ it is readable and
+   plainly inactive. **This is a visible change;** no test judges it.
 
 ---
 

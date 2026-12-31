@@ -15,8 +15,12 @@ use super::chrome_damage::TabBarPopup;
 use super::colors::rgb_to_color32;
 use super::hover_cursor::HoverAffordance;
 use super::pane_preset::previewing;
+use super::select_list::focus_before_field;
 use super::tab_groups::TabGroupId;
 use super::window::PerWindowState;
+use super::window_overlay::{
+    OverlayCover, WindowOverlay, take_held_repeats, take_presses_and_text_before, take_typed_text,
+};
 
 /// The side of a colour swatch, in points.
 const SWATCH_SIDE: f32 = 18.0;
@@ -167,7 +171,8 @@ impl FreminalGui {
     /// rect of its group's chip. Returns what the user did.
     ///
     /// The editor closes, without an action, when its group no longer exists
-    /// or its chip is not drawn this frame (`anchor` is `None`).
+    /// or its chip is not drawn this frame (`anchor` is `None`). A covered
+    /// editor is drawn disabled, and the user can do nothing with it.
     pub(super) fn show_group_editor(
         &self,
         ui: &egui::Ui,
@@ -203,6 +208,7 @@ impl FreminalGui {
         )
         .palette;
 
+        let cover = self.dialog_cover(win, WindowOverlay::TabGroupEditor);
         let mut action = TabBarAction::None;
         let layer = editor_layer(editor.group);
         let area = egui::Area::new(layer.id)
@@ -210,8 +216,11 @@ impl FreminalGui {
             .fixed_pos(anchor.left_bottom())
             .constrain(true)
             .show(ui.ctx(), |ui| {
+                if cover == OverlayCover::Covered {
+                    ui.disable();
+                }
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    Self::show_editor_content(ui, &mut editor, &facts, &palette, &mut action)
+                    Self::show_editor_content(ui, &mut editor, &facts, cover, &palette, &mut action)
                 })
             });
         let mut exit = area.inner.inner;
@@ -221,8 +230,9 @@ impl FreminalGui {
                     .interact_pos()
                     .is_some_and(|pos| !area.response.rect.contains(pos))
         });
-        if pressed_outside && exit == EditorExit::Stay {
+        if pressed_outside && cover == OverlayCover::Clear && exit == EditorExit::Stay {
             exit = EditorExit::CommitAndClose;
+            ui.input_mut(take_typed_text);
         }
 
         // The typed name is committed only when the editor closes. An action
@@ -252,11 +262,20 @@ impl FreminalGui {
         ui: &mut egui::Ui,
         editor: &mut GroupEditor,
         facts: &EditorFacts,
+        cover: OverlayCover,
         palette: &ThemePalette,
         action: &mut TabBarAction,
     ) -> EditorExit {
         let group = editor.group;
         let edit_id = egui::Id::unique(("group_editor_name", group));
+        if cover == OverlayCover::Clear {
+            // The field is focused every frame, so a held Escape needs nothing
+            // more.
+            let _ = ui.input_mut(take_held_repeats);
+        }
+        // Before the field is drawn: or it does not read what was typed in its
+        // first frame, or reads it while covered.
+        focus_before_field(ui, edit_id, cover.field_input());
         let response = ui.add(
             egui::TextEdit::singleline(&mut editor.name)
                 .id(edit_id)
@@ -264,10 +283,13 @@ impl FreminalGui {
                 .desired_width(NAME_FIELD_WIDTH)
                 .lock_focus(true),
         );
-        // Focus is requested on every frame, or the terminal takes it back.
-        response.request_focus();
-        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let pressed = |key| cover == OverlayCover::Clear && ui.input(|i| i.key_pressed(key));
+        if cover == OverlayCover::Clear {
+            // Focus is requested on every frame, or the terminal takes it back.
+            response.request_focus();
+        }
+        let enter = pressed(egui::Key::Enter);
+        let escape = pressed(egui::Key::Escape);
 
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -292,8 +314,10 @@ impl FreminalGui {
         }
 
         if escape {
+            ui.input_mut(|input| take_presses_and_text_before(input, egui::Key::Escape));
             EditorExit::Restore
         } else if enter {
+            ui.input_mut(|input| take_presses_and_text_before(input, egui::Key::Enter));
             EditorExit::CommitAndClose
         } else {
             EditorExit::Stay
