@@ -7874,7 +7874,7 @@ In order, one commit each.
 
 #### 275.3 — The main loop finishes the output of an ended program
 
-- _Done:_ in the commit `fix: 275.3`.
+- _Done:_ `8bb72144`, and `fix: 275.3 -- review` for what the review found.
 - _Scope:_ `freminal/src/gui/pty.rs` and a new module `freminal/src/gui/pty/exit_drain.rs`.
 - _What:_
   - `ExitDrain` holds the exit status, how many of the reads queued at the exit are still to be applied, and the two
@@ -7887,7 +7887,8 @@ In order, one commit each.
   - The drain is over when the total limit has passed, when the idle limit has passed **and** the queue is empty, or when
     the read channel closes. It is never over while a read queued at the exit is still to be applied.
   - The pane ends in one place in the loop, for the closed read channel and for the finished drain, with the same steps
-    in the same order as today for each `PaneExitPolicy`.
+    in the same order as today for each `PaneExitPolicy`. (One step moved: a held pane whose read channel closes now
+    waits up to 500 ms for the exit status before it finishes held output, not after. The reader has ended by then.)
   - `drain_after_child_exit` goes away.
 - _Deliverable:_ the change and the tests under "Verification" below.
 - _Verification:_ as 275.2.
@@ -7905,7 +7906,9 @@ channels filled before it starts, so that no outcome depends on speed:
 - input is served between the reads applied after the program has ended;
 - a pane whose input channel closes during the drain ends its thread without applying the rest;
 - a key that arrives during the drain is not counted as input the program received;
-- every read queued at the exit is applied, for both exit policies, and a held pane shows its last line.
+- every read queued at the exit is applied, for both exit policies, and a held pane shows its last line;
+- a snapshot is published for the reads applied after the program has ended;
+- output of an ended program is not held after the image-file policy changes.
 
 **Break-checks**, each alone and restored afterwards, over the `freminal` tests:
 
@@ -7922,13 +7925,27 @@ channels filled before it starts, so that no outcome depends on speed:
 
 - **A closed pane's thread ends** (it ran on for 21 s before). `a_pane_closed_during_the_drain_leaves_the_rest_of_the_output`
   pins it. It fails when the old drain is put back.
-- **Not covered by a test of its own:** that a snapshot is published during the drain. The publish is the common one at
-  the end of each pass of the loop, and the probe watches it.
+- **After the review,** each alone, over the 7,030 `freminal` tests: held output not let go during the drain, 1; no second
+  round, 1; a second round that repeats, 1; nothing published during the drain, 1.
 - **No Callgrind run.** Only `freminal/src/gui/pty*` changed, and no benchmark builds that loop. The library code that
   `bench_flood_pipeline` counts is untouched, and so are `Cell` and `Row`.
 - **Fuzzing:** none. No parser, buffer or protocol code changed, and no fuzz target runs the consumer thread.
 - **File transfers (275.2), read and not measured:** only a delta packet that is partly applied holds output. Each one
   already waits for its own step, so ending the batch there adds at most one publish a packet.
+
+**Review.** An independent review found nothing blocking. What it found, and what became of it:
+
+- **A settings change could make an ended program's output be held again** (reproduced). The loop now serves input during
+  the drain, so a change of the image-file policy to `ask` made the next request prompt for a dead program: a stall of up
+  to 30 s, then output lost. Fixed: held output is let go at once during the drain. The prompt is taken back in the same
+  step as it is raised, so it can show for one frame at most, as when a program ends with a prompt open.
+- **The program's very last reads could be lost** (by reading). Only the reads queued at the exit had no time limit; those
+  still with the blocked reader shared one second with publishing and input. Fixed: the reads waiting when the first ones
+  are done are also applied without a limit, once. This relies on the reader having run meanwhile. It is covered by unit
+  tests of `ExitDrain`, not by a test of the thread.
+- **No test failed when nothing was published during the drain.** Fixed with a test.
+- **Smaller ones:** a stale comment, a test that drove its own copy of the loop (removed), the odds in the test comments,
+  the changelog's figure, a sentence in `docs/shell-integration.md`, and one in the contract of 275.3. All fixed.
 
 **Dependencies:** Task 274. **Scope:** Small to Medium.
 
