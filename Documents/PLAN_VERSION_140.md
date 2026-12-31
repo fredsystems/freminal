@@ -9421,7 +9421,7 @@ A scroll repairs both faults because the terminal's own damage covers the stale 
 ### Task 284 subtasks
 
 - **284.1 — This section and the `MASTER_PLAN.md` rows.** **Done.**
-- **284.2 — Both fixes, with tests.** `search.rs`.
+- **284.2 — Both fixes, with tests.** `search.rs`. **Done.**
   - `expand_by_shadow_margin` returns the rect united with the shadow-expanded one, so it can never be smaller than its input.
   - `show_search_bar` takes `paint_rect` from the popup `Frame`'s response, not the `Area`'s.
   - `changes_in` is zero when the drawn and reported top-left corners differ by more than one physical pixel, on either axis. The
@@ -9429,9 +9429,30 @@ A scroll repairs both faults because the terminal's own damage covers the stale 
   - Tests: everything painted lies inside `paint_rect` when growing, when shrinking and when settled; a resize asks for a frame at
     once, and that frame puts the bar back at its anchor; a settled bar does not ask; the shadow helper never shrinks a rect.
     Each fails without the fix it covers.
-- **284.3 — The rule and the egui assumption.** `freminal-damage-model`, and A18 in `EGUI_UPGRADE_ASSUMPTIONS.md`.
-- **284.4 — Changelog fragment.**
+- **284.3 — The rule and the egui assumption.** `freminal-damage-model`, and A18 in `EGUI_UPGRADE_ASSUMPTIONS.md`. The rule names
+  the blind spot of its own check: egui's `Popup` sets a pivot that a search for `.pivot(` does not find. **Done.**
+- **284.4 — Changelog fragment.** **Done.**
 - **284.5 — Close-out.** Review of the whole branch, full verification, the pixel harness and `check-windows`.
+
+### Task 284 break-checks
+
+| Put back or removed                     | Tests that fail                                                   |
+| --------------------------------------- | ----------------------------------------------------------------- |
+| Fault 1, the shadow margin alone        | the settled bar, the resizing bar and the shadow helper           |
+| Fault 2, the `Area`'s rect              | the resizing bar                                                  |
+| The follow-up frame                     | the resize that asks for one                                      |
+| The one-pixel threshold                 | the direct test of `is_out_of_place` only                         |
+
+**The threshold is a precaution.** A settled bar's two positions agree exactly in every case tried (four panes, seven scale
+factors), so without the threshold the bar would not ask for frames today.
+
+One existing test changed. When the search thread dies, the bar grows to say "Search unavailable", so it now asks for the one frame
+that puts it back in place (`a_thread_that_dies_with_a_corpus_waiting_leaves_search_unavailable`).
+
+### Task 284 cleanup entries
+
+- **`284.C1` — a long test was killed at nextest's limit** in one of this task's full runs. The machine was overloaded, and the
+  test does not draw a search bar. Added to `FUTURE_PLANS.md` B.134, which has the same cause in another test. **Scheduled there.**
 
 ---
 
