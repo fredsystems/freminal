@@ -24,6 +24,8 @@ use freminal_common::config::Config;
 use rustc_hash::FxHashMap;
 
 use super::font_fallback_index::{FaceLocator, FallbackIndexHandle};
+#[cfg(test)]
+use super::fonts::FontSource;
 use super::ligature_shaping::LigatureShaping;
 
 // ---------------------------------------------------------------------------
@@ -609,6 +611,12 @@ pub struct FontManager {
 
     /// fontdb database for system font discovery.
     font_db: Database,
+
+    /// [`FontSource::Test`] only when [`Self::new_for_tests`] built this, so
+    /// that a test can tell its empty database from a scan of a host that has
+    /// no fonts.
+    #[cfg(test)]
+    font_source: FontSource,
 }
 
 impl FontManager {
@@ -651,7 +659,21 @@ impl FontManager {
         config: &Config,
         pixels_per_point: f32,
     ) -> Result<Self, FontManagerError> {
-        Self::with_font_database(config, pixels_per_point, Database::new())
+        let mut manager = Self::with_font_database(config, pixels_per_point, Database::new())?;
+        manager.font_source = FontSource::Test;
+        Ok(manager)
+    }
+
+    /// Where family names and fallbacks are looked up.
+    #[cfg(test)]
+    pub(crate) const fn font_source(&self) -> FontSource {
+        self.font_source
+    }
+
+    /// The user family in effect; `None` is the bundled default.
+    #[cfg(test)]
+    pub(crate) fn active_family(&self) -> Option<&str> {
+        self.current_family.as_deref()
     }
 
     /// [`Self::new`] over an already-built font database.
@@ -737,6 +759,8 @@ impl FontManager {
             pixels_per_point,
             current_family,
             font_db,
+            #[cfg(test)]
+            font_source: FontSource::Host,
         })
     }
 

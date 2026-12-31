@@ -409,7 +409,7 @@ impl<F: Fn(usize) -> StripItem> Fill<'_, F> {
 mod tests {
     use super::*;
     use crate::gui::chrome_style::apply_chrome_spacing;
-    use crate::gui::fonts::{FontConfig, setup_font_files};
+    use crate::gui::fonts::ChromeFonts;
     use crate::gui::icons::ChromeIcon;
     use crate::gui::program_status_badge::ProgramStatusBadge;
     use freminal_common::buffer_states::program_status::{BlockedKind, Progress};
@@ -986,14 +986,7 @@ mod tests {
     fn reserved_width(profile: StyleProfile) -> f32 {
         let theme = profile.defaults();
         let ctx = egui::Context::default();
-        let _ = setup_font_files(
-            &ctx,
-            &FontConfig {
-                user_font: None,
-                enable_emoji_fallback: false,
-                enable_system_last_resort: false,
-            },
-        );
+        let _fonts = ChromeFonts::without_system_fonts(&ctx, None);
         ctx.global_style_mut(|style| apply_chrome_spacing(style, &theme));
 
         let mut close_width = 0.0;
@@ -1015,14 +1008,7 @@ mod tests {
     fn average_advance(profile: StyleProfile) -> f32 {
         const TEXT: &str = "The quick brown fox jumps over the lazy dog";
         let ctx = egui::Context::default();
-        let _ = setup_font_files(
-            &ctx,
-            &FontConfig {
-                user_font: None,
-                enable_emoji_fallback: false,
-                enable_system_last_resort: false,
-            },
-        );
+        let _fonts = ChromeFonts::without_system_fonts(&ctx, None);
         ctx.global_style_mut(|style| apply_chrome_spacing(style, &profile.defaults()));
         let mut width = 0.0;
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -1041,14 +1027,7 @@ mod tests {
         const TEXT: &str = "The quick brown fox jumps over the lazy dog";
         let theme = profile.defaults();
         let ctx = egui::Context::default();
-        let _ = setup_font_files(
-            &ctx,
-            &FontConfig {
-                user_font: None,
-                enable_emoji_fallback: false,
-                enable_system_last_resort: false,
-            },
-        );
+        let _fonts = ChromeFonts::without_system_fonts(&ctx, None);
         // The style the menu's entries are drawn in: the chrome spacing under
         // the menu popup's own style.
         ctx.global_style_mut(|style| {

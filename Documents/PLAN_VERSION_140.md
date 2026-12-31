@@ -5195,10 +5195,129 @@ the work is the same work, and it belongs here.
 
 Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
 
-Open for the lead (`Q262.x`): how far to go on the menu bar.
+The lead's open question (`Q262.x`), how far to go on the menu bar, is answered by `R262.1`.
 
-**262.1 started ahead of the rest** (2026-12-31), because `R261.9` and `R79.4` already rule it. The
-other subtasks wait for the maintainer's taste rulings and are not decomposed yet.
+**262.1 started ahead of the rest** (2026-12-31), because `R261.9` and `R79.4` already rule it.
+
+### Task 262 rulings (2026-12-31)
+
+- **`R262.1` (orchestrator) — the menu bar and the context menus stay as they are.** They already follow
+  the theme, and a height change there resizes every terminal, so restyling them would reflow the user's
+  text. Task 82's footer and labels are left alone too.
+- **`R262.2` (orchestrator) — the "Drop files here" overlay takes theme colours**, with contrast tests per
+  theme and per profile. If a bundled theme cannot give legible text there, report it; do not pick a
+  colour that is nearly legible.
+  **Amended the same day: a light theme-coloured scrim, with the text on an opaque card.** Text straight
+  on a scrim needs 93 to 96% opacity to reach 4.5:1 over any content in `solarized-light`,
+  `everforest-light` and `solarized-dark` (calculated), which would hide the terminal the drop is aimed
+  at. On an opaque card all 27 themes reach it; the lowest is 4.99:1.
+- **`R262.3` (orchestrator) — the Presets list is one Tab stop, and the arrow keys move within it.** Tab
+  must still leave the list, and both directions are tested. For the startup layout: if the value is a
+  draft that Cancel reverts, the arrows select there too; if it is applied at once, they only move the
+  highlight. Say in the commit which it is.
+  **Settled the same day:** in the Presets list the arrows also select. The startup layout is a combo box,
+  already one Tab stop, and its value is a draft that Cancel discards, so it is left alone.
+- **`R262.4` (orchestrator) — the search bar's buttons become icons and keep their tooltips.** The glyphs
+  must come from a bundled face, checked with the fallback chain unavailable.
+- **`R262.5` (maintainer) — the Settings tab strip becomes pills matching the main tab bar**: the same 15
+  tabs in the same order. One painter decides what a pill is; a second one that looks like it is not
+  acceptable. Check the narrowest window, both profiles, the longest name and a translated length.
+  The rule for a tab's text colour (`tab_text_color`) moves from `menu.rs` into `chrome_paint/`: a move,
+  not a rewrite, and the main tab bar uses the moved function, so there is one copy.
+- **`R262.6` (maintainer) — the resize readout becomes a theme card**: theme fill, rounded, chrome font,
+  fading as now. It closes `261.C5`. It must not become a toast: no placement, category, routing field or
+  `push_positioned`. It is drawn during a drag, so its cost per frame is compared with what it replaces.
+
+### Task 262 breakdown (2026-12-31)
+
+| Order | Subtask                                  | Main files                                                                      |
+| ----- | ---------------------------------------- | ------------------------------------------------------------------------------- |
+| 1     | 262.2 Drop overlay and resize readout    | `chrome_paint/`, `terminal/widget.rs`, `app_impl.rs`                            |
+| 2     | 262.3 Picker rows                        | `select_list.rs`, `command_history.rs`, the two pickers, `command_palette.rs`   |
+| 3     | 262.4 Search and command history buttons | `search.rs`, `command_history.rs`, `icons.rs`                                   |
+| 4     | 262.6 Settings pills, headings and help  | `settings.rs`, `theme_editor_panel.rs`, `menu.rs`, `chrome_paint/`              |
+| 5     | 262.5 Presets list                       | `settings_presets.rs`, `settings_theme.rs`, `theme_editor_panel.rs`             |
+| 6     | 262.7 Text-field padding                 | every file with a product text field                                            |
+| 7     | 262.8 Close-out                          | plan, docs, changelog                                                           |
+
+- **One editor at a time.** 262.3 and 262.4 both edit `command_history.rs`, 262.5 to 262.7 all edit the
+  Settings files, and 262.7 returns to files of 262.3 and 262.4. The subtasks do not run in parallel.
+- **Task 284 lands before 262.4.** The search bar's border is drawn at its old size after a resize, and
+  262.4 changes the button widths that depends on. If 284 is not merged when 262.4 is reached, 262.6 and
+  262.5 go first.
+- **262.3 does not wait for Task 82.** The only overlap is a few lines of `command_palette.rs`.
+- **Every subtask:** contrast of at least 4.5:1 for its text in every bundled theme and both profiles, a
+  `widget_info` entry for newly painted text, no change to `build_visuals`, no new config option.
+
+#### 262.2 — The drop overlay and the resize readout
+
+- **What:** one painter in `chrome_paint/` draws a centred label on `card_frame`, with an opacity for the
+  fade. The "Drop files here" overlay uses it over a light theme-coloured scrim (`R262.2`), and the resize
+  readout uses it in place of its white-on-black box (`R262.6`, closes `261.C5`).
+- **Not:** no toast machinery; no other change in `app_impl.rs`; not `FUTURE_PLANS.md` B.101,
+  whose readout half 96.4 already fixed and whose `pty.rs` half is outside this task.
+- **Verified by:** contrast tests; the fade reaches zero; the shown size is still never under two columns; the
+  readout's cost per frame against the box it replaces.
+
+#### 262.3 — Picker rows in the chrome idiom
+
+- **What:** the command history, the layout picker and the preset picker draw their rows as
+  `RowDrawing::Item`, as the command palette does: rounded, roomier, highlighted on hover.
+  `RowDrawing::Plain` then has no user and is deleted, with `plain_row` and `list_row`.
+- **Not:** the hints surface is left alone.
+- **Watch:** a `Plain` row's closure draws the whole row, and an `Item` row's closure draws only what
+  stands at the right of the label, so each list's row content is divided again.
+- **Verified by:** the list tests in both shapes; in each list, a long entry is cut and does not push out
+  what stands at its right; unavailable rows stay unchoosable; keyboard and pointer choose as before.
+
+#### 262.4 — Search bar and command history buttons
+
+- **What:** the search bar's previous, next and close buttons and the command history window's `X` become
+  icons and keep their tooltips (`R262.4`). Close is the shared `close_button`; previous and next are new
+  `ChromeIcon`s. Each gets an accessible name.
+- **After:** Task 284, and 262.3, which edits `command_history.rs` too.
+- **Verified by:** each codepoint is in the bundled face alone; the search bar is no wider than before; a
+  click and the keys do what they did.
+
+#### 262.5 — The Presets list
+
+- **What:** `one_stop_list`, `keys_in_lists` and their types such as `ListInput` move out of
+  `settings_theme.rs` into a module both tabs use (`theme_editor_panel.rs` imports them too), and the Presets list draws its rows with `item_row_with_stop`: one Tab stop, and the arrow keys
+  move and select (`R262.3`). Closes B.124.
+- **Verified by:** Tab and Shift-Tab leave the list; the arrows stop at its ends; the Theme tab's own
+  tests pass unchanged.
+
+#### 262.6 — Settings: tab pills, one heading style, one help-text style
+
+- **What:** the tab strip becomes pills drawn with `ChromeShape::item_frame`, and `tab_text_color` moves
+  into `chrome_paint/` (`R262.5`). Across all 15 tabs there is then **one heading style and one help-text
+  style**. Headings are now drawn two ways (`ui.heading` and strong labels), and help text as weak, weak
+  and small, or plain labels.
+- **Size:** the headings and help text are the larger part, done by hand tab by tab.
+- **Watch:** a test in `settings.rs` finds group titles by searching the source for `.heading(` and
+  `.strong(`. It must be taught the new helper, or it will pass while checking nothing.
+- **Known:** the Settings window has no minimum size. None is added here; if the strip cannot work below
+  some width, that is reported as its own decision.
+- **Verified by:** a headless look at every tab in both profiles, at 600 pt wide and much narrower, for
+  text that is cut, elided or overlapping; the longest tab name and a translated length; every pill state.
+
+#### 262.7 — Text-field padding
+
+- **What:** `text_edit_margin`, which the style defines and nothing uses yet, is applied to the product
+  text fields: search, the list filters, Settings, Save Layout, the theme editor, the tab-group name and
+  the paste prompt.
+- **Deliberately not the tab rename field.** That field once made the tab bar taller while a tab was
+  renamed (`261.C11`), and a change of the bar's height resizes every terminal. It pads its text with only
+  what the row leaves. The difference is intended; do not make it consistent.
+- **Verified by:** each named field takes the margin in both profiles; the tab bar is as tall while
+  renaming as at rest; fields that share a row still fit at 600 pt.
+
+#### 262.8 — Close-out
+
+- **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
+  and docs pages; the whole-branch review with every finding settled.
+- **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
+  `262.C3` (done), and `262.C4`. B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -5226,7 +5345,46 @@ which reads the installed fonts, although `DESIGN_DECISIONS.md` says font tests 
 - **Fix:** build the fixture's widgets with `FreminalTerminalWidget::new_for_tests`, and let
   `register_settings_fonts` be tested without the system fonts.
 - **Verified by:** the whole suite, and a run with no system fonts installed.
-- **Scheduled:** the next subtask of this task, before the task closes.
+- **Status: done (2026-12-31).** The fixture was not the only path: 12 tests scanned through
+  `new_terminal_widget_or_exit` and 2 through the tab-width helpers, so those are fixed too. One test
+  still scans, on purpose (two since `262.C3`). Guard tests cover the fixture, a window built from a layout and the Settings
+  window's fonts. No assertion needed the host's fonts: all tests pass with none installed.
+
+**`262.C2` — two tests are large enough to hit the 120 s limit under load.** Found while timing
+`262.C1`: `a_prompt_over_a_focused_menu_entry_leaves_it_alone` timed out once at load 63.
+
+- **Impact:** a sporadic suite failure on a busy machine. The font scan is not the main cause: without
+  it the test still took 25 to 42 s in full runs at load 68 to 107, and 8.5 s alone (7.1 s of CPU). It
+  builds a window for each of 54 cases. `no_icon_is_drawn_over_the_space_after_it` took 13.6 s alone.
+- **Fix:** split each into tests that run in parallel and together cover the same cases. No longer limit
+  and no fewer cases.
+- **Verified by:** the case count before and after, and the time of the slowest part, alone and loaded.
+- **Status: done (2026-12-31).** Six tests of 9 cases each, one per menu entry and prompt, and one icon
+  test per font family. The 54 cases and the icon counts are unchanged. Alone, at load about 50, each
+  menu part takes about 2 s. The slowest part is the proportional icons: 4 to 14 s alone, depending on
+  the load, and up to 19 s in a full run.
+
+**`262.C3` — the production font constructors lost their only test.** Found by the review of `262.C1`
+and `262.C2`. Two Settings font tests had covered `ChromeFonts::new` indirectly; after `262.C1` they
+checked only the line a test build compiles. No assertion had changed.
+
+- **Impact:** tests only. A `ChromeFonts::new` that ignored the configured family passed the suite.
+- **Fix:** one named test runs the production widget constructor with a font given as a file, so it holds
+  on any host. The guards now check which constructor was used and not how many fonts were found, so
+  they also work on a host with no fonts. The fixture is back on the method production uses, and the
+  comment in `.config/nextest.toml` about the slowest test is corrected.
+- **Verified by:** breaking each constructor in turn; the matching test fails each time.
+- **Status: done (2026-12-31).**
+
+**`262.C4` — a graphics test is now the closest to the 120 s limit.** Found by the same review:
+`instances_sample_their_own_glyph_from_a_small_gpu_atlas` takes 13 to 22 s alone, and took over 30 s in
+one full run.
+
+- **Impact:** a possible sporadic failure on a very busy machine. It has not failed.
+- **Fix:** it runs 24 cases, 8 seeds at each of 3 atlas sizes. Split it into one test per size, with the
+  same cases and the same limit, as `262.C2` did.
+- **Verified by:** the case count before and after, and the time of the slowest part.
+- **Scheduled:** the first subtask on the restyle branch, before 262.2.
 
 **Open for the maintainer (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already

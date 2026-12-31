@@ -2838,22 +2838,21 @@ reflow (B.10). **Scope:** Medium.
 
 ---
 
-### B.101 — Places That Do Not Use the Minimum Pane Width
+### B.101 — A New Pane's Noted Size Can Be Under the Minimum Width
 
 **Severity: Low** | **Reference: Task 81 (cleanup entry 81.C27, `R81.49`)**
 
-A terminal is never narrower than two columns (`MIN_COLUMNS`). Two places do not use that value. Neither
-loses text. A third, the width a resize is recorded with, was fixed in Task 259.
+A terminal is never narrower than two columns (`MIN_COLUMNS`). One place still does not use that value. It
+loses no text. Two others are fixed: the width a resize is recorded with (Task 259) and the size shown while
+resizing (Task 96, subtask 96.4).
 
-- **The size shown while resizing** (`start_resize_overlay` in `freminal/src/gui/app_impl.rs`) has its own
-  minimum of 1. A window under two cells wide shows 1 column while the screen has 2.
 - **The size a new pane is noted as starting at** (`reported_spawn_grid` and `spawn_grid` in
   `freminal/src/gui/pty.rs`) is read before `TerminalEmulator::new` raises it. A pane asked to start at 1
   column is noted as 1 while it has 2, so the next frame sends one resize that changes nothing. The comments
   there say the two sizes are the same.
 
-**Approach:** take the starting size from the emulator after it is built, and use `MIN_COLUMNS` for the readout.
-**Trigger:** the next change to the resize readout or to how a pane is spawned.
+**Approach:** take the starting size from the emulator after it is built.
+**Trigger:** the next change to how a pane is spawned.
 Not done in Task 81 because Task 78 was changing both files. **Scope:** Small.
 
 ---
