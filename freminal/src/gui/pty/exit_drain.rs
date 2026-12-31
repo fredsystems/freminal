@@ -97,10 +97,28 @@ impl ExitDrain {
         self.status
     }
 
+    /// A batch of `reads` reads has been taken off `queue`. `let_go` applies
+    /// whatever output of them is still held.
+    ///
+    /// The queue and the clock are looked at only after that. Letting go can
+    /// take as long as a slow read does, and the reader goes on meanwhile: a
+    /// read that arrives then still belongs to the second round, and the limits
+    /// must not run while held output is being applied.
+    pub(super) fn finish_batch<T>(
+        &mut self,
+        reads: usize,
+        queue: &Receiver<T>,
+        let_go: impl FnOnce(),
+        clock: impl FnOnce() -> Instant,
+    ) {
+        let_go();
+        self.note_batch(reads, queue.len(), clock());
+    }
+
     /// A batch of `reads` reads has been applied, and `waiting` reads are on
     /// the channel now. Reads come off the channel in order, so a round is done
     /// before anything behind it; a batch may also hold reads past the round.
-    pub(super) fn note_batch(&mut self, reads: usize, waiting: usize, now: Instant) {
+    fn note_batch(&mut self, reads: usize, waiting: usize, now: Instant) {
         self.progress = match self.progress {
             DrainProgress::Queued(left) if left > reads => DrainProgress::Queued(left - reads),
             DrainProgress::Queued(_) if waiting > 0 => DrainProgress::ArrivedMeanwhile(waiting),
@@ -227,6 +245,55 @@ mod tests {
         }
         drain.note_batch(4, 1, late + EXIT_DRAIN_TOTAL);
         assert_eq!(drain.status_if_over(late + EXIT_DRAIN_TOTAL * 2, 0), None);
+    }
+
+    #[test]
+    fn reads_that_arrive_while_held_output_is_let_go_have_no_limit() {
+        let start = Instant::now();
+        let mut drain = ExitDrain::start(STATUS, 1, start);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        // Nothing waits when the last queued read has been taken. Two more
+        // arrive while the output it held is let go.
+        drain.finish_batch(
+            1,
+            &rx,
+            || {
+                for read in 0..2 {
+                    tx.send(read).unwrap();
+                }
+            },
+            || start,
+        );
+
+        let late = start + EXIT_DRAIN_TOTAL * 2;
+        assert_eq!(drain.status_if_over(late, rx.len()), None);
+        rx.recv().unwrap();
+        drain.finish_batch(1, &rx, || {}, || late);
+        assert_eq!(drain.status_if_over(late, rx.len()), None);
+        rx.recv().unwrap();
+        drain.finish_batch(1, &rx, || {}, || late);
+        // Both are applied, so the limits run from here.
+        assert_eq!(
+            drain.status_if_over(late + EXIT_DRAIN_IDLE, rx.len()),
+            Some(STATUS)
+        );
+    }
+
+    #[test]
+    fn the_limits_start_after_held_output_is_let_go() {
+        let start = Instant::now();
+        let now = std::cell::Cell::new(start);
+        let mut drain = ExitDrain::start(STATUS, 1, start);
+        let (_tx, rx) = crossbeam_channel::unbounded::<()>();
+        // Letting go takes longer than both limits.
+        let done = start + EXIT_DRAIN_TOTAL * 2;
+        drain.finish_batch(1, &rx, || now.set(done), || now.get());
+
+        assert_eq!(drain.status_if_over(done, 0), None);
+        assert_eq!(
+            drain.status_if_over(done + EXIT_DRAIN_IDLE, 0),
+            Some(STATUS)
+        );
     }
 
     #[test]

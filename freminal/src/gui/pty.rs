@@ -2984,17 +2984,21 @@ fn spawn_pty_consumer_thread(
                                     },
                                 );
                                 if let Some(drain) = exit_drain.as_mut() {
-                                    drain.note_batch(
+                                    drain.finish_batch(
                                         reads,
-                                        pty_read_rx.len(),
-                                        std::time::Instant::now(),
+                                        &pty_read_rx,
+                                        // Output of an ended program is never held:
+                                        // nobody can be asked about it, and reads
+                                        // left unread would be lost.
+                                        || {
+                                            if emulator.internal.handler.input_hold()
+                                                == InputHold::Held
+                                            {
+                                                finish_before_pane_ends(&mut emulator);
+                                            }
+                                        },
+                                        std::time::Instant::now,
                                     );
-                                    // Output of an ended program is never held:
-                                    // nobody can be asked about it, and reads
-                                    // left unread would be lost.
-                                    if emulator.internal.handler.input_hold() == InputHold::Held {
-                                        finish_before_pane_ends(&mut emulator);
-                                    }
                                 }
                                 // The idle deadline is re-armed after the
                                 // trailing `post_event` at the bottom of the loop.

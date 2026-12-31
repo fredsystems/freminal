@@ -8793,6 +8793,14 @@ channels filled before it starts, so that no outcome depends on speed:
 - **Smaller ones:** a stale comment, a test that drove its own copy of the loop (removed), the odds in the test comments,
   the changelog's figure, a sentence in `docs/shell-integration.md`, and one in the contract of 275.3. All fixed.
 
+- **Pull request review: the queue and the clock were looked at too early.** Right, and fixed after the measurements. When
+  the last read of a round held output, the reads waiting were counted and the limits started before that output was let
+  go. Reads that arrived during that time, about 0.1 s for slow output, then had one second in all instead of no limit,
+  and those not applied by then were lost. It takes an ended program whose last output in a round asks for an image file
+  or the like, after a change to the `ask` policy, and more than a second of slow output behind it. `ExitDrain::finish_batch` now
+  holds the order: let go, count, start the limits. Two unit tests pin it, and both fail with the old order. They run that
+  function, not the thread.
+
 **Dependencies:** Task 274. **Scope:** Small to Medium.
 
 ### Task 275 measurements
@@ -8839,6 +8847,11 @@ changed each pass.
   and under 1% in the short ones.
 - **Builds:** "before" is `91ddb587` plus the probe. "After" is the code of `23758d12` plus the probe; the tree it was built
   from differed from that commit in comments and documents only.
+- **The tables describe `23758d12`, not the code as merged.** One fix came later: `ExitDrain::finish_batch` (see "Review").
+  It was not measured again. It changes only what happens when a batch ends with output held, and no program in the tables
+  asks for an image file or transfers a file, so none of them holds any. For them the loop does the same steps, in
+  another order. The `275.C1` check does not run `ExitDrain` at all.
+  The merge of `main` after the measurements (`9d91d8d4`) changed no consumer, emulator or buffer source, only a build script.
 - **Evidence:** `assets/profiling/exit-drain/` has the script, its raw output and the probe as a diff for each build.
 
 **Limits.**
