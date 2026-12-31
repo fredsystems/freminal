@@ -702,6 +702,18 @@ mod pane_close_tests {
         }
     }
 
+    /// Read one line of a job's report, newline included, without waiting for the
+    /// report to end. On macOS a FIFO is a pair of Unix sockets, and a read can
+    /// miss the last writer's close and sleep for ever, but not data that
+    /// arrives.
+    fn read_report_line(report: impl std::io::Read) -> std::io::Result<String> {
+        use std::io::BufRead as _;
+
+        let mut line = String::new();
+        std::io::BufReader::new(report).read_line(&mut line)?;
+        Ok(line)
+    }
+
     // A line typed but not entered must not reach the program as a line when
     // the pane closes. The child reads with echo off, the way `ssh` or `tmux`
     // pass keystrokes on: it writes nothing back, so the pane's reader stays
@@ -825,7 +837,7 @@ mod pane_close_tests {
 
         let (report_tx, report_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = report_tx.send(std::fs::read_to_string(&report));
+            let _ = report_tx.send(std::fs::File::open(&report).and_then(read_report_line));
         });
         std::thread::spawn(move || {
             let _ = std::fs::write(&go, "go\n");
@@ -853,10 +865,9 @@ mod pane_close_tests {
     // write end once, before it reports `armed`, and the trap only writes to
     // that descriptor. Both signals can run the trap (the second may already
     // be pending when it starts), so a flag makes it report once. `sleep`
-    // runs without the descriptor, so the report ends when the job does.
+    // runs without the descriptor, so the job holds the only write end.
     #[test]
     fn a_foreground_job_is_hung_up_when_the_session_leader_exits_on_the_kernels_hangup() {
-        use std::io::Read;
         use std::os::unix::fs::OpenOptionsExt;
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -865,7 +876,7 @@ mod pane_close_tests {
             .expect("mkfifo");
         // Open the read end without waiting for a writer, then make reads
         // block, so the job's open of the write end never waits.
-        let mut reader = std::fs::OpenOptions::new()
+        let reader = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(nix::libc::O_NONBLOCK)
             .open(&report)
@@ -882,29 +893,29 @@ mod pane_close_tests {
         let script = format!(
             "set -m; /bin/sh -c \"exec 3>\\\"{report}\\\"; \
              onhup() {{ trap '' HUP; [ -n \\\"\\$hupped\\\" ] && return; hupped=1; \
-             printf hup >&3; kill \\$!; exit 0; }}; trap onhup HUP; \
+             printf 'hup\\\\n' >&3; kill \\$!; exit 0; }}; trap onhup HUP; \
              printf 'arm''ed job=%s\\\\n' \\$\\$; sleep 600 3>&- & wait \\$!\"; exit 0",
             report = report.display(),
         );
         let mut pane = Pane::spawn("/bin/sh", &["-c", &script], None);
         let mut job = JobGuard::new(pane.wait_for_armed_job());
 
-        // The job holds the only write end, so the read ends when it exits.
+        // The report is one line, so the read does not wait for the job's write
+        // end to close.
         let (report_tx, report_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut text = String::new();
-            let _ = report_tx.send(reader.read_to_string(&mut text).map(|_| text));
+            let _ = report_tx.send(read_report_line(reader));
         });
         let status = pane.close();
         assert!(status.is_some(), "the child must end when its pane closes");
 
         let Ok(Ok(text)) = report_rx.recv_timeout(DEADLINE) else {
-            panic!("the foreground job never ended after the pane closed");
+            panic!("the foreground job neither reported nor ended after the pane closed");
         };
         job.disarm();
 
         assert_eq!(
-            text, "hup",
+            text, "hup\n",
             "the foreground job ended without its hangup trap"
         );
     }
@@ -960,7 +971,7 @@ mod pane_close_tests {
 
         let (report_tx, report_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = report_tx.send(std::fs::read_to_string(&report));
+            let _ = report_tx.send(std::fs::File::open(&report).and_then(read_report_line));
         });
         std::thread::spawn(move || {
             let _ = std::fs::write(&go, "go\n");
