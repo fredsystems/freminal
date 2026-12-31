@@ -3022,7 +3022,10 @@ pub(super) mod tests {
         assert_eq!(search.status, SearchStatus::Unavailable);
         assert_eq!(search.searched_rows, SearchedRows::All);
         assert_eq!(window.requests, 0);
-        assert_eq!(window.idle(), [], "and nothing is left waiting");
+        // The bar changed width to say so, and is drawn once more to move into
+        // place.
+        let asked_by: Vec<_> = window.idle().into_iter().map(|frame| frame.1).collect();
+        assert_eq!(asked_by, ["timer"], "and nothing is left waiting");
     }
 
     /// An idle terminal with a request held back for a waiting corpus: the
