@@ -17,9 +17,10 @@ use tracing::{error, warn};
 use super::FreminalGui;
 use super::follow_up_frame::RepaintSink;
 use super::host_capabilities::background_transparency;
+use super::ligature_shaping::LigatureShaping;
 use super::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
 use super::osc99::{Osc99Filter, Osc99Registry};
-use super::pane_preset::ThemePush;
+use super::pane_preset::{PanePreset, ThemePush};
 use super::settings::SettingsAction;
 use super::visual_preview::{
     self, FONT_PREVIEW_DEBOUNCE, FontPreview, PATH_PREVIEW_DEBOUNCE, PreviewTrigger,
@@ -269,9 +270,7 @@ impl FreminalGui {
 
         // Apply font changes to all windows.
         for win in with_current(self.windows.values_mut(), current.as_deref_mut()) {
-            let font_changed = win
-                .terminal_widget
-                .apply_config_changes_no_ctx(&self.config, &new_cfg);
+            let font_changed = win.terminal_widget.apply_config_changes_no_ctx(&new_cfg);
             if font_changed {
                 win.invalidate_all_pane_atlases();
             }
@@ -616,7 +615,7 @@ impl FreminalGui {
         self.apply_preview_transparent_background_colors(&diff, handle, current.as_deref());
         self.apply_preview_profile(&diff, handle);
         self.apply_preview_cursor(&diff, next, handle, current.as_deref_mut());
-        self.apply_preview_ligatures(&diff, handle, current.as_deref_mut());
+        self.apply_preview_ligatures(&diff, handle);
         self.apply_preview_background_image(&diff, handle);
         self.apply_preview_hide_menu_bar(&diff, handle);
         self.apply_preview_gutter(&diff, handle);
@@ -922,27 +921,19 @@ impl FreminalGui {
         }
     }
 
-    /// Preview the ligature mode (GUI-side cached value on each window's
-    /// `terminal_widget`, no `FontManager::rebuild`).
-    ///
-    /// A ligature change alters shaping output, so each window whose toggle
-    /// actually changed needs its pane atlases invalidated to re-shape
-    /// already-rendered lines.
-    fn apply_preview_ligatures(
-        &mut self,
-        diff: &VisualPreviewDiff,
-        handle: &impl PreviewRepaintSink,
-        current: Option<&mut PerWindowState>,
-    ) {
-        let Some(ligatures) = diff.ligatures else {
-            return;
-        };
-        for win in with_current(self.windows.values_mut(), current) {
-            if win.terminal_widget.set_ligatures_preview(ligatures) {
-                win.invalidate_all_pane_atlases();
-            }
+    /// The ligature mode of a pane with `preset`: the preset's, or else the
+    /// global one, committed or being previewed.
+    pub(super) fn pane_ligatures(&self, preset: &PanePreset) -> LigatureShaping {
+        preset.ligatures(self.applied_preview.ligatures)
+    }
+
+    /// Preview the ligature mode. Nothing is stored here: each pane asks
+    /// [`Self::pane_ligatures`] when it is drawn, so the windows only need a
+    /// frame.
+    fn apply_preview_ligatures(&self, diff: &VisualPreviewDiff, handle: &impl PreviewRepaintSink) {
+        if diff.ligatures.is_some() {
+            self.request_repaint_all_windows(handle);
         }
-        self.request_repaint_all_windows(handle);
     }
 
     /// Preview background image opacity/mode (GUI-side only, read directly
@@ -1790,18 +1781,23 @@ mod tests {
 
     // ── Preset themes under reload, apply and preview ──────
 
+    use std::sync::Arc;
+
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::ligature_shaping::LigatureShaping;
+    use crate::gui::live_window::Live;
     use crate::gui::pane_preset::test_support::{give_preset, looks, theme_events, with_presets};
     use crate::gui::settings::{SettingsAction, SettingsModal, SettingsTab};
     use crate::gui::settings_theme::tests::{prompt_button, the_control};
     use crate::gui::test_support::RecordingSink;
+    use crate::gui::test_support::ShowHarness;
     use freminal_common::config::ConfigLayerCandidates;
     use freminal_common::config::CursorShapeConfig;
     use freminal_common::config::ThemeMode;
     use freminal_common::custom_theme::{CustomTheme, ThemeColor};
     use freminal_common::preset::Preset;
     use freminal_common::themes::{self, SharedTheme};
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
     fn preset_config(mode: ThemeMode, presets: &[(&str, Preset)]) -> Config {
         let mut config = Config::default();
@@ -3443,6 +3439,18 @@ mod tests {
             .collect()
     }
 
+    /// Show each tab of `live` in turn and give the glyphs its one pane was
+    /// drawn with.
+    fn draw_every_tab(live: &mut Live) -> Vec<Vec<[f32; 4]>> {
+        (0..live.win.tabs.tab_count())
+            .map(|tab| {
+                live.win.tabs.switch_to(tab).expect("the tab exists");
+                live.settle();
+                live.glyph_quads(live.focused())
+            })
+            .collect()
+    }
+
     /// Discard is answered inside the owner window's frame, when that window
     /// is out of the map. The window stays if a running command's prompt is
     /// then cancelled, so its revert cannot be skipped.
@@ -3463,19 +3471,31 @@ mod tests {
             LigatureShaping::Disabled => LigatureShaping::Enabled,
         };
         gui.apply_visual_preview(&next, PreviewTrigger::Edit, &sink, None);
+
+        let owner = gui.windows.remove(&window_id).expect("the owner window");
+        let mut live = Live::over(gui, owner);
+        let arrow = arrow();
+        let ids: Vec<_> = (live.win.tabs.iter()).map(|tab| tab.active_pane).collect();
+        for id in ids {
+            live.pane_mut(id).arc_swap.store(Arc::clone(&arrow));
+        }
+        assert_eq!(
+            draw_every_tab(&mut live),
+            vec![drawn_alone(next.ligatures); 3],
+            "setup: the preview is drawn"
+        );
         for rx in &panes {
             drop(appearance_events(rx));
         }
 
-        let mut owner = gui.windows.remove(&window_id).expect("the owner window");
-        gui.discard_settings_from(&mut owner, &sink);
-        assert_eq!(owner.follow_up, FollowUpFrame::Needed);
+        live.gui.discard_settings_from(&mut live.win, &sink);
+        assert_eq!(live.win.follow_up, FollowUpFrame::Needed);
 
         let cursor = format!(
             "cursor {:?}",
             freminal_common::cursor::CursorVisualStyle::from_config(
-                &gui.config.cursor.shape,
-                gui.config.cursor.blink,
+                &live.gui.config.cursor.shape,
+                live.gui.config.cursor.blink,
             )
         );
         let expected = ["Dracula", "Catppuccin Mocha", "Dracula"].map(|theme| {
@@ -3487,12 +3507,251 @@ mod tests {
         });
         let seen: Vec<_> = panes.iter().map(appearance_events).collect();
         assert_eq!(seen, expected);
-        assert!(
-            !owner
-                .terminal_widget
-                .set_ligatures_preview(committed.ligatures),
-            "the widget already holds the committed ligatures"
+        assert_eq!(
+            draw_every_tab(&mut live),
+            vec![drawn_alone(committed.ligatures); 3]
         );
+    }
+
+    /// Text the bundled font ligates, above the cursor's row.
+    fn arrow() -> Arc<TerminalSnapshot> {
+        Arc::new(ShowHarness::new().feed(b"->\r\n"))
+    }
+
+    /// The glyphs of [`arrow`] as a pane of its own draws them in `mode`.
+    fn drawn_alone(mode: LigatureShaping) -> Vec<[f32; 4]> {
+        let mut harness = ShowHarness::new();
+        harness.ligatures = mode;
+        let snapshot = arrow();
+        harness.show_frame(&snapshot, Vec::new());
+        let quads = harness
+            .render_state
+            .lock()
+            .expect("no frame panicked")
+            .glyph_quads();
+        assert!(!quads.is_empty(), "setup: the text is drawn");
+        quads
+    }
+
+    mod ligatures {
+        use super::*;
+        use crate::gui::pane_preset::PanePreset;
+        use crate::gui::panes::PaneId;
+        use crate::gui::preset_picker::{PresetPickerOutcome, PresetSelection};
+        use crate::gui::renderer::PaneFrameDamage;
+
+        const ON: LigatureShaping = LigatureShaping::Enabled;
+        const OFF: LigatureShaping = LigatureShaping::Disabled;
+
+        /// A config whose presets `ligated` and `plain` set ligatures on and
+        /// off.
+        fn config() -> Config {
+            let preset = |ligatures| Preset {
+                ligatures: Some(ligatures),
+                ..Preset::default()
+            };
+            with_presets(
+                Config::default(),
+                &[("ligated", preset(true)), ("plain", preset(false))],
+            )
+        }
+
+        fn give(live: &mut Live, pane: PaneId, name: &str) {
+            let preset = PanePreset::named(name, &live.gui.config);
+            live.pane_mut(pane).preset = preset;
+        }
+
+        /// A split window showing [`arrow`] in both panes, under [`config`].
+        fn split() -> (Live, PaneId, PaneId) {
+            let mut live = Live::split();
+            live.gui.config = config();
+            let (first, second) = (live.panes[0].0, live.panes[1].0);
+            let arrow = arrow();
+            for id in [first, second] {
+                live.pane_mut(id).arc_swap.store(Arc::clone(&arrow));
+            }
+            live.settle();
+            (live, first, second)
+        }
+
+        fn damage(live: &Live, pane: PaneId) -> &PaneFrameDamage {
+            &live.pane(pane).render_cache.last_frame_cursor_damage
+        }
+
+        /// Preview `mode` as the global setting, as an edit in Settings does.
+        fn preview(live: &mut Live, mode: LigatureShaping) {
+            let mut next = live.gui.applied_preview.clone();
+            next.ligatures = mode;
+            live.gui.apply_visual_preview(
+                &next,
+                PreviewTrigger::Edit,
+                &RecordingSink::default(),
+                Some(&mut live.win),
+            );
+        }
+
+        fn reload(live: &mut Live, config: Config) {
+            live.gui.apply_config_state(config, Some(&mut live.win));
+        }
+
+        #[test]
+        fn the_two_modes_draw_the_arrow_differently() {
+            assert_ne!(drawn_alone(ON), drawn_alone(OFF));
+        }
+
+        #[test]
+        fn two_panes_of_a_window_are_each_drawn_in_their_own_mode() {
+            let (mut live, first, second) = split();
+
+            give(&mut live, second, "plain");
+            live.frame(Vec::new());
+
+            assert_eq!(live.glyph_quads(first), drawn_alone(ON));
+            assert_eq!(live.glyph_quads(second), drawn_alone(OFF));
+            assert_ne!(live.glyph_quads(first), live.glyph_quads(second));
+        }
+
+        #[test]
+        fn a_changed_mode_rebuilds_that_pane_alone_and_once() {
+            let (mut live, first, second) = split();
+            assert_eq!(live.glyph_quads(second), drawn_alone(ON), "setup");
+
+            give(&mut live, second, "plain");
+            live.frame(Vec::new());
+            // Every row changed, which is reported as the pane's own area.
+            assert!(
+                matches!(
+                    damage(&live, second),
+                    PaneFrameDamage::Region(_) | PaneFrameDamage::Full
+                ),
+                "{:?}",
+                damage(&live, second)
+            );
+            assert_eq!(damage(&live, first), &PaneFrameDamage::Unchanged);
+            assert_eq!(live.glyph_quads(second), drawn_alone(OFF));
+
+            live.frame(Vec::new());
+            assert_eq!(damage(&live, second), &PaneFrameDamage::Unchanged);
+            assert_eq!(live.glyph_quads(second), drawn_alone(OFF));
+        }
+
+        #[test]
+        fn a_pane_in_a_hidden_tab_takes_a_global_change_when_next_shown() {
+            let mut live = Live::new(2);
+            let arrow = arrow();
+            let ids: Vec<_> = live.panes.iter().map(|(id, _)| *id).collect();
+            for &id in &ids {
+                live.pane_mut(id).arc_swap.store(Arc::clone(&arrow));
+            }
+            assert_eq!(draw_every_tab(&mut live), vec![drawn_alone(ON); 2], "setup");
+            live.win.tabs.switch_to(0).expect("the first tab");
+            live.settle();
+
+            preview(&mut live, OFF);
+            live.settle();
+            assert_eq!(live.glyph_quads(ids[0]), drawn_alone(OFF));
+            assert_eq!(
+                live.glyph_quads(ids[1]),
+                drawn_alone(ON),
+                "setup: the hidden pane has not been drawn"
+            );
+
+            live.win.tabs.switch_to(1).expect("the second tab");
+            live.frame(Vec::new());
+            assert_eq!(live.glyph_quads(ids[1]), drawn_alone(OFF));
+        }
+
+        #[test]
+        fn a_global_preview_leaves_a_preset_pane_alone_and_cancel_reverts_the_other() {
+            let (mut live, first, second) = split();
+            give(&mut live, second, "ligated");
+            let committed = live.gui.applied_preview.clone();
+
+            preview(&mut live, OFF);
+            live.frame(Vec::new());
+            assert_eq!(live.glyph_quads(first), drawn_alone(OFF));
+            assert_eq!(live.glyph_quads(second), drawn_alone(ON));
+
+            live.gui.apply_visual_preview(
+                &committed,
+                PreviewTrigger::Revert,
+                &RecordingSink::default(),
+                Some(&mut live.win),
+            );
+            live.frame(Vec::new());
+            assert_eq!(live.glyph_quads(first), drawn_alone(ON));
+            assert_eq!(live.glyph_quads(second), drawn_alone(ON));
+        }
+
+        #[test]
+        fn a_ligature_preview_asks_every_window_for_a_frame() {
+            let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+            let mut next = gui.applied_preview.clone();
+            next.ligatures = OFF;
+            let sink = RecordingSink::default();
+
+            gui.apply_visual_preview(&next, PreviewTrigger::Edit, &sink, None);
+
+            let mut asked = sink.requests();
+            asked.sort_by_key(|id| *id != WindowId::for_test(1));
+            assert_eq!(asked, [WindowId::for_test(1), WindowId::for_test(2)]);
+
+            let sink = RecordingSink::default();
+            gui.apply_visual_preview(&next, PreviewTrigger::Edit, &sink, None);
+            assert_eq!(sink.requests(), [], "nothing changed");
+        }
+
+        #[test]
+        fn a_reload_that_changes_a_presets_ligatures_reaches_its_pane() {
+            let (mut live, first, second) = split();
+            give(&mut live, second, "plain");
+            live.frame(Vec::new());
+            assert_eq!(live.glyph_quads(second), drawn_alone(OFF), "setup");
+
+            let mut edited = config();
+            if let Some(preset) = edited.presets.by_name.get_mut("plain") {
+                preset.ligatures = Some(true);
+            }
+            reload(&mut live, edited);
+            live.frame(Vec::new());
+
+            assert_eq!(live.glyph_quads(second), drawn_alone(ON));
+            assert_eq!(live.glyph_quads(first), drawn_alone(ON));
+        }
+
+        #[test]
+        fn a_reload_that_changes_the_global_setting_reaches_a_pane_without_a_preset() {
+            let (mut live, first, second) = split();
+            give(&mut live, second, "ligated");
+
+            let mut edited = config();
+            edited.font.ligatures = false;
+            reload(&mut live, edited);
+            live.frame(Vec::new());
+
+            assert_eq!(live.glyph_quads(first), drawn_alone(OFF));
+            assert_eq!(live.glyph_quads(second), drawn_alone(ON));
+        }
+
+        #[test]
+        fn switching_a_panes_preset_changes_what_it_draws() {
+            let (mut live, first, second) = split();
+
+            for (to, mode) in [
+                (PresetSelection::Named("plain".to_owned()), OFF),
+                (PresetSelection::NoPreset, ON),
+            ] {
+                let choice = PresetPickerOutcome::Switch {
+                    pane: second,
+                    to: to.clone(),
+                };
+                live.gui.apply_preset_choice(&mut live.win, choice);
+                live.frame(Vec::new());
+
+                assert_eq!(live.glyph_quads(second), drawn_alone(mode), "{to:?}");
+                assert_eq!(live.glyph_quads(first), drawn_alone(ON), "{to:?}");
+            }
+        }
     }
     // ── An OS light/dark change during a theme preview ──────
 

@@ -3796,11 +3796,13 @@ impl FreminalGui {
                 // `phase_panes_this_frame`.
                 #[cfg(feature = "frame-profiling")]
                 let pane_show_start = std::time::Instant::now();
+                let ligatures = self.pane_ligatures(&pane.preset);
                 let show_result =
                     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |pane_ui| {
                         win.terminal_widget.show(
                             pane_ui,
                             &pane_snap,
+                            ligatures,
                             &mut pane.view_state,
                             &pane.render_state,
                             &mut pane.render_cache,

@@ -7,6 +7,7 @@
 //! freminal shapes text with.
 
 use freminal_common::config::FontConfig;
+use freminal_common::preset::Preset;
 
 /// Named ligature-shaping mode: the single source of truth for the OpenType
 /// feature set freminal shapes with.
@@ -81,15 +82,26 @@ const fn ligature_features(lig_value: u32) -> [harfrust::Feature; 5] {
 impl LigatureShaping {
     /// Classify the TOML `font.ligatures` toggle into the domain enum.
     ///
-    /// This is the single place the config bool is turned into a
-    /// [`LigatureShaping`]; everything downstream of config loading carries
-    /// the enum, never the bool.
+    /// This and [`Self::from_preset`] are the only places a config bool is
+    /// turned into a [`LigatureShaping`]; everything downstream of config
+    /// loading carries the enum, never the bool.
     #[must_use]
     pub const fn from_config(font: &FontConfig) -> Self {
         if font.ligatures {
             Self::Enabled
         } else {
             Self::Disabled
+        }
+    }
+
+    /// The mode `preset`'s `ligatures` key asks for, `None` when the preset
+    /// leaves it unset.
+    #[must_use]
+    pub const fn from_preset(preset: &Preset) -> Option<Self> {
+        match preset.ligatures {
+            Some(true) => Some(Self::Enabled),
+            Some(false) => Some(Self::Disabled),
+            None => None,
         }
     }
 

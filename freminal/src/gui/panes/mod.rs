@@ -216,7 +216,7 @@ pub struct Pane {
     pub icon_name: String,
 
     /// The preset the pane was opened with: what it shows and does instead
-    /// of the global theme and bell.
+    /// of the global theme, bell and ligatures.
     pub preset: PanePreset,
 
     /// Per-pane GUI view state (scroll offset, selection, blink, mouse).

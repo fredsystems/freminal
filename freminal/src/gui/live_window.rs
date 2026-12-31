@@ -36,7 +36,7 @@ use super::frame_drain::WindowFocus;
 use super::geometry_interop;
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::pane_grid::tab_pane_layout;
-use super::panes::{PaneId, PaneIdGenerator, SplitDirection};
+use super::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
 use super::preset_picker::PresetPickerOutcome;
 use super::program_status_watch::{ProgramStatusLook, refresh_program_status};
 use super::renderer::gpu::WindowFill;
@@ -323,6 +323,53 @@ impl Live {
         live.panes.push((id, rx));
         live.settle();
         live
+    }
+
+    /// The window `win` of an app a test has already set up, drawn from here
+    /// on. `win` is out of `gui.windows`, as it is during its own frame.
+    pub(super) fn over(mut gui: FreminalGui, win: PerWindowState) -> Self {
+        let _ = gui.welcome.dismiss();
+        Self {
+            ctx: egui::Context::default(),
+            gui,
+            win,
+            panes: Vec::new(),
+            queued: Queued::Applied,
+            paste_requests: 0,
+            menu: MenuDropdown::Closed,
+            tab_popup: TabBarPopup::Closed,
+            time: 0.0,
+            layout_library: tempfile::tempdir().expect("a temporary layout library"),
+        }
+    }
+
+    /// The pane `id`, in whichever tab it is.
+    #[track_caller]
+    pub(super) fn pane(&self, id: PaneId) -> &Pane {
+        self.win
+            .tabs
+            .iter()
+            .find_map(|tab| tab.pane_tree.find(id))
+            .expect("the pane exists")
+    }
+
+    /// [`Self::pane`], to change it.
+    #[track_caller]
+    pub(super) fn pane_mut(&mut self, id: PaneId) -> &mut Pane {
+        self.win
+            .tabs
+            .iter_mut()
+            .find_map(|tab| tab.pane_tree.find_mut(id))
+            .expect("the pane exists")
+    }
+
+    /// Where the pane's last full rebuild put its glyphs.
+    pub(super) fn glyph_quads(&self, id: PaneId) -> Vec<[f32; 4]> {
+        self.pane(id)
+            .render_state
+            .lock()
+            .expect("no frame panicked")
+            .glyph_quads()
     }
 
     pub(super) fn frame(&mut self, events: Vec<Event>) -> Ran {
@@ -618,10 +665,12 @@ fn draw_panes(
             .find_mut(id)
             .expect("the pane is in the tree");
         let snap = pane.arc_swap.load_full();
+        let ligatures = gui.pane_ligatures(&pane.preset);
         let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             win.terminal_widget.show(
                 ui,
                 &snap,
+                ligatures,
                 &mut pane.view_state,
                 &pane.render_state,
                 &mut pane.render_cache,
@@ -2683,11 +2732,10 @@ mod tests {
             (MacosOptionAsAlt::Both, "b", "a"),
         ] {
             let mut live = with_shortcut(1, KeyAction::OpenSearch);
-            let old = live.gui.config.clone();
             live.gui.config.keyboard.macos_option_as_alt = policy;
             live.win
                 .terminal_widget
-                .apply_config_changes_no_ctx(&old, &live.gui.config);
+                .apply_config_changes_no_ctx(&live.gui.config);
             frame()
                 .shortcut()
                 .word("a")
