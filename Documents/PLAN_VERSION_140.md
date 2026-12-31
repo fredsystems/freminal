@@ -8080,8 +8080,15 @@ asks for one).
    | Script re-run, value differs          | rebuilt        | rebuilt        |
    | Script re-run, value identical        | rebuilt        | rebuilt        |
 
-   So removing `vergen` alone would not have saved one rebuild, and B.145's suggested stamp file could not work: by the time
-   the script can compare values, Cargo has already decided to rebuild. What matters is what the script watches.
+   What matters is therefore what the script watches, not what it prints.
+
+   - **A stamp file cannot work. Do not propose it again.** B.145 suggested that the script keep the last value in a file and
+     have an effect only when the value changes. The last row of the table is the test of that idea: the value is the same, and
+     both crates are rebuilt all the same. By the time the script can compare anything, Cargo has decided. A script that watched
+     only its own stamp would never run again, and the version would go stale.
+   - **Removing `vergen` is not the performance fix.** Its CPU frequency, which differs between runs, was the first suspect and
+     is innocent: removing `vergen` alone would not have saved one rebuild. It goes because nothing read it, it warned in the Nix
+     sandbox, and it looked up the build user's name for no purpose.
 3. **The script watched `HEAD`, `packed-refs` and all of `refs/`.** The last two are shared by every worktree.
 
 ### Task 278 design
@@ -8128,21 +8135,34 @@ The times vary with how much incremental state is reused, so only "both" against
 
 ### Task 278 rulings
 
-Proposed by the task lead; for the orchestrator to confirm.
+All confirmed by the orchestrator (2026-12-31).
 
 - **`R278.1`** `vergen` is removed, not gated: nothing reads it.
-- **`R278.2`** A new tag still rebuilds every worktree once, and so does a fetch that brings one, such as the nightly tag. A
-  tag can change the version, and Cargo cannot ask git whether this one does. "A fetch elsewhere rebuilds nothing" therefore
-  holds for a fetch without new tags.
+- **`R278.2`** A new tag rebuilds every worktree once, and so does a fetch that brings one, such as the nightly tag. **This is
+  deliberate; do not optimise it away.** A tag can change the version, and Cargo cannot ask git whether this one does, so
+  rebuilding is the only answer that keeps the version honest. Not watching `refs/tags` would bring back a stale version. The
+  price is one rebuild per worktree per nightly tag.
 - **`R278.3`** `git gc` and `git pack-refs` may still cost one rebuild. Avoiding the `pack-refs` one means not watching the
   branch's ref file, and so missing a branch moved from outside its worktree.
-- **`R278.4`** `-dirty` is worked out only when the script runs, as before, but it is refreshed less often. `git stash pop`
-  and `git stash push -- <path>` used to re-run the script through `refs/stash` and no longer do (from git's source, not run:
-  neither writes `logs/HEAD`), so the flag can stay wrong until the next commit, tag, switch or plain `git stash`. An unrelated ref change
-  used to refresh it by accident too. `refs/stash` is shared, so watching it would bring back the rebuilds in other worktrees.
+- **`R278.4`** `-dirty` is worked out only when the script runs, as before, but it is refreshed less often. `git stash pop` and
+  `git stash push -- <path>` used to re-run the script through `refs/stash` and no longer do. **Observed** in a test that runs
+  the real script under the real Cargo and reads the version out of the built program:
+
+  | Step                                         | In the program       | `git describe`       |
+  | -------------------------------------------- | -------------------- | -------------------- |
+  | Edit, plain `git stash`, build               | `v1`                 | `v1`                 |
+  | `git stash pop`, build                       | `v1`                 | `v1-dirty`           |
+  | Commit another file, edit still there, build | `v1-1-g<hash>-dirty` | `v1-1-g<hash>-dirty` |
+  | `git stash push -- file`, build              | `v1-1-g<hash>-dirty` | `v1-1-g<hash>`       |
+  | Another commit, build                        | `v1-2-g<hash>`       | `v1-2-g<hash>`       |
+
+  So the flag can be wrong either way until the next commit, tag, switch or plain `git stash`. `refs/stash` is shared, so
+  watching it would bring back the rebuilds in other worktrees.
 - **`R278.5`** Two rare cases are missed that the old script noticed: `git replace`, which can change the history that `git
   describe` walks; and `git update-ref` run in another worktree on this one's branch while that branch exists only in
   `packed-refs`. Git refuses the ordinary commands that would do the second.
+- **`R278.6`** A test may run `git worktree add` inside its own temporary repository, which is removed with the test's
+  temporary directory.
 
 ### Task 278 subtasks
 
@@ -8153,12 +8173,11 @@ Proposed by the task lead; for the orchestrator to confirm.
 
 ### Task 278 cleanup entries
 
-- **`278.C1` — no test uses a real linked worktree.** _Found:_ the final review (R2). The tests make the "elsewhere" events in
-  one repository, so none pins that `HEAD` and its log resolve per worktree while the tags are shared. _Impact:_ low: the real
-  layout was checked by building in one. _Fix:_ a test that runs `git worktree add` in its temporary repository, then commits
-  and fetches in one tree and checks the other. _Verify:_ it fails with the wide set. **Scheduled:** in this task, before its
-  pull request, once the orchestrator allows it: task leads may not create worktrees, and the rule does not say whether a
-  test's temporary repository counts.
+- **`278.C1` — no test used a real linked worktree.** _Found:_ the final review (R2). **Fixed** in this task (`R278.6`): seven
+  tests run `git worktree add` in their temporary repository. A commit and a fetch in the main worktree leave the linked one
+  alone; a commit in the linked one, a tag, and a move of its branch from the main worktree do not. _Checked by breaking it:_
+  the first two fail with the wide set, and reading `HEAD` and its log from the shared directory fails four tests, among them
+  a commit on a packed branch, which only the worktree's own log can show.
 
 ### Task 278 final review
 
