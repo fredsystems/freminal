@@ -25,13 +25,35 @@ const TEXT_SIZE_OF_HEIGHT: f32 = 0.7;
 const PADDING_X: f32 = 4.0;
 
 /// The narrowest advance worth making room for, as a fraction of the text
-/// size. It bounds how much of a title is laid out: the characters that could
-/// fit the bar if each were this narrow. Only a title made of marks that take
-/// no room is cut while it still had some.
+/// size. It bounds how much of a title is cleaned and laid out: the characters
+/// that could fit the bar if each were this narrow. Only a title made of marks
+/// that take no room is cut while it still had some.
 const NARROWEST_ADVANCE_OF_SIZE: f32 = 0.2;
 
 /// What stands for the part of a title that was cut off.
-const ELLIPSIS: char = '…';
+pub(in crate::gui) const ELLIPSIS: char = '…';
+
+/// The size of the text of a bar at `rect`.
+fn text_size(rect: egui::Rect) -> f32 {
+    rect.height() * TEXT_SIZE_OF_HEIGHT
+}
+
+/// The width there is for the text of a bar at `rect`.
+fn text_room(rect: egui::Rect) -> f32 {
+    2.0_f32.mul_add(-PADDING_X, rect.width())
+}
+
+/// The most characters that can fit in `room` at a text size of `size`.
+fn characters_in(room: f32, size: f32) -> usize {
+    (room / (size * NARROWEST_ADVANCE_OF_SIZE))
+        .approx_as_by::<usize, RoundToNearest>()
+        .unwrap_or(0)
+}
+
+/// The most characters a bar at `rect` can show.
+pub(in crate::gui) fn most_characters(rect: egui::Rect) -> usize {
+    characters_in(text_room(rect), text_size(rect))
+}
 
 /// Whether a bar belongs to the focused pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,8 +87,8 @@ pub(in crate::gui) fn title_bar(
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, fill);
 
-    let room = 2.0_f32.mul_add(-PADDING_X, rect.width());
-    let size = rect.height() * TEXT_SIZE_OF_HEIGHT;
+    let room = text_room(rect);
+    let size = text_size(rect);
     if room > 0.0 && size > 0.0 {
         let ink = rgb_to_color32(black_or_white_on((fill.r(), fill.g(), fill.b())));
         let family = egui::TextStyle::Button.resolve(ui.style()).family;
@@ -96,9 +118,7 @@ fn one_row(
     color: egui::Color32,
     room: f32,
 ) -> egui::text::LayoutJob {
-    let most = (room / (font.size * NARROWEST_ADVANCE_OF_SIZE))
-        .approx_as_by::<usize, RoundToNearest>()
-        .unwrap_or(0);
+    let most = characters_in(room, font.size);
     let cut = text.char_indices().nth(most).map(|(at, _)| at);
     let shown = cut.map_or_else(
         || text.to_owned(),

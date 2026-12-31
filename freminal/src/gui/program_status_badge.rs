@@ -206,7 +206,7 @@ const OTHER_INVISIBLE_CHARACTERS: &[char] = &[
 /// Whether `c` is removed from displayed program text: a control character
 /// (which the parser already refuses, so this is defensive), a format
 /// character or one of [`OTHER_INVISIBLE_CHARACTERS`].
-fn is_removed(c: char) -> bool {
+pub(super) fn is_removed(c: char) -> bool {
     c.is_control()
         || OTHER_INVISIBLE_CHARACTERS.contains(&c)
         || FORMAT_CHARACTERS

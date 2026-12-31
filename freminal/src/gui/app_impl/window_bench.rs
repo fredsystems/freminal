@@ -207,6 +207,37 @@ use crate::gui::{FreminalGui, StartupState};
 /// never equal to one.
 const SPARE_PANE_TITLE: &str = "shell-prompt";
 
+/// The length of the titles [`WindowFixture::give_long_titles`] gives: the
+/// most the parser keeps of a title.
+const LONG_TITLE_BYTES: usize = 4096;
+
+/// What the long titles of [`WindowFixture::give_long_titles`] are made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LongTitle {
+    /// Printable ASCII, every character of which is shown.
+    Printable,
+    /// Format characters, none of which is shown. Two-byte ones, so that the
+    /// most of them fit, each of which is searched for in the table of them
+    /// before it is removed. The parser refuses control characters, so a title
+    /// cannot be made of anything cheaper to hold and dearer to remove.
+    Invisible,
+}
+
+impl LongTitle {
+    /// Two different titles of [`LONG_TITLE_BYTES`] bytes. They differ from
+    /// their first character.
+    fn pair(self) -> (String, String) {
+        match self {
+            Self::Printable => ("a".repeat(LONG_TITLE_BYTES), "b".repeat(LONG_TITLE_BYTES)),
+            Self::Invisible => {
+                let soft_hyphens = "\u{AD}".repeat(LONG_TITLE_BYTES / 2);
+                let marked = format!("\u{61C}{}", &soft_hyphens['\u{AD}'.len_utf8()..]);
+                (soft_hyphens, marked)
+            }
+        }
+    }
+}
+
 /// Height of the tab bar strip at the top of the window, in logical points.
 /// The central area, where the panes live, is everything below it.
 const TAB_BAR_HEIGHT: f32 = 30.0;
@@ -309,6 +340,9 @@ pub struct WindowFixture {
     status_look: ProgramStatusLook,
     /// The title the inactive pane is not currently showing.
     spare_title: String,
+    /// For each pane of [`Self::pane_layout`], the long title it is not
+    /// currently showing. Empty until [`Self::give_long_titles`].
+    spare_long_titles: Vec<String>,
     /// The window's height in physical pixels.
     framebuffer_height: i32,
 }
@@ -421,6 +455,7 @@ impl WindowFixture {
             per_pane_damage,
             status_look,
             spare_title: SPARE_PANE_TITLE.to_owned(),
+            spare_long_titles: Vec::new(),
             framebuffer_height: shape.height.ceil().approx_as::<i32>().ok()?,
         };
         fixture.stage_signals();
@@ -518,6 +553,31 @@ impl WindowFixture {
         }
         if let Some(pane) = tab.pane_tree.find_mut(last) {
             std::mem::swap(&mut pane.title, &mut self.spare_title);
+        }
+    }
+
+    /// Give every pane of the active tab a title of `kind`, keeping another
+    /// for [`Self::swap_long_titles`].
+    pub fn give_long_titles(&mut self, kind: LongTitle) {
+        let (title, spare) = kind.pair();
+        let tab = self.win.tabs.active_tab_mut();
+        for (id, _) in &self.pane_layout {
+            if let Some(pane) = tab.pane_tree.find_mut(*id) {
+                pane.title.clone_from(&title);
+            }
+        }
+        self.spare_long_titles = vec![spare; self.pane_layout.len()];
+    }
+
+    /// Change the title of every pane of the active tab, by swapping each with
+    /// its spare, so a second call restores them. Nothing is allocated. Does
+    /// nothing before [`Self::give_long_titles`].
+    pub fn swap_long_titles(&mut self) {
+        let tab = self.win.tabs.active_tab_mut();
+        for ((id, _), spare) in self.pane_layout.iter().zip(&mut self.spare_long_titles) {
+            if let Some(pane) = tab.pane_tree.find_mut(*id) {
+                std::mem::swap(&mut pane.title, spare);
+            }
         }
     }
 
@@ -2229,6 +2289,32 @@ mod tests {
 
         fixture.swap_inactive_pane_title();
         assert_eq!(active_tab_titles(&fixture), before);
+    }
+
+    #[test]
+    fn long_titles_fill_the_cap_and_swap_for_every_pane() {
+        for kind in [LongTitle::Printable, LongTitle::Invisible] {
+            let mut fixture = fixture();
+            fixture.give_long_titles(kind);
+            let first = active_tab_titles(&fixture);
+            fixture.swap_long_titles();
+            let second = active_tab_titles(&fixture);
+
+            assert_eq!(first.len(), 3);
+            for (before, after) in first.iter().zip(&second) {
+                assert_eq!((before.len(), after.len()), (4096, 4096), "{kind:?}");
+                assert_ne!(before, after, "{kind:?}");
+            }
+            let removed = |titles: &[String]| {
+                titles.iter().all(|title| {
+                    crate::gui::program_status_badge::sanitize_for_display(title).is_empty()
+                })
+            };
+            assert_eq!(removed(&first), kind == LongTitle::Invisible);
+            assert_eq!(removed(&second), kind == LongTitle::Invisible);
+            fixture.swap_long_titles();
+            assert_eq!(active_tab_titles(&fixture), first);
+        }
     }
 
     #[test]

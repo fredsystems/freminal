@@ -314,10 +314,12 @@ The same file holds a second group, `pane_frame`, on the seam's `WindowFixture`
 (one tab of four panes, 1200x800). Run it for any change to what a frame decides
 per pane:
 
-| Group ID     | ID                        | What it isolates                                                                                                                                                                                                                                    |
-| ------------ | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pane_frame` | `steady/4`                | One frame's pane geometry and damage decisions for one four-pane tab with nothing changed: `tab_pane_layout`, `pane_content_rect` and `pane_grid` per pane, the chrome staging, `decide_frame_damage`, `decide_chrome_damage` and their composition |
-| `pane_frame` | `inactive_title_change/4` | The same after an inactive pane's title changed. No damage signal currently sees it, because nothing draws an inactive pane's title; anything that does is timed here                                                                               |
+| Group ID     | ID                               | What it isolates                                                                                                                                                                                                                                                        |
+| ------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pane_frame` | `steady/4`                       | One frame's pane geometry and damage decisions for one four-pane tab with nothing changed: `tab_pane_layout`, `pane_rects` and `pane_grid` per pane, the title bars' `refresh`, `decide_frame_damage`, the chrome staging, `decide_chrome_damage` and their composition |
+| `pane_frame` | `inactive_title_change/4`        | The same after an inactive pane's title changed: its title bar cleans the new title, and `add_logical_damage` presents that bar's rectangle alone                                                                                                                       |
+| `pane_frame` | `long_titles_change/4`           | The same after all four titles changed, each 4,096 bytes of printable ASCII: cleaning what each title bar can show of its title                                                                                                                                         |
+| `pane_frame` | `long_invisible_titles_change/4` | The same with titles made only of characters removed before display, so each bar looks at as much of its title as it ever does                                                                                                                                          |
 
 ## freminal/benches/tab_bar_bench.rs
 

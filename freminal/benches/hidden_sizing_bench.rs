@@ -44,13 +44,18 @@
 //!   nothing changed. Nothing needs presenting.
 //! * `inactive_title_change/4`: the same after the title of a pane that is not
 //!   active changed. That pane's title bar, and nothing else, is presented.
+//! * `long_titles_change/4`: the same after all four panes' titles changed,
+//!   each between two titles of 4,096 bytes of printable ASCII. The active
+//!   pane's title is the tab's, so the whole window is presented.
+//! * `long_invisible_titles_change/4`: the same with titles made only of
+//!   characters that are removed before display.
 
 use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use freminal::gui::window_bench::{
-    HiddenSizingFixture, HiddenSizingShape, WindowFixture, WindowShape,
+    HiddenSizingFixture, HiddenSizingShape, LongTitle, WindowFixture, WindowShape,
 };
 use freminal_windowing::{DamageRect, FrameDamage};
 
@@ -117,10 +122,9 @@ fn bench_hidden_sizing(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_pane_frame(c: &mut Criterion) {
-    let mut group = c.benchmark_group("pane_frame");
-
-    let Some(mut window) = WindowFixture::new(WindowShape {
+/// One tab of four panes in a 1200x800 window.
+fn four_panes() -> WindowFixture {
+    let Some(window) = WindowFixture::new(WindowShape {
         tabs: 1,
         panes_in_active_tab: 4,
         width: 1200.0,
@@ -128,6 +132,13 @@ fn bench_pane_frame(c: &mut Criterion) {
     }) else {
         panic!("the four-pane window must build");
     };
+    window
+}
+
+fn bench_pane_frame(c: &mut Criterion) {
+    let mut group = c.benchmark_group("pane_frame");
+
+    let mut window = four_panes();
 
     assert!(matches!(window.decide_pane_frame(), FrameDamage::None));
     group.bench_function("steady/4", |b| {
@@ -156,6 +167,24 @@ fn bench_pane_frame(c: &mut Criterion) {
             black_box(window.decide_pane_frame())
         });
     });
+
+    for (id, kind) in [
+        ("long_titles_change/4", LongTitle::Printable),
+        ("long_invisible_titles_change/4", LongTitle::Invisible),
+    ] {
+        let mut window = four_panes();
+        window.give_long_titles(kind);
+        let _ = window.decide_pane_frame();
+        assert!(matches!(window.decide_pane_frame(), FrameDamage::None));
+        window.swap_long_titles();
+        assert!(matches!(window.decide_pane_frame(), FrameDamage::Full));
+        group.bench_function(id, |b| {
+            b.iter(|| {
+                window.swap_long_titles();
+                black_box(window.decide_pane_frame())
+            });
+        });
+    }
 
     group.finish();
 }

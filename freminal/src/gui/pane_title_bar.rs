@@ -16,7 +16,7 @@
 //! say that the chrome changed and so presents the whole window.
 //!
 //! The record holds each bar's pane, rectangle and text, the text as it came
-//! and as it is shown, and nothing else.
+//! and as much of it as is shown, and nothing else.
 //! Everything else that changes how a bar looks presents the whole window:
 //!
 //! * which pane is focused (`active_pane_changed` forces the frame's damage to
@@ -29,15 +29,32 @@
 
 use freminal_common::geometry::Rect;
 
+use super::chrome_paint::pane_title_bar::{ELLIPSIS, most_characters};
 use super::geometry_interop;
 use super::pane_grid::{PaneBorders, PaneGridMetrics, pane_rects};
 use super::panes::PaneId;
-use super::program_status_badge::sanitize_for_display;
+use super::program_status_badge::is_removed;
 use super::tabs::Tab;
 
 /// The title a pane has until a program or a layout gives it one, and what a
 /// bar says when there is nothing better to say.
 const UNNAMED_TITLE: &str = "Terminal";
+
+/// How many characters of a title are looked at for each one its bar can show.
+///
+/// A program can make its title of characters that are never shown, and can
+/// change it every frame, so what is looked at is bounded as well as what is
+/// kept. The bar keeps up to five characters for each text size's width of
+/// room, so two lets ten be looked at in that width. The densest ordinary text
+/// is a run of subdivision flags, each seven characters and about one text size
+/// wide, so a bar full of them is not cut; one looked at for each kept would
+/// cut it.
+const EXAMINED_PER_CHARACTER: usize = 2;
+
+/// How much of the end of a folder's path is searched for its name. The path
+/// comes from the program and is searched on every frame. No file system names
+/// a folder with more bytes than this.
+const FOLDER_SEARCH_BYTES: usize = 4096;
 
 /// `title`, if it names its pane: it is neither empty nor [`UNNAMED_TITLE`].
 ///
@@ -56,7 +73,8 @@ fn bar_text<'a>(title: &'a str, cwd: Option<&'a str>) -> &'a str {
 }
 
 /// The last component of the absolute path `path`, or the path itself when it
-/// names a root. `None` for an empty path.
+/// names a root. `None` for an empty path. Only the last
+/// [`FOLDER_SEARCH_BYTES`] bytes are searched.
 ///
 /// A path that starts with `/` is separated by `/` alone, because a backslash
 /// is an ordinary character of a file name there. Any other path is a Windows
@@ -70,16 +88,44 @@ fn folder_name(path: &str) -> Option<&str> {
     } else {
         &['/', '\\']
     };
-    let trimmed = path.trim_end_matches(separators);
+    let from = path.ceil_char_boundary(path.len().saturating_sub(FOLDER_SEARCH_BYTES));
+    let searched = path.get(from..).unwrap_or(path);
+    let trimmed = searched.trim_end_matches(separators);
     if trimmed.is_empty() {
         // Nothing but separators: the root, shown as one of them.
         return path.get(..1);
     }
     if trimmed.ends_with(':') && !trimmed.contains(separators) {
         // A drive's root.
-        return Some(path);
+        return Some(searched);
     }
     trimmed.rsplit(separators).next()
+}
+
+/// Replace `shown` with what a bar that fits `most` characters says of
+/// `text`: its first `most` characters that are not removed before display,
+/// found among its first characters, [`EXAMINED_PER_CHARACTER`] of them for
+/// each of the `most`, with an ellipsis after them if anything was left over.
+fn clean_into(shown: &mut String, text: &str, most: usize) {
+    shown.clear();
+    let mut chars = text.chars();
+    let mut room = most;
+    let mut left_over = false;
+    let examined = most.saturating_mul(EXAMINED_PER_CHARACTER);
+    for c in chars.by_ref().take(examined) {
+        if is_removed(c) {
+            continue;
+        }
+        let Some(rest) = room.checked_sub(1) else {
+            left_over = true;
+            break;
+        };
+        room = rest;
+        shown.push(c);
+    }
+    if (left_over || chars.next().is_some()) && !shown.ends_with(ELLIPSIS) {
+        shown.push(ELLIPSIS);
+    }
 }
 
 /// One title bar as a frame draws it.
@@ -92,9 +138,10 @@ struct DrawnBar {
     /// What it says, as the pane gave it: what the next frame's is compared
     /// with.
     text: String,
-    /// What is painted: [`Self::text`] without its control and formatting
-    /// characters, which a program in the pane can put in its title. Made when
-    /// the text changes, not on every frame.
+    /// What is painted: as much of [`Self::text`] as the bar can show, without
+    /// its control and formatting characters, which a program in the pane can
+    /// put in its title. Made when the text or the room for it changes, not on
+    /// every frame.
     shown: String,
 }
 
@@ -195,13 +242,15 @@ impl PaneTitleBars {
                 .skip(index)
                 .position(|bar| bar.pane == pane)
             else {
+                let mut shown = String::new();
+                clean_into(&mut shown, text, most_characters(rect));
                 self.drawn.insert(
                     index,
                     DrawnBar {
                         pane,
                         rect,
                         text: text.to_owned(),
-                        shown: sanitize_for_display(text),
+                        shown,
                     },
                 );
                 self.damaged.push(rect);
@@ -215,6 +264,8 @@ impl PaneTitleBars {
         if bar.rect == rect && bar.text == text {
             return;
         }
+        let most = most_characters(rect);
+        let mut stale = most != most_characters(bar.rect);
         if bar.rect != rect {
             self.damaged.push(bar.rect);
             bar.rect = rect;
@@ -223,8 +274,10 @@ impl PaneTitleBars {
         if bar.text != text {
             bar.text.clear();
             bar.text.push_str(text);
-            bar.shown.clear();
-            bar.shown.push_str(&sanitize_for_display(text));
+            stale = true;
+        }
+        if stale {
+            clean_into(&mut bar.shown, text, most);
         }
     }
 }
@@ -525,8 +578,9 @@ mod tests {
     fn a_bar_that_only_moves_is_not_cleaned_again() {
         let (mut bars, tab, ..) = drawn();
         "kept".clone_into(&mut bars.drawn[1].shown);
-        let narrow = rect((0.0, 0.0), (600.0, 600.0));
-        refresh_in(&mut bars, &tab, narrow, PaneTitleBar::Split);
+        let lower = rect((0.0, 100.0), (800.0, 700.0));
+        let damage = refresh_in(&mut bars, &tab, lower, PaneTitleBar::Split);
+        assert_eq!(damage.len(), 4, "both bars moved");
         assert_eq!(shown(&bars)[1], "kept");
     }
 
@@ -555,5 +609,166 @@ mod tests {
         assert_eq!(bars.drawn.as_ptr(), list);
         assert_eq!(bars.drawn[1].text.as_ptr(), text);
         assert_eq!(texts(&bars)[1], "short");
+    }
+}
+
+#[cfg(test)]
+mod bound_tests {
+    //! A bar cleans only as much of its title as it can show.
+    //!
+    //! A bar 16 points high draws its text at 11.2 points, and reckons a
+    //! character no narrower than 2.24. So 150 points wide, with 4 of padding
+    //! either side, can show at most 63 characters (142 / 2.24) and has 126 of
+    //! its title looked at; 600 wide, 264 and 528.
+
+    use super::{PaneTitleBars, bar_text};
+    use crate::gui::panes::{PaneId, PaneIdGenerator};
+    use crate::gui::program_status_badge::sanitize_for_display;
+
+    /// Removed before display, and two bytes long.
+    const HIDDEN: &str = "\u{AD}";
+
+    fn sized(width: f32, height: f32) -> egui::Rect {
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))
+    }
+
+    fn pane() -> PaneId {
+        PaneIdGenerator::new(0).next_id()
+    }
+
+    /// Record `title` on a bar of `rect`, and give what it shows.
+    fn record(bars: &mut PaneTitleBars, rect: egui::Rect, title: &str) -> String {
+        bars.damaged.clear();
+        bars.record(0, pane(), rect, title);
+        bars.bars().map(|(_, _, shown)| shown.to_owned()).collect()
+    }
+
+    fn shown(width: f32, title: &str) -> String {
+        record(&mut PaneTitleBars::default(), sized(width, 16.0), title)
+    }
+
+    fn xs(count: usize) -> String {
+        "x".repeat(count)
+    }
+
+    #[test]
+    fn no_more_is_kept_than_the_bar_can_show() {
+        assert_eq!(shown(150.0, &xs(4096)), format!("{}…", xs(63)));
+        assert_eq!(shown(600.0, &xs(4096)), format!("{}…", xs(264)));
+        assert_eq!(shown(150.0, &xs(64)), format!("{}…", xs(63)));
+    }
+
+    #[test]
+    fn a_title_that_fits_is_shown_to_the_byte() {
+        for title in [String::new(), "vim ~/src".to_owned(), xs(63)] {
+            assert_eq!(shown(150.0, &title), title);
+        }
+        // Nothing that would have been shown is left out.
+        assert_eq!(shown(150.0, &format!("{}{HIDDEN}", xs(63))), xs(63));
+    }
+
+    #[test]
+    fn no_more_of_a_title_is_looked_at_than_a_multiple_of_what_fits() {
+        let removed = |count| HIDDEN.repeat(count);
+        // The 126th character is looked at, the 127th is not.
+        assert_eq!(shown(150.0, &format!("{}y", removed(125))), "y");
+        assert_eq!(shown(150.0, &format!("{}y", removed(126))), "…");
+        assert_eq!(shown(150.0, &format!("{}yz", removed(125))), "y…");
+        assert_eq!(shown(600.0, &format!("{}y", removed(527))), "y");
+        assert_eq!(shown(600.0, &format!("{}y", removed(528))), "…");
+    }
+
+    #[test]
+    fn a_cut_title_has_one_ellipsis() {
+        // Its own ellipsis is the last character that fits.
+        let title = format!("{}…yyy", xs(62));
+        assert_eq!(shown(150.0, &title), format!("{}…", xs(62)));
+        // Its own ellipsis is the last thing looked at that shows.
+        let title = format!("name…{}z", HIDDEN.repeat(300));
+        assert_eq!(shown(150.0, &title), "name…");
+    }
+
+    #[test]
+    fn a_title_of_wider_characters_is_cut_between_them() {
+        let cut = format!("{}…", "é".repeat(63));
+        assert_eq!(shown(150.0, &"é".repeat(100)), cut);
+    }
+
+    /// The flag of England: seven characters, six of them removed, so one
+    /// black flag is shown.
+    const ENGLAND: &str = "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+
+    #[test]
+    fn a_bar_full_of_subdivision_flags_is_not_cut() {
+        // A flag is about as wide as the text is high, 11.2 points, so 13 of
+        // them fill the 142 points of room. Their 91 characters are all looked
+        // at.
+        assert_eq!(shown(150.0, &ENGLAND.repeat(13)), "🏴".repeat(13));
+    }
+
+    #[test]
+    fn emoji_and_flags_within_the_limit_are_not_cut_short() {
+        // A family keeps its people and loses its joiners, as any displayed
+        // program text does.
+        let families = "👨\u{200D}👩\u{200D}👧".repeat(12);
+        assert_eq!(shown(150.0, &families), "👨👩👧".repeat(12));
+        let flags = "🇬🇧".repeat(31);
+        assert_eq!(shown(150.0, &flags), flags);
+        // Only 18 subdivision flags are looked at, which is still more than
+        // the bar has room for.
+        assert_eq!(shown(150.0, &ENGLAND.repeat(18)), "🏴".repeat(18));
+        assert_eq!(
+            shown(150.0, &ENGLAND.repeat(19)),
+            format!("{}…", "🏴".repeat(18))
+        );
+        assert_eq!(shown(150.0, &families), sanitize_for_display(&families));
+    }
+
+    #[test]
+    fn a_bar_that_changes_size_cleans_its_title_again() {
+        let mut bars = PaneTitleBars::default();
+        let title = xs(1000);
+        // Wider shows more. Taller draws larger text, so it shows less.
+        for (width, height, fit) in [
+            (150.0, 16.0, 63),
+            (600.0, 16.0, 264),
+            (600.0, 32.0, 132),
+            (600.0, 8.0, 529),
+            (150.0, 16.0, 63),
+        ] {
+            let got = record(&mut bars, sized(width, height), &title);
+            assert_eq!(got, format!("{}…", xs(fit)), "{width} by {height}");
+        }
+        // Also when only what was looked at had cut it.
+        let title = format!("{}tail", HIDDEN.repeat(300));
+        assert_eq!(record(&mut bars, sized(150.0, 16.0), &title), "…");
+        assert_eq!(record(&mut bars, sized(600.0, 16.0), &title), "tail");
+    }
+
+    #[test]
+    fn a_change_past_what_is_shown_still_damages_the_bar() {
+        let mut bars = PaneTitleBars::default();
+        let rect = sized(150.0, 16.0);
+        let first = record(&mut bars, rect, &format!("{}a", xs(200)));
+        let second = record(&mut bars, rect, &format!("{}b", xs(200)));
+        assert_eq!(first, second);
+        assert_eq!(bars.damaged(), [rect]);
+        let _ = record(&mut bars, rect, &format!("{}b", xs(200)));
+        assert_eq!(bars.damaged(), []);
+    }
+
+    #[test]
+    fn only_the_end_of_a_very_long_folder_path_is_searched() {
+        // 4,096 bytes from the end: here all of them the folder's name.
+        let path = format!("/{}", "d".repeat(5000));
+        assert_eq!(bar_text("", Some(&path)), "d".repeat(4096));
+        // The cut falls between characters.
+        let path = format!("/{}b", "é".repeat(3000));
+        assert_eq!(bar_text("", Some(&path)), format!("{}b", "é".repeat(2047)));
+        // A name before 4,096 separators is not reached.
+        let path = format!("/a{}", "/".repeat(4096));
+        assert_eq!(bar_text("", Some(&path)), "/");
+        let path = format!("/a{}", "/".repeat(4095));
+        assert_eq!(bar_text("", Some(&path)), "a");
     }
 }
