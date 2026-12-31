@@ -51,13 +51,18 @@
 //!   characters that are removed before display.
 //! * `steady_blank_titles/4`: a frame with nothing changed where all four
 //!   panes have such a title, so every bar shows its pane's folder.
+//! * `steady_folders/4`: a frame with nothing changed where every pane is
+//!   titled `Terminal`, so every bar shows its pane's folder.
+//! * `steady_long_folders/4`: the same with folder names of 4,095 characters.
+//! * `long_folder_change/4`: a frame after all four such folders changed.
+//! * `long_folder_change_dearest/4`: the same with the dearest paths found.
 
 use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use freminal::gui::window_bench::{
-    HiddenSizingFixture, HiddenSizingShape, LongTitle, WindowFixture, WindowShape,
+    FolderPath, HiddenSizingFixture, HiddenSizingShape, LongTitle, WindowFixture, WindowShape,
 };
 use freminal_windowing::{DamageRect, FrameDamage};
 
@@ -195,6 +200,40 @@ fn bench_pane_frame(c: &mut Criterion) {
     group.bench_function("steady_blank_titles/4", |b| {
         b.iter(|| black_box(window.decide_pane_frame()));
     });
+
+    for (id, kind) in [
+        ("steady_folders/4", FolderPath::Short),
+        ("steady_long_folders/4", FolderPath::Long),
+    ] {
+        let mut window = four_panes();
+        window.give_folders(kind);
+        let _ = window.decide_pane_frame();
+        assert!(matches!(window.decide_pane_frame(), FrameDamage::None));
+        group.bench_function(id, |b| {
+            b.iter(|| black_box(window.decide_pane_frame()));
+        });
+    }
+
+    for (id, kind) in [
+        ("long_folder_change/4", FolderPath::Long),
+        ("long_folder_change_dearest/4", FolderPath::Dearest),
+    ] {
+        let mut window = four_panes();
+        window.give_folders(kind);
+        let _ = window.decide_pane_frame();
+        assert!(matches!(window.decide_pane_frame(), FrameDamage::None));
+        window.swap_folders();
+        assert!(matches!(
+            window.decide_pane_frame(),
+            FrameDamage::Partial(rects) if rects.len() == 4
+        ));
+        group.bench_function(id, |b| {
+            b.iter(|| {
+                window.swap_folders();
+                black_box(window.decide_pane_frame())
+            });
+        });
+    }
 
     group.finish();
 }

@@ -24,8 +24,8 @@
 //! say that the chrome changed and so presents the whole window.
 //!
 //! The record holds each bar's pane and rectangle, the title as the pane gave
-//! it and whether that names the pane, the folder's name while the bar falls
-//! back to it, and as much of the one it shows as fits.
+//! it and whether that names the pane, the folder's name and what of its path
+//! it was found from, and as much of the title or the name as fits.
 //! Everything else that changes how a bar looks presents the whole window:
 //!
 //! * which pane is focused (`active_pane_changed` forces the frame's damage to
@@ -64,9 +64,10 @@ const UNNAMED_TITLE: &str = "Terminal";
 /// cut it.
 const EXAMINED_PER_CHARACTER: usize = 2;
 
-/// How much of the end of a folder's path is searched for its name. The path
-/// comes from the program and is searched on every frame. No file system names
-/// a folder with more bytes than this.
+/// How much of the end of a folder's path its name is looked for in. The path
+/// comes from the program and can be close to a megabyte, so no more of it than
+/// this is compared, kept or searched. No file system names a folder with more
+/// bytes than this.
 const FOLDER_SEARCH_BYTES: usize = 4096;
 
 /// `title`, unless it is [`UNNAMED_TITLE`].
@@ -78,34 +79,67 @@ fn own_title(title: &str) -> Option<&str> {
     (title != UNNAMED_TITLE).then_some(title)
 }
 
-/// The last component of the absolute path `path`, or the path itself when it
-/// names a root. `None` for an empty path. Only the last
-/// [`FOLDER_SEARCH_BYTES`] bytes are searched.
+/// What of a folder's path its name is found from.
+///
+/// [`folder_name`] is given nothing else, so two paths that are equal here have
+/// the same name: a bar finds the name again only when these change. That is
+/// what keeps the work a program controls bounded, on a frame where the path is
+/// the same and on one where it is not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PathEnds<'a> {
+    /// The path's first byte when that is a whole character, which says what
+    /// separates its names and what its root is. Otherwise nothing.
+    head: &'a str,
+    /// The last [`FOLDER_SEARCH_BYTES`] bytes of the path, or fewer so as to
+    /// start between characters. Nothing only for an empty path.
+    tail: &'a str,
+}
+
+impl<'a> PathEnds<'a> {
+    fn of(path: &'a str) -> Self {
+        let from = path.ceil_char_boundary(path.len().saturating_sub(FOLDER_SEARCH_BYTES));
+        Self {
+            head: path.get(..1).unwrap_or_default(),
+            tail: path.get(from..).unwrap_or(path),
+        }
+    }
+}
+
+/// The last component of the absolute path with these ends, or what is searched
+/// of it when it names a drive's root, or its first byte when that is nothing
+/// but separators. `None` for an empty path, and for separators after a first
+/// character longer than a byte.
 ///
 /// A path that starts with `/` is separated by `/` alone, because a backslash
 /// is an ordinary character of a file name there. Any other path is a Windows
 /// drive path, which either character separates.
-fn folder_name(path: &str) -> Option<&str> {
-    if path.is_empty() {
+///
+/// The searches are of bytes, not characters. `/`, `\` and `:` are ASCII, and
+/// in UTF-8 every byte of a longer character is `0x80` or above, so a byte
+/// equal to one of them is always that character itself, and a cut beside it
+/// falls between characters.
+fn folder_name(ends: PathEnds<'_>) -> Option<&str> {
+    let PathEnds { head, tail } = ends;
+    if tail.is_empty() {
         return None;
     }
-    let separators: &[char] = if path.starts_with('/') {
-        &['/']
-    } else {
-        &['/', '\\']
-    };
-    let from = path.ceil_char_boundary(path.len().saturating_sub(FOLDER_SEARCH_BYTES));
-    let searched = path.get(from..).unwrap_or(path);
-    let trimmed = searched.trim_end_matches(separators);
-    if trimmed.is_empty() {
+    let backslash_separates = head != "/";
+    let last_of_name = tail
+        .bytes()
+        .rposition(|byte| byte != b'/' && !(backslash_separates && byte == b'\\'));
+    let Some(last_of_name) = last_of_name else {
         // Nothing but separators: the root, shown as one of them.
-        return path.get(..1);
-    }
-    if trimmed.ends_with(':') && !trimmed.contains(separators) {
+        return (!head.is_empty()).then_some(head);
+    };
+    // The byte after it, if any, is a separator, so this ends a character.
+    let trimmed = tail.get(..=last_of_name)?;
+    let backslash = backslash_separates.then(|| trimmed.rfind('\\')).flatten();
+    match trimmed.rfind('/').max(backslash) {
+        Some(separator) => trimmed.get(separator + 1..),
         // A drive's root.
-        return Some(searched);
+        None if trimmed.ends_with(':') => Some(tail),
+        None => Some(trimmed),
     }
-    trimmed.rsplit(separators).next()
 }
 
 /// Whether a title, or a folder's name, has anything in it to name a pane by.
@@ -185,15 +219,29 @@ struct DrawnBar {
     title: String,
     /// Whether [`Self::title`] names the pane on a bar of [`Self::rect`].
     standing: TitleStanding,
-    /// The name of the pane's folder, or nothing when it has none: what the
-    /// next frame's is compared with. Kept up only while the title does not
-    /// name the pane.
+    /// The [`PathEnds::head`] of the folder's path [`Self::folder`] was found
+    /// from: with [`Self::path_tail`], what the next frame's path is compared
+    /// with. Both are kept up only while the title does not name the pane.
+    path_head: String,
+    /// The [`PathEnds::tail`] of that path.
+    path_tail: String,
+    /// The name of the pane's folder, or nothing when it has none.
     folder: String,
     /// What is painted: as much of the title, or of the folder's name, as the
     /// bar can show, without its control and formatting characters, which a
     /// program in the pane can put in either. Made when the text or the room
     /// for it changes, not on every frame.
     shown: String,
+}
+
+impl DrawnBar {
+    /// The ends of the path [`Self::folder`] was found from.
+    fn path_ends(&self) -> PathEnds<'_> {
+        PathEnds {
+            head: &self.path_head,
+            tail: &self.path_tail,
+        }
+    }
 }
 
 /// The title bars one window drew, and the rectangles that changed with them
@@ -317,6 +365,8 @@ impl PaneTitleBars {
                         rect,
                         title: title.to_owned(),
                         standing: TitleStanding::NamesNothing,
+                        path_head: String::new(),
+                        path_tail: String::new(),
                         folder: String::new(),
                         shown: String::new(),
                     },
@@ -354,11 +404,21 @@ impl PaneTitleBars {
         let mut refoldered = false;
         if bar.standing == TitleStanding::NamesNothing {
             let snapshot = snapshot();
-            let folder = snapshot.cwd.as_deref().and_then(folder_name).unwrap_or("");
-            if bar.folder != folder {
-                bar.folder.clear();
-                bar.folder.push_str(folder);
-                refoldered = true;
+            let ends = snapshot
+                .cwd
+                .as_deref()
+                .map_or_else(PathEnds::default, PathEnds::of);
+            if ends != bar.path_ends() {
+                bar.path_head.clear();
+                bar.path_head.push_str(ends.head);
+                bar.path_tail.clear();
+                bar.path_tail.push_str(ends.tail);
+                let folder = folder_name(ends).unwrap_or_default();
+                if bar.folder != folder {
+                    bar.folder.clear();
+                    bar.folder.push_str(folder);
+                    refoldered = true;
+                }
             }
             if outdated || refoldered {
                 clean_folder_into(&mut bar.shown, &bar.folder, most);
@@ -830,7 +890,7 @@ mod bound_tests {
     use arc_swap::ArcSwap;
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
-    use super::{PaneTitleBars, folder_name};
+    use super::{PaneTitleBars, PathEnds, folder_name};
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::program_status_badge::sanitize_for_display;
 
@@ -996,6 +1056,102 @@ mod bound_tests {
         assert_eq!(shown(150.0, &title), "folder");
     }
 
+    /// Record a pane that shows its folder, at `path`, and give what the bar
+    /// says.
+    fn in_folder(bars: &mut PaneTitleBars, path: Option<&str>) -> String {
+        let mut snapshot = TerminalSnapshot::empty();
+        snapshot.cwd = path.map(str::to_owned);
+        let snapshot = ArcSwap::new(Arc::new(snapshot));
+        bars.damaged.clear();
+        let _ = bars.record(0, pane(), sized(150.0, 16.0), "", || snapshot.load());
+        bars.bars().map(|(_, _, shown)| shown.to_owned()).collect()
+    }
+
+    /// Paths whose names differ though much of them is the same.
+    #[test]
+    fn a_path_that_changes_what_its_name_is_found_from_is_named_again() {
+        // The same 4,096 bytes searched, after a different first byte: only
+        // under `/` is the backslash part of the name.
+        let end = format!("{}\\b", "a".repeat(4094));
+        let posix = format!("/pad{end}");
+        let drive = format!("Cpad{end}");
+        // They differ in the first byte that is searched.
+        let first = format!("/a{}", "x".repeat(4095));
+        let second = format!("/b{}", "x".repeat(4095));
+        let many = |c: &str| format!("{}…", c.repeat(63));
+        for (from, to, says) in [(&posix, &drive, ["a", "b"]), (&drive, &posix, ["b", "a"])] {
+            let mut bars = PaneTitleBars::default();
+            let before = in_folder(&mut bars, Some(from));
+            let after = in_folder(&mut bars, Some(to));
+            let expected = |name| {
+                if name == "a" {
+                    many("a")
+                } else {
+                    "b".to_owned()
+                }
+            };
+            assert_eq!([before, after], says.map(expected));
+        }
+        let mut bars = PaneTitleBars::default();
+        assert_eq!(
+            in_folder(&mut bars, Some(&first)),
+            format!("a{}", many("x").replacen('x', "", 1))
+        );
+        assert_eq!(
+            in_folder(&mut bars, Some(&second)),
+            format!("b{}", many("x").replacen('x', "", 1))
+        );
+        assert_eq!(bars.damaged().len(), 1);
+    }
+
+    /// What the name is found from is what is compared, so a change elsewhere
+    /// in the path, or none, does not find the name again. A name put in the
+    /// bar's record stays there until it is.
+    #[test]
+    fn a_name_is_found_again_only_when_what_it_is_found_from_changes() {
+        let end = "d".repeat(4096);
+        let long = format!("/{}/{end}", "p".repeat(1_000_000));
+        let elsewhere = format!("/q/{end}");
+        let mut bars = PaneTitleBars::default();
+        in_folder(&mut bars, Some(&long));
+        "planted".clone_into(&mut bars.drawn[0].folder);
+        for path in [&long, &long, &elsewhere] {
+            in_folder(&mut bars, Some(path));
+            assert_eq!(bars.drawn[0].folder, "planted");
+            assert_eq!(bars.damaged(), []);
+        }
+        in_folder(&mut bars, Some("/srv/real"));
+        assert_eq!(bars.drawn[0].folder, "real");
+    }
+
+    #[test]
+    fn no_more_of_a_path_is_kept_than_its_name_is_found_from() {
+        let path = format!("/{}", "p".repeat(1_000_000));
+        let mut bars = PaneTitleBars::default();
+        in_folder(&mut bars, Some(&path));
+        assert_eq!(bars.drawn[0].path_head, "/");
+        assert_eq!(bars.drawn[0].path_tail.len(), 4096);
+    }
+
+    #[test]
+    fn a_folder_that_changes_is_redrawn_only_when_its_name_does() {
+        let mut bars = PaneTitleBars::default();
+        for (path, says, damaged) in [
+            (None, "Terminal", 0),
+            (Some("/a/src"), "src", 1),
+            (Some("/b/src"), "src", 0),
+            (Some("/a/lib"), "lib", 1),
+            // Only the last byte differs.
+            (Some("/a/lic"), "lic", 1),
+            (None, "Terminal", 1),
+            // Neither names a folder.
+            (Some(""), "Terminal", 0),
+        ] {
+            assert_eq!(in_folder(&mut bars, path), says, "{path:?}");
+            assert_eq!(bars.damaged().len(), damaged, "{path:?}");
+        }
+    }
+
     #[test]
     fn a_snapshot_is_loaded_only_for_a_pane_its_title_does_not_name() {
         let mut bars = PaneTitleBars::default();
@@ -1026,19 +1182,84 @@ mod bound_tests {
         assert_eq!(bars.damaged(), []);
     }
 
+    fn name_of(path: &str) -> Option<&str> {
+        folder_name(PathEnds::of(path))
+    }
+
+    #[test]
+    fn a_folders_name_is_the_last_of_its_path() {
+        let cases: [(&str, Option<&str>); 30] = [
+            ("", None),
+            ("/", Some("/")),
+            ("//", Some("/")),
+            ("/a", Some("a")),
+            ("/a//b///", Some("b")),
+            ("/é", Some("é")),
+            ("/é/", Some("é")),
+            ("/日本/語/", Some("語")),
+            // A backslash and a colon are parts of a name under `/`.
+            ("/日本/語é\\x", Some("語é\\x")),
+            ("/tmp/a\\", Some("a\\")),
+            ("/c:", Some("c:")),
+            ("/:", Some(":")),
+            ("C:", Some("C:")),
+            ("C:\\", Some("C:\\")),
+            ("C:/", Some("C:/")),
+            ("C:\\\\\\", Some("C:\\\\\\")),
+            (":", Some(":")),
+            ("a:b", Some("a:b")),
+            ("C:/Users/fred", Some("fred")),
+            ("C:\\Users\\fred\\", Some("fred")),
+            ("D:\\é\\ü/", Some("ü")),
+            ("C:/a\\b/c\\", Some("c")),
+            ("C:\\a/b", Some("b")),
+            ("C:\\x:", Some("x:")),
+            ("\\\\srv\\share", Some("share")),
+            ("\\\\", Some("\\")),
+            ("\\é", Some("é")),
+            ("é", Some("é")),
+            ("é\\", Some("é")),
+            ("é/a", Some("a")),
+        ];
+        for (path, name) in cases {
+            assert_eq!(name_of(path), name, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_is_looked_for_in_the_last_bytes_of_its_path() {
+        // 4,096 bytes, all of them searched.
+        let path = format!("/{}", "x".repeat(4095));
+        assert_eq!(name_of(&path), Some("x".repeat(4095).as_str()));
+        let path = format!("/{}", "x".repeat(4096));
+        assert_eq!(name_of(&path), Some("x".repeat(4096).as_str()));
+        // The cut falls inside the two bytes of the é, and just before them.
+        let path = format!("/é{}", "x".repeat(4095));
+        assert_eq!(name_of(&path), Some("x".repeat(4095).as_str()));
+        let path = format!("/é{}", "x".repeat(4094));
+        let name = format!("é{}", "x".repeat(4094));
+        assert_eq!(name_of(&path), Some(name.as_str()));
+        // Nothing but separators is searched: the path's first byte, when
+        // that is a whole character.
+        let path = format!("C:{}", "\\".repeat(4096));
+        assert_eq!(name_of(&path), Some("C"));
+        let path = format!("é{}", "\\".repeat(4096));
+        assert_eq!(name_of(&path), None);
+    }
+
     #[test]
     fn only_the_end_of_a_very_long_folder_path_is_searched() {
         // 4,096 bytes from the end: here all of them the folder's name.
         let path = format!("/{}", "d".repeat(5000));
-        assert_eq!(folder_name(&path), Some("d".repeat(4096).as_str()));
+        assert_eq!(name_of(&path), Some("d".repeat(4096).as_str()));
         // The cut falls between characters.
         let path = format!("/{}b", "é".repeat(3000));
         let name = format!("{}b", "é".repeat(2047));
-        assert_eq!(folder_name(&path), Some(name.as_str()));
+        assert_eq!(name_of(&path), Some(name.as_str()));
         // A name before 4,096 separators is not reached.
         let path = format!("/a{}", "/".repeat(4096));
-        assert_eq!(folder_name(&path), Some("/"));
+        assert_eq!(name_of(&path), Some("/"));
         let path = format!("/a{}", "/".repeat(4095));
-        assert_eq!(folder_name(&path), Some("a"));
+        assert_eq!(name_of(&path), Some("a"));
     }
 }

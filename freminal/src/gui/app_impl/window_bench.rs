@@ -238,6 +238,44 @@ impl LongTitle {
     }
 }
 
+/// Which folder [`WindowFixture::give_folders`] reports for every pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderPath {
+    /// A short path, as an ordinary shell reports.
+    Short,
+    /// A folder name of 4,095 characters, all of them shown, in a path of as
+    /// many bytes as a name is looked for in.
+    Long,
+    /// The dearest path found for a title bar to take a new name from, as long
+    /// as [`Self::Long`]. It is a drive path, so two separators are looked for.
+    /// Most of it is separators after the name, which are passed over a byte at
+    /// a time where the other searches are of many bytes at once. The name is
+    /// more two-byte format characters than the widest bar reads, each searched
+    /// for in the table of them, after which `Terminal` is cleaned too.
+    Dearest,
+}
+
+impl FolderPath {
+    /// Two paths whose folders' names differ, from their first character.
+    fn pair(self) -> (String, String) {
+        match self {
+            Self::Short => ("/srv/projects".to_owned(), "/srv/scripts".to_owned()),
+            Self::Long => {
+                let path = |first| format!("/{first}{}", "x".repeat(4094));
+                (path('a'), path('b'))
+            }
+            Self::Dearest => {
+                let path = |first| {
+                    let name = format!("{first}{}", "\u{AD}".repeat(599));
+                    let after = "\\".repeat(4096 - "C:\\".len() - name.len());
+                    format!("C:\\{name}{after}")
+                };
+                (path('\u{AD}'), path('\u{61C}'))
+            }
+        }
+    }
+}
+
 /// Height of the tab bar strip at the top of the window, in logical points.
 /// The central area, where the panes live, is everything below it.
 const TAB_BAR_HEIGHT: f32 = 30.0;
@@ -343,6 +381,8 @@ pub struct WindowFixture {
     /// For each pane of [`Self::pane_layout`], the long title it is not
     /// currently showing. Empty until [`Self::give_long_titles`].
     spare_long_titles: Vec<String>,
+    /// The snapshot [`Self::swap_folders`] publishes next for each pane.
+    spare_folders: Vec<Arc<TerminalSnapshot>>,
     /// The window's height in physical pixels.
     framebuffer_height: i32,
 }
@@ -456,6 +496,7 @@ impl WindowFixture {
             status_look,
             spare_title: SPARE_PANE_TITLE.to_owned(),
             spare_long_titles: Vec::new(),
+            spare_folders: Vec::new(),
             framebuffer_height: shape.height.ceil().approx_as::<i32>().ok()?,
         };
         fixture.stage_signals();
@@ -591,6 +632,39 @@ impl WindowFixture {
                 let mut snapshot = TerminalSnapshot::empty();
                 snapshot.cwd = Some("/srv/projects".to_owned());
                 pane.arc_swap.store(Arc::new(snapshot));
+            }
+        }
+    }
+
+    /// Title every pane of the active tab `Terminal` and report the first of
+    /// `kind`'s folders for it, so that each title bar shows the folder.
+    pub fn give_folders(&mut self, kind: FolderPath) {
+        let (path, spare) = kind.pair();
+        let snapshot = |path: &str| {
+            let mut snapshot = TerminalSnapshot::empty();
+            snapshot.cwd = Some(path.to_owned());
+            Arc::new(snapshot)
+        };
+        let (first, second) = (snapshot(&path), snapshot(&spare));
+        let tab = self.win.tabs.active_tab_mut();
+        for (id, _) in &self.pane_layout {
+            if let Some(pane) = tab.pane_tree.find_mut(*id) {
+                "Terminal".clone_into(&mut pane.title);
+                pane.arc_swap.store(Arc::clone(&first));
+            }
+        }
+        self.spare_folders = vec![second; self.pane_layout.len()];
+    }
+
+    /// Change the folder of every pane of the active tab, by publishing its
+    /// spare snapshot and keeping the one that was published, so a second call
+    /// restores them. Nothing is allocated. Does nothing before
+    /// [`Self::give_folders`].
+    pub fn swap_folders(&mut self) {
+        let tab = self.win.tabs.active_tab();
+        for ((id, _), spare) in self.pane_layout.iter().zip(&mut self.spare_folders) {
+            if let Some(pane) = tab.pane_tree.find(*id) {
+                *spare = pane.arc_swap.swap(Arc::clone(spare));
             }
         }
     }
@@ -2348,6 +2422,74 @@ mod tests {
             fixture.decide_pane_frame(),
             freminal_windowing::FrameDamage::None
         ));
+    }
+
+    /// What the bars of the active tab's panes say, after one frame.
+    fn bar_texts(fixture: &WindowFixture) -> Vec<String> {
+        fixture
+            .win
+            .pane_title_bars
+            .bars()
+            .map(|(_, _, text)| text.to_owned())
+            .collect()
+    }
+
+    /// Each kind of folder is shown by every bar as claimed, a frame with
+    /// nothing changed damages nothing, and one after the folders changed
+    /// damages every bar.
+    #[test]
+    fn folders_are_shown_by_every_bar_and_redrawn_when_they_change() {
+        for kind in [FolderPath::Short, FolderPath::Long, FolderPath::Dearest] {
+            let mut fixture = fixture();
+            fixture.give_folders(kind);
+            let _ = fixture.decide_pane_frame();
+            assert!(matches!(
+                fixture.decide_pane_frame(),
+                freminal_windowing::FrameDamage::None
+            ));
+            let first = bar_texts(&fixture);
+
+            fixture.swap_folders();
+            let damage = fixture.decide_pane_frame();
+            assert!(
+                matches!(&damage, freminal_windowing::FrameDamage::Partial(rects) if rects.len() == 3),
+                "{kind:?}: {damage:?}"
+            );
+            let second = bar_texts(&fixture);
+
+            assert_eq!(first.len(), 3);
+            for (before, after) in first.iter().zip(&second) {
+                match kind {
+                    FolderPath::Short => {
+                        assert_eq!((before.as_str(), after.as_str()), ("projects", "scripts"));
+                    }
+                    FolderPath::Long => {
+                        assert!(before.starts_with("axx") && before.ends_with('…'));
+                        assert!(after.starts_with("bxx") && after.ends_with('…'));
+                    }
+                    FolderPath::Dearest => {
+                        assert_eq!((before.as_str(), after.as_str()), ("Terminal", "Terminal"));
+                    }
+                }
+            }
+            fixture.swap_folders();
+            let _ = fixture.decide_pane_frame();
+            assert_eq!(bar_texts(&fixture), first);
+        }
+    }
+
+    #[test]
+    fn folder_paths_are_as_long_as_claimed_and_name_what_is_claimed() {
+        for kind in [FolderPath::Long, FolderPath::Dearest] {
+            let (first, second) = kind.pair();
+            assert_eq!((first.len(), second.len()), (4096, 4096), "{kind:?}");
+            assert_ne!(first, second, "{kind:?}");
+        }
+        let (long, _) = FolderPath::Long.pair();
+        assert_eq!(long.chars().skip(1).count(), 4095);
+        let (dearest, _) = FolderPath::Dearest.pair();
+        assert!(dearest.starts_with("C:\\\u{AD}"));
+        assert_eq!(dearest.trim_end_matches('\\').chars().count(), 3 + 600);
     }
 
     #[test]
