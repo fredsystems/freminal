@@ -8061,7 +8061,8 @@ reader that ignores a missing file; the search would.
 
 **In v0.14.0** (2026-12-31). CI's `build-and-check` job runs for every pull request, and has to: it is the only job that checks
 links, Markdown, spelling, typos, the changelog and the escape-sequence data. But one of its hooks, clippy, compiles the
-whole workspace even when only documentation changed. Every other job that compiles already skips such a pull request.
+whole workspace even when only documentation changed. Every other job that compiles the whole workspace already skips such a
+pull request.
 
 ### Task 279 rulings
 
@@ -8071,7 +8072,7 @@ whole workspace even when only documentation changed. Every other job that compi
   default."
 - **`R279.3`** (task lead) Clippy is the only thing skipped, by adding its name to the hooks' `SKIP`. The condition is the
   existing `rust_needed`, so there is no new classification.
-- **`R279.4`** (task lead) A step after the hooks checks that the skip was right, without using `rust_needed`.
+- **`R279.4`** (task lead) A step after the hooks checks that the skip was right, and does not take `rust_needed` alone for it.
 
 **Where the `R279.2` line is.** The change is one hook behind one existing answer. These would each have been the next step,
 and were not taken:
@@ -8088,8 +8089,12 @@ and were not taken:
   is exactly `false`; an empty or unexpected value runs everything, and so does `merge_group`, where it is always `true`. The
   classification now prints its reason in both cases, and the hooks step prints `rust_needed` and `SKIP`. The job's one step is
   now three: the hooks, the check below, and the other checks, which always run (`lint-typos` among them). **Done.**
-- **279.2 — Fail when clippy did not run and should have.** The new step reads the hooks' output. Without a line saying that
-  clippy passed, it fails on any event but `pull_request`, and on a pull request where a `.rs` file changed. **Done.**
+- **279.2 — Fail when clippy did not run and should have.** The new step reads the hooks' output. Unless clippy passed, it fails
+  except when all of this holds: the event is `pull_request`, `rust_needed` is `false`, the output says that clippy was skipped, and
+  no `.rs` file changed. **Done.**
+- **279.3 — Do not save the job's cargo cache when clippy is skipped.** rust-cache does not replace a cache it restored in full,
+  so a pull request whose first push is documentation would leave later Rust pushes a cache without clippy's output. **Done,**
+  from how the cache works; not observed in a run.
 
 ### Task 279: what clippy reads
 
@@ -8109,8 +8114,10 @@ The step scripts were taken out of `ci.yml` and run in a scratch clone, against 
 | `f7771f3c` as `merge_group`, clippy run                     | `true`        | passes |
 | Broken: every path called safe, `90a2e80e`                  | `false`       | fails  |
 | Broken: `SKIP` the wrong way round, `90a2e80e`              | `true`        | fails  |
-| Broken: clippy skipped on `merge_group`                     | not used      | fails  |
-| Broken: the hook missing from the configuration, `90a2e80e` | not used      | fails  |
+| Broken: clippy skipped on `merge_group`                     | `true`        | fails  |
+| Broken: the hook missing from the configuration, `90a2e80e` | `true`        | fails  |
+| Broken: clippy skipped for a `flake.lock` change            | `true`        | fails  |
+| Broken: the hook missing, `f7771f3c`                        | `false`       | fails  |
 
 `build-and-check` is required and always runs, so the first break is now also caught for the other jobs behind `rust_needed`.
 Before, `CI Success` accepted their being skipped on the word of the same wrong answer.
@@ -8121,8 +8128,8 @@ show it.
 
 ### Task 279 measurements
 
-Local, on 4 CPUs of a machine that was busy with other work, with third-party crates already built, as CI's cache leaves
-them. Hooks and the other checks together, two runs each. CPU time is the figure to trust here; wall time varied widely.
+Local, on 4 CPUs of a machine that was busy with other work, with third-party crates already built, as with a warm cache. A pull
+request's first run may well start cold. Hooks and the other checks together, two runs each. CPU time is the figure to trust here; wall time varied widely.
 
 | `build-and-check`'s checks                | CPU time      | Wall time     |
 | ----------------------------------------- | ------------- | ------------- |
@@ -8132,6 +8139,18 @@ them. Hooks and the other checks together, two runs each. CPU time is the figure
 About 60% less CPU time. A change to a `.rs` file runs what it ran before, plus a check that takes no measurable time.
 **CI minutes were not measured:** the lane could not read the run history. The job also spends time that this does not touch,
 on installing Nix and fetching the dev shell, so its share of the saving is smaller than 60%.
+
+### Task 279 final review
+
+Nothing blocking. Each finding and what was done:
+
+- **R1, R2** — a skip was accepted for a change to `Cargo.lock` or `flake.lock` with `rust_needed` true, and a missing hook passed as a
+  skipped one: both fixed in 279.2, with the last two break-checks.
+- **R3** — no `MASTER_PLAN.md` rows: the orchestrator adds them.
+- **R4, R5, R8** — two loose claims about what compiles, and a comment's line breaks: fixed.
+- **R6** — the cache premise, and a cache saved without clippy's output: reworded, and fixed in 279.3.
+- **R7** — a `.rs` file under `.opencode/` would be called safe and then fail the check. No change: there is none, and failing is
+  the right result, because the classification would then be wrong.
 
 ---
 
