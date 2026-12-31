@@ -8,7 +8,7 @@
 //!
 //! [`Live`] repeats the order of `App::update` by hand rather than running it,
 //! so a wiring mistake there passes these tests. It has no pane-border sensors
-//! and does not act on the consent prompts' answers.
+//! and no pane title bars, and does not act on the consent prompts' answers.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -27,7 +27,9 @@ use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, NamedKey, PhysicalK
 use super::FreminalGui;
 use super::actions::PendingClosePane;
 use super::app_impl::TabBarVisibility;
-use super::chrome_damage::{MenuDropdown, TabBarDragState, TabBarPopup};
+use super::chrome_damage::{
+    MenuDropdown, PasswordIndicator, TabBarDragState, TabBarPopup, TabBarSample,
+};
 use super::command_history::{
     HistorySources, PaletteAction, show_command_history_palette, submit_command_text,
 };
@@ -40,6 +42,7 @@ use super::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
 use super::preset_picker::PresetPickerOutcome;
 use super::program_status_watch::{ProgramStatusLook, refresh_program_status};
 use super::renderer::gpu::WindowFill;
+use super::tab_bar_bench::sample_tab_bar;
 use super::terminal::SplitBorderHover;
 use super::terminal::input::deliver_pending_raw_keys;
 use super::test_support::{
@@ -586,7 +589,12 @@ fn draw_bars(
     let (mut menu, mut popup) = forced;
     if gui.menu_bar_visibility() != MenuBarVisibility::Hidden {
         let (action, menu_open) = egui::Panel::top("menu_bar")
-            .show(ui, |ui| gui.show_menu_bar(ui, win, window_id()))
+            .show(ui, |ui| {
+                let indicator =
+                    PasswordIndicator::from_config(gui.config.security.password_indicator);
+                let lock = TabBarSample::lock_of(win.tabs.active_tab(), indicator);
+                gui.show_menu_bar(ui, win, window_id(), lock)
+            })
             .inner;
         gui.dispatch_tab_bar_action(action, win);
         if menu_open {
@@ -602,7 +610,10 @@ fn draw_bars(
         let frame = gui.tab_geometry().panel_frame(&ui.ctx().global_style());
         let bar = egui::Panel::top("tab_bar")
             .frame(frame)
-            .show(ui, |ui| gui.show_tab_bar(win, ui, status_look))
+            .show(ui, |ui| {
+                let sampled = sample_tab_bar(gui, win, status_look);
+                gui.show_tab_bar(win, ui, status_look, sampled)
+            })
             .inner;
         if bar.popup == TabBarPopup::Open {
             popup = TabBarPopup::Open;
@@ -633,9 +644,10 @@ fn painted_texts(output: &mut egui::FullOutput) -> Vec<(String, Pos2)> {
         .collect()
 }
 
-/// The panes of the active tab, laid out as the app lays them out: each
-/// one's terminal, which draws its search bar, then its history list.
-/// Returns what the terminals deferred.
+/// The panes of the active tab, laid out as the app lays them out but for the
+/// row a title bar takes from each pane of a split tab: each one's terminal,
+/// which draws its search bar, then its history list. Returns what the
+/// terminals deferred.
 fn draw_panes(
     ui: &mut egui::Ui,
     gui: &FreminalGui,

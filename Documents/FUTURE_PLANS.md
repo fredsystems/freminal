@@ -2154,6 +2154,72 @@ colours or cursor, or the next change to the recording format. **Scope:** Small.
 
 ---
 
+### B.131 — Show the Running Command in a Pane's Title Bar
+
+**Severity: Medium** | **Reference: Task 96, `R96.6`. From reading the code, not run**
+
+The pane title bar shows a pane's title or its folder. A pane running `htop` or `cargo watch` shows neither
+name unless something set a title for it, although telling such panes apart was the reason the bar was
+first proposed. freminal does not know the text of a running command:
+
+- `extract_command_text` (`freminal/src/gui/command_history.rs`) reads it from the visible rows, and is
+  called only when a command finishes. A program on the alternate screen has replaced those rows, and fast
+  output scrolls them away.
+- kitty's `cmdline_url` on the OSC 133 `C` marker carries the text. The parser accepts it and drops it
+  (`freminal-common/src/buffer_states/ftcs.rs`), and freminal's bash, zsh and fish scripts do not send it.
+
+**Do not test `end_row: None` to find a running command.** An idle prompt has an open block with no end row
+too. The test is `CommandBlock::is_open()` and `CommandBlock::executed()`.
+
+**Approach:** send `cmdline_url` from all three scripts, with a new version marker; parse it under a named
+length cap, drop control characters, and never log it; keep it on the command block, which the snapshot
+already shares; and show it in the bar while the command runs. Read kitty's shell-integration page first
+for the encoding and for `cmdline`. **Decide:** whether it goes before or after a title a program set, and
+whether it needs an option, as a command line can hold a secret that the bar would keep on screen after it
+has scrolled away.
+**Trigger:** a request for it, or the maintainer's validation of Task 96. **Scope:** Medium (parser,
+snapshot benchmark, three shell scripts, bar, docs, changelog, fuzz seeds).
+
+---
+
+### B.136 — The Framebuffer Height Is Worked Out in Two Places
+
+**Severity: Low** | **Reference: Task 96, `96.C4`, `R96.19`. From reading the code, not run**
+
+`framebuffer_height` (`freminal/src/gui/app_impl.rs`) and `viewport_framebuffer_geometry`
+(`freminal/src/gui/terminal/widget.rs`) hold the same formula. They agree today. If only one of them changed
+later, a pane title bar's redraw would land at the wrong height.
+
+**Approach:** the widget calls the shared function. Verify with the existing damage tests of both.
+**Trigger:** the next change to either function. **Scope:** Small.
+
+---
+
+### B.138 — One Press Both Resizes a Pane and Acts on the Command Gutter
+
+**Severity: Low** | **Reference: Task 96, `R96.27`. Older than Task 96. Measured in a real egui context**
+
+A press in a pane's command gutter within 3 points of a divider's centre goes to both: the divider starts a
+resize, and the gutter acts on the press too. The gutter reads the raw press by position
+(`freminal/src/gui/terminal/widget.rs`) and does not ask whether a divider has it. It happens beside a vertical
+divider and below a horizontal one.
+
+**The family:** a divider and another interactive element overlap, and each decides on its own who has the
+press. There are two known cases, and they differ in how they go wrong:
+
+- **The gutter:** both act, within the divider's own sensor. egui's extra reach plays no part, because the
+  gutter senses clicks.
+- **A pane title bar, before `96.C8`:** the divider alone acted, over 7.5 points of the bar, because egui widens
+  a sensor by 5 points where nothing else senses a press.
+
+A new element beside a divider should be checked for both.
+
+**Approach:** the gutter ignores a press inside a divider's sensor. Verify with presses at literal distances
+from both kinds of divider. **Trigger:** the next change to the gutter's press handling, or a report.
+**Scope:** Small.
+
+---
+
 ### B.139 — The Keypad Does Nothing in Lists and Text Fields
 
 **Severity: Medium** | **Reference: Task 267, `R267.7`; from reading, not tested**

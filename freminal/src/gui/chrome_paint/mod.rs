@@ -11,8 +11,8 @@
 //! ([`surface::ChromeShape`]) and its colours from the live `Visuals`, or from
 //! its caller where it sits on a fill only the caller knows, so a surface built
 //! from them follows the profile and the theme without holding either. The
-//! pane borders are over the terminal, not the chrome, and take their colours
-//! from the theme itself.
+//! pane borders and pane title bars are over the terminal, not the chrome, and
+//! take their colours from the theme itself.
 //!
 //! What only one surface has stays with that surface: the tab strip's gaps,
 //! dividers and group line are in `tab_geometry`.
@@ -20,5 +20,6 @@
 pub(in crate::gui) mod badge;
 pub(in crate::gui) mod close_button;
 pub(in crate::gui) mod pane_border;
+pub(in crate::gui) mod pane_title_bar;
 pub(in crate::gui) mod row;
 pub(in crate::gui) mod surface;

@@ -70,7 +70,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
-| 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261, 265    |
+| 96  | Per-Pane Title Bar                   | Medium | In progress   | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Medium | In progress   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
@@ -507,12 +507,16 @@ stated. The orchestrator confirmed every home on 2026-12-26.
   83.1.**
 - **`260.C3` — Zoom Pane differs between menu and key** (`menu.rs:1108`, `actions.rs:1224`). Only
   the key path calls `forget_sent_size` on every pane. Whether the menu path shows a wrong size was
-  not checked. Fix: one shared function, plus a test that both routes match. **Home: Task 96**,
-  which owns pane geometry.
+  not checked. **Home: Task 96. Refuted as a bug in 96.2:** the menu path was right. Each frame compares
+  every pane's grid with the size last sent, so forgetting the size only sent a second, identical
+  resize to panes whose size had not changed. The two copies became one function, without that step,
+  as a tidy-up.
 - **`260.C4` — Zoom Pane has no pane-count guard on the key path** (`actions.rs:1224`). A lone pane
   can be marked zoomed, and `spawn_split_pane` was not seen to clear the mark, so a later split may
-  leave the new focused pane hidden. Fix: reproduce first, then guard. **Home: Task 96.** The split
-  half is fixed: a split now ends the zoom (`78.C22`). What is left is that a lone pane can be zoomed.
+  leave the new focused pane hidden. The split half is fixed: a split now ends the zoom (`78.C22`).
+  **Home: Task 96. Fixed in 96.2, and wider than recorded.** Three routes left a lone pane zoomed, each
+  reproduced by a failing test first: the key on a lone pane, the only other pane's program exiting,
+  and the only other pane being closed by hand.
 - **`260.C5` — wrong comment on `pending_menu_actions`** (`window.rs:537`). **Fixed in
   260.4.**
 - **`260.C6` — Save Layout differs between menu and key** (`actions.rs:1296`, `menu.rs:709`). The
@@ -4056,44 +4060,470 @@ hover-time existence verification in v1.
 
 ## Task 96 — Per-Pane Title Bar
 
-An optional per-pane title bar showing that pane's title, and possibly running command, CWD
-basename or PID. Inactive panes' titles are invisible today, which costs the user when they run
-`htop`, `cargo watch` or a remote session.
+A title bar at the top of each pane of a split tab, showing that pane's title or, without one, the
+name of its folder. The titles of inactive panes are invisible without it.
 
-**Scope corrected to Medium.** Recon found that reserving a title band requires three places to
-agree, and `pane_grid.rs:6-13` exists precisely so they cannot disagree:
+**What it serves, and what it does not.** It identifies a remote session whose shell or program sets a
+title, a program that sets its own title, and any pane by its folder. It does **not** show the command a
+pane is running. The motivation written at activation named `htop` and `cargo watch`; unless something
+sets a title for them, such a pane shows what the shell last set, or its folder. Showing the running
+command is a task of its own, `FUTURE_PLANS.md` B.131.
 
-1. `pane_content_rect` (`pane_grid.rs:129`) must subtract the band.
-2. Every caller of `pane_grid` must see the shrunken rect — the render loop (`app_impl.rs:3403`),
-   hidden-tab sizing (`hidden_sizing.rs:812`) and the window bench. Hidden-tab sizing matters:
-   Task 158 fixed a first-switch flash there.
-3. The band needs a multiplicity input, since `PaneMultiplicity::Single` returns the rect
-   unchanged today.
+### Task 96 recon, checked against the code
 
-Plus a new damage sample: pane **rect** changes are already covered by `ChromeLayoutSample`, but
-title, running state, CWD and PID changes are not, and need a `PaneBarSample` parallel to
-`TabBarSample` (`chrome_damage.rs:408`). Classification follows `freminal-damage-model` — a
-title change must not force a full-surface repaint by default.
+From reading, except where a number is given.
 
-Data available GUI-side: `Pane::title` (`panes/mod.rs:189`, may be empty or `"Terminal"`),
-`Pane::child_pid` (`:248`, `None` on some platforms and for a held dead pane), and
-`TerminalSnapshot::cwd` (`snapshot.rs:551`, OSC 7 only — the `platform::read_cwd(pid)` fallback is
-a blocking OS probe and is **not** usable per frame). **Running command text was not confirmed to
-exist**: `CommandBlock` carries rows, exit code, cwd and timestamps, and whether a command is
-running can be inferred from `end_row: None`, but the lead must confirm the text is available
-before promising it. `extra_env` is **not** stored on `Pane` at all — it is used only at spawn —
-so the carried-over v0.9.0 idea of an `extra_env` badge needs a place to store it first.
+- **Callers of the pane geometry.** The render loop, the sizing of the shown tab, the sizing of hidden
+  tabs (Task 158 fixed a first-switch flash there) and the window bench. Two more places **estimate** a
+  pane's size when it is spawned: `runtime_layout_spawn_size` (`layout_ops.rs`) and
+  `initial_size_for_split` (`tab_spawning.rs`). A split estimate that ignores the bar costs each new pane
+  a second resize straight after it starts.
+- **A pane too short for the bar.** Taking the bar off such a pane gives a negative height, and
+  `pane_grid` answers a negative height with 10 rows. Such a pane must have no bar.
+- **Running-command text.** `extract_command_text` (`command_history.rs`) reads it from the visible rows
+  and is called only when a command finishes. It cannot see the command of a program on the alternate
+  screen. The parser accepts kitty's `cmdline_url` and drops it, and freminal's shell scripts do not send it.
+- **Whether a command is running** is `is_open() && executed()`. The `end_row: None` named at activation
+  is wrong: an idle prompt has an open block too.
+- **`TerminalSnapshot::cwd`** is OSC 7 only. `platform::read_cwd(pid)` blocks and is not used per frame.
+- **A title change of the active pane presents the whole window today**, through `TabBarSample`, which is
+  compared even when no tab bar is drawn (`96.C2`).
 
-Open for the lead (`Q96.x`): always-on versus only-when-multiple-panes versus config-driven; band
-height in cells or a pixel band; focused-pane accent; and read-only versus affordances
-(close/zoom/rename). A rename affordance would fire B.75 (length caps for tab and group names).
+### Task 96 rulings
 
-Inherited from Task 260, which owns no pane geometry: `260.C3` (Zoom Pane from the menu skips the
-`forget_sent_size` step the key path runs) and `260.C4` (the key path can mark a lone pane zoomed;
-reproduce, then guard). Details are in Task 260's cleanup entries.
+All by the orchestrator, 2026-12-30.
 
-The cost is `rows × cell height` off every pane, roughly one row per pane at the default font,
-on every PTY resize. It has not been measured.
+- **`R96.1`** — a config enum, `never` or `split`, default `split`. No bar on a lone or a zoomed pane: the
+  rule the borders follow. The default costs users of splits one row per pane, so it is **flagged to the
+  maintainer**, who may veto it at the validation run. The changelog names the default and the way out.
+- **`R96.2`** — the bar is one terminal cell high, at the cell size of the tab it is in. In a simulation of
+  450,660 window heights and cell sizes, that cost exactly one row in 99.7% of them; the rest are `96.C1`.
+  A fixed 20 px bar over a 17 px cell costs two rows at 18% of heights.
+- **`R96.3`** — the focused pane's bar is accented with the pane border colors, so a theme needs nothing new.
+- **`R96.4`** — the bar is read-only, except that a click focuses its pane. No close, zoom or rename.
+  **`FUTURE_PLANS.md` B.75 (length caps for names a user types) is declined here:** nothing in the bar is
+  typed by the user, and a program's title is already capped.
+- **`R96.5`** — the bar shows the title; if that is empty or `Terminal`, the last part of the OSC 7 folder;
+  else `Terminal`. No PID, which is missing on some platforms and for a held pane.
+- **`R96.6`** — the running command is B.131, not this task.
+- **`R96.7`** — a tab bar that is not drawn must not force a full present (`96.C2`), or the damage rule
+  would hold only for inactive panes.
+- **`R96.8`** — one shared zoom function, without the `forget_sent_size` step.
+- **`R96.9`** — a pane that cannot hold the bar and one row has no bar. Its test states a value computed by
+  hand.
+- **`R96.10`** — the resize overlay takes its columns and rows from the shared grid function instead of its
+  own copy of the arithmetic, and the comment above it, wrong since 96.2, is corrected. (Issued as a second
+  `R96.9`; renumbered here.)
+- **`R96.11`** — before every commit the whole diff is read against its contract **and for a leftover
+  deliberate break**. A break check interrupted between "break" and "restore" leaves the tree wrong and
+  nothing reports it. It happened in 96.3: a restart left the default as `never`. That would have
+  shipped the feature turned off, noticed only by a test that asserts the default.
+  Break checks therefore run in a copy of the tree, never in the worktree.
+- **`R96.12`** — the instruction cost of the geometry is accepted, on the absolute figures and because it
+  grows with the number of panes only ("Task 96 cost", below).
+- **`R96.13`** — a break check needs a control. Cargo can treat a restored file as unchanged and run the last
+  broken build again, which falsifies a result in either direction. Before each break the unbroken code is
+  built with new file times and must pass; whether cargo recompiled is recorded; a compile error is not a
+  caught break.
+- **`R96.14`** — the instruction cost of the damage check is accepted: about 870 a frame for four panes, which
+  grows with the panes shown. It said "and not with a program's output", which was wrong (`R96.31`). **The bar
+  rectangles are not cached** to lower
+  it: a stale cache leaves old pixels on screen.
+- **`R96.15`** — `96.C3` may add its line before the menu bar is drawn, as its own commit; `96.C4` is
+  scheduled as written below.
+- **`R96.16`** — a leftover break can falsify a different break check. 96.3's first log shows the break
+  "Settings drops the value when opened" as **not caught**, and nobody noticed at the time. That break sets
+  the option back to its default. The default was then the leftover `never` of `R96.11`, which is the value
+  the test expects, so the break changed nothing. Putting the leftover back reproduced it, and without it the
+  break is caught: the committed test is sound. Reading the diff for leftovers did not show this, and neither
+  would a check for a stale build alone. It was found by running all 68 breaks of 96.1 to 96.4 again under
+  `R96.13`; all were caught.
+- **`R96.17`** — the hidden-pane counts that moved in 96.5 without a change to their code are reported and not
+  pursued.
+- **`R96.18`** — `96.C5` may change the call that draws the menu bar. Both bars are fixed or neither: a torn
+  read fixed in one of them reads as done to whoever comes next.
+- **`R96.19`** — `96.C4` becomes `FUTURE_PLANS.md` B.136. Task 266 owns `terminal/widget.rs`, and Task 267, on
+  the same branch, is too near its end to take an entry. It stays there
+  even after Task 266 merges (`R96.25`).
+- **`R96.20`** — `96.C6` is fixed here for the menu bar, the tab labels and the title bars alike, because this
+  task adds the third of them. If it needs `terminal/widget.rs` it becomes B.137 instead.
+- **`R96.21`** — the look of the focused bar is the maintainer's to judge in the hands-on run. The pull request
+  says that nobody has seen the bars on screen and that no test runs the drawing code in `update()`.
+- **`R96.22`** — `96.C6` is granted as scoped: `style_window_chrome` and the window's construction in
+  `app_impl.rs`, a field in `window.rs`, a lookup in `fonts.rs`. The change is in `style_window_chrome` and not
+  in `update()` because tests call the first and none runs the second (`FUTURE_PLANS.md` B.126). The font egui
+  holds is compared, not its family name: a file that could not be read keeps its name when it loads.
+- **`R96.23`** — `96.C8` is a fault of 96.6, not one it inherited, so it is fixed before this task merges.
+- **`R96.24`** — `main` is merged in once Task 266's pull request (#770) lands, and before the instruction counts,
+  the whole-branch review and the final checks, so that all of them run on the code that ships.
+- **`R96.25`** — `96.C4` does not come back into this task because the file came free. Only copies that already
+  disagree would reopen it, and they agree.
+- **`R96.26`** — over a title bar a divider keeps its own sensor and none of egui's extra reach: the top 2.5
+  points of a lower bar, as it already has over the command gutter. This replaces the first target of
+  `96.C8`, "no further than over terminal text", which was already met and would have fixed nothing.
+- **`R96.27`** — the gutter acting on a press a divider also takes is not from this task: `FUTURE_PLANS.md` B.138.
+- **`R96.28`** — just under the end of a bar beside a divider, a press in a patch about 5 points wide no longer
+  starts a resize, because the bar's own reach is nearer than the divider's. This is a side effect and not a
+  fault to fix: the divider's own grab area is untouched, and egui's extra reach is a convenience. Taking the
+  bar's sensing out to get it back would bring `96.C8` back.
+- **`R96.29`** — a right click, a middle click and the wheel do nothing on a bar, on purpose, and tests pin it. The
+  bar is not part of the terminal's area, so a right click there never opened the terminal's menu.
+- **`R96.30`** — the instruction increases are accepted on their absolute size. The absolute change stands beside
+  every percentage below, because a percentage of a benchmark this small is not a share of a frame.
+- **`R96.31`** — the plan's statement that the cost does not grow with a program's output was wrong, and is
+  corrected below as wrong and not only replaced.
+- **`R96.32`** — a title is cleaned only as far as its bar can show it, overruling this task's advice to leave it:
+  work that output drives needs a bound tied to what the work is for. Measured, not extrapolated, and the bound is
+  tested by counting characters.
+- **`R96.33`** — the hidden-pane count (+3,515) and the drag (about +446,000) are accepted, although both rose after
+  `R96.30`. **Neither rise is traced.**
+- **`R96.34`** — the two traps in bounding the cleaning stay written down below, because either would make a bound
+  that does nothing useful, and so does what the bound still lets through.
+- **`R96.35`** — a title with nothing visible in it is no title: its bar shows the folder's name, or `Terminal`. This
+  covers a title of invisible characters, and one of only spaces, which **deliberately changes** what this branch did
+  before (it showed them as they were). The task's reason for leaving the bar blank, that finding it out is work on
+  every frame, was wrong: it is found while the title is cleaned, and the answer is kept with the bar. **The trade:**
+  if a visible character comes after a long invisible run, a narrow bar shows the folder and a wide one the title,
+  because each reads only as far as `R96.32` allows (126 characters at 150 points). **Do not "fix" this by reading
+  on:** that is the unbounded work a program could drive, which the bound exists to prevent. The same holds for
+  spaces, which fill the bar: at 150 points the 64th character is the last that can decide.
+- **`R96.36`** — the two edge cases of `R96.35`: a title longer than its bar reads with nothing visible in what was
+  read, which showed as `…` alone, falls back to the folder, and so does a title of only spaces.
+- **`R96.37`** — the counts after `R96.35` are accepted. That the counts drift with no change to the code is recorded as
+  proof that they do, not as the cause of the rises in `R96.33`, which stay untraced. **Amended:** the rise of about 70
+  a quiet pane, first accepted here as untraced, is **withdrawn**. It came from comparing single pairs of runs, and
+  runs of one build differ by more, so it was never shown to exist. The `R96.33` rises are another matter: about 400
+  and 50,000, where repeat runs of one build differ by a few instructions and by under 300. They are real differences
+  between builds, with no known cause.
+- **`R96.38`** — the folder's name is cached and searched for by bytes, in this task (`96.C10`). The comparison stays
+  bounded, and what the change leaves is stated as measured.
+- **`R96.39`** — what `96.C10` leaves is accepted: about 17,000 a pane for a new long path, 56,000 for the dearest found.
+  The work is bounded for each path reported, so a program that reports one a frame gets one bounded unit a frame.
+- **`R96.40`** — no pointing hand on a bar, answering a review of the pull request. With `focus_follows_mouse` on, the
+  default, moving onto a bar has already focused its pane, so a hand would appear and vanish in one motion; it would be
+  right only with the option off. A plain arrow matches the pane's text, where a press also focuses. The cursor skill
+  now lists the exception.
+
+**Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
+the last frame and in this one, and both are known when the damage is decided. The change is reported as
+pane damage, not through `ChromeDamage`, because `ChromeDamage` is only `Changed` or `Unchanged` and
+`Changed` always presents the whole window.
+
+### Task 96 subtasks
+
+Serial. Every one ends with the suite green and runs the three commands under "Verification" above.
+Each new test is shown to fail with the code it covers broken.
+
+1. **96.1 — Baseline.** Benchmarks for one frame's decisions over four panes, in which nothing changes and
+   in which an inactive pane's title changes. Callgrind counts before any production change, with
+   `hidden_sizing` and `damage_decision`. _Scope:_ `window_bench.rs`, `hidden_sizing_bench.rs`, the
+   benchmark catalog skill. **Done.** Instructions for one timed iteration, benchmark setup subtracted, on
+   the code before the bar:
+
+   | Benchmark                               | Instructions |
+   | --------------------------------------- | ------------ |
+   | `pane_frame/steady/4`                   | 2,379        |
+   | `pane_frame/inactive_title_change/4`    | 2,379        |
+   | `hidden_sizing/steady/16x4`             | 17,329       |
+   | `hidden_sizing/active_grid/4`           | 1,251        |
+   | `hidden_sizing/drag/16x4`               | 6,105,520    |
+   | `stage_chrome_steady_frame`             | 1,518        |
+   | `damage_decision/unchanged_frame`       | 231          |
+   | `damage_decision/aggregate_mixed_panes` | 971 to 1,106 |
+   | `damage_decision/bounded_*`, both IDs   | 5,979        |
+   | `damage_decision/cursor_only_*`         | 297          |
+
+2. **96.2 — Zoom.** Reproduce `260.C4`, both ways, then guard; one zoom function for the menu and the key.
+   **Done.** `Tab::toggle_zoom` and `Tab::end_zoom_that_hides_nothing`.
+3. **96.3 — Config.** The option, its `ConfigPartial` wiring, the example file, the Nix modules and the
+   Settings control. **Done:** `pane_title_bar` in `[tabs]`, previewed live. No test draws the control.
+4. **96.4 — Geometry (gate).** One function gives a pane's bar and content rectangles, and every caller
+   uses it, the split estimate included. Bar and content tile the pane. Row counts are checked against
+   values computed by hand for shown, hidden, zoomed-font and too-short panes. The first switch to a hidden
+   tab sends no resize. The resize overlay reports the shared function's rows, checked against a value
+   computed by hand (`R96.10`). Includes `96.C1`. **Done.** Until 96.6 draws the bar, its row is empty.
+   What a later reader will doubt, each pinned by a test:
+   - Rows 20 px high: a 39 px pane keeps its single row and gets no bar; a 40 px pane gets the bar and one
+     row. Neither falls back to 10 rows.
+   - A hidden tab at another font size has a bar of its own cell height: 21 rows, where the shown tab's cell
+     height would give 22. Getting that wrong is the first-switch flash Task 158 fixed.
+   - The tolerance that fixes `96.C1` does not just hide rounding: at all six display scales tested, a pane
+     one physical pixel short of a row still loses it.
+
+   **Not covered by a test: that the resize overlay uses the shared function.** The overlay now calls that
+   function, but it does so inside `update()`, which this test doesn't run. If someone later put separate
+   arithmetic back there, no test would fail. This is `FUTURE_PLANS.md` B.126: `App::update` has 1,396
+   measured lines and no test runs any of them. The hands-on step "the resize overlay against `stty size`"
+   is what checks it.
+5. **96.5 — Damage (gate).** `PaneTitleBars`. An inactive title change gives `Partial` with that bar's
+   rectangle and nothing else; an unchanged frame gives `None`. Includes `96.C2`. **Done.**
+   What a later reader will doubt, each pinned by a test:
+   - A changed bar presents its rectangle before and after the change, with one pixel of padding, and no
+     pixel elsewhere. Checked at display scales 1 and 1.25 against rectangles worked out by hand.
+   - The active pane's new title presents its bar alone when no tab bar is drawn, and the whole window when
+     one is, because the tab shows the title too.
+   - A title read while the window was not drawing is presented by its next frame.
+
+   **Not covered by a test:** where `update()` calls this, and the tab-bar visibility it passes, for the
+   reason given under 96.4. The hands-on step "a title changes in an inactive pane" checks it.
+6. **96.6 — Painting.** The bar, its text cut before layout, a click that focuses, and the broadcast label
+   below the bar. **Done.** The bar is a solid strip in its pane's border colour, so the focused pane's is a
+   strip of the accent colour, and all of them turn yellow under broadcast. The text is black or white,
+   whichever contrasts more with the strip, which always gives at least 4.5:1.
+   What a later reader will doubt, each pinned by a test:
+   - A title of 100,000 characters lays out 70 in a bar 200 points wide.
+   - Control, bidirectional and invisible characters in a title are not painted. The title as the program
+     gave it is still what the damage check compares.
+   - The bar takes a primary press where it was made, unless a dialog, another pane's search bar or list, or
+     a divider has it. Focus following the mouse counts the bar as part of its pane.
+   - A program's own pointer shape does not apply over the bar. The pointer-motion check took the whole pane
+     for content, so moving between the two would have drawn no frame and kept the wrong pointer. The test
+     failed before the fix.
+
+   **Not covered by a test:** the lines of `update()` that paint the bars, choose the focused one, place the
+   label and act on the press, for the reason given under 96.4. The hands-on steps check them.
+7. **96.7 — Close-out.** Callgrind comparison, `docs/`, changelog, hands-on steps, whole-branch review.
+   **Done.** It also fixed `96.C5` to `96.C10` and bounded the cleaning of a title (`R96.32`). The whole-branch review
+   made twelve findings. One named an assertion that is not there; the rest are fixed, a title with nothing
+   visible in it as `R96.35` rules. **One would have failed
+   CI: `cargo xtask check-docs` was missing from every verification run of this task until then**, so runs reported
+   as clean had not covered it. It is in the task's set now.
+
+### Task 96 cost
+
+**In words: small in absolute terms against anything else this version measures.** Not "negligible": these
+benchmarks cover pane geometry and redraw decisions only, and no whole-frame instruction count exists, so
+nothing here says what share of a frame it is (`R96.30`). A percentage below is of a small benchmark, not of a
+frame. The 181-frame comparison under `96.C8` is about how many redraws are asked for, not what one costs.
+
+Callgrind instructions for one pass, `main` at `3fd3ae8f` against the finished branch. Two figures are two runs. The
+`pane_frame` figures of the branch are the median of ten runs with their range, because single runs differ by more
+than what they were used to compare.
+`main` has no four-pane benchmark: its `pane_frame` column comes from this branch's benchmark added to a
+scratch copy of `main`.
+
+| Benchmark                                    | `main`                | `split` (default)            | Change                  |
+| -------------------------------------------- | --------------------- | ---------------------------- | ----------------------- |
+| `pane_frame`, four panes, nothing changed    | 2,319                 | 3,846 (3,545 to 4,568)       | +1,527 (+66%)           |
+| `pane_frame`, an inactive title changed      | 2,319                 | 5,038 (4,631 to 5,509)       | +2,719 (+117%)          |
+| `pane_frame`, four ordinary folders, steady  | 2,336                 | 5,048 (4,461 to 5,801)       | +2,712 (+116%)          |
+| `pane_frame`, four long folders, steady      | 2,319                 | 6,432 (5,794 to 6,983)       | +4,113 (+177%)          |
+| `pane_frame`, four blank long titles, steady | 2,899                 | 7,857 (6,856 to 9,231)       | +4,958 (+171%)          |
+| `pane_frame`, four long folders changing     | 2,310                 | 71,426 (70,794 to 71,816)    | about +69,100           |
+| `pane_frame`, the dearest four changing      | 2,319                 | 229,656 (228,583 to 230,199) | about +227,300          |
+| `steady/16x4`, 60 hidden panes               | 17,261                | 20,776                       | +3,515 (+20%)           |
+| `active_grid/4`                              | 1,187                 | 1,400                        | +213 (+18%)             |
+| `drag`, over 120 frames                      | 6,092,983 / 6,093,014 | 6,538,865 / 6,538,965        | about +446,000 (+7%)    |
+| `stage_chrome_steady_frame`                  | 1,524 / 1,532         | 1,617 / 1,601                | +69 to +93 (+5% to +6%) |
+
+| Benchmark                                    | `main`                | `never`                | Change               |
+| -------------------------------------------- | --------------------- | ---------------------- | -------------------- |
+| `pane_frame`, four panes, nothing changed    | 2,319                 | 2,874 (2,834 to 2,968) | +555 (+24%)          |
+| `pane_frame`, an inactive title changed      | 2,319                 | 2,871 (2,604 to 2,998) | +552 (+24%)          |
+| `pane_frame`, four ordinary folders, steady  | 2,336                 | 2,894 (2,866 to 2,938) | +558 (+24%)          |
+| `pane_frame`, four long folders, steady      | 2,319                 | 2,712 (2,576 to 2,780) | +393 (+17%)          |
+| `pane_frame`, four blank long titles, steady | 2,899                 | 3,438 (3,416 to 3,506) | +539 (+19%)          |
+| `steady/16x4`, 60 hidden panes               | 17,261                | 19,155                 | +1,894 (+11%)        |
+| `active_grid/4`                              | 1,187                 | 1,315                  | +128 (+11%)          |
+| `drag`, over 120 frames                      | 6,092,983 / 6,093,014 | 6,323,629 / 6,323,622  | about +231,000 (+4%) |
+| `stage_chrome_steady_frame`                  | 1,524 / 1,532         | 1,601                  | +69 to +77 (+5%)     |
+
+`damage_decision`, measured just before the title bound, which it does not run: `unchanged_frame` (231) and
+`cursor_only_*` (297) are the same on both. The other two vary between runs of one binary: `aggregate_mixed_panes`
+967 on `main` and 971 here, `bounded_*` 6,460 / 6,412 and 6,377 / 6,458.
+
+- **What it buys.** The check whether each shown pane's bar changed, and the bar's place in each pane's
+  geometry. It grows with the number of panes.
+- **Not traced:** hidden panes gave 20,369 with `split` and 18,508 with `never` in the build before the title bound,
+  and 20,776 and about 19,155 after it. The same count has moved by a similar amount before with no change to the
+  code that runs there (`R96.17`), which may be code layout again. The drag rose by about 50,000 between the same
+  two builds, with no known cause.
+- **A pane that shows its folder costs more than one with a title: read the folder row, not only the first.** `main`
+  has no bars, so this task adds all of it. With an ordinary folder it is about 300 more a pane on every drawn frame
+  than with a title, and about 650 with the longest path compared. It is not nothing, and does not go away on a quiet
+  frame: the snapshot has to be loaded to see whether the path changed, and the path compared.
+- **The attribution given before was wrong.** The blank-title row, about 9,200 before `96.C10`, was put down to the
+  snapshot load and the folder lookup. More than half of its extra was the comparison of four 4,096-byte titles with
+  the last frame's, which has nothing to do with folders and which that row still shows.
+- **The rise of about 70 a quiet pane reported with `R96.35` is withdrawn** (`R96.37`). It is smaller than the spread
+  of ten runs of one binary, and ten runs of the build it was reported for give a median of 3,552.
+- **How far these counts drift by themselves.** Adding only that benchmark to the copy of `main`, and changing nothing
+  it measures, moved hidden panes from 17,261 to 17,491 and the drag from about 6,093,000 to 6,133,000. That shows
+  drift of this kind happens. It does not show that it is what moved the two counts above.
+- **The stop condition on `Cell` and `Row` is met** because this branch changes no file in `freminal-buffer`, so
+  neither can have grown.
+
+#### The title a program sends
+
+**This plan used to say that the cost does not grow with a program's output, and that nothing a program does can
+raise it. That was wrong** (`R96.31`). The control and invisible characters of a title are removed when it changes,
+a character at a time, and a program can send a new title for every frame, in every shown pane. Titles are capped
+at 4,096 bytes, which bounds the memory they take and not work that a bar has any use for.
+
+A bar now reads only what it can show (`R96.32`): it keeps as many characters as could fit it, and reads at most
+twice as many to find them, because a title can be made of characters that are all removed. Measured with real
+titles of 4,096 bytes, all four panes changing in one frame, in a window 1,200 points wide:
+
+| Titles                      | Whole title cleaned   | Bounded         |
+| --------------------------- | --------------------- | --------------- |
+| Printable                   | 1,061,168 / 1,061,137 | 50,962 / 51,016 |
+| Only invisible characters   | 515,325 / 513,838     | 78,822 / 78,925 |
+
+- **Stopping once the bar is full is not a bound.** A title of only removed characters never fills it, so the
+  characters read are limited and not only those kept.
+- **A title cut for a narrow bar is cleaned again when the bar's size changes**, or it would stay cut in a wide one.
+- The bound grows with the width of the bar: 63 characters kept at 150 points, 264 at 600. **A bar wider than about
+  2,300 points can still read the whole of a title of invisible characters**, by arithmetic.
+- Comparing and copying still take the whole title, so that a change past the visible part is not missed.
+- **The folder comes from a program too, and was worse** (`96.C10`). Its name was searched for a character at a time
+  on every drawn frame, changed or not: 744,495 / 744,163 for four panes with names of 4,095 characters, about
+  185,000 a pane. The limit of 4,096 bytes was no useful bound on a search that dear. Now the name is found again
+  only when the path changes, and the search is of bytes.
+- **What is left of that:** a program that changes a long path for every frame still makes each search run, about
+  17,000 a pane, or 56,000 with the dearest path found (a drive path of invisible characters and then separators).
+- **Only the first byte of a path and its last 4,096 are compared, and must stay all that is.** A reported path can be
+  close to 1 MiB, so comparing the whole of it would be work a program controls, on every frame. Nothing is missed:
+  the name is found from those parts alone.
+- A screen reader is given what the bar is given: for a long title, the characters kept and an ellipsis.
+
+### Task 96 hands-on steps
+
+Nobody has seen any of this on screen. Completed in 96.7.
+
+- **The resize overlay against `stty size`.** In a window with one tab and one pane, at a display scale of
+  1.25 or 1.5, resize the window by its edge to several heights, one pixel at a time if the window manager
+  allows it. After each, run `stty size`. _Expect:_ the overlay's rows and columns equal the shell's every
+  time. _On `main`:_ equal as well, since both copies of the arithmetic rounded alike; this step guards
+  against the two separating again.
+- **A title changes in an inactive pane.** Split a tab and leave the shell in the second pane idle after
+  running `sleep 5; printf '\033]2;changed\007'; sleep 60` in it. Move focus to the first pane, keep the
+  pointer still and wait. _Expect:_ the second pane's bar says `changed` after five seconds, with no key or
+  pointer movement, and nothing else in the window flickers. Repeat with one tab and with two. _On `main`:_
+  there is no bar.
+- **The lock at a password prompt.** With one tab, so that no tab bar is drawn, run `sudo -k; sudo true`.
+  _Expect:_ the lock appears in the menu bar with the prompt and goes when the prompt ends, without touching
+  the mouse. _On `main`:_ the same; this step guards against losing it.
+
+- **The bars themselves.** Split a tab three ways and run `htop` in one pane. _Expect:_ each pane has one row
+  at its top, the focused pane's in the accent colour; text is readable on both colours, one line, and ends
+  in `…` when the pane is too narrow. The `htop` pane shows what its shell last set as the title, or its
+  folder, because `htop` sets none. Repeat with a light theme and with the Retro style. Zoom a pane, then
+  close all but one: the bar goes both times. _On `main`:_ there is no bar.
+- **A title with nothing in it.** In a pane of a split tab run `printf '\033]2;   \007'; sleep 5`. _Expect:_ the bar
+  shows the folder's name, not a blank strip. _On `main`:_ there is no bar.
+- **A judgement for the maintainer: the focused pane's bar.** It is a solid strip of the theme's accent colour,
+  the width of the pane; the others are solid strips of the border colour. That was this task's choice within
+  `R96.3`, and no test can settle it. _Decide:_ is a solid strip right, or should it be quieter, such as accent
+  text on a plain bar? Look with a dark and a light theme, with two panes and with four. _On `main`:_ there is
+  no bar.
+- **Focus from a bar.** **First set `focus_follows_mouse = false`** under `[tabs]`. Click the bar of an unfocused
+  pane. _Expect:_ moving onto the bar changes nothing, and the click focuses the pane. Then set the option back to
+  `true` and move onto another bar without clicking. _Expect:_ that pane is focused. A middle click, a right click and
+  the wheel on a bar do nothing. Dragging the divider just above a bar still resizes. _On `main`:_ there is no bar.
+  **Do not drop the first setting.** This step used to say to click and then turn the option on, but it is on by
+  default, so the pointer had focused the pane before the click, and the step passed even with clicks broken.
+- **The pointer over a bar.** In a split pane run `printf '\033]22;crosshair\033\\'` and move slowly between
+  its bar and its content. _Expect:_ a plain arrow on the bar and a crosshair on the content, changing at the
+  edge. _On `main`:_ there is no bar.
+- **Broadcast.** Turn on broadcast input in a split tab. _Expect:_ every bar is yellow, and the `BROADCAST`
+  label is just below the bar and covers none of its text. Zoom a pane: the label is back in the corner.
+  _On `main`:_ the label is in the corner of each pane.
+
+### Task 96 cleanup entries
+
+- **`96.C1` — The pane grid can be a row off at a fractional display scale** (`pane_grid`,
+  `pane_grid.rs`). Found by the simulation behind `R96.2`. The height and the cell are both physical pixels
+  divided by the scale, so a pane that holds an exact number of rows can divide to just under it and lose
+  one: 110 px of 11 px cells at scale 1.25. _Impact:_ one unused row, or with the bar two rows lost where
+  one is meant. _Scope:_ `pane_grid`. _Verify:_ exact multiples at the common scales against whole-number
+  arithmetic on physical pixels. **Fixed in 96.4.**
+- **`96.C2` — A tab bar that is not drawn still forces a full present** (`begin_chrome_snapshot`,
+  `window.rs`; called from `app_impl.rs`). Found while classifying the bar's damage. With one tab the tab
+  bar is hidden by default, yet a new title of the active pane presents the whole window. _Impact:_ cost
+  only. _Verify:_ no chrome signal from a title change with the bar hidden, one with it shown, and one
+  when it appears. **Fixed in 96.5.**
+  The sample cannot simply be emptied while the bar is hidden: the menu bar draws the active pane's password
+  lock, and that sample is the lock's only damage signal. A hidden sample therefore keeps the lock.
+- **`96.C3` — The menu bar's password lock can stay out of date** (`show_menu_bar`, `menu.rs`, and
+  `begin_chrome_snapshot`, `window.rs`). Found by reading while fixing `96.C2`. The menu bar read whether the
+  pane's echo is off when it drew, and the damage sample read it again a moment later. A change between the
+  two reads was recorded as drawn when it was not, so no later frame reported it. **On `main` too, with and
+  without a tab bar.** _Impact:_ the lock is missing at a password prompt, or stays after it, until something
+  else redraws the window. **Reproduced by a test that changes the state between the two reads: on the code
+  of 96.5 the next frame presented nothing. Nobody has seen it on screen.** The state is now read once,
+  before the menu bar draws, and that value is what the sample records. **Fixed in its own commit after
+  96.5.**
+- **`96.C4` — The framebuffer height is worked out in two places** (`framebuffer_height`, `app_impl.rs`, and
+  `viewport_framebuffer_geometry`, `terminal/widget.rs`). Found reviewing 96.5. The two are the same formula
+  today; if one changed alone, a title bar's damage would be presented at the wrong height. _Scope:_ the
+  widget calls the shared function. _Verify:_ the existing damage tests of both. **Home:
+  `FUTURE_PLANS.md` B.136** (`R96.19`).
+- **`96.C5` — A lock that changes twice within one frame can still be missed** (`show_menu_bar` and the tab
+  strip, `menu.rs`). Found reviewing `96.C3`; from reading. Both bars still read the echo state themselves,
+  just after the value that is recorded. If it changes and changes back before the end-of-drain check, and a
+  bar drew in between, the drawn lock differs from the recorded one and nothing reports it. The state is
+  updated after each burst of a program's output, so this needs two bursts within one frame. _Impact:_ as
+  `96.C3`, far less likely. _Scope:_ hand both bars the recorded value instead of letting them read it.
+  _Verify:_ change the state between recording and drawing and expect the recorded lock to be drawn.
+  **Fixed in 96.7**
+  (`R96.18`): both bars draw the recorded lock. Three tests that change the state between recording and drawing
+  failed before the fix, for the menu bar, the tab strip and a strip being dragged.
+- **`96.C6` — A new chrome font can leave old text on screen** (`apply_config_changes_no_ctx` and
+  `flush_egui_fonts_if_dirty`, `terminal/widget.rs`; `ChromeSignals`, `chrome_damage.rs`). Found reviewing
+  96.6; from reading, not reproduced. When the font family changes, the panes present their own content and
+  nothing reports that the chrome's text changed too. _Impact:_ the menu bar, the tab labels and the pane
+  title bars may keep the old typeface until something presents the whole window. This is their text in the
+  `retro` style; in `modern` it is the built-in chrome font, and only icons and the broadcast label use the
+  user's. **The menu bar and tab labels are the same on `main`.** Usually hidden, because leaving the Settings window gives the terminal
+  window the focus, which presents everything. _Scope:_ a chrome signal on the frame that first draws in the
+  new typeface, normally the frame that sets the fonts. _Verify:_ reproduce first: change the
+  family with the focus unchanged and expect a full present. **Fixed in 96.7**
+  (`R96.20`, `R96.22`): a change of the loaded user font counts as a style change. A changed family with the
+  focus unchanged failed to present the window before the fix. Six of seven breaks were caught. The seventh
+  looks up a bundled face instead of the user's; from reading egui, that entry is replaced at exactly the same
+  moments, so no test can tell the two apart.
+- **`96.C7` — A press on a bar can be lost if the pointer reaches a divider in the same frame**
+  (`title_bar_press`, `hover_focus.rs`). Found reviewing 96.6; from reading. The press is judged where it was
+  made, but whether a divider has it is judged by where the pointer is now. _Impact:_ one click that does not
+  focus. _Scope:_ judge both at the press. _Verify:_ press on the bar and move onto the divider in one frame,
+  and the reverse. **Fixed in 96.7:** a divider has a press made within egui's
+  own reach of its sensor. Both directions failed before the fix. **Accepted:** egui itself judges by where the
+  pointer ends the frame, so a press on a bar that reaches the divider in the same frame focuses the pane and
+  also starts a resize.
+- **`96.C8` — A divider takes the upper part of the bar below it** (`title_bar_press`, `hover_focus.rs`; the bar
+  painting in `app_impl.rs`). **A fault of 96.6, not one it inherited**, found reviewing 96.7 and measured with
+  egui. A divider's sensor reaches 3 points from its centre, and egui adds 5 where nothing else senses a press;
+  the bar senses nothing. _Impact:_ a press on the top 7.5 points of a lower pane's bar, close to half of a
+  small one, resizes and does not focus. _Superseded target:_ "no further than over terminal text". Terminal
+  text senses nothing either, so a divider takes the same 7.5 points of it. _Target (`R96.26`):_ the sensor
+  alone, 2.5 points. Rejected: nothing at all, because a divider could then be grabbed from one side only.
+  _Verify:_ presses at literal distances from both kinds of divider, in a real egui context. **Fixed in 96.7:**
+  - The bar senses drags on the part the sensors leave, and `title_bar_press` judges by the same part. Drags only,
+    because a click would offer screen readers an action that does nothing. A press exactly 3 points from a
+    divider's centre is the bar's. All 16 breaks were caught.
+  - A press on the 2.5 points resizes and does not focus. The case accepted under `96.C7` is another one: a press
+    elsewhere on the bar whose pointer reaches the divider in the same frame does both. The pointer now has to
+    reach the sensor itself, so it is rarer.
+  - **The bar sets no cursor, on purpose** (`R96.40`). The divider keeps its resize cursor exactly where a press would
+    resize. The cursor tests use an unfocused bar only: that a focused one behaves the same is read from the code,
+    where the cursor does not depend on the focus, and no test pins it.
+  - **It asks for no extra frame.** The same 181 frames of moving over a bar, resting, pressing, holding and leaving
+    were compared with a bar that senses nothing, and egui asked for the same in every one. A bar is painted the
+    same with the pointer on it. The instruction counts of 96.5 cannot show this: they are of frames in which
+    nothing changed. Holding a button on a bar makes egui report the pointer as in use, which nothing in
+    freminal acts on.
+- **`96.C9` — Turning the bars on or off presents too little for a frame** (`PaneTitleBars`,
+  `pane_title_bar.rs`). **A fault of 96.5**, found by the whole-branch review with a probe. When a bar appears or
+  goes, its pane's content moves by a row, but only the bar's rectangle was reported, and the pane's own layout
+  rectangle does not change. _Impact:_ after the option changes in an idle split tab, a row is covered or shown
+  twice until the resized screen arrives. _Scope:_ present the whole pane whose bar appears or goes. _Verify:_ change
+  the option with the screens unchanged. **Fixed in 96.7.** The
+  test presented only the two bars before the fix, and both whole panes after it, never the whole window.
+- **`96.C10` — A long folder path is searched on every frame** (`folder_name`, `pane_title_bar.rs`). **A fault of 96.5**,
+  found while answering whether the folder is cached. _Impact:_ a path a program reports once cost about 185,000
+  instructions a pane on every drawn frame. _Scope:_ find the name again only when the path's ends change, and search
+  bytes. _Verify:_ a stale name fails a test, moving from `/a/src` to `/b/src` redraws nothing, and the benchmarks under
+  "Task 96 cost". **Fixed in 96.7.**
 
 ---
 

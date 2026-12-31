@@ -624,6 +624,18 @@ pub(crate) fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
+/// Black or white, whichever contrasts `fill` more. The one chosen always
+/// reaches 4.5:1 (WCAG AA), so it is legible as text on any fill.
+#[must_use]
+pub fn black_or_white_on(fill: (u8, u8, u8)) -> (u8, u8, u8) {
+    let (black, white) = ((0, 0, 0), (255, 255, 255));
+    if contrast_ratio(white, fill) >= contrast_ratio(black, fill) {
+        white
+    } else {
+        black
+    }
+}
+
 /// WCAG AA contrast ratio for normal text (4.5:1). The legibility floor that
 /// [`ThemePalette::chrome_text_on`] enforces.
 pub(crate) const WCAG_AA_TEXT: f32 = 4.5;
@@ -2761,6 +2773,26 @@ mod tests {
         assert!((r - contrast_ratio(b, a)).abs() < f32::EPSILON);
         // Black vs white is the maximum WCAG ratio, 21:1.
         assert!((r - 21.0).abs() < 0.1, "black/white must be ~21:1, got {r}");
+    }
+
+    #[test]
+    fn black_or_white_on_takes_the_one_that_contrasts_more() {
+        assert_eq!(black_or_white_on((0, 0, 0)), (255, 255, 255));
+        assert_eq!(black_or_white_on((255, 255, 255)), (0, 0, 0));
+        assert_eq!(black_or_white_on((240, 200, 60)), (0, 0, 0));
+        assert_eq!(black_or_white_on((0, 0, 160)), (255, 255, 255));
+        // Either side of the grey where the two are equal (luminance 0.179).
+        assert_eq!(black_or_white_on((117, 117, 117)), (255, 255, 255));
+        assert_eq!(black_or_white_on((118, 118, 118)), (0, 0, 0));
+    }
+
+    #[test]
+    fn black_or_white_on_is_legible_on_every_grey() {
+        for level in 0..=u8::MAX {
+            let fill = (level, level, level);
+            let ratio = contrast_ratio(black_or_white_on(fill), fill);
+            assert!(ratio >= 4.5, "{level}: {ratio}");
+        }
     }
 
     /// A palette on a pure black surface whose red slots are the given pair.

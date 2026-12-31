@@ -1947,10 +1947,13 @@ impl From<TabBarPointer> for HoverFocus {
 /// active pane never re-focuses itself). A non-active pane is focused when
 /// either:
 ///
-/// - it was explicitly left-clicked (`left_clicked`), or
+/// - its terminal was explicitly left-clicked (`left_clicked`), or
 /// - focus-follows-mouse is enabled (`focus_follows_mouse`), the pointer is
-///   currently over the pane's content rect (`pointer_over_content`), and
-///   nothing holds the hover back (`hover`).
+///   currently over the pane, its content or its title bar
+///   (`pointer_over_pane`), and nothing holds the hover back (`hover`).
+///
+/// A press on the title bar also focuses its pane; the terminal does not see
+/// that press, so it is decided apart from this.
 ///
 /// Only the hover arm yields. Dragging a tab across a split pane must not
 /// change the active pane, because the pointer's position then says nothing
@@ -1964,11 +1967,11 @@ impl From<TabBarPointer> for HoverFocus {
 pub(in crate::gui) const fn should_focus_inactive_pane(
     left_clicked: bool,
     focus_follows_mouse: bool,
-    pointer_over_content: bool,
+    pointer_over_pane: bool,
     hover: HoverFocus,
 ) -> bool {
     let follows_mouse =
-        focus_follows_mouse && pointer_over_content && matches!(hover, HoverFocus::Follows);
+        focus_follows_mouse && pointer_over_pane && matches!(hover, HoverFocus::Follows);
     left_clicked || follows_mouse
 }
 

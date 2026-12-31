@@ -59,8 +59,8 @@ use super::effective_theme::EffectiveTheme;
 use super::ligature_shaping::LigatureShaping;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::{
-    BackgroundImageMode, Config, CursorShapeConfig, GutterPosition, TabBarPosition, ThemeMode,
-    UnfocusedCursorStyle,
+    BackgroundImageMode, Config, CursorShapeConfig, GutterPosition, PaneTitleBar, TabBarPosition,
+    ThemeMode, UnfocusedCursorStyle,
 };
 use freminal_common::gui_theme::StyleProfile;
 use freminal_common::themes::SharedTheme;
@@ -371,6 +371,10 @@ pub struct VisualPreview {
     /// chrome layout only, same shape as [`Self::hide_menu_bar`].
     pub(super) tab_bar_position: TabBarPosition,
 
+    /// Which panes have a title bar (`TabsConfig::pane_title_bar`). Applied
+    /// immediately, like [`Self::gutter`].
+    pub(super) pane_title_bar: PaneTitleBar,
+
     /// Whether the per-pane OSC 9;4 progress bar is drawn
     /// (`ProgressConfig::enabled`). Applied immediately: a
     /// per-window widget toggle `show()` reads each frame, display only.
@@ -399,6 +403,7 @@ impl PartialEq for VisualPreview {
             && self.shader_path == other.shader_path
             && self.gutter == other.gutter
             && self.tab_bar_position == other.tab_bar_position
+            && self.pane_title_bar == other.pane_title_bar
             && self.progress_enabled == other.progress_enabled
     }
 }
@@ -427,6 +432,7 @@ impl VisualPreview {
             shader_path: config.shader.path.clone(),
             gutter: config.command_blocks.gutter,
             tab_bar_position: config.tabs.position,
+            pane_title_bar: config.tabs.pane_title_bar,
             progress_enabled: config.progress.enabled,
         }
     }
@@ -495,6 +501,8 @@ impl VisualPreview {
             gutter: (self.gutter != previous.gutter).then_some(self.gutter),
             tab_bar_position: (self.tab_bar_position != previous.tab_bar_position)
                 .then_some(self.tab_bar_position),
+            pane_title_bar: (self.pane_title_bar != previous.pane_title_bar)
+                .then_some(self.pane_title_bar),
             progress_enabled: (self.progress_enabled != previous.progress_enabled)
                 .then_some(self.progress_enabled),
         }
@@ -548,6 +556,8 @@ pub(super) struct VisualPreviewDiff {
     pub(super) gutter: Option<GutterPosition>,
     /// `Some(new_position)` if the tab bar position changed.
     pub(super) tab_bar_position: Option<TabBarPosition>,
+    /// `Some(new_value)` if the pane title bar setting changed.
+    pub(super) pane_title_bar: Option<PaneTitleBar>,
     /// `Some(new_enabled)` if the progress-bar display toggle changed.
     pub(super) progress_enabled: Option<bool>,
 }
@@ -876,8 +886,8 @@ mod tests {
     };
     use freminal_common::buffer_states::modes::theme::ColorScheme;
     use freminal_common::config::{
-        BackgroundImageMode, Config, CursorShapeConfig, GutterPosition, TabBarPosition, ThemeMode,
-        UnfocusedCursorStyle,
+        BackgroundImageMode, Config, CursorShapeConfig, GutterPosition, PaneTitleBar,
+        TabBarPosition, ThemeMode, UnfocusedCursorStyle,
     };
     use freminal_common::custom_theme::{CustomTheme, ThemeColor};
     use std::path::PathBuf;
@@ -1014,6 +1024,7 @@ mod tests {
         cfg.shader.path = Some(PathBuf::from("/tmp/shader.glsl"));
         cfg.command_blocks.gutter = GutterPosition::Off;
         cfg.tabs.position = TabBarPosition::Bottom;
+        cfg.tabs.pane_title_bar = PaneTitleBar::Never;
         cfg.progress.enabled = false;
 
         let preview = VisualPreview::from_config(&cfg);
@@ -1024,6 +1035,7 @@ mod tests {
         assert_eq!(preview.shader_path, Some(PathBuf::from("/tmp/shader.glsl")));
         assert_eq!(preview.gutter, GutterPosition::Off);
         assert_eq!(preview.tab_bar_position, TabBarPosition::Bottom);
+        assert_eq!(preview.pane_title_bar, PaneTitleBar::Never);
         assert!(!preview.progress_enabled);
     }
 
@@ -1145,6 +1157,7 @@ mod tests {
         assert_eq!(diff.shader_path, None);
         assert_eq!(diff.gutter, None);
         assert_eq!(diff.tab_bar_position, None);
+        assert_eq!(diff.pane_title_bar, None);
         assert_eq!(diff.progress_enabled, None);
     }
 
@@ -1260,6 +1273,7 @@ mod tests {
         assert_eq!(diff.shader_path, None);
         assert_eq!(diff.gutter, None);
         assert_eq!(diff.tab_bar_position, None);
+        assert_eq!(diff.pane_title_bar, None);
         assert_eq!(diff.progress_enabled, None);
     }
 
@@ -1274,6 +1288,7 @@ mod tests {
         after.shader_path = Some(PathBuf::from("/tmp/shader.glsl"));
         after.gutter = GutterPosition::Off;
         after.tab_bar_position = TabBarPosition::Bottom;
+        after.pane_title_bar = PaneTitleBar::Never;
         after.progress_enabled = !before.progress_enabled;
 
         let diff = after.diff_from(&before);
@@ -1289,6 +1304,7 @@ mod tests {
         );
         assert_eq!(diff.gutter, Some(GutterPosition::Off));
         assert_eq!(diff.tab_bar_position, Some(TabBarPosition::Bottom));
+        assert_eq!(diff.pane_title_bar, Some(PaneTitleBar::Never));
         assert_eq!(diff.progress_enabled, Some(after.progress_enabled));
         // Untouched fields must stay unreported.
         assert_eq!(diff.theme, None);
@@ -1572,6 +1588,23 @@ mod tests {
             "reverting to the committed config must restore the original gutter position \
              (and, in `apply_visual_preview`, re-trigger the PTY resize back)"
         );
+    }
+
+    #[test]
+    fn reverting_to_committed_config_restores_the_original_pane_title_bar() {
+        let mut committed = Config::default();
+        committed.tabs.pane_title_bar = PaneTitleBar::Split;
+        let committed_preview = VisualPreview::from_config(&committed);
+
+        committed.tabs.pane_title_bar = PaneTitleBar::Never;
+        let previewed_preview = VisualPreview::from_config(&committed);
+        assert_ne!(previewed_preview, committed_preview);
+
+        let preview_diff = previewed_preview.diff_from(&committed_preview);
+        assert_eq!(preview_diff.pane_title_bar, Some(PaneTitleBar::Never));
+
+        let revert_diff = committed_preview.diff_from(&previewed_preview);
+        assert_eq!(revert_diff.pane_title_bar, Some(PaneTitleBar::Split));
     }
 
     /// Same shape again, for a debounced/layout field that is debounced before it

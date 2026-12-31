@@ -589,8 +589,17 @@ pub(super) fn resolve_pane_under_pointer<'a>(
         has_urls: inputs.has_urls,
         gutter_eligible: inputs.gutter_eligible,
         scrollbar_pane,
+        // The widget writes a pane's cursor icon only over its content. Above
+        // the terminal rect is the pane's title bar or border, which shows the
+        // default whatever the pane's program asked for. A pane that has
+        // published no geometry forces a frame anyway.
         hover: inputs
             .hover_targets
+            .filter(|_| {
+                inputs
+                    .geometry
+                    .is_none_or(|geometry| pos.y >= geometry.terminal_rect.min.y)
+            })
             .map_or(HoverSample::NONE, |targets| targets.sample_at(pos)),
     }
 }
@@ -1901,6 +1910,39 @@ mod tests {
             hover_targets: Some(targets),
             ..quiet_inputs()
         }
+    }
+
+    /// The widget writes a pane's pointer shape only over its content, so a
+    /// position above the terminal rect, where a title bar is, shows none, and
+    /// moving between the two needs a frame.
+    #[test]
+    fn a_position_above_the_terminal_rect_shows_no_pointer_shape() {
+        let mut ids = PaneIdGenerator::new(0);
+        let pane = ids.next_id();
+        // The pane is 120 by 100, its first 16 points a title bar.
+        let layout = [(pane, pane_rect())];
+        let mut targets = PaneHoverTargets::default();
+        targets.refresh(None, std::iter::empty(), PointerShape::Crosshair);
+        let inputs = PaneSnapshotInputs {
+            geometry: Some(PanePositionGeometry {
+                terminal_rect: Rect::from_min_max(point(20.0, 16.0), point(120.0, 100.0)),
+                ..geometry()
+            }),
+            ..hover_inputs(&targets)
+        };
+        let at = |x, y| {
+            resolve_pane_under_pointer(point(x, y), pane_rect(), None, &layout, |_| Some(inputs))
+        };
+
+        let bar = at(50.0, 8.0);
+        let content = at(50.0, 30.0);
+        assert_eq!(bar.hover, HoverSample::NONE);
+        assert_eq!(content.hover.icon, CursorIcon::Crosshair);
+        assert!(gate_forces(bar, content), "onto the content");
+        assert!(gate_forces(content, bar), "onto the bar");
+        assert!(!gate_forces(bar, at(90.0, 8.0)), "along the bar");
+        // The first row of the content is not the bar.
+        assert_eq!(at(50.0, 16.0).hover.icon, CursorIcon::Crosshair);
     }
 
     /// A lookup for two panes, each with its own rect (used as its terminal

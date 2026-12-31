@@ -57,7 +57,7 @@ use super::hidden_resize::{
     HiddenPaneTarget, HiddenResizeScheduler, RetargetUrgency, SETTLE_DELAY, TabRecency, batch_limit,
 };
 use super::pane_grid::{
-    PaneGrid, PaneGridMetrics, TabPaneLayout, pane_content_rect, pane_grid, try_for_each_pane_grid,
+    PaneGrid, PaneGridMetrics, TabPaneLayout, pane_grid, pane_rects, try_for_each_pane_grid,
 };
 use super::panes::PaneId;
 use super::tabs::{TabId, TabManager};
@@ -113,7 +113,8 @@ impl<'a> CellSizes<'a> {
     /// that size. `None` when the size cannot be measured or its cells cannot
     /// measure a grid.
     ///
-    /// The gutter does not depend on the font, so it is carried over.
+    /// The gutter and the title-bar setting do not depend on the font, so they
+    /// are carried over; a title bar is one cell of this size high.
     fn measure_other(
         &self,
         tab_font: f32,
@@ -126,6 +127,7 @@ impl<'a> CellSizes<'a> {
             logical_char_w: logical(px.0),
             logical_char_h: logical(px.1),
             gutter_inset_logical: metrics.gutter_inset_logical,
+            pane_title_bar: metrics.pane_title_bar,
         };
         metrics_can_measure_a_grid(&zoomed).then_some((px, zoomed))
     }
@@ -807,15 +809,15 @@ pub(super) fn size_window_panes(
 ) -> SizingOutcome {
     let mut grid_change = ActiveGridChange::Unchanged;
     for &(pane_id, pane_rect) in &layout.panes {
-        // Shrink the pane rect slightly to leave room for borders, then
-        // measure the character grid of what is left.
-        let content_rect = pane_content_rect(
+        // Measure the character grid of what the borders and any title bar
+        // leave of the pane rect.
+        let rects = pane_rects(
             pane_rect,
             geometry.central_rect,
-            layout.multiplicity,
-            layout.border_width,
+            layout.borders,
+            &geometry.metrics,
         );
-        let PaneGrid { cols, rows } = pane_grid(content_rect, &geometry.metrics);
+        let PaneGrid { cols, rows } = pane_grid(rects.content, &geometry.metrics);
 
         let Some(pane) = tabs.active_tab_mut().pane_tree.find_mut(pane_id) else {
             // A dialog earlier in the frame (a forced close) can remove a pane
@@ -846,6 +848,7 @@ mod tests {
     use std::time::Duration;
 
     use crossbeam_channel::Receiver;
+    use freminal_common::config::PaneTitleBar;
     use freminal_common::geometry::point;
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
@@ -861,6 +864,7 @@ mod tests {
         logical_char_w: 10.0,
         logical_char_h: 20.0,
         gutter_inset_logical: 0.0,
+        pane_title_bar: PaneTitleBar::Never,
     };
 
     /// The physical cell size sent with each resize; deliberately unlike the
@@ -1700,6 +1704,7 @@ mod tests {
                 logical_char_w: 14.0,
                 logical_char_h: 26.0,
                 gutter_inset_logical: 0.0,
+                pane_title_bar: PaneTitleBar::Never,
             },
         )
     }
@@ -1757,6 +1762,7 @@ mod tests {
                 logical_char_w: 14.0,
                 logical_char_h: 26.0,
                 gutter_inset_logical: 0.0,
+                pane_title_bar: PaneTitleBar::Never,
             },
             fonts: FontSizes {
                 base: FONTS.base,
@@ -1791,6 +1797,7 @@ mod tests {
                 logical_char_w: 14.0,
                 logical_char_h: 26.0,
                 gutter_inset_logical: 0.0,
+                pane_title_bar: PaneTitleBar::Never,
             },
             fonts: FontSizes {
                 base: FONTS.base,
@@ -1811,6 +1818,7 @@ mod tests {
                 logical_char_w: 7.0,
                 logical_char_h: 13.0,
                 gutter_inset_logical: 0.0,
+                pane_title_bar: PaneTitleBar::Never,
             },
         );
         assert_eq!(
@@ -1843,6 +1851,7 @@ mod tests {
                 logical_char_w: 7.0,
                 logical_char_h: 13.0,
                 gutter_inset_logical: 30.0,
+                pane_title_bar: PaneTitleBar::Never,
             },
         );
         assert_eq!(
@@ -2536,6 +2545,89 @@ mod tests {
             f.size(3, central(1000.0), OTHER_CELL_PX, 0).grid,
             ActiveGridChange::Changed,
             "a wider window is a grid change"
+        );
+    }
+
+    // ── pane title bars ───────────────────────────────────────────────
+
+    /// [`METRICS`] with title bars asked for.
+    const BARS: PaneGridMetrics = PaneGridMetrics {
+        pane_title_bar: PaneTitleBar::Split,
+        ..METRICS
+    };
+
+    /// One sizing pass at `ms` with `metrics` at the shown font size.
+    fn size_at(f: &mut Fixture, ms: u64, rect: Rect, metrics: PaneGridMetrics) -> SizingOutcome {
+        let cells = CellSizes::new(CELL_PX, 1.0, &measure_zoomed_cells);
+        f.size_with(ms, geometry_of(rect, metrics), cells, 0)
+    }
+
+    /// Each split pane is 499.5 wide (49 columns of 10) and 600 high: 30 rows
+    /// of 20, one of which is the bar.
+    #[test]
+    fn a_split_tab_sized_while_hidden_with_bars_needs_no_resize_when_shown() {
+        let mut f = two_split_tabs();
+        let rect = central(1000.0);
+
+        size_at(&mut f, 0, rect, BARS);
+        assert_eq!(f.drain(), vec![(0, (49, 29)), (2, (49, 29))], "shown");
+        size_at(&mut f, 1, rect, BARS);
+        assert_eq!(f.drain(), vec![(1, (49, 29)), (3, (49, 29))], "hidden");
+
+        f.tabs.switch_to(1).unwrap();
+        let outcome = size_at(&mut f, 2, rect, BARS);
+
+        assert_eq!(f.drain(), no_resizes(), "showing the tab sends nothing");
+        assert_eq!(outcome.grid, ActiveGridChange::Unchanged);
+    }
+
+    #[test]
+    fn changing_the_title_bar_setting_resizes_shown_panes_and_retargets_hidden_ones() {
+        let mut f = two_split_tabs();
+        let rect = central(1000.0);
+        size_at(&mut f, 0, rect, METRICS);
+        size_at(&mut f, 1, rect, METRICS);
+        let sized = f.drain();
+        assert_eq!(
+            sized,
+            vec![(0, (49, 30)), (1, (49, 30)), (2, (49, 30)), (3, (49, 30))]
+        );
+        f.finish(&sized);
+
+        let outcome = size_at(&mut f, 1000, rect, BARS);
+        assert_eq!(outcome.grid, ActiveGridChange::Changed);
+        assert_eq!(f.drain(), vec![(0, (49, 29)), (2, (49, 29))]);
+        assert_eq!(
+            outcome.wake,
+            Some(f.at(1000) + SETTLE_DELAY),
+            "the hidden panes' new targets wait for the change to settle"
+        );
+
+        size_at(&mut f, 1150, rect, BARS);
+        assert_eq!(f.drain(), vec![(1, (49, 29)), (3, (49, 29))]);
+    }
+
+    /// The hidden tab's cells are 14 x 26 and the shown tab's 10 x 20. Each of
+    /// its panes is 499.5 x 596: 35 columns, and (596 - 26) / 26 = 21 rows. A
+    /// bar of the shown tab's height would leave (596 - 20) / 26 = 22.
+    #[test]
+    fn a_zoomed_hidden_tabs_title_bar_is_its_own_cell_high() {
+        let rect = Rect::from_min_max(point(0.0, 0.0), point(1000.0, 596.0));
+        let mut f = Fixture::new(2, 8);
+        f.split_tab(1);
+        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+
+        size_at(&mut f, 0, rect, BARS);
+        size_at(&mut f, 1, rect, BARS);
+
+        let (cell_w, cell_h) = ZOOMED_CELL_PX;
+        let hidden: Vec<_> = drain_with_cells(&f)
+            .into_iter()
+            .filter(|(index, _)| *index != 0)
+            .collect();
+        assert_eq!(
+            hidden,
+            vec![(1, (35, 21, cell_w, cell_h)), (2, (35, 21, cell_w, cell_h))]
         );
     }
 

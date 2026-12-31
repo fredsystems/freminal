@@ -1592,7 +1592,7 @@ mod tests {
     fn a_since_later_than_the_workspace_release_is_an_error_naming_the_option() {
         let file = real();
 
-        assert!(check_since_not_later(&file, "0.13.4-beta.1").is_ok());
+        assert!(check_since_not_later(&file, "0.14.0-beta.1").is_ok());
         assert!(check_since_not_later(&file, "9.0.0").is_ok());
         let error = check_since_not_later(&file, "0.1.0-beta.2").unwrap_err();
         let message = error.to_string();
