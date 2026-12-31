@@ -16,6 +16,7 @@ use tracing::{error, warn};
 
 use super::FreminalGui;
 use super::follow_up_frame::RepaintSink;
+use super::fonts::ChromeFonts;
 use super::host_capabilities::background_transparency;
 use super::ligature_shaping::LigatureShaping;
 use super::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
@@ -1081,9 +1082,9 @@ impl FreminalGui {
             // A stable draft produces no further `SettingsAction::Preview`
             // on its own, so the debounce would otherwise never get a
             // chance to actually apply once the user stops editing.
-            // `tick_font_preview_debounce` (invoked from `app_impl.rs` on
-            // every settings-window frame) checks on this wake whether the
-            // stash has settled.
+            // `tick_visual_preview_debounces` (run from
+            // `finish_settings_frame` on every settings-window frame) checks
+            // on this wake whether the stash has settled.
             handle.request_repaint_after(settings_window_id, FONT_PREVIEW_DEBOUNCE);
         }
     }
@@ -1092,15 +1093,18 @@ impl FreminalGui {
     /// image path, or shader path) has settled, without a new
     /// `SettingsAction::Preview` having arrived this frame.
     ///
-    /// Called on every settings-window frame regardless of what
-    /// `SettingsAction` (if any) that frame produced -- see the doc on
+    /// Called on every settings-window frame (through
+    /// [`Self::finish_settings_frame`]) regardless of what `SettingsAction`
+    /// (if any) that frame produced -- see the doc on
     /// [`Self::apply_preview_font_debounced`] for why this is the only path
     /// that ever applies a settled value once the user stops editing. Named
     /// generically because the font, background-image and shader debounce
     /// holders all need the exact same per-frame poll.
-    pub(super) fn tick_visual_preview_debounces(&mut self, handle: &impl PreviewRepaintSink) {
-        let now = std::time::Instant::now();
-
+    fn tick_visual_preview_debounces(
+        &mut self,
+        handle: &impl PreviewRepaintSink,
+        now: std::time::Instant,
+    ) {
         let previous_applied = self.font_preview_debounce.applied().clone();
         if let Some(settled) = self.font_preview_debounce.poll(now, FONT_PREVIEW_DEBOUNCE) {
             self.apply_settled_font_preview(&previous_applied, &settled, handle, None);
@@ -1118,6 +1122,51 @@ impl FreminalGui {
             .poll(now, PATH_PREVIEW_DEBOUNCE)
         {
             self.push_shader_to_all_windows(settled, PreviewTrigger::Edit, handle, None);
+        }
+    }
+
+    /// Give a newly created Settings window its chrome fonts. The window has
+    /// its own egui context, so the terminal windows' registrations do not
+    /// reach it.
+    pub(super) fn register_settings_fonts(&mut self, ctx: &egui::Context) {
+        self.settings_fonts = Some(ChromeFonts::new(ctx, self.config.font.family.as_deref()));
+    }
+
+    /// The end of a Settings window frame, after its action was handled:
+    /// apply any debounced preview that has settled by `now`, then bring the
+    /// window's chrome fonts in line with the config, so that a font that
+    /// settles in this frame is picked up in this frame.
+    pub(super) fn finish_settings_frame(
+        &mut self,
+        ctx: &egui::Context,
+        action: &SettingsAction,
+        handle: &impl PreviewRepaintSink,
+        now: std::time::Instant,
+    ) {
+        self.tick_visual_preview_debounces(handle, now);
+        self.refresh_settings_fonts(ctx, action);
+    }
+
+    /// Rebuild the Settings window's chrome fonts when the configured family
+    /// is not the one they were built for, or when `action` is an Apply and
+    /// the font could not be read before.
+    fn refresh_settings_fonts(&mut self, ctx: &egui::Context, action: &SettingsAction) {
+        let Some(fonts) = self.settings_fonts.as_mut() else {
+            return;
+        };
+        let family = self.config.font.family.as_deref();
+        // A font whose file could not be read reports `needs_update` for as
+        // long as it is chosen, so asking every frame would read the file, and
+        // wake the window, on every frame. Only an Apply tries it again, as it
+        // does in the terminal windows.
+        if fonts.family() == family && *action != SettingsAction::Applied {
+            return;
+        }
+        if fonts.needs_update(family) {
+            fonts.update(ctx, family);
+            // This pass is already laid out in the old fonts, and nothing else
+            // wakes this window when a preview settles.
+            ctx.request_repaint();
         }
     }
 
@@ -4383,5 +4432,353 @@ mod delete_layout_tests {
             .collect();
         assert_eq!(names, ["Keep"]);
         assert_eq!(gui.settings_modal.discovered_layouts.len(), 1);
+    }
+}
+
+/// The Settings window's own chrome fonts.
+#[cfg(test)]
+mod settings_font_tests {
+    #[cfg(unix)]
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use egui::accesskit::{Action, ActionRequest, NodeId, Role, TreeId, TreeUpdate};
+    use freminal_common::config::Config;
+    use freminal_common::gui_theme::StyleProfile;
+
+    use crate::gui::FreminalGui;
+    use crate::gui::chrome_style::apply_chrome_spacing;
+    use crate::gui::fonts::{ChromeFonts, loaded_user_font};
+    use crate::gui::settings::{SettingsAction, SettingsModal};
+    use crate::gui::test_support::{RecordingSink, gui_with_windows};
+
+    /// The text of the sample on the Font tab.
+    const SAMPLE: &str = "The quick brown fox";
+
+    /// A face that is neither the bundled terminal one nor egui's own, so that
+    /// drawing in it changes the width of the sample.
+    const DRAFTED_FACE: &[u8] = include_bytes!("../../../res/IBMPlexSans-Regular.ttf");
+
+    /// A Settings window open on the Font tab, its chrome fonts registered,
+    /// with one drafted family on offer.
+    struct Session {
+        gui: FreminalGui,
+        ctx: egui::Context,
+        clock: f64,
+        tree: Option<TreeUpdate>,
+        family: String,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Session {
+        fn open() -> Self {
+            let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+            let path = dir.path().join("Chosen.ttf");
+            std::fs::write(&path, DRAFTED_FACE).expect("write temp font");
+            let family = path.to_str().expect("utf-8 temp path").to_owned();
+
+            let config = Config::default();
+            let (mut gui, _) = gui_with_windows(&config, &[1]);
+            gui.settings_modal = SettingsModal::new(Some(dir.path().join("config.toml")));
+            gui.settings_modal.open(&config, vec![family.clone()]);
+            gui.applied_preview = gui.settings_modal.committed_preview().clone();
+
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            gui.settings_fonts = Some(ChromeFonts::without_system_fonts(&ctx, None));
+
+            let mut session = Self {
+                gui,
+                ctx,
+                clock: 0.0,
+                tree: None,
+                family,
+                _dir: dir,
+            };
+            session.settle(Instant::now());
+            session
+        }
+
+        /// One frame as the app runs it: draw, carry out the action, then
+        /// finish the frame as of `now`.
+        fn frame(
+            &mut self,
+            events: Vec<egui::Event>,
+            now: Instant,
+        ) -> Vec<egui::epaint::ClippedShape> {
+            self.clock += 0.5;
+            let input = egui::RawInput {
+                time: Some(self.clock),
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 2000.0),
+                )),
+                ..Default::default()
+            };
+            let gui = &mut self.gui;
+            let mut output = self.ctx.run_ui(input, |ui| {
+                let action = gui.settings_modal.show_standalone(ui.ctx());
+                match &action {
+                    SettingsAction::Preview(next, trigger) => {
+                        gui.apply_visual_preview(next, *trigger, &RecordingSink::default(), None);
+                    }
+                    SettingsAction::None => {}
+                    other => panic!("unexpected action {other:?}"),
+                }
+                gui.finish_settings_frame(ui.ctx(), &action, &RecordingSink::default(), now);
+            });
+            let tree = output.platform_output.accesskit_update.take();
+            let shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
+            if tree.is_some() {
+                self.tree = tree;
+            }
+            shapes
+        }
+
+        /// Draw until egui asks for no more frames of its own, each frame
+        /// finishing as of `now`, and give what the last one painted.
+        fn settle(&mut self, now: Instant) -> Vec<egui::epaint::ClippedShape> {
+            for _ in 0..20 {
+                let shapes = self.frame(Vec::new(), now);
+                if !self.ctx.has_requested_repaint() {
+                    return shapes;
+                }
+            }
+            panic!("the Settings window never stopped asking for frames");
+        }
+
+        /// The one node `matches` accepts.
+        fn node(&self, matches: impl Fn(&egui::accesskit::Node) -> bool) -> NodeId {
+            let tree = self.tree.as_ref().expect("an accessibility tree");
+            let found: Vec<NodeId> = tree
+                .nodes
+                .iter()
+                .filter_map(|(id, node)| matches(node).then_some(*id))
+                .collect();
+            assert_eq!(found.len(), 1, "one matching control");
+            found[0]
+        }
+
+        fn click(&mut self, target_node: NodeId, now: Instant) {
+            let request = ActionRequest {
+                action: Action::Click,
+                target_tree: TreeId::ROOT,
+                target_node,
+                data: None,
+            };
+            self.frame(vec![egui::Event::AccessKitActionRequest(request)], now);
+        }
+
+        /// Pick the family whose entry ends with `entry` from the drop-down,
+        /// in frames that finish before the edit can settle.
+        fn draft_family(&mut self, entry: &str) {
+            let before = Instant::now();
+            let is_entry = |node: &egui::accesskit::Node| {
+                node.role() != Role::ComboBox
+                    && node.label().is_some_and(|label| label.ends_with(entry))
+            };
+            // An accessibility click picks an entry without closing the
+            // drop-down, so it may still be open.
+            let open = self
+                .tree
+                .as_ref()
+                .is_some_and(|tree| tree.nodes.iter().any(|(_, node)| is_entry(node)));
+            if !open {
+                let combo = self.node(|node| node.role() == Role::ComboBox);
+                self.click(combo, before);
+                self.frame(Vec::new(), before);
+            }
+            let entry = self.node(is_entry);
+            self.click(entry, before);
+        }
+
+        /// The first frame to finish after the debounce interval.
+        fn finish_after_the_debounce(&mut self) {
+            self.frame(Vec::new(), Instant::now() + Duration::from_secs(1));
+        }
+    }
+
+    /// The galley of the painted text starting with `start`.
+    fn galley(shapes: &[egui::epaint::ClippedShape], start: &str) -> std::sync::Arc<egui::Galley> {
+        fn find(shape: &egui::Shape, start: &str) -> Option<std::sync::Arc<egui::Galley>> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with(start) => {
+                    Some(text.galley.clone())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, start)),
+                _ => None,
+            }
+        }
+        shapes
+            .iter()
+            .find_map(|clipped| find(&clipped.shape, start))
+            .unwrap_or_else(|| panic!("no painted text starts with {start:?}"))
+    }
+
+    fn family_of(galley: &egui::Galley) -> &egui::FontFamily {
+        &galley.job.sections[0].format.font_id.family
+    }
+
+    fn definitions(ctx: &egui::Context) -> egui::FontDefinitions {
+        ctx.fonts(|fonts| fonts.definitions().clone())
+    }
+
+    /// Whether the user font egui holds is the drafted file.
+    fn draws_the_drafted_face(ctx: &egui::Context) -> bool {
+        loaded_user_font(ctx).is_some_and(|data| data.font.as_ref().as_ref() == DRAFTED_FACE)
+    }
+
+    #[test]
+    fn a_new_settings_window_draws_its_text_in_the_chrome_faces() {
+        for (profile, expected) in [
+            (StyleProfile::Modern, egui::FontFamily::Proportional),
+            (StyleProfile::Retro, egui::FontFamily::Monospace),
+        ] {
+            let config = Config::default();
+            let (mut gui, _) = gui_with_windows(&config, &[1]);
+            gui.gui_theme = profile.defaults();
+            gui.settings_modal.open(&config, Vec::new());
+            let ctx = egui::Context::default();
+
+            gui.register_settings_fonts(&ctx);
+            ctx.global_style_mut(|style| apply_chrome_spacing(style, &gui.gui_theme));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let _ = gui.settings_modal.show_standalone(ui.ctx());
+            });
+            let shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
+
+            assert_eq!(
+                definitions(&ctx).families[&egui::FontFamily::Proportional][0],
+                "freminal-chrome-regular",
+                "{profile:?}"
+            );
+            assert_eq!(
+                ctx.global_style().text_styles[&egui::TextStyle::Button].family,
+                expected,
+                "{profile:?}"
+            );
+            assert_eq!(
+                family_of(&galley(&shapes, "Apply")),
+                &expected,
+                "{profile:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_drafted_family_reaches_the_settings_window_once_the_edit_settles() {
+        let mut session = Session::open();
+        let before = definitions(&session.ctx);
+        let default_width = galley(&session.settle(Instant::now()), SAMPLE).size().x;
+        let family = session.family.clone();
+
+        // Frames that finish as of a time before the edit cannot settle it,
+        // however long they take to draw.
+        let unsettled = Instant::now();
+        session.draft_family(&family);
+        session.settle(unsettled);
+        assert_eq!(session.gui.config.font.family, None, "not settled yet");
+        assert_eq!(definitions(&session.ctx), before);
+
+        session.finish_after_the_debounce();
+        assert_eq!(session.gui.config.font.family.as_ref(), Some(&family));
+        assert!(
+            session.ctx.has_requested_repaint(),
+            "nothing else wakes the Settings window to draw the new face"
+        );
+
+        let drawn = session.frame(Vec::new(), Instant::now());
+        let sample = galley(&drawn, SAMPLE);
+        let faces = &definitions(&session.ctx).families[family_of(&sample)];
+        assert_eq!(faces[0], "user-primary");
+        assert!(draws_the_drafted_face(&session.ctx));
+        assert!(
+            (sample.size().x - default_width).abs() > 1.0,
+            "the sample is laid out in the drafted face: {} against {default_width}",
+            sample.size().x
+        );
+    }
+
+    #[test]
+    fn drafting_back_to_the_committed_family_restores_it() {
+        let mut session = Session::open();
+        let family = session.family.clone();
+        session.draft_family(&family);
+        session.finish_after_the_debounce();
+        session.settle(Instant::now());
+        assert!(draws_the_drafted_face(&session.ctx), "setup");
+
+        session.draft_family("(default \u{2014} bundled)");
+        session.finish_after_the_debounce();
+        session.settle(Instant::now());
+
+        assert_eq!(session.gui.config.font.family, None);
+        assert!(loaded_user_font(&session.ctx).is_none());
+    }
+
+    /// Run a pass that draws nothing but the end of a Settings frame.
+    #[cfg(unix)]
+    fn finish_pass(gui: &mut FreminalGui, ctx: &egui::Context, action: &SettingsAction) {
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            gui.finish_settings_frame(ui.ctx(), action, &RecordingSink::default(), Instant::now());
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    /// A font file that exists but cannot be read, or `None` for a user (root)
+    /// who can read any file.
+    #[cfg(unix)]
+    fn unreadable_font(dir: &Path) -> Option<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = dir.join("Locked.ttf");
+        std::fs::write(&path, DRAFTED_FACE).expect("write temp font");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
+            .expect("lock temp font");
+        std::fs::read(&path).is_err().then_some(path)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_font_is_tried_again_by_an_apply_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let Some(path) = unreadable_font(dir.path()) else {
+            return;
+        };
+        let family = path.to_str().expect("utf-8 temp path").to_owned();
+
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        gui.config.font.family = Some(family.clone());
+        let ctx = egui::Context::default();
+        gui.settings_fonts = Some(ChromeFonts::without_system_fonts(&ctx, Some(&family)));
+
+        // Definitions a rebuild would replace.
+        let mut marked = egui::FontDefinitions::default();
+        marked.font_data.insert(
+            "marker".to_owned(),
+            egui::FontData::from_static(DRAFTED_FACE).into(),
+        );
+        ctx.set_fonts(marked);
+        for _ in 0..5 {
+            finish_pass(&mut gui, &ctx, &SettingsAction::None);
+        }
+        assert!(!ctx.has_requested_repaint(), "no frame is asked for");
+        assert!(definitions(&ctx).font_data.contains_key("marker"));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("unlock temp font");
+        finish_pass(&mut gui, &ctx, &SettingsAction::None);
+        assert!(!ctx.has_requested_repaint());
+        assert!(definitions(&ctx).font_data.contains_key("marker"));
+
+        finish_pass(&mut gui, &ctx, &SettingsAction::Applied);
+        assert!(ctx.has_requested_repaint());
+        finish_pass(&mut gui, &ctx, &SettingsAction::None);
+        assert!(draws_the_drafted_face(&ctx));
     }
 }

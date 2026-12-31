@@ -308,9 +308,10 @@ struct FreminalGui {
     /// clears five caches) that applying them on every intermediate
     /// slider/keystroke value would be wasteful or visibly janky. See
     /// `visual_preview::DebouncedPreview` for the decision logic and
-    /// `settings_dispatch::FreminalGui::tick_font_preview_debounce` for how
-    /// a settled value gets applied even when the user has stopped editing
-    /// (no further `SettingsAction::Preview` fires on its own in that case).
+    /// `settings_dispatch::FreminalGui::tick_visual_preview_debounces`
+    /// (run from `finish_settings_frame`) for how a settled value gets applied
+    /// even when the user has stopped editing (no further
+    /// `SettingsAction::Preview` fires on its own in that case).
     font_preview_debounce: visual_preview::DebouncedPreview<visual_preview::FontPreview>,
 
     /// Time-based debounce holder for the background-image-path preview
@@ -371,6 +372,12 @@ struct FreminalGui {
     /// The OS window used for the standalone settings dialog.
     /// `None` if no settings window is currently open.
     settings_window_id: Option<WindowId>,
+
+    /// The chrome fonts registered with the Settings window's egui context.
+    /// Built when that window is created (each one has a new context, so a
+    /// value from an earlier window is replaced) and refreshed while it is
+    /// open.
+    settings_fonts: Option<fonts::ChromeFonts>,
 
     /// Set to `true` when a settings window creation has been requested
     /// but `on_window_created()` has not yet been called for it.
@@ -912,6 +919,7 @@ impl FreminalGui {
             icon: None,
             settings_owner: None,
             settings_window_id: None,
+            settings_fonts: None,
             pending_settings_window: false,
             pending_focus_settings: false,
             quit_all_pending: std::collections::HashSet::new(),

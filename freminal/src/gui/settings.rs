@@ -1110,11 +1110,8 @@ impl SettingsModal {
         ui.label("Preview:");
         let preview_text = "The quick brown fox 0O1lI| {}[]() => !=";
 
-        // This sample does not show the drafted family. The Settings window
-        // has its own egui context, and the chrome fonts are only ever
-        // registered in terminal windows' contexts, so `Monospace` here is
-        // egui's own default monospace face whatever family is drafted. The
-        // drafted family is previewed in the terminal windows instead.
+        // `Monospace` is the drafted family here, once the edit settles,
+        // because the Settings window's chrome fonts follow it.
         let preview_font = FontFamily::Monospace;
 
         let preview_fill = ui.visuals().extreme_bg_color;
