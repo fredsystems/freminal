@@ -2067,8 +2067,8 @@ Greying Paste would need the clipboard read on every frame.
 **Severity: Low** | **Reference: found while answering `R140.7`, by reading the code, not seen**
 
 Shaping treats two cells as part of the same run only if their formatting matches, and
-`a.url == b.url` is part of that comparison (`freminal/src/gui/shaping.rs:1133`, the run split at
-`:1203` and `:1206`, the link hashed at `:1031`). A detected or declared link therefore ends a
+`a.url == b.url` is part of that comparison (`same_format` at
+`freminal/src/gui/shaping.rs:1144`, the run split at `:1214-1217`, the link hashed at `:1044`). A detected or declared link therefore ends a
 shaped run at each of its edges, so an OpenType ligature can never form across the boundary
 between linked and unlinked text. Where a link begins or ends mid-word — ordinary for a bare
 `example.com/a` followed by punctuation — a font's ligatures are silently suppressed at that join.
