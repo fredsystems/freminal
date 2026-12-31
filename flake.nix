@@ -1,6 +1,16 @@
 {
   description = "Consumer repo using shared base + rust precommit system";
 
+  # Offers the binary cache that serves this flake's packages. Nix ignores this
+  # when the flake is an input of another flake, and for users the daemon does
+  # not trust; docs/install.md has the `nix.settings` form for those.
+  nixConfig = {
+    extra-substituters = [ "https://freminal.cachix.org" ];
+    extra-trusted-public-keys = [
+      "freminal.cachix.org-1:Dk3FSh3+2eo2T/KSBn/gxHAtSQI0NNXqa7kEaAIgqYM="
+    ];
+  };
+
   inputs = {
     precommit.url = "github:FredSystems/pre-commit-checks";
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -228,6 +238,7 @@
             nativeBuildInputs = [
               pkgs.pkg-config
               pkgs.makeWrapper
+              pkgs.removeReferencesTo
             ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               pkgs.copyDesktopItems
@@ -235,11 +246,26 @@
 
             buildInputs = runtimeLibs;
 
+            # The test suite drives real git to check which files the build
+            # script watches. The build itself does not call git, because
+            # VERGEN_GIT_DESCRIBE is set above.
+            nativeCheckInputs = [ pkgs.gitMinimal ];
+
+            # Fail the build if the output refers to the toolchain again, so
+            # that a regression cannot silently bring it back into the closure.
+            disallowedReferences = [ rustToolchain ];
+
             desktopItems = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               desktopItem
             ];
 
             postInstall = ''
+              # The standard library's panic locations embed the toolchain's
+              # store path in the binary, which Nix counts as a runtime
+              # dependency: every install would download the whole toolchain.
+              # This runs first, while the real binary is still at this path.
+              remove-references-to -t ${rustToolchain} "$out/bin/freminal"
+
               # System-wide terminfo, so a profile or system closure that
               # contains freminal also resolves TERM=xterm-freminal.
               mkdir -p $out/share
@@ -348,6 +374,39 @@
             require_serial = true;
             verbose = true;
           };
+          # The bundle's own xtask-check hook, plus a filter: it runs the whole
+          # test suite, which is wasted on a commit that touches only the
+          # documentation listed here. It is a list of files to skip, so that
+          # an unlisted file, alone or beside these, still runs the hook.
+          #
+          # Nothing the hook runs may read a file listed here. Other Markdown
+          # is read by tests or built into the binary (docs/, CHANGELOG.md, the
+          # ESCAPE_SEQUENCE_ documents, shell-integration/README.md), so this
+          # must not become "skip Markdown".
+          #
+          # Keep it the same as `is_safe_path` in .github/workflows/ci.yml,
+          # which skips the Rust jobs for the same files: a test that starts to
+          # read one of them would otherwise be missed in both places.
+          #
+          # A deletion is the exception to "an unlisted file runs the hook":
+          # prek passes no name for a deleted file, so a commit that deletes a
+          # source file and otherwise touches only files listed here skips it.
+          # No file filter can fire on a deletion; CI's test jobs catch it.
+          extraHooks.xtask-check =
+            (precommit.lib.mkRustCheck {
+              inherit system;
+              rustToolchain = rustToolchainFor system;
+              enableXtask = true;
+              xtaskType = "pc";
+            }).hooks.xtask-check
+            // {
+              excludes = [
+                "^Documents/(?!.*ESCAPE_SEQUENCE_).*\\.md$"
+                "^(README|agents|ATTRIBUTIONS)\\.md$"
+                "^LICENSE$"
+                "^\\.opencode/"
+              ];
+            };
           extraExcludes = [
             "^speed_tests/"
             "^res/"

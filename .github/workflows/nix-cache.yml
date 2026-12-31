@@ -1,0 +1,23 @@
+name: Nix cache
+
+# Pushes the Nix packages to the binary cache by hand. It creates no tag or
+# release. Run it on `main`, or on a release's `v*` tag to retry that release's
+# failed push; do that before the next release is tagged, because a pin's newest
+# revision is whichever was pinned last.
+#
+# This only calls nix-cache-push.yml, exactly as nightly.yml and deploy.yaml do,
+# so that a run by hand takes the same route to the token as they do.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nix-cache:
+    name: Nix cache
+    permissions:
+      contents: read
+    uses: ./.github/workflows/nix-cache-push.yml
+    secrets:
+      CACHIX_DEPLOY: ${{ secrets.CACHIX_DEPLOY }}

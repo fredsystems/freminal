@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "fonts"
+summary = "The sample text on the Font tab of the Settings window is drawn in the font you pick, before you apply it."
+details = """
+It was always drawn in the same font, whatever you picked. In the `retro` interface style the whole Settings window
+follows the font you pick, as menus and tabs do.
+"""

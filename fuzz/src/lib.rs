@@ -4,20 +4,38 @@
 //! logic that more than one target needs, so it is written once, and logic
 //! that needs unit tests (the fuzz binaries are `test = false`).
 
+#![forbid(unsafe_code)]
+
 pub mod ansi_parser;
 pub mod color_control;
 pub mod command_blocks;
+pub mod compact_row;
+#[cfg(test)]
+mod config_toml;
+#[cfg(feature = "gui")]
+pub mod consumer_work;
 pub mod file_transfer_session;
 pub mod frec_blocks;
+pub mod gui_reply;
 pub mod host_media;
 pub mod kitty_clipboard_session;
+#[cfg(test)]
+mod kitty_graphics_parse;
+#[cfg(test)]
+mod layout_toml;
 mod log_spellings;
 pub mod multicell_ops;
+pub mod osc99_parse;
 pub mod presentation_state;
+pub mod rsync_delta;
 pub mod sgr_attributes;
+#[cfg(test)]
+mod sixel_parse;
+pub mod snapshot_work;
 pub mod string_caps;
 #[cfg(test)]
 mod string_caps_osc52;
+pub mod work;
 
 use freminal_common::buffer_states::osc_terminator::OscTerminator;
 
@@ -39,6 +57,44 @@ pub(crate) mod corpus_files {
                 })
             })
             .collect()
+    }
+
+    /// The name and bytes of every seed of `target`, by name. A target with
+    /// none fails the test, so a check over its seeds cannot pass on nothing.
+    pub fn seeds(target: &str) -> Vec<(String, Vec<u8>)> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("seeds")
+            .join(target);
+        let mut seeds: Vec<(String, Vec<u8>)> = entries(&dir)
+            .into_iter()
+            .map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                (name, read(&entry.path()))
+            })
+            .collect();
+        assert!(!seeds.is_empty(), "no seed in {}", dir.display());
+        seeds.sort();
+        seeds
+    }
+
+    /// Run every seed of `target` through `decode` and hold the refusals to
+    /// `wanted`: the seeds that are there to be refused, by name, each with a
+    /// part of the error that shows it is refused for that reason.
+    pub fn assert_refusals(
+        target: &str,
+        wanted: &[(&str, &str)],
+        decode: impl Fn(&[u8]) -> Result<(), String>,
+    ) {
+        let refused: Vec<(String, String)> = seeds(target)
+            .into_iter()
+            .filter_map(|(name, bytes)| decode(&bytes).err().map(|error| (name, error)))
+            .collect();
+        let names: Vec<&str> = refused.iter().map(|(name, _)| name.as_str()).collect();
+        let wanted_names: Vec<&str> = wanted.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, wanted_names, "{refused:#?}");
+        for ((name, error), (_, part)) in refused.iter().zip(wanted) {
+            assert!(error.contains(part), "{name}: {error} lacks {part}");
+        }
     }
 
     /// The bytes of the file at `path`.

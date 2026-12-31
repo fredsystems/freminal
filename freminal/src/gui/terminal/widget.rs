@@ -3515,10 +3515,11 @@ pub struct FreminalTerminalWidget {
     /// app each frame from the windowing layer. [`PrimarySupport::Unavailable`]
     /// until the first answer.
     primary_support: PrimarySupport,
-    /// The egui chrome fonts (menu bar, settings window): the
-    /// `FontDefinitions` registered with the context and the family they were
-    /// built for. Built at construction and rebuilt only when the family
-    /// changes -- the definitions do not depend on the font size.
+    /// This window's egui chrome fonts (menu bar and the rest of its chrome):
+    /// the `FontDefinitions` registered with its context and the family they
+    /// were built for. The Settings window has its own context and its own
+    /// copy. Built at construction and rebuilt only when the family changes --
+    /// the definitions do not depend on the font size.
     chrome_fonts: ChromeFonts,
     /// Set by `apply_config_changes_no_ctx` when the font family changed but
     /// no egui context was available to register the new fonts, and by
@@ -6674,9 +6675,10 @@ impl FreminalTerminalWidget {
         self.middle_click_paste = MiddleClickPaste::from_config(&new_config.selection);
         self.prompt_click = PromptClickPolicy::from_config(&new_config.shell_integration);
 
-        // Keep the egui chrome fonts (menu bar, settings modal) on the
-        // configured family. Only a family change rebuilds them; the size does
-        // not enter the chrome definitions.
+        // Keep this window's egui chrome fonts (menu bar and the rest of its
+        // chrome) on the configured family. They are rebuilt for a new family,
+        // or for the same one whose font could not be read last time; the size
+        // does not enter the chrome definitions.
         self.chrome_fonts
             .update(ctx, new_config.font.family.as_deref());
         rebuild_result.font_changed()

@@ -22,7 +22,13 @@
 //! did not end cleanly. A log that records the finding libFuzzer saved is
 //! written straight to `<artifact>.log` (a second log of the same finding is
 //! dropped); one that records none is kept as `worker-<pid>-<n>.log`, and
-//! [`finish`] renames any such log that turns out to name an artifact.
+//! [`finish`] renames any such log that turns out to name an artifact. A slow
+//! unit does not name a failed job's log.
+//!
+//! A job that ends cleanly keeps no log, but the duration libFuzzer printed
+//! for a slow unit exists nowhere else: from the tail of every job log, the two
+//! lines that report each slow unit are written to `<artifact>.log`, counted
+//! apart so that slow units never use the slot of a failed job's log.
 //!
 //! A worker never changes its job's exit code: reporting problems and keeping
 //! the log are best effort, and a panic while keeping is caught.
@@ -61,7 +67,10 @@ use std::{
 
 use color_eyre::{eyre::Context, Result};
 
-use super::{artifacts::finding_kind, sandbox::Sandbox};
+use super::{
+    artifacts::{finding_kind, FindingKind},
+    sandbox::Sandbox,
+};
 
 /// The environment variable naming the real fuzz binary a worker runs.
 ///
@@ -84,10 +93,13 @@ const JOBS_FILE: &str = ".jobs";
 /// last keep-going run: a decimal number and a newline.
 const COUNT_FILE: &str = "fork-worker-jobs";
 
-/// The kept-log counter inside the log directory: every log a worker keeps in
-/// this run appends one byte (`O_APPEND`), so the file's length is the number
-/// of logs kept so far. [`begin`] resets it.
+/// The kept-log counter inside the log directory: every log of a failed job
+/// that a worker keeps in this run appends one byte (`O_APPEND`), so the file's
+/// length is the number of those kept so far. [`begin`] resets it.
 const KEPT_FILE: &str = ".kept";
+
+/// Like [`KEPT_FILE`], for the slow-unit reports kept in this run.
+const SLOW_KEPT_FILE: &str = ".kept-slow";
 
 /// The prefix of a kept log that is not (yet) named after an artifact.
 const UNNAMED_PREFIX: &str = "worker-";
@@ -100,6 +112,11 @@ const UNNAMED_PREFIX: &str = "worker-";
 /// by earlier runs do not count.
 #[cfg(unix)]
 const MAX_KEPT_LOGS: u64 = 64;
+
+/// The most slow-unit reports one run may keep, with the same overshoot as
+/// [`MAX_KEPT_LOGS`].
+#[cfg(unix)]
+const MAX_KEPT_SLOW_LOGS: u64 = 64;
 
 /// The most bytes a worker keeps of one job log: the **tail**, because a panic
 /// and its backtrace come last.
@@ -228,7 +245,7 @@ pub(super) fn begin(artifacts: &Path, sandbox: Sandbox) -> WorkerStart {
 ///
 /// On an unsupported platform nothing is touched: no log directory is created
 /// and no counter is removed, since no worker will ever write them. Elsewhere
-/// it removes the previous run's count, job counter and kept-log counter, and
+/// it removes the previous run's count, job counter and kept-log counters, and
 /// the unnamed logs it left (they cannot be matched to anything now; logs named
 /// after an artifact stay beside the artifact), creates the log directory and
 /// locates the executable. It returns [`WorkerStart::Refused`], after a
@@ -246,6 +263,7 @@ fn begin_for(os: &str, artifacts: &Path, sandbox: Sandbox) -> WorkerStart {
     let prepared = fs::create_dir_all(&log_dir)
         .and_then(|()| remove_if_exists(&log_dir.join(JOBS_FILE)))
         .and_then(|()| remove_if_exists(&log_dir.join(KEPT_FILE)))
+        .and_then(|()| remove_if_exists(&log_dir.join(SLOW_KEPT_FILE)))
         .and_then(|()| remove_unnamed_logs(&log_dir))
         .wrap_err_with(|| format!("could not prepare {}", log_dir.display()))
         .and_then(|()| worker_exe(sandbox));
@@ -265,7 +283,8 @@ fn begin_for(os: &str, artifacts: &Path, sandbox: Sandbox) -> WorkerStart {
 pub(super) struct WorkerReport {
     /// How many fork jobs ran through a worker.
     pub(super) jobs: u64,
-    /// How many logs this run kept.
+    /// How many logs of failed jobs this run kept. The slow-unit reports are
+    /// not counted.
     pub(super) kept: u64,
 }
 
@@ -279,20 +298,79 @@ pub(super) enum WorkerRun {
     DidNotComplete,
 }
 
+/// The file name in a `Test unit written to <path>` line. `None` when the line
+/// is not one, or its path has no file name.
+fn written_name(line: &str) -> Option<&str> {
+    let (_, written) = line.split_once(WRITTEN_MARKER)?;
+    Path::new(written.trim()).file_name()?.to_str()
+}
+
 /// The kept log name for a worker's log: `<artifact>.log` when the log records
-/// the finding libFuzzer saved, `None` when it records none.
+/// the failure libFuzzer saved, `None` when it records none.
 ///
-/// The artifact is the **last** `Test unit written to <path>` line, reduced to
-/// its file name, and only a name [`finding_kind`] recognises is accepted.
+/// The artifact is the **last** `Test unit written to <path>` line that does not
+/// name a slow unit, reduced to its file name, and only a name [`finding_kind`]
+/// recognises is accepted. A slow unit is not why a job failed, and naming the
+/// whole log after one would take the file its own report belongs in.
 fn named_after_artifact(log: &str) -> Option<String> {
     let line = log
         .lines()
         .rev()
-        .find(|line| line.contains(WRITTEN_MARKER))?;
-    let written = line.split_once(WRITTEN_MARKER)?.1.trim();
-    let name = Path::new(written).file_name()?.to_str()?;
+        .filter(|line| line.contains(WRITTEN_MARKER))
+        .find(|line| written_name(line).and_then(finding_kind) != Some(FindingKind::SlowUnit))?;
+    let name = written_name(line)?;
     finding_kind(name)?;
     Some(format!("{name}.log"))
+}
+
+/// libFuzzer's report of one slow unit in a job log.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct SlowUnitReport<'a> {
+    /// The artifact's file name.
+    pub(super) name: &'a str,
+    /// How long the unit took in the fuzz run, in whole seconds.
+    pub(super) secs: u64,
+    /// The two lines of the report, as printed.
+    #[cfg(unix)]
+    lines: [&'a str; 2],
+}
+
+/// The seconds in a `Slowest unit: <N> s:` line.
+fn slowest_unit_secs(line: &str) -> Option<u64> {
+    let digits = line.strip_prefix("Slowest unit: ")?.strip_suffix(" s:")?;
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The slow units `log` reports: each `Slowest unit: <N> s:` line whose next
+/// line says a `slow-unit-` artifact was written.
+///
+/// The log is untrusted text, so the artifact is reduced to its file name and
+/// accepted only when [`finding_kind`] says it is a slow unit.
+pub(super) fn slow_unit_reports(log: &str) -> Vec<SlowUnitReport<'_>> {
+    let mut reports = Vec::new();
+    let mut previous: Option<(&str, u64)> = None;
+    for line in log.lines() {
+        if let Some((slowest, secs)) = previous {
+            // Only the Unix worker writes the lines out again.
+            #[cfg(not(unix))]
+            let _ = slowest;
+            let name =
+                written_name(line).filter(|name| finding_kind(name) == Some(FindingKind::SlowUnit));
+            if let Some(name) = name {
+                reports.push(SlowUnitReport {
+                    name,
+                    secs,
+                    #[cfg(unix)]
+                    lines: [slowest, line],
+                });
+            }
+        }
+        previous = slowest_unit_secs(line).map(|secs| (line, secs));
+    }
+    reports
 }
 
 /// The `*.log` files in `log_dir`, sorted. A missing directory holds none.
@@ -388,6 +466,9 @@ pub(super) fn finish(artifacts: &Path, run: WorkerRun) -> Result<WorkerReport> {
         .saturating_sub(deleted);
     remove_if_exists(&kept_file)
         .wrap_err_with(|| format!("could not remove {}", kept_file.display()))?;
+    let slow_file = log_dir.join(SLOW_KEPT_FILE);
+    remove_if_exists(&slow_file)
+        .wrap_err_with(|| format!("could not remove {}", slow_file.display()))?;
     Ok(WorkerReport { jobs, kept })
 }
 
@@ -457,10 +538,11 @@ fn count_job(log_dir: &Path) {
     }
 }
 
-/// How many logs this run has kept so far; an unreadable counter reads as 0.
+/// The count in the counter `name` of `log_dir`; an unreadable counter reads
+/// as 0.
 #[cfg(unix)]
-fn kept_count(log_dir: &Path) -> u64 {
-    fs::metadata(log_dir.join(KEPT_FILE)).map_or(0, |meta| meta.len())
+fn kept_count(log_dir: &Path, name: &str) -> u64 {
+    fs::metadata(log_dir.join(name)).map_or(0, |meta| meta.len())
 }
 
 /// A new read-only open of the file behind `fd`, or `None` when `fd` is not a
@@ -551,7 +633,7 @@ fn create_log(log_dir: &Path, named: Option<&str>) -> io::Result<Option<File>> {
 /// already has one is dropped and uses no slot of the cap.
 #[cfg(unix)]
 fn keep_tail(log_fd: BorrowedFd<'_>, log_dir: &Path) -> io::Result<()> {
-    if kept_count(log_dir) >= MAX_KEPT_LOGS {
+    if kept_count(log_dir, KEPT_FILE) >= MAX_KEPT_LOGS {
         return Ok(());
     }
     let Some(log) = reopen_for_reading(log_fd)? else {
@@ -573,6 +655,31 @@ fn keep_tail(log_fd: BorrowedFd<'_>, log_dir: &Path) -> io::Result<()> {
     file.write_all(&tail)
 }
 
+/// Write each slow unit the tail of the job log behind `log_fd` reports to
+/// `<artifact>.log` in `log_dir`, up to [`MAX_KEPT_SLOW_LOGS`] in this run. A
+/// log that exists already is left alone and uses no slot.
+#[cfg(unix)]
+fn keep_slow_units(log_fd: BorrowedFd<'_>, log_dir: &Path) -> io::Result<()> {
+    let Some(log) = reopen_for_reading(log_fd)? else {
+        return Ok(());
+    };
+    let (tail, _) = read_tail(&log)?;
+    let tail = String::from_utf8_lossy(&tail);
+    for report in slow_unit_reports(&tail) {
+        if kept_count(log_dir, SLOW_KEPT_FILE) >= MAX_KEPT_SLOW_LOGS {
+            break;
+        }
+        let name = format!("{}.log", report.name);
+        let Some(mut file) = create_log(log_dir, Some(&name))? else {
+            continue;
+        };
+        append_byte(log_dir, SLOW_KEPT_FILE)?;
+        let [slowest, written] = report.lines;
+        writeln!(file, "{slowest}\n{written}")?;
+    }
+    Ok(())
+}
+
 /// Run `keep`, which keeps a job log, so that it can neither fail nor panic
 /// into the caller: the job's exit code is already decided.
 #[cfg(unix)]
@@ -589,9 +696,10 @@ fn keep_best_effort(keep: impl FnOnce() -> io::Result<()>) {
 /// The job's output is the worker's own standard output and error (libFuzzer's
 /// job log) unless `redirect` names a file, which then receives both.
 ///
-/// The job counts itself first. A clean exit keeps nothing; any other end keeps
-/// the tail of the job log (best effort: an error or panic while keeping is
-/// reported on standard error and never changes the outcome).
+/// The job counts itself first. A clean exit keeps only the slow units the log
+/// reports; any other end also keeps the tail of the job log, first, so that it
+/// is the whole log that a finding it names gets. Keeping is best effort: an
+/// error or panic is reported on standard error and never changes the outcome.
 #[cfg(unix)]
 fn run_job(
     binary: &Path,
@@ -619,13 +727,16 @@ fn run_job(
         Ok(status) => status,
         Err(err) => return JobOutcome::NotStarted(err),
     };
-    if status.success() {
-        return JobOutcome::Finished(0);
-    }
     if let Some(dir) = log_dir {
         let stdout = io::stdout();
         let log_fd = redirect.map_or_else(|| stdout.as_fd(), AsFd::as_fd);
-        keep_best_effort(|| keep_tail(log_fd, dir));
+        if !status.success() {
+            keep_best_effort(|| keep_tail(log_fd, dir));
+        }
+        keep_best_effort(|| keep_slow_units(log_fd, dir));
+    }
+    if status.success() {
+        return JobOutcome::Finished(0);
     }
     let code = status
         .code()
@@ -713,12 +824,55 @@ mod tests {
             "oom-2",
             "timeout-3",
             "leak-4",
-            "slow-unit-5",
             "crash-minimized-6",
         ] {
             let log = format!("Test unit written to /a/t/{name}\n");
             assert_eq!(named_after_artifact(&log), Some(format!("{name}.log")));
         }
+    }
+
+    #[test]
+    fn a_slow_unit_never_names_a_log_and_any_failure_does() {
+        let slow = "Test unit written to /a/t/slow-unit-aa\n";
+        assert_eq!(named_after_artifact(slow), None);
+        for name in ["crash-bb", "oom-bb", "timeout-bb", "leak-bb"] {
+            let failure = format!("Test unit written to /a/t/{name}\n");
+            for log in [format!("{failure}{slow}"), format!("{slow}{failure}")] {
+                assert_eq!(
+                    named_after_artifact(&log),
+                    Some(format!("{name}.log")),
+                    "{log:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn finish_does_not_name_a_log_after_a_slow_unit() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let artifacts = dir.path();
+        let logs = artifacts.join(LOG_DIR_NAME);
+        fs::create_dir(&logs).unwrap();
+        fs::write(logs.join(KEPT_FILE), b"...").unwrap();
+        let slow = "Test unit written to /a/t/slow-unit-aa\n";
+        fs::write(logs.join("worker-1-0.log"), slow).unwrap();
+        fs::write(
+            logs.join("worker-2-0.log"),
+            format!("Test unit written to /a/t/crash-aaa\n{slow}"),
+        )
+        .unwrap();
+        fs::write(
+            logs.join("worker-3-0.log"),
+            format!("{slow}Test unit written to /a/t/oom-bbb\n"),
+        )
+        .unwrap();
+
+        let report = finish(artifacts, WorkerRun::Completed).unwrap();
+        assert_eq!(report.kept, 3);
+        assert!(logs.join("worker-1-0.log").is_file());
+        assert!(logs.join("crash-aaa.log").is_file());
+        assert!(logs.join("oom-bbb.log").is_file());
+        assert!(!logs.join("slow-unit-aa.log").exists());
     }
 
     #[test]
@@ -747,6 +901,38 @@ mod tests {
     fn the_last_written_line_decides_even_when_an_earlier_one_is_valid() {
         let log = "Test unit written to /a/t/crash-aaa\nTest unit written to /a/t/odd\n";
         assert_eq!(named_after_artifact(log), None);
+    }
+
+    #[test]
+    fn each_slow_unit_report_is_read_from_a_job_log() {
+        let log = "INFO: x\n\
+                   Slowest unit: 12 s:\n\
+                   artifact_prefix='/a b/'; Test unit written to /a b/slow-unit-aa\n\
+                   Base64: eHg=\n\
+                   Slowest unit: 15 s:\r\n\
+                   artifact_prefix='/a/'; Test unit written to /a/slow-unit-bb\r\n";
+        let found: Vec<(&str, u64)> = slow_unit_reports(log)
+            .iter()
+            .map(|report| (report.name, report.secs))
+            .collect();
+        assert_eq!(found, [("slow-unit-aa", 12), ("slow-unit-bb", 15)]);
+    }
+
+    #[test]
+    fn a_slow_unit_report_needs_both_lines_and_a_slow_unit_name() {
+        for log in [
+            "",
+            "Slowest unit: 12 s:\n",
+            "Test unit written to /a/slow-unit-aa\n",
+            "Slowest unit: 12 s:\nnoise\nTest unit written to /a/slow-unit-aa\n",
+            "Slowest unit: 12 s:\nTest unit written to /a/crash-aa\n",
+            "Slowest unit: 12 s:\nTest unit written to /a/slow-unit-aa/..\n",
+            "Slowest unit:  s:\nTest unit written to /a/slow-unit-aa\n",
+            "Slowest unit: +1 s:\nTest unit written to /a/slow-unit-aa\n",
+            "Slowest unit: 99999999999999999999 s:\nTest unit written to /a/slow-unit-aa\n",
+        ] {
+            assert!(slow_unit_reports(log).is_empty(), "{log:?}");
+        }
     }
 
     #[test]
@@ -787,6 +973,7 @@ mod tests {
         fs::create_dir(&logs).unwrap();
         fs::write(logs.join(JOBS_FILE), b"....").unwrap();
         fs::write(logs.join(KEPT_FILE), b"....").unwrap();
+        fs::write(logs.join(SLOW_KEPT_FILE), b"..").unwrap();
         fs::write(
             logs.join("worker-1-0.log"),
             "panic A\nTest unit written to /a/t/crash-aaa\n",
@@ -814,6 +1001,10 @@ mod tests {
         assert!(
             !logs.join(KEPT_FILE).exists(),
             "the kept counter is removed"
+        );
+        assert!(
+            !logs.join(SLOW_KEPT_FILE).exists(),
+            "the slow-unit counter is removed"
         );
         let mut names: Vec<String> = kept_logs(&logs)
             .unwrap()
@@ -872,17 +1063,19 @@ mod tests {
     }
 
     #[test]
-    fn begin_removes_stale_unnamed_logs_and_the_kept_counter_only() {
+    fn begin_removes_stale_unnamed_logs_and_the_kept_counters_only() {
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let artifacts = dir.path();
         let logs = artifacts.join(LOG_DIR_NAME);
         fs::create_dir(&logs).unwrap();
         fs::write(logs.join(KEPT_FILE), vec![b'.'; 70]).unwrap();
+        fs::write(logs.join(SLOW_KEPT_FILE), vec![b'.'; 70]).unwrap();
         fs::write(logs.join("worker-1-0.log"), "stale\n").unwrap();
         fs::write(logs.join("worker-2-3.log"), "stale\n").unwrap();
         fs::write(logs.join("crash-aaa.log"), "named\n").unwrap();
         begin_for("linux", artifacts, Sandbox::None);
         assert!(!logs.join(KEPT_FILE).exists());
+        assert!(!logs.join(SLOW_KEPT_FILE).exists());
         assert!(!logs.join("worker-1-0.log").exists());
         assert!(!logs.join("worker-2-3.log").exists());
         assert!(
@@ -1051,7 +1244,111 @@ mod tests {
             assert_eq!(kept.len(), 1, "one slot was free, so one log is kept");
             let (_, kept, _) = run(d, &failing, &[]);
             assert_eq!(kept.len(), 1, "the slot is used, so nothing more is kept");
-            assert_eq!(kept_count(&logs), MAX_KEPT_LOGS);
+            assert_eq!(kept_count(&logs, KEPT_FILE), MAX_KEPT_LOGS);
+        }
+
+        // Reopening a job log works on Linux only (see `log_keeping`).
+        #[cfg(target_os = "linux")]
+        /// A stub job that reports each of its arguments as a slow unit and
+        /// exits with `code`.
+        fn slow_stub(dir: &Path, name: &str, code: i32) -> PathBuf {
+            stub(
+                dir,
+                name,
+                &format!(
+                    "for unit in \"$@\"; do echo 'Slowest unit: 12 s:'; \
+                     echo \"Test unit written to /a/t/$unit\"; echo other; done\nexit {code}"
+                ),
+            )
+        }
+
+        // Reopening a job log works on Linux only (see `log_keeping`).
+        #[cfg(target_os = "linux")]
+        fn two_lines(unit: &str) -> String {
+            format!("Slowest unit: 12 s:\nTest unit written to /a/t/{unit}\n")
+        }
+
+        // Reopening a job log works on Linux only (see `log_keeping`).
+        #[cfg(target_os = "linux")]
+        fn a_clean_job_keeps_each_slow_unit_it_reports_and_nothing_else() {
+            let dir = freminal_common::test_temp::tempdir().unwrap();
+            let d = dir.path();
+            let logs = d.join("logs");
+
+            let clean = stub(d, "clean", "echo fine; exit 0");
+            let (code, kept, _) = run(d, &clean, &[]);
+            assert_eq!((code, kept.len()), (0, 0));
+            assert_eq!(kept_count(&logs, SLOW_KEPT_FILE), 0);
+
+            let slow = slow_stub(d, "slow", 0);
+            let (code, kept, _) = run(d, &slow, &["slow-unit-aa", "slow-unit-bb"]);
+            assert_eq!(code, 0);
+            assert_eq!(kept, [two_lines("slow-unit-aa"), two_lines("slow-unit-bb")]);
+            assert!(logs.join("slow-unit-aa.log").is_file());
+            assert_eq!(kept_count(&logs, SLOW_KEPT_FILE), 2);
+            assert_eq!(kept_count(&logs, KEPT_FILE), 0);
+
+            // An existing file is left alone and uses no slot.
+            fs::write(logs.join("slow-unit-aa.log"), "first\n").unwrap();
+            let (_, kept, _) = run(d, &slow, &["slow-unit-aa"]);
+            assert_eq!(kept, ["first\n".to_owned(), two_lines("slow-unit-bb")]);
+            assert_eq!(kept_count(&logs, SLOW_KEPT_FILE), 2);
+        }
+
+        // Reopening a job log works on Linux only (see `log_keeping`).
+        #[cfg(target_os = "linux")]
+        fn slow_units_at_their_cap_leave_a_crash_its_slot() {
+            let dir = freminal_common::test_temp::tempdir().unwrap();
+            let d = dir.path();
+            let logs = d.join("logs");
+            fs::create_dir(&logs).unwrap();
+            let used = usize::try_from(MAX_KEPT_SLOW_LOGS - 1).unwrap();
+            fs::write(logs.join(SLOW_KEPT_FILE), vec![b'.'; used]).unwrap();
+            kept_counter(&logs, MAX_KEPT_LOGS - 1);
+
+            let slow = slow_stub(d, "slow", 0);
+            let (_, kept, _) = run(d, &slow, &["slow-unit-aa", "slow-unit-bb"]);
+            assert_eq!(kept, [two_lines("slow-unit-aa")], "one slow slot was free");
+            assert_eq!(kept_count(&logs, KEPT_FILE), MAX_KEPT_LOGS - 1);
+
+            let crash = stub(
+                d,
+                "crash",
+                "echo panic; echo 'Test unit written to /a/t/crash-aaa'; exit 77",
+            );
+            let (code, kept, _) = run(d, &crash, &[]);
+            assert_eq!((code, kept.len()), (77, 2));
+            assert!(logs.join("crash-aaa.log").is_file());
+        }
+
+        // Reopening a job log works on Linux only (see `log_keeping`).
+        #[cfg(target_os = "linux")]
+        fn a_failed_job_keeps_its_whole_log_and_its_slow_units() {
+            let slow = "echo 'Slowest unit: 12 s:'; \
+                        echo 'Test unit written to /a/t/slow-unit-aa'";
+            let crash = "echo panic; echo 'Test unit written to /a/t/crash-aaa'";
+            let unnamed = format!("{UNNAMED_PREFIX}{}-0.log", std::process::id());
+            for (body, whole_log) in [
+                (format!("echo panic; {slow}"), unnamed.as_str()),
+                (format!("{crash}; {slow}"), "crash-aaa.log"),
+                (format!("{slow}; {crash}"), "crash-aaa.log"),
+            ] {
+                let dir = freminal_common::test_temp::tempdir().unwrap();
+                let d = dir.path();
+                let logs = d.join("logs");
+                let failing = stub(d, "failing", &format!("{body}; exit 77"));
+                let (code, kept, _) = run(d, &failing, &[]);
+                assert_eq!((code, kept.len()), (77, 2), "{body}");
+                let whole = fs::read_to_string(logs.join(whole_log)).unwrap();
+                assert!(whole.contains("panic\n"), "{whole}");
+                assert_eq!(
+                    fs::read_to_string(logs.join("slow-unit-aa.log")).unwrap(),
+                    two_lines("slow-unit-aa"),
+                    "{body}"
+                );
+                assert_eq!(kept_count(&logs, KEPT_FILE), 1);
+                assert_eq!(kept_count(&logs, SLOW_KEPT_FILE), 1);
+            }
         }
 
         // Reopening a job log works on Linux only (see `log_keeping`).
@@ -1088,11 +1385,15 @@ mod tests {
                 assert_eq!((code, kept.len()), (77, 1));
             }
             assert!(logs.join("crash-aaa.log").is_file(), "named at keep time");
-            assert_eq!(kept_count(&logs), 1, "two duplicates used no slot");
+            assert_eq!(
+                kept_count(&logs, KEPT_FILE),
+                1,
+                "two duplicates used no slot"
+            );
             let (_, kept, _) = run(d, &finding, &["oom-bbb"]);
             assert_eq!(kept.len(), 2);
             assert!(logs.join("oom-bbb.log").is_file());
-            assert_eq!(kept_count(&logs), 2);
+            assert_eq!(kept_count(&logs, KEPT_FILE), 2);
         }
 
         fn a_worker_that_cannot_start_the_binary_falls_back_to_running_it() {
@@ -1127,6 +1428,9 @@ mod tests {
                 a_worker_stops_keeping_logs_at_the_count_cap();
                 logs_of_earlier_runs_do_not_count_toward_the_cap();
                 a_duplicate_finding_is_dropped_without_using_a_slot();
+                a_clean_job_keeps_each_slow_unit_it_reports_and_nothing_else();
+                slow_units_at_their_cap_leave_a_crash_its_slot();
+                a_failed_job_keeps_its_whole_log_and_its_slow_units();
             }
             a_worker_that_cannot_start_the_binary_falls_back_to_running_it();
             a_missing_log_directory_does_not_stop_the_job();

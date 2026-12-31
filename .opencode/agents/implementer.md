@@ -10,6 +10,12 @@ permissions:
   - action: edit
     resource: "/home/fred/GitHub/freminal-*/**"
     effect: allow
+  - action: edit
+    resource: "/home/fred/GitHub/pre-commit-checks/**"
+    effect: allow
+  - action: edit
+    resource: "/home/fred/GitHub/common-github-workflows/**"
+    effect: allow
   - action: subagent
     resource: "*"
     effect: deny

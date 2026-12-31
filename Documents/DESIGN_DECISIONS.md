@@ -3702,10 +3702,13 @@ A font-size change stalled about 230 ms, once for the Settings preview and once 
   colour-font check tests the face that is drawn.
 - Measured: size change 143 / 234 ms (default / named family) → 0.007 ms; warm family change
   0.5–2.2 ms. The first construction (about 185 ms) is paid once at startup, as before.
-- The Settings window has its own egui context without the chrome fonts, so its sample does not show
-  the drafted family (`FUTURE_PLANS.md` B.21).
-- Tests never scan the host's fonts (about 0.8 s and host-dependent): they construct the font
-  manager on an empty database, and one named test keeps the real constructor. Benches keep the scan
+- **The Settings window owns a `ChromeFonts` of its own**, because it has its own egui context. It
+  is built with the window and refreshed while the window is open, once a drafted family settles, so
+  the font sample shows the draft. The refresh has to wake the window itself: a settled preview
+  repaints only the terminal windows.
+- Tests of fonts do not scan the host's fonts (about 0.8 s and host-dependent): they construct the
+  font manager on an empty database, and one named test keeps the real constructor. The shared
+  `gui_with_windows` fixture is the exception: it builds the widget as production does. Benches keep the scan
   in untimed setup.
 
 ---
@@ -8908,3 +8911,121 @@ pins it. That input fell from 515 G to 29.8 G instructions. Release code is unch
   hits as uploaded and does not follow edits, so a PR that changes the guest dispatches the workflow
   on its head before reading patch coverage. It stays dispatch-only (sway and a long instrumented
   build), with the existing test timeouts unchanged. An empty report fails the run.
+
+---
+
+## Counted Work in the Fuzz Crate (Task 269)
+
+A cost assertion needs a number that does not depend on the machine's load. The fuzz crate sums the
+counters the compiler inserts with `-Cinstrument-coverage`: exact, the same on every run, and present
+in every loop built from source. A counter written into production code sees only the loops somebody
+already suspected, so it stays the tool for one known bound. It is also the only tool for bulk byte
+operations such as `memcmp`, which are precompiled and have no compiler counters.
+
+### `unsafe`: granted, and returned unused (2026-12-30)
+
+Reading those counters from memory needs `unsafe`, so the maintainer granted it for one module of the
+fuzz crate that never ships (`R269.1`), on condition that a safe way be used if one is adequate. The
+safe way was found afterwards and proved sufficient, so the grant was returned unused: LLVM's profile
+runtime can keep its live counters in a mapped file (`%c` in `LLVM_PROFILE_FILE`, with
+`-Cllvm-args=-runtime-counter-relocation`), and `fuzz/src/work.rs` reads that file. The library half of
+the crate carries `#![forbid(unsafe_code)]`. New `unsafe` there needs a new grant.
+
+No published crate did the job. These were rejected from reading their source:
+
+| Crate                     | Why it was rejected                                                                                   |
+| ------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `minicov` 0.3.9           | Its capture call is an `unsafe fn`, and it replaces the compiler's own runtime                        |
+| `xcover` 0.1.3            | Safe call, but it copies the counters once and returns that copy ever after; also an older layout     |
+| `testchimp-cover` 0.1.0   | Reads live counters, but only behind its own HTTP server; the function itself is private              |
+| `proptastic-probes` 1.3.0 | One-byte counters, which wrap, and it defines the same callbacks as libFuzzer                         |
+| `perf-event2` 0.7.4       | Safe, but the CPU's instruction counter varies with CPU and kernel and is not available on every host |
+
+LLVM documents the mapped mode as needing more testing on Linux, so it was tested there first: under
+the address sanitizer, in the sandbox and in fork jobs, a fixed parser loop gave identical counts in
+every process, at a load above 50. Nothing rests on that staying true: opening the counter fails
+unless the file has the known layout, and loops in the harness and in the parser count exactly in
+proportion to their length. A failure, an unset variable included, panics in the target with its
+cause; it is never a number and never a skipped check. Coverage builds leave the counting out with a
+build feature, not a variable, and such a binary panics if started for counting. A compiler that
+changes the profile layout therefore stops the check loudly, and `VERSION` in that module is then
+updated from LLVM's `InstrProfData.inc`.
+
+The fuzz crate cannot ship: the root workspace excludes it, it sets `publish = false`, no workspace
+crate depends on it, and the Nix package's source list holds none of its code.
+
+---
+
+## Expanded Auto-Detection Declined (Task 83a)
+
+Task 83a proposed detecting three further kinds of target in terminal output, each shippable alone:
+absolute file paths, schemeless URLs behind a TLD allow-list, and explicit `./` and `../` relative
+paths. It stood as `TENTATIVE` from v0.14.0's activation and was **declined by the maintainer on
+2026-12-31** after a read-only audit measured it. This section records what the audit measured, so
+that the question does not have to be asked a third time.
+
+**The evidence.** 33 named corpora of real output, 57,960 lines, from one NixOS machine and a
+Rust-heavy repository. Four corpora used a path style the audit chose and are excluded from its
+totals.
+
+- **Absolute paths: 869 matches, 405 of which exist on disk.** The misses are not noise but whole
+  categories — Nix sandbox and store paths that no longer exist (158 matches, 2 existing), Rust
+  backtrace `/rustc/<hash>/library/...` frames, example paths and fragments such as `/mode` and
+  `/a+w` in man pages, site links in Markdown, and paths inside sandbox arguments in `ps` output.
+- **Schemeless URLs: 12 of 115 matches were real hosts.** 72 were `.rs` filenames, 21 were macOS
+  `.app` bundles, 7 were `.sh` scripts, and 2 were Rust method calls (`first.dev()`). Narrowing the
+  list to com/org/net/edu/gov gets 11 of 12 right, but 7 of those are a single hostname in one CI
+  configuration file.
+- **Explicit relative paths: 26 matches in 55,960 lines, of which 3 resolved.**
+- **What the existing open path would do with them.** Running `classify_link` over the 872 targets:
+  130 openable files, 191 directories, 57 refused as executable, 30 special files (mostly device
+  nodes) that it _would_ open, and 464 missing, of which 452 would still be handed to the OS opener
+  and fail.
+- **Cost on the eager flatten path** (callgrind, against the current detector on 200x50 windows):
+  +0.6% to +3.3% on prose, code, documentation and diffs, but +4.9% to +8.6% on `ls -la`, `ps`, Nix
+  logs and backtraces, +19% on `mount`, and +44% on one path per line. The worst window measured
+  goes from 82.6M to 180.8M instructions. Extending the existing regular expression instead of
+  scanning separately costs between +13% and +192%. Neither `Cell` nor `Row` would have grown.
+
+**Why that decided it.** The sub-features are least accurate exactly where they fire most — build
+logs, process lists, backtraces — so the cost and the false positives rise together. And the
+targets users actually want are mostly outside all three: compiler error locations, `git log
+--stat` (446 existing paths in the corpora), `rg` (112) and `grep -rn` (110) print **bare** relative
+paths, which Task 83a excluded by design as too ambiguous. No surveyed terminal documents marking
+paths without a mode, a modifier or user configuration.
+
+**What covers the need instead.** Task 82's hints mode labels targets only when a user asks for
+them, detecting on the GUI thread at entry rather than per flatten (`R82.1`), and its detectors are
+a registry so a copy-only path kind could be added later without a redesign. Copying also sidesteps
+what makes a path target unreliable: `TerminalSnapshot::cwd` is OSC 7 only, and when a shell stops
+sending it the value is **stale rather than empty** — after `ssh` to a host that sends no OSC 7 the
+snapshot still holds the local directory, so a relative path would resolve on the wrong machine.
+
+**The one thing worth doing in this area** was found by the same audit and is not path guessing:
+`ls --hyperlink` emits `file://<hostname>/...` and `classify_link` refuses it as a remote file host,
+although OSC 7 already accepts the local hostname. Exact, program-declared file links work by
+construction where detection guesses.
+
+## Supported Platforms, and Why Intel macOS Is Not One (2026-12-31)
+
+freminal is built for **`x86_64-linux`**, **`aarch64-linux`** and **`aarch64-darwin`** through the
+flake, plus a **Windows x86_64** release binary that Nix does not build. **Intel macOS
+(`x86_64-darwin`) is deliberately not supported** — maintainer decision, taken when Task 208 asked
+which systems the binary cache should publish.
+
+Three facts decided it:
+
+- The flake's system list is not freminal's to set alone: `systems` is
+  `precommit.lib.supportedSystems`, from the shared `fredsystems/precommit-base` flake, so adding a
+  system is a cross-repository change.
+- GitHub's Intel macOS runner images are believed retired; `macos-latest` is Apple Silicon. The
+  remaining route is a Rosetta cross-build on an Apple Silicon runner, which would run the package's
+  tests under emulation — a weaker gate than every other platform gets.
+- Releases have never carried an Intel macOS artefact either, so supporting it in the flake alone
+  would mean a platform users could obtain only through Nix.
+
+`docs/install.md` already states this to users ("Releases are built for Apple Silicon Macs only.
+There is no Intel macOS download") and names the three flake systems. This entry exists so that the
+omission is known to be a decision rather than an oversight, and so the question is not reopened
+every time a platform list is written down. The binary cache therefore publishes those same three
+systems and no others; Windows stays outside it by construction.

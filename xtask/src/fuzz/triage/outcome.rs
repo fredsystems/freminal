@@ -24,6 +24,12 @@ pub(super) enum Outcome {
     },
     /// The input ran cleanly when replayed on its own.
     NotReproduced,
+    /// A slow unit that ran cleanly: how long the replay took. Running cleanly
+    /// is expected of it, so the time is what there is to report.
+    Timed {
+        /// The duration libFuzzer printed, in milliseconds.
+        millis: u64,
+    },
     /// The replay could not be judged: the process was killed, ended in an
     /// unexpected way, or the artifact is gone.
     ReplayFailed(String),
@@ -46,7 +52,39 @@ pub(super) fn classify_replay(status: ExitStatus) -> Outcome {
     }
 }
 
-/// What a finding of `kind` is expected to replay as, when it can be replayed.
+/// The duration in a line libFuzzer prints after running one input file:
+/// `Executed <path> in <N> ms`.
+///
+/// The line is untrusted text. The path may itself contain spaces and ` in `,
+/// so the number is taken from the end, and only ASCII digits are accepted.
+fn executed_millis(line: &str) -> Option<u64> {
+    let (_, digits) = line
+        .strip_prefix("Executed ")?
+        .strip_suffix(" ms")?
+        .rsplit_once(" in ")?;
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The outcome of a slow unit whose replay ended cleanly with `output`: the
+/// duration on the last `Executed` line.
+pub(super) fn timed_outcome(output: &str) -> Outcome {
+    output.lines().rev().find_map(executed_millis).map_or_else(
+        || Outcome::ReplayFailed("the replay printed no duration".to_owned()),
+        |millis| Outcome::Timed { millis },
+    )
+}
+
+/// `millis` as seconds with one decimal, rounded half up.
+fn seconds(millis: u64) -> String {
+    let tenths = millis / 100 + u64::from(millis % 100 >= 50);
+    format!("{}.{} s", tenths / 10, tenths % 10)
+}
+
+/// What a finding of `kind` is expected to replay as. A slow unit is expected
+/// to run cleanly, so any finding code differs from how it was found.
 const fn expected_description(kind: FindingKind) -> Option<&'static str> {
     match kind {
         // `LeakSanitizer` reports leaks through libFuzzer's error exit code.
@@ -76,7 +114,7 @@ impl Outcome {
     pub(super) fn sentence(&self, kind: FindingKind) -> String {
         match self {
             Self::Reproduced { what, code } => {
-                let differs = expected_description(kind).is_some_and(|expected| expected != *what);
+                let differs = expected_description(kind) != Some(*what);
                 if differs {
                     format!(
                         "reproduced as {what} (exit code {code}; found as {})",
@@ -90,6 +128,9 @@ impl Outcome {
                 "did not reproduce: the input ran cleanly when replayed on its own (exit code 0)"
                     .to_owned()
             }
+            Self::Timed { millis } => {
+                format!("ran in {} when replayed on its own", seconds(*millis))
+            }
             Self::ReplayFailed(why) => format!("replay failed: {why}"),
             Self::NotReplayed(why) => format!("not replayed: {why}"),
         }
@@ -100,6 +141,7 @@ impl Outcome {
         match self {
             Self::Reproduced { what, .. } => format!("reproduced ({what})"),
             Self::NotReproduced => "did not reproduce".to_owned(),
+            Self::Timed { millis } => format!("ran in {}", seconds(*millis)),
             Self::ReplayFailed(_) => "replay failed".to_owned(),
             Self::NotReplayed(_) => "not replayed".to_owned(),
         }
@@ -187,10 +229,71 @@ mod tests {
             "replay failed: the artifact file is missing"
         );
         assert_eq!(
-            Outcome::NotReplayed("slow units do not fail a replay".to_owned())
+            Outcome::NotReplayed("the target did not build".to_owned())
                 .sentence(FindingKind::SlowUnit),
-            "not replayed: slow units do not fail a replay"
+            "not replayed: the target did not build"
         );
+    }
+
+    #[test]
+    fn a_slow_unit_that_times_out_or_crashes_says_how_it_was_found() {
+        for (what, code) in [("timeout", 70), ("crash", 77), ("out-of-memory", 71)] {
+            assert_eq!(
+                Outcome::Reproduced { what, code }.sentence(FindingKind::SlowUnit),
+                format!("reproduced as {what} (exit code {code}; found as slow unit)")
+            );
+        }
+    }
+
+    #[test]
+    fn a_duration_reads_in_seconds_with_one_decimal() {
+        for (millis, text) in [
+            (0, "0.0 s"),
+            (49, "0.0 s"),
+            (50, "0.1 s"),
+            (3_901, "3.9 s"),
+            (3_950, "4.0 s"),
+            (12_000, "12.0 s"),
+            (u64::MAX, "18446744073709551.6 s"),
+        ] {
+            let timed = Outcome::Timed { millis };
+            assert_eq!(timed.short(), format!("ran in {text}"));
+            assert_eq!(
+                timed.sentence(FindingKind::SlowUnit),
+                format!("ran in {text} when replayed on its own")
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_executed_line_gives_the_duration() {
+        let output = "Executed /a/first in 12 ms\r\n\
+                      noise\n\
+                      Executed /a dir/in 5 ms/slow-unit-1 in 3901 ms\r\n\
+                      *** NOTE: fuzzing was not performed\n";
+        assert_eq!(timed_outcome(output), Outcome::Timed { millis: 3901 });
+    }
+
+    #[test]
+    fn output_without_a_well_formed_duration_is_a_failed_replay() {
+        for output in [
+            "",
+            "fine\n",
+            "Executed /a in ms\n",
+            "Executed /a in  ms\n",
+            "Executed /a in -1 ms\n",
+            "Executed /a in +1 ms\n",
+            "Executed /a in 1.5 ms\n",
+            "Executed /a in 99999999999999999999 ms\n",
+            "x Executed /a in 1 ms\n",
+            "Executed /a in 1 s\n",
+        ] {
+            assert_eq!(
+                timed_outcome(output),
+                Outcome::ReplayFailed("the replay printed no duration".to_owned()),
+                "{output:?}"
+            );
+        }
     }
 
     #[test]

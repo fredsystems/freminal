@@ -27,3 +27,6 @@ multiline = true
 control_chars = true
 patterns = true
 pattern_list = [
+    "\\brm\\s+-rf?\\b",
+    "\\bsudo\\b",
+]
