@@ -2346,8 +2346,9 @@ Task 96 leaves `widget.rs` alone and its loop still makes one identical `show()`
 | 80.2    | Presets tab (editable and read-only) and the preset list's summary         | Done    |
 | 80.3    | Each pane shapes in its own mode; the widget toggle and its setter go away | Done    |
 | 80.4    | Toggle Ligatures works on the focused pane                                 | Done    |
-| 80.5    | Docs, changelog, branch review                                             | Planned |
+| 80.5    | Docs, changelog, branch review                                             | Done    |
 | 80.C1   | `clig` follows the setting                                                 | Done    |
+| 80.C2   | A redraw of unchanged text keeps the selection                             | Done    |
 
 **80.2's contract missed the Switch Preset note** (`SWITCH_NOTE`, "Theme and bell change now"). The
 implementer caught it and reported it, and it was fixed in 80.2. Later contracts for this task list the
@@ -2369,7 +2370,7 @@ so no place that changes the setting has to. No new module and no field on `Pane
 
 **80.4, as built.** `LigatureToggle` in `pane_ligatures.rs` is either "follow the config" or the mode the
 user chose, and every method is handed the pane's configured mode. `FreminalGui::pane_ligatures` now takes
-the pane and applies the toggle last. `commit_theme`, which resolves each pane's preset again, compares the
+the pane and applies the toggle last. `commit_presets_and_theme`, which resolves each pane's preset again, compares the
 pane's configured mode before and after and drops the toggle on a difference. Its "before" is the config
 being replaced, not the previewed value, which by then already equals the new one.
 
@@ -2392,6 +2393,21 @@ Config action (the config is applied directly), or the real `update` (`B.126`).
 job on the pull request runs that code there.
 `check-docs` first ran on the tree after `80.C1`, and is part of every subtask's checks from 80.3.
 
+- **`80.C2` — a ligature or font change dropped the text selection. Done 2026-12-31.** Surface point:
+  `PaneRenderCache::invalidate_content`; found by the branch review. It forgot the text last drawn, and the
+  selection auto-clear took the missing text for changed text, so the highlight vanished and Copy had
+  nothing to copy. **The fault is older than the toggle:** changing the global setting or the font did the
+  same in v0.13.4. The toggle only put it one key away. The function now keeps that text, which only the
+  auto-clear reads, so one fix covers every caller: toggle, Switch Preset, Apply, reload and preview, and
+  font, zoom and DPI changes.
+  **Still possible, and correct:** a font size, zoom or DPI change that alters the pane's columns or rows
+  can change the visible text, and changed text clears a selection as any resize does. The changelog
+  claims only the case where the grid stays as it is.
+  **Tests:** two failed before the fix, and two controls check that text rewritten in the same frame still
+  clears the selection.
+  **Cost:** instructions per `show()` frame. Against the first baseline (29,982 and 188,799): idle 29,996,
+  full rebuild 188,319. Against the tree just before the fix, with `main` merged (29,910 and about
+  188,190): +0.3% and +0.1%.
 - **`80.C1` — "ligatures off" left contextual ligatures (`clig`) on. Done 2026-12-30.** Surface point:
   `ligature_shaping.rs`, whose feature list set `liga` and `calt` only, while the option's descriptions
   named `liga` and `clig`. harfrust enables `clig` by default. Found by reading. The list now sets `clig`
