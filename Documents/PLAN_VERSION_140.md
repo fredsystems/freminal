@@ -6903,9 +6903,12 @@ flood could still hold Ctrl-C and the pane's updates for many seconds.
   always waiting, a key loses about half the time, and each loss costs another whole batch. A limit alone leaves that.
 - **Task 271's figures were wrong, because they were for one batch.** It gave 5.7 s (measured) and 8.4 s (derived, with a
   text sizing block a row) as the wait that remained. Its probe queued one batch and sent Ctrl-C while it ran, so it could
-  not show a key losing its turn to the next batch. With more queued, 12.2 s and 18.2 s were measured here. 18.2 s is
-  itself a minimum: that probe queued 130 reads, about 18 s of work, and the key waited for all of it. One full batch
+  not show a key losing its turn to the next batch. With more queued, 12.2 s and 18.2 s were measured here. One full batch
   with blocks takes 8.9 s (137 ms a read), not 8.4 s.
+- **18.2 s is a minimum, not the worst case.** That probe queued 130 reads, about 18 s of work, and the key waited for all
+  of it. The figure is set by how much output the probe made, not by anything in the code. Before this task nothing in
+  the code limited the wait: each turn a key lost cost another batch, for as long as the program kept writing. Long runs
+  of lost turns were unlikely, but no number of seconds was the worst it could get.
 
 ### Task 274 rulings
 
@@ -6938,14 +6941,15 @@ flood could still hold Ctrl-C and the pane's updates for many seconds.
 
 #### 274.3 — Changelog and this section
 
-- _Done:_ the changelog entry is in the commit with the code. **Open:** the correction below.
+- _Done:_ the changelog entry is in the commit with the code. The correction below followed once
+  Task 271 was merged in.
 - _Scope:_ `changelog.d/`, this section and `Documents/MASTER_PLAN.md`.
 
-**Correction to Task 271's changelog entry**, `changelog.d/margin-scroll-stall.toml`. It says "In the same test the
-longest wait is now about six seconds". That is the single-batch 5.7 s, so it was wrong when written. 18.2 s would be
-wrong for a user too: this task ships in the same release and brings that wait to 188 ms. The sentence becomes "Together
-with the change to how keys are handled during heavy output, the longest wait measured in such a flood is now about 0.2
-seconds." The file reaches this branch when `main` is merged in after Task 271, and is corrected then.
+**Correction to Task 271's changelog entry**, `changelog.d/margin-scroll-stall.toml`. It said "In the same test the
+longest wait is now about six seconds". That was the 5.7 s from a test that queued only one batch, so it was wrong when
+written. 18.2 s would be wrong for a user too: this task ships in the same release and brings that wait to 188 ms. The
+entry now says "Together with the change to how keys are handled during heavy output, the longest wait measured in such a
+flood is now about 0.2 seconds."
 
 ### Task 274 limits
 
@@ -6987,7 +6991,8 @@ taken then: the probe runs ended at 19:46:34, before the review began, and the f
   8 ms row and would be about 5% faster than 16 ms, but it doubles the key wait for output such as margins 11 to 290.
 
 **Before and after**, the shipped code with 16 ms, two alternating passes. The wait is the worst of both.
-The line-feed rows give the total time of each pass instead of a rate.
+The line-feed rows give the total time of each pass instead of a rate. Their waits before the change are limited by how
+much output the probe made, so they are minimums.
 
 | Output                                  | Longest key wait, before | After  | Throughput, before | After           |
 | --------------------------------------- | ------------------------ | ------ | ------------------ | --------------- |
@@ -7040,7 +7045,7 @@ Nothing blocking, and no fault in the code's behaviour. Each finding and what wa
 - **R4** to **R7** — the case against 33 ms, two roundings, the cost of the clock and the spread of the line-feed totals:
   corrected.
 - **R8** and **R9** — two comments were not exact: corrected.
-- **R10** — this section relies on Task 271, which must merge first.
+- **R10** — this section relies on Task 271, which had to merge first: it has (`a1987678`).
 
 ---
 
