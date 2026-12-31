@@ -22,11 +22,19 @@
 //! opening a group for a target still to run would not be told from the job's
 //! own.
 //!
+//! Coverage after loading is compared with the highest each target had in any
+//! of the earlier logs given, so that a fall is still seen on the nights after
+//! it.
+//!
 //! The command fails when the report cannot be made: the log cannot be read or
 //! holds no target, or a list cannot be written. What the report says does not
 //! change the exit code.
 
-use std::{fmt::Write as _, fs, path::Path};
+use std::{
+    fmt::Write as _,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use color_eyre::{
     eyre::{ensure, Context},
@@ -34,9 +42,9 @@ use color_eyre::{
 };
 
 use super::{
-    super::FuzzContext, coverage_falls, loaded_cov, lost_more_than_a_tenth, parse_findings,
-    parse_group_header, parse_run, parse_stat, render_table, strip_ansi, time_flags,
-    FuzzReportArgs, Run, Target, TimeFlag,
+    super::FuzzContext, loaded_cov, lost_more_than_a_tenth, parse_findings, parse_group_header,
+    parse_run, parse_stat, place, render_table, strip_ansi, time_flags, FuzzReportArgs, Run,
+    Target, TimeFlag,
 };
 
 /// The report of one step log.
@@ -47,8 +55,85 @@ struct Judgement {
     doubtful: Vec<String>,
 }
 
-/// What there is to compare coverage with: an earlier run, or why there is none.
-type Previous = std::result::Result<Run, String>;
+/// The earlier runs that coverage is compared with, and why each other log
+/// given was not used.
+#[derive(Debug, Default)]
+struct Earlier {
+    runs: Vec<Run>,
+    unused: Vec<String>,
+}
+
+impl Earlier {
+    /// Read downloaded logs.
+    fn read(paths: &[PathBuf]) -> Self {
+        let mut earlier = Self::default();
+        for path in paths {
+            match read_run(path) {
+                Ok(run) => earlier.runs.push(run),
+                Err(why) => earlier.unused.push(why),
+            }
+        }
+        earlier
+    }
+
+    /// The highest coverage after loading that target `name` had in any of the
+    /// runs, and that run; of equal figures, the run given last. A run in which
+    /// it had no figure, or 0, has nothing to offer.
+    fn highest(&self, name: &str) -> Option<(u64, &Run)> {
+        self.runs
+            .iter()
+            .filter_map(|run| {
+                let cov = loaded_cov(run, name).filter(|&cov| cov > 0)?;
+                Some((cov, run))
+            })
+            .max_by_key(|&(cov, _)| cov)
+    }
+
+    /// Whether the coverage of `name` in `run` is more than a tenth below the
+    /// highest of the earlier figures.
+    fn lost(&self, run: &Run, name: &str) -> bool {
+        self.highest(name)
+            .zip(loaded_cov(run, name))
+            .is_some_and(|((before, _), now)| lost_more_than_a_tenth(before, now))
+    }
+
+    /// What the report says about coverage, for the targets that were fuzzed.
+    fn report(&self, run: &Run, expected: &[String]) -> String {
+        let mut out = String::new();
+        if self.runs.is_empty() {
+            let why = if self.unused.is_empty() {
+                "no earlier log was given".to_owned()
+            } else {
+                self.unused.join("; ")
+            };
+            let _ = writeln!(out, "\nCoverage was not compared: {why}.");
+            return out;
+        }
+        for why in &self.unused {
+            let _ = writeln!(out, "\nEarlier log not used: {why}.");
+        }
+        let here = place(run);
+        for (target, _) in fuzzed(run, expected) {
+            let name = &target.name;
+            let Some(((before, then), now)) = self.highest(name).zip(loaded_cov(run, name)) else {
+                let _ = writeln!(
+                    out,
+                    "\n**Not compared:** `{name}` has no coverage figure in any earlier log."
+                );
+                continue;
+            };
+            if lost_more_than_a_tenth(before, now) {
+                let _ = writeln!(
+                    out,
+                    "\n**Coverage fell:** `{name}` loaded with cov {now} in {here}, more than a \
+                     tenth below its highest earlier figure, {before} in {}.",
+                    place(then),
+                );
+            }
+        }
+        out
+    }
+}
 
 /// Which group the reader is inside.
 #[derive(Clone, Copy)]
@@ -110,7 +195,23 @@ fn parse_step_log(name: &str, log: &str, expected: &[String]) -> Run {
     run
 }
 
-/// The lines for the targets the job never started or that finished no job.
+/// The targets of `expected` that were fuzzed, each with its time flag.
+fn fuzzed<'a>(
+    run: &'a Run,
+    expected: &'a [String],
+) -> impl Iterator<Item = (&'a Target, Option<TimeFlag>)> {
+    expected.iter().filter_map(|name| {
+        let target = run.targets.iter().find(|t| &t.name == name)?;
+        let flag = TimeFlag::of(target);
+        if flag.and_then(TimeFlag::not_fuzzed).is_some() {
+            return None;
+        }
+        Some((target, flag))
+    })
+}
+
+/// The lines for the targets that were not fuzzed: never started by the job,
+/// without a finished job, or without an execution.
 fn not_fuzzed(run: &Run, expected: &[String]) -> Vec<String> {
     expected
         .iter()
@@ -118,32 +219,23 @@ fn not_fuzzed(run: &Run, expected: &[String]) -> Vec<String> {
             let Some(target) = run.targets.iter().find(|t| &t.name == name) else {
                 return Some(format!("{name} was never started"));
             };
-            (TimeFlag::of(target) == Some(TimeFlag::NoJob))
-                .then(|| format!("{name} finished no job"))
+            let why = TimeFlag::of(target).and_then(TimeFlag::not_fuzzed)?;
+            Some(format!("{name} {why}"))
         })
         .collect()
 }
 
 /// The lines for the fuzzed targets that are in doubt. A target has one line: a
 /// loss of coverage comes before what is wrong with its time.
-fn doubtful(run: &Run, previous: &Previous, expected: &[String]) -> Vec<String> {
-    expected
-        .iter()
-        .filter_map(|name| {
-            let target = run.targets.iter().find(|t| &t.name == name)?;
-            // A target that finished no job has no coverage figure to lose and
-            // gets no line here: it is in the other list.
-            let flag = TimeFlag::of(target);
-            let lost = previous.as_ref().is_ok_and(|previous| {
-                loaded_cov(previous, name)
-                    .zip(loaded_cov(run, name))
-                    .is_some_and(|(before, now)| lost_more_than_a_tenth(before, now))
-            });
-            if lost {
-                return Some(format!("{name} lost coverage since the previous run"));
+fn doubtful(run: &Run, earlier: &Earlier, expected: &[String]) -> Vec<String> {
+    fuzzed(run, expected)
+        .filter_map(|(target, flag)| {
+            let name = &target.name;
+            if earlier.lost(run, name) {
+                return Some(format!("{name} lost coverage since an earlier run"));
             }
             match flag? {
-                TimeFlag::NoJob => None,
+                TimeFlag::NoJob | TimeFlag::NoExecutions { .. } => None,
                 TimeFlag::EndedEarly { .. } => {
                     Some(format!("{name} ended well before its planned time"))
                 }
@@ -155,8 +247,8 @@ fn doubtful(run: &Run, previous: &Previous, expected: &[String]) -> Vec<String> 
         .collect()
 }
 
-/// Judge a step log against the fuzz crate's targets and an earlier run.
-fn judge(name: &str, log: &str, expected: &[String], previous: &Previous) -> Result<Judgement> {
+/// Judge a step log against the fuzz crate's targets and the earlier runs.
+fn judge(name: &str, log: &str, expected: &[String], earlier: &Earlier) -> Result<Judgement> {
     let run = parse_step_log(name, log, expected);
     ensure!(
         !run.targets.is_empty(),
@@ -172,16 +264,11 @@ fn judge(name: &str, log: &str, expected: &[String], previous: &Previous) -> Res
         }
     }
     markdown.push_str(&time_flags(&run));
-    match previous {
-        Ok(previous) => markdown.push_str(&coverage_falls(previous, &run)),
-        Err(why) => {
-            let _ = writeln!(markdown, "\nCoverage was not compared: {why}.");
-        }
-    }
+    markdown.push_str(&earlier.report(&run, expected));
     Ok(Judgement {
         markdown,
         not_fuzzed: not_fuzzed(&run, expected),
-        doubtful: doubtful(&run, previous, expected),
+        doubtful: doubtful(&run, earlier, expected),
     })
 }
 
@@ -191,9 +278,8 @@ fn file_name(path: &Path) -> String {
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
-/// The earlier run in the downloaded log at `path`.
-fn read_previous(path: Option<&Path>) -> Previous {
-    let path = path.ok_or_else(|| "no earlier log was given".to_owned())?;
+/// The run in the downloaded log at `path`, or why it cannot be used.
+fn read_run(path: &Path) -> std::result::Result<Run, String> {
     let bytes = fs::read(path)
         .map_err(|error| format!("{} could not be read ({error})", path.display()))?;
     let run = parse_run(&file_name(path), &String::from_utf8_lossy(&bytes));
@@ -222,7 +308,7 @@ fn report_on(path: &Path, args: &FuzzReportArgs, expected: &[String]) -> Result<
         &file_name(path),
         &String::from_utf8_lossy(&bytes),
         expected,
-        &read_previous(args.previous.as_deref()),
+        &Earlier::read(&args.previous),
     )?;
     write_list(args.not_fuzzed.as_deref(), &judgement.not_fuzzed)?;
     write_list(args.doubtful.as_deref(), &judgement.doubtful)?;
@@ -296,20 +382,31 @@ mod tests {
             .collect()
     }
 
-    fn earlier(targets: &[(&str, u64)]) -> Run {
-        parse_run("previous.log", &downloaded(targets))
+    fn earlier(targets: &[(&str, u64)]) -> Earlier {
+        runs(&[("previous.log", targets)])
+    }
+
+    /// Earlier runs, each a log's name and its targets' coverage.
+    fn runs(logs: &[(&str, &[(&str, u64)])]) -> Earlier {
+        Earlier {
+            runs: logs
+                .iter()
+                .map(|(name, targets)| parse_run(name, &downloaded(targets)))
+                .collect(),
+            unused: vec![],
+        }
     }
 
     /// The not-fuzzed and doubtful lists of `log`.
-    fn lists(log: &str, expected: &[&str], previous: &Previous) -> (Vec<String>, Vec<String>) {
+    fn lists(log: &str, expected: &[&str], previous: &Earlier) -> (Vec<String>, Vec<String>) {
         let judgement = judge("step.log", log, &names(expected), previous).unwrap();
         (judgement.not_fuzzed, judgement.doubtful)
     }
 
     const NONE: &[&str] = &[];
 
-    fn none_given() -> Previous {
-        read_previous(None)
+    fn none_given() -> Earlier {
+        Earlier::default()
     }
 
     #[test]
@@ -334,7 +431,7 @@ mod tests {
             "step.log",
             &log,
             &names(&["a", "b", "c"]),
-            &Ok(earlier(&[("b", 1000), ("c", 1000)])),
+            &earlier(&[("b", 1000), ("c", 1000)]),
         )
         .unwrap();
         assert_eq!(
@@ -446,23 +543,42 @@ mod tests {
     }
 
     #[test]
-    fn a_fall_in_coverage_since_the_earlier_run_is_in_doubt_and_said_once() {
+    fn a_target_that_executed_nothing_was_not_fuzzed() {
+        let zero = |name: &str| group(name, 5, &[(0, 0, 2), (0, 0, 301)]);
+        let previous = earlier(&[("a", 1000), ("b", 1000)]);
+        let log = zero("a") + &healthy("b");
+        let judgement = judge("step.log", &log, &names(&["a", "b"]), &previous).unwrap();
+        // Its coverage of 0 is not a second complaint.
+        assert_eq!(judgement.not_fuzzed, ["a executed nothing"]);
+        assert_eq!(judgement.doubtful, NONE);
+        assert!(judgement
+            .markdown
+            .contains("**Executed nothing:** `a` in step.log"));
+        assert!(!judgement.markdown.contains("Coverage fell"));
+
+        let (not_fuzzed, doubtful) = lists(&(zero("a") + &zero("b")), &["a", "b"], &previous);
+        assert_eq!(not_fuzzed, ["a executed nothing", "b executed nothing"]);
+        assert_eq!(doubtful, NONE);
+    }
+
+    #[test]
+    fn a_fall_in_coverage_since_an_earlier_run_is_in_doubt_and_said_once() {
         let log = healthy("a") + &healthy("b") + &group("c", 20, &[(1, 500, 40)]);
-        let previous = Ok(earlier(&[("a", 2000), ("b", 1111), ("c", 1000)]));
+        let previous = earlier(&[("a", 2000), ("b", 1111), ("c", 1000)]);
         let judgement = judge("step.log", &log, &names(&["a", "b", "c"]), &previous).unwrap();
         // `b` lost just under a tenth; `c` also ended early, and has one line.
         assert_eq!(
             judgement.doubtful,
             [
-                "a lost coverage since the previous run",
-                "c lost coverage since the previous run"
+                "a lost coverage since an earlier run",
+                "c lost coverage since an earlier run"
             ]
         );
         // A step log has no date, so none is printed after its name.
         assert!(
             judgement.markdown.contains(
-                "**Coverage fell:** `a` loaded with cov 2000 in previous.log (2026-12-13) and 1000 \
-                 in step.log, more than a tenth less."
+                "**Coverage fell:** `a` loaded with cov 1000 in step.log, more than a tenth below \
+                 its highest earlier figure, 2000 in previous.log (2026-12-13)."
             ),
             "{}",
             judgement.markdown
@@ -472,18 +588,50 @@ mod tests {
     }
 
     #[test]
+    fn the_highest_figure_of_any_earlier_run_is_the_one_compared_with() {
+        // The fall is three runs old, and the later runs have the low figure, no
+        // figure for `a`, or 0.
+        let previous = runs(&[
+            ("run-1.log", &[("a", 2000), ("b", 1000)]),
+            ("run-2.log", &[("a", 1000), ("b", 1000)]),
+            ("run-3.log", &[("b", 0), ("e", 0)]),
+            ("run-4.log", &[("a", 0), ("b", 1000)]),
+        ]);
+        let log = healthy("a") + &healthy("b") + &healthy("d") + &healthy("e");
+        let judgement = judge("step.log", &log, &names(&["a", "b", "d", "e"]), &previous).unwrap();
+        assert_eq!(judgement.doubtful, ["a lost coverage since an earlier run"]);
+        assert!(
+            judgement.markdown.contains("2000 in run-1.log"),
+            "{}",
+            judgement.markdown
+        );
+        assert!(judgement
+            .markdown
+            .contains("**Not compared:** `d` has no coverage figure in any earlier log."));
+        assert!(!judgement.markdown.contains("`b` has no coverage"));
+        // Only ever 0 is no figure.
+        assert!(judgement.markdown.contains("**Not compared:** `e`"));
+        // Of equal figures the run given last.
+        assert_eq!(previous.highest("b").unwrap().1.name, "run-4.log");
+        assert!(previous.highest("d").is_none());
+    }
+
+    #[test]
     fn an_earlier_log_that_cannot_be_used_is_said_and_is_no_error() {
         let dir = tempfile::tempdir().unwrap();
         let garbage = dir.path().join("garbage.log");
         fs::write(&garbage, b"\xff not a log\n::group::fuzz a (5 min)\n").unwrap();
+        let good = dir.path().join("good.log");
+        fs::write(&good, downloaded(&[("a", 2000)])).unwrap();
         let missing = dir.path().join("missing.log");
-        for (path, why) in [
-            (None, "no earlier log was given"),
-            (Some(missing.as_path()), "could not be read"),
-            (Some(dir.path()), "could not be read"),
-            (Some(garbage.as_path()), "holds no fuzz target"),
+        let folder = dir.path().to_path_buf();
+        for (paths, why) in [
+            (vec![], "no earlier log was given"),
+            (vec![missing.clone()], "missing.log could not be read"),
+            (vec![folder], "could not be read"),
+            (vec![garbage.clone()], "garbage.log holds no fuzz target"),
         ] {
-            let previous = read_previous(path);
+            let previous = Earlier::read(&paths);
             let judgement = judge("step.log", &healthy("a"), &names(&["a"]), &previous).unwrap();
             assert_eq!(judgement.doubtful, NONE);
             assert!(
@@ -493,6 +641,20 @@ mod tests {
                 judgement.markdown
             );
         }
+        // Among several, the ones that can be used are.
+        let previous = Earlier::read(&[missing, good, garbage]);
+        let judgement = judge("step.log", &healthy("a"), &names(&["a"]), &previous).unwrap();
+        assert_eq!(judgement.doubtful, ["a lost coverage since an earlier run"]);
+        for said in [
+            "missing.log could not be read",
+            "garbage.log holds no fuzz target",
+        ] {
+            assert!(judgement
+                .markdown
+                .lines()
+                .any(|line| line.starts_with("Earlier log not used: ") && line.contains(said)));
+        }
+        assert!(!judgement.markdown.contains("Coverage was not compared"));
     }
 
     #[derive(Parser)]
@@ -509,6 +671,8 @@ mod tests {
     fn the_new_options_need_a_step_log_and_logs_are_needed_without_one() {
         assert!(parse(&["--step-log", "s"]).is_ok());
         assert!(parse(&["a.log", "b.log"]).is_ok());
+        let repeated = parse(&["--step-log", "s", "--previous", "a", "--previous", "b"]).unwrap();
+        assert_eq!(repeated.previous, [PathBuf::from("a"), PathBuf::from("b")]);
         assert!(parse(&[]).is_err());
         assert!(parse(&["--step-log", "s", "a.log"]).is_err());
         for option in ["--not-fuzzed", "--doubtful", "--previous"] {
@@ -526,7 +690,7 @@ mod tests {
             step_log: Some(step.clone()),
             not_fuzzed: Some(dir.join("not-fuzzed.txt")),
             doubtful: Some(dir.join("doubtful.txt")),
-            previous: None,
+            previous: vec![],
         };
         (step, args)
     }

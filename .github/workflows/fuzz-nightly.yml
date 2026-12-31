@@ -42,14 +42,16 @@
 # JUDGING THE RUN. A target that crashes is reported; a target that was never
 # fuzzed looks like one that found nothing. So the fuzz step's output is also
 # kept in a file, and after the corpus push `cargo xtask fuzz-report` judges it
-# against the fuzz targets and the previous run's log (`Fetch the previous run's
-# log`, `Judge the run`):
-#   * NOT FUZZED (never started, or finished no job): an error annotation, and
+# against the fuzz targets and the logs of earlier runs (`Fetch earlier runs'
+# logs`, `Judge the run`):
+#   * NOT FUZZED (never started, finished no job, or executed nothing because
+#     every fork job died): an error annotation, and
 #     the job fails in its last step, after the corpus is pushed and the
 #     findings are reported. Nothing was tested, so it must not pass.
-#   * DOUBTFUL (mostly loading its corpus, ended early, or coverage lower than
-#     the previous run's): a warning annotation, a line in the run summary and
-#     one in the tracking issue, once for each new line. The job passes. A
+#   * DOUBTFUL (mostly loading its corpus, ended early, or coverage more than a
+#     tenth below the highest in the earlier logs): a warning annotation, a line
+#     in the run summary and one in the tracking issue, repeated only when the
+#     issue has not said it for 14 days. The job passes. A
 #     corpus that has grown or a late start can cause this, and red nights that
 #     are normal stop being read.
 #   * The run cannot be judged: the job fails, or the check could stop running
@@ -581,14 +583,17 @@ jobs:
           export TMPDIR="${RUNNER_TEMP}/tmp"
           nix develop .#fuzz --command cargo xtask fuzz-corpus push --sandbox none
 
-      # The log of the last run that fuzzed, to compare coverage with (see
-      # JUDGING THE RUN). The newest five completed runs of `main` are tried,
-      # because a night the window step skipped holds no fuzz group. Best effort: with no
-      # file, the report says that coverage was not compared. It runs after the
-      # push so that a slow download cannot cost the corpus.
+      # The logs of the last five runs that fuzzed, to compare coverage with
+      # (see JUDGING THE RUN): against one night alone, a fall would be
+      # forgotten the night after it. The newest ten completed runs of `main`
+      # are tried, because a night the window step skipped holds no fuzz group.
+      # Best effort: each log is written whole or not at all, and what was
+      # fetched stays if a download fails or the time runs out. With none, the
+      # report says that coverage was not compared. It runs after the push so
+      # that a slow download cannot cost the corpus.
       #
       # The token is for `gh` only: no nix, cargo or xtask runs here.
-      - name: Fetch the previous run's log
+      - name: Fetch earlier runs' logs
         if: ${{ !cancelled() && steps.window.outputs.skip != 'true' && steps.pull.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 5
@@ -599,32 +604,36 @@ jobs:
         run: |
           set -euo pipefail
 
-          previous="${RUNNER_TEMP}/previous-run.log"
-          partial="${previous}.partial"
-          rm -f "${previous}" "${partial}"
+          logs="${RUNNER_TEMP}/previous-runs"
+          rm -rf "${logs}"
+          mkdir -p "${logs}"
 
           # One more than is tried, in case this run is listed.
           ids="$(gh run list --workflow fuzz-nightly.yml --branch main --status completed \
-            --limit 6 --json databaseId --jq '.[].databaseId')"
+            --limit 11 --json databaseId --jq '.[].databaseId')"
           tried=0
+          kept=0
           while IFS= read -r id; do
             case "${id}" in
               '' | *[!0-9]*) continue ;;
             esac
-            if [ "${id}" = "${RUN_ID}" ] || [ "${tried}" -ge 5 ]; then
+            if [ "${id}" = "${RUN_ID}" ] || [ "${tried}" -ge 10 ] || [ "${kept}" -ge 5 ]; then
               continue
             fi
             tried=$((tried + 1))
-            # Written whole: a failed download leaves no file to compare with.
+            partial="${logs}/${id}.partial"
             if gh run view "${id}" --log > "${partial}" \
               && grep -qE '##\[group\]fuzz [a-z0-9_]+ \([0-9]+ min\)' "${partial}"; then
-              mv "${partial}" "${previous}"
+              mv "${partial}" "${logs}/run-${id}.log"
+              kept=$((kept + 1))
               echo "comparing with run ${id}"
-              exit 0
+            else
+              rm -f "${partial}"
             fi
           done <<< "${ids}"
-          rm -f "${partial}"
-          echo "::notice::no earlier run with a fuzz log among the last ${tried}; coverage is not compared"
+          if [ "${kept}" -eq 0 ]; then
+            echo "::notice::no earlier run with a fuzz log among the last ${tried}; coverage is not compared"
+          fi
 
       # See JUDGING THE RUN. No secrets: this runs cargo and xtask.
       - name: Judge the run
@@ -637,9 +646,16 @@ jobs:
           report="${RUNNER_TEMP}/judgement.md"
           rm -f "${not_fuzzed}" "${doubtful}" "${report}"
 
+          previous=()
+          for log in "${RUNNER_TEMP}/previous-runs"/run-*.log; do
+            if [ -f "${log}" ]; then
+              previous+=(--previous "${log}")
+            fi
+          done
+
           if ! nix develop .#fuzz --command cargo xtask fuzz-report \
             --step-log "${RUNNER_TEMP}/fuzz-step.log" \
-            --previous "${RUNNER_TEMP}/previous-run.log" \
+            "${previous[@]}" \
             --not-fuzzed "${not_fuzzed}" \
             --doubtful "${doubtful}" > "${report}" \
             || [ ! -f "${not_fuzzed}" ] || [ ! -f "${doubtful}" ]; then
@@ -872,11 +888,13 @@ jobs:
             gh issue comment "${number}" --body-file "${RUNNER_TEMP}/body.md"
           fi
 
-      # The doubtful targets (see JUDGING THE RUN), each posted once: a line the
-      # open issue already has as a line of its own is left out. It runs after
-      # the sync step so that an issue created tonight is used; the list is
-      # therefore not filtered with `--search`, whose index lags behind a new
-      # issue.
+      # The doubtful targets (see JUDGING THE RUN). A line counts as told when
+      # it is a line of its own in the open issue's body or in a comment, and
+      # that text is less than 14 days old: a lasting problem is repeated every
+      # two weeks, and one that comes back with the same words is not lost. It
+      # runs after the sync step so that an issue created tonight is used; the
+      # list is therefore not filtered with `--search`, whose index lags behind
+      # a new issue.
       - name: Report doubtful targets
         if: always()
         env:
@@ -901,8 +919,12 @@ jobs:
           known="${RUNNER_TEMP}/known-issue-text-doubtful.txt"
           : > "${known}"
           if [ -n "${number}" ]; then
-            gh issue view "${number}" --json body,comments \
-              --jq '.body, (.comments[].body)' | tr -d '\r' > "${known}"
+            gh issue view "${number}" --json body,createdAt,comments \
+              | jq -r '(now - 14 * 86400) as $since
+                  | ., .comments[]
+                  | select((.createdAt | fromdateiso8601) > $since)
+                  | .body' \
+              | tr -d '\r' > "${known}"
           fi
 
           # Only lines of the shape `fuzz-report` writes are posted.

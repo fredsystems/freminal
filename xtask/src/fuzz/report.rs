@@ -24,6 +24,8 @@
 //! the report says which. A target is named, once for each log, when:
 //!
 //! * it has no stats line: it finished no job, and nothing shows that it fuzzed;
+//! * its last stats line counts no execution: every fork job died, and it was
+//!   not fuzzed;
 //! * its last stats line is before three quarters of the planned time (the
 //!   minutes in the group header, which the workflow has already scaled): it
 //!   ended early;
@@ -84,14 +86,14 @@ pub struct FuzzReportArgs {
     )]
     pub doubtful: Option<PathBuf>,
 
-    /// An earlier run's downloaded log, to compare coverage with.
+    /// An earlier run's downloaded log, to compare coverage with; repeatable.
     #[arg(
         long,
         value_name = "FILE",
         requires = "step_log",
         conflicts_with = "logs"
     )]
-    pub previous: Option<PathBuf>,
+    pub previous: Vec<PathBuf>,
 }
 
 /// One `#<execs>: cov: ... time: <T>s` line of a fork-mode run.
@@ -224,6 +226,8 @@ impl Loading {
 enum TimeFlag {
     /// No stats line: it finished no job.
     NoJob,
+    /// Stats lines that count no execution, the last of them at `time`.
+    NoExecutions { time: u64 },
     /// Its last stats line is well short of the planned time.
     EndedEarly {
         last: Stat,
@@ -244,6 +248,9 @@ impl TimeFlag {
         let Some((first, &last)) = target.stats.first().zip(target.stats.last()) else {
             return Some(Self::NoJob);
         };
+        if last.execs == 0 {
+            return Some(Self::NoExecutions { time: last.time });
+        }
         let loading = Loading::of(target, first);
         let planned = target.planned_min.saturating_mul(60);
         if last.time.saturating_mul(4) < planned.saturating_mul(3) {
@@ -269,6 +276,15 @@ impl TimeFlag {
             after,
         })
     }
+
+    /// What to say of a target that was not fuzzed at all, if that is the flag.
+    const fn not_fuzzed(self) -> Option<&'static str> {
+        match self {
+            Self::NoJob => Some("finished no job"),
+            Self::NoExecutions { .. } => Some("executed nothing"),
+            Self::EndedEarly { .. } | Self::MostlyLoading { .. } => None,
+        }
+    }
 }
 
 /// `<log> (<date>)`, or the log's name alone when it has no date.
@@ -280,8 +296,8 @@ fn place(run: &Run) -> String {
     }
 }
 
-/// A line for every target of `run` that finished no job, that ended well before
-/// its planned time, or else that spent more than half of its run loading.
+/// A line for every target of `run` that finished no job or executed nothing,
+/// that ended well before its planned time, or else that spent more than half of its run loading.
 fn time_flags(run: &Run) -> String {
     let mut out = String::new();
     let place = place(run);
@@ -293,6 +309,11 @@ fn time_flags(run: &Run) -> String {
                 out,
                 "\n**No stats line:** `{name}` in {place} finished no job, so nothing shows that \
                  it fuzzed.",
+            ),
+            Some(TimeFlag::NoExecutions { time }) => writeln!(
+                out,
+                "\n**Executed nothing:** `{name}` in {place} counted no execution up to its last \
+                 stats line at {time} s, so it was not fuzzed.",
             ),
             Some(TimeFlag::EndedEarly {
                 last,
@@ -449,14 +470,20 @@ fn parse_stat(text: &str) -> Option<Stat> {
     })
 }
 
-/// `fuzz <name> (<N> min)` after the group marker. A name is lower-case
-/// letters, digits and underscores, as a cargo-fuzz target's is; it is printed
-/// into the report, so anything else makes this no target group.
+/// Whether `name` may be a target's: lower-case letters, digits and
+/// underscores. A name is printed into the report and the lists, so nothing else
+/// is taken from a log.
+fn is_target_name(name: &str) -> bool {
+    let allowed = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_';
+    !name.is_empty() && name.bytes().all(allowed)
+}
+
+/// `fuzz <name> (<N> min)` after the group marker. A name that is not
+/// [`is_target_name`] makes this no target group.
 fn parse_group_header(header: &str) -> Option<(String, u64)> {
     let rest = header.strip_prefix("fuzz ")?;
     let (name, tail) = rest.split_once(" (")?;
-    let is_name = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_';
-    if name.is_empty() || !name.bytes().all(is_name) {
+    if !is_target_name(name) {
         return None;
     }
     Some((name.to_owned(), number_after(tail, "")?))
@@ -1106,6 +1133,33 @@ mod tests {
                 "\n**No stats line:** `consumer_work` in night.log (2026-12-13) finished no job, so \
                  nothing shows that it fuzzed.\n",
                 "{load:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_target_that_executed_nothing_is_named() {
+        let run = one_target(20, None, &[(0, 2), (0, 601)]);
+        assert_eq!(
+            time_flags(&run),
+            "\n**Executed nothing:** `consumer_work` in night.log (2026-12-13) counted no \
+             execution up to its last stats line at 601 s, so it was not fuzzed.\n"
+        );
+        assert!(render_report(&[run]).contains("**Executed nothing:**"));
+        // One job that ran something is enough.
+        assert!(!time_flags(&one_target(4, None, &[(0, 2), (9, 240)])).contains("nothing"));
+    }
+
+    /// A target whose name the report does not accept would read as never
+    /// started every night.
+    #[test]
+    fn every_fuzz_target_has_a_name_the_report_accepts() {
+        let targets = super::super::FuzzContext::discover().unwrap().targets;
+        for name in targets {
+            assert!(
+                is_target_name(&name) && name.len() <= 64,
+                "rename fuzz target `{name}`: `fuzz-report` and the nightly job accept only \
+                 lower-case letters, digits and `_`, at most 64 of them"
             );
         }
     }

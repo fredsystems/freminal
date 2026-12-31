@@ -8731,7 +8731,7 @@ What:
    one compressed block into the next would have both unpacked again for every such block on the row.
 3. `extract_text` and `extract_block_text` make one `RowReader` for the whole walk and pass it to
    `write_selected_cells`, `write_selected_cells_with_blocks`, `write_block_once` and `wrapped_row_padding`, which
-   read other rows through it. Nothing on these paths calls `row_cells_for_read`.
+   read other rows through it.
 4. The held-back check "selection text of packed scrollback".
 
 Deliverable: the fix; the check, shown failing on the old code; tests that the copied text of live, compacted and
@@ -8832,10 +8832,16 @@ Deliverable: the workflow; a run of the changed shell on made-up logs for each o
 
 Verification: the four cases here, then the first nightly run after the merge.
 
-**Done (2026-12-31), except for the first nightly run.** The committed scripts were run on twenty made-up nights, with
+**Done (2026-12-31), except for the first nightly run.** The scripts were run on made-up nights, with
 stand-ins for `gh` and `nix` and the real `fuzz-report`; the way Actions itself treats a failed step was imitated. The
 fetch and the judging come after the corpus push, so that a slow download cannot cost the corpus. Only runs of `main`
 are compared with.
+
+**Changed after a review (2026-12-31).** A target whose fuzz jobs all die at the start still prints stats lines, and
+counted as fuzzed; one that executed nothing now fails the job. Coverage is compared with the highest of up to five
+earlier runs, not only the last, and the issue is told again about a doubt it has not mentioned for 14 days.
+**Accepted limit:** a drop is forgotten once all five earlier runs have it. By then the issue and five nights' warnings
+have said it; remembering longer would need a stored baseline.
 
 Prohibitions: the pull and push steps keep the only token for the corpus; the trigger stays `workflow_dispatch` alone.
 
@@ -8852,8 +8858,23 @@ What: the timings in the table above taken again on a quiet machine, five runs e
 `DESIGN_DECISIONS.md` if 276.5's choice of flag is to outlive this plan; a `reviewer` pass over the branch; full
 verification.
 
-**Fuzzing decision.** The two scaling checks cover both faults, and `fuzz-replay` runs them on every pull request. No
-new target: copying needs a selection, which no program in the terminal can make.
+### Task 276 cleanup entries
+
+- **276.C1 — GUI tests that take most of the time limit.**
+  - **Found:** 2026-12-31, when the commit hook's run stopped
+    `live_window::tests::covered_dialogs::a_prompt_over_a_focused_menu_entry_leaves_it_alone` at the 120 s limit, at a
+    load of about 100 to 130 on 32 threads.
+  - **Cause:** not a hang. One test goes through every combination of entry, prompt, moment and key, and builds a window
+    for each: 15 to 21 s of processor time on one thread, 22 to 33 s alone. At four times the load it does not fit.
+    Seven more tests of the `freminal` crate took 57 to 98 s in that run.
+  - **Impact:** a commit or a CI run can fail for no fault of its own on a busy machine.
+  - **Fix:** split such a test by its outer cases, so that they run side by side, or build the window once for a group.
+    Not a longer limit and not a retry.
+  - **Verification:** the same combinations are still covered, and no test of the crate uses more than 5 s of processor
+    time.
+  - **Scheduled:** v0.14.0, after Task 262, which works in the same files. Not part of this task's branch.
+
+**Fuzzing decision.** The two scaling checks cover both faults, and `fuzz-replay` runs them on every pull request.
 
 **Dependencies:** Task 269 (its scaling tests). **Scope:** Medium. **Owner:** Task 269's lead.
 
