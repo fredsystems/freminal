@@ -6250,8 +6250,8 @@ source. Their blind spot is bulk byte operations, where an in-code counter is th
      the row keys the GUI passes, equal those from a new cache with no keys. That catches a line drawn
      stale because a key or hash failed to change. `ShapedLine` has no `PartialEq`, but its fields are
      public, so the comparison is written in the fuzz crate. **Oracle, cost:** counted work at most a
-     fixed amount plus a multiple of the cells and bytes held. Task 270's stall was here, and the
-     counter comparison above shows these counters see it.
+     fixed amount plus a multiple of the cells and bytes held. This does not see Task 270's
+     stall (see 269.4's results).
   2. _Search matching._ **Oracle, correctness:** for a plain, case-sensitive query, the matches equal
      those of a simple search over the same rows. **Oracle, cost:** as above. The query is typed by the
      user, not sent by a program; only the text is hostile.
@@ -6434,6 +6434,23 @@ cost.
 - **Speed:** the full pipeline managed about 2 executions per second in the audit on 64 KB inputs,
   and a direct call thousands. Expanded size is capped so the target stays above 100 per second.
 
+**Done (2026-12-30), with two things it does not do.** Two ten-minute runs found nothing. Every oracle
+was seen to fail on a planted fault, next to a control that passed: a stale line, a search missing a cell,
+quadratic work in shaping and in search, and link text counted once per row.
+
+- **It does not catch Task 270's shaping stall.** Run against the crates from before that task, the link
+  cost in shaping counted 7 times today's and stayed inside what ordinary inputs reach. Hashing and
+  comparing text run in library code the counter does not see, and a link here is at most 32 KiB. Task
+  270's own tests are the guard. The memory oracle does catch the old copies of link text in scrollback:
+  821,583 bytes where today's code holds 1,115.
+- **It runs at 51 to 67 executions a second, not 100,** on a machine shared with other work. An empty
+  input costs 4 ms, mostly reading the counters. The two ways to 100 were counting only some steps, or
+  an expansion cap so low that the memory oracle missed the fault above. The checks were kept.
+
+Nothing in the GUI crate was made more visible or changed. No other target compiles it, but the
+required `fuzz-replay` job now does, once. A clean build of this target takes 192 s, and of
+`terminal_state` 76 s.
+
 #### 269.5 — Counted assertion and growth feedback in `terminal_state`
 
 The snapshot assertion landed with 269.2. What remains is one experiment: publish the logarithm of the work done
@@ -6442,10 +6459,32 @@ counts as new coverage. That needs no `unsafe`, unlike libFuzzer's extra counter
 found input shape to be the constraint, and this is the only item that addresses it for existing
 targets. Kept only if, over equal runs, it grows inputs the plain target does not.
 
+**Dropped (2026-12-30): it showed no benefit.** The target ran against the emulator from before Task 268,
+whose quadratic a 20-byte input reaches: a URL ending in `)`, then `ESC [ 9999 b`. That input fails the
+work limit there (100,806,209 against 48,078,000) and passes on today's code. **None of 48 runs found
+it:**
+
+| Runs of each kind | Inputs per run | Kinds compared                                                             |
+| ----------------- | -------------- | -------------------------------------------------------------------------- |
+| 6                 | 40,000         | Plain; growth feedback; `REP` counts in the dictionary; both               |
+| 4                 | 150,000        | Plain; growth; dictionary; `REP` seeds alone, with growth, with dictionary |
+
+The `REP` seeds were one changed byte from the failing input. Growth with those seeds held the two largest
+counts of all (11.8 and 7.6 million; 4.6 million was the most elsewhere), but its other two runs were
+ordinary and none reached the limit, so four runs cannot tell that from chance. What this shows is how
+rarely a run of this length makes one particular change, **so a fault of this kind is caught by an input
+that names it (269.3's shapes, 269.4's tokens and the seed below), not by waiting for the fuzzer.** Nightly
+runs are longer and start from a larger corpus; this says nothing about those.
+
 #### 269.6 — Seeds and dictionary
 
 URL schemes, `REP` and repeated characters for `ansi.dict` and `terminal_state`. Task 268 adds its
 own hostile benchmark and URL seed; nothing here repeats them.
+
+**Done (2026-12-30).** Three seeds: `url_closers_from_rep`, the 20-byte input above, which fails on the code
+from before Task 268, as that task's own seeds do not; and long runs of a letter and of a wide character.
+The dictionary gains `REP` with a count, which it had only without one. The runs above did not show the
+count helping; it is there because 9,999 is hard to reach by mutation and one entry costs nothing.
 
 #### 269.7 — Seeds that no longer decode
 
