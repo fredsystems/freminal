@@ -5258,7 +5258,10 @@ which reads the installed fonts, although `DESIGN_DECISIONS.md` says font tests 
 - **Fix:** split each into tests that run in parallel and together cover the same cases. No longer limit
   and no fewer cases.
 - **Verified by:** the case count before and after, and the time of the slowest part, alone and loaded.
-- **Scheduled:** this task, directly after `262.C1`.
+- **Status: done (2026-12-31).** Six tests of 9 cases each, one per menu entry and prompt, and one icon
+  test per font family. The 54 cases and the icon counts are unchanged. Alone, at load about 50, each
+  menu part takes about 2 s. The slowest part is the proportional icons: 4 to 14 s alone, depending on
+  the load, and up to 19 s in a full run.
 
 **Open for the maintainer (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already

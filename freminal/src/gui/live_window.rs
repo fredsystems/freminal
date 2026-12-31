@@ -4413,31 +4413,59 @@ mod tests {
             assert!(!context_menu_open(live), "afterwards: {context}");
         }
 
-        #[test]
-        fn a_prompt_over_a_focused_menu_entry_leaves_it_alone() {
+        /// Every time and key for one focused entry under one cover.
+        fn a_prompt_leaves_the_focused_entry_alone(entry: Entry, cover: Cover) {
             let mut failures = Vec::new();
-            for entry in ENTRIES {
-                for cover in COVERS {
-                    for when in WHENS {
-                        for (key, modifiers) in KEYS {
-                            let context = format!(
-                                "{entry:?} under {cover:?} {when:?}: {key:?} {modifiers:?}"
-                            );
-                            let mut live = with_context_menu();
-                            focus_entry(&mut live, entry.label());
-                            live.keys_sent();
-                            under_prompt(&mut live, cover, when, key_events(key, modifiers));
-                            assert_eq!(per_pane(&live), nothing(), "{context}");
-                            if done(&live) == NOTHING_DONE {
-                                then_the_entry_works(&mut live, entry, &context);
-                            } else {
-                                failures.push(format!("{context}: {:?}", done(&live)));
-                            }
-                        }
+            for when in WHENS {
+                for (key, modifiers) in KEYS {
+                    let context =
+                        format!("{entry:?} under {cover:?} {when:?}: {key:?} {modifiers:?}");
+                    let mut live = with_context_menu();
+                    focus_entry(&mut live, entry.label());
+                    live.keys_sent();
+                    under_prompt(&mut live, cover, when, key_events(key, modifiers));
+                    assert_eq!(per_pane(&live), nothing(), "{context}");
+                    if done(&live) == NOTHING_DONE {
+                        then_the_entry_works(&mut live, entry, &context);
+                    } else {
+                        failures.push(format!("{context}: {:?}", done(&live)));
                     }
                 }
             }
             assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        /// One test per entry and cover, so that they run in parallel. The
+        /// same list builds a `match` over every pair, so a new entry or cover
+        /// does not compile until it has a test here.
+        macro_rules! a_test_per_entry_and_cover {
+            ($($name:ident: $entry:ident under $cover:ident;)+) => {
+                $(
+                    #[test]
+                    fn $name() {
+                        a_prompt_leaves_the_focused_entry_alone(Entry::$entry, Cover::$cover);
+                    }
+                )+
+
+                const _: fn(Entry, Cover) -> &'static str = |entry, cover| match (entry, cover) {
+                    $((Entry::$entry, Cover::$cover) => stringify!($name),)+
+                };
+            };
+        }
+
+        a_test_per_entry_and_cover! {
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_select_all_close:
+                SelectAll under Close;
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_select_all_paste:
+                SelectAll under Paste;
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_select_all_broadcast:
+                SelectAll under Broadcast;
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_paste_close:
+                Paste under Close;
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_paste_paste:
+                Paste under Paste;
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_paste_broadcast:
+                Paste under Broadcast;
         }
 
         #[test]
