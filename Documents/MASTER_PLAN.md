@@ -1150,7 +1150,7 @@ Update this section as tasks complete:
 | 208  | 2026-12-31 | 2026-12-31 | cache live; closure 2,516 -> 145 MB; first push + 12 s install check; PRs #784, #786                      |
 | 80   | 2026-12-30 | 2026-12-31 | 80.1-80.5, C1-C2, R80.1-R80.15; a mode per pane, by preset or toggle; PR #779 (`91ddb587`)                |
 | 82   | 2026-12-31 |            | hints mode; R82.1-R82.10 ruled at recon; detectors first, fuzz target after Task 269                      |
-| 275  | 2026-12-31 |            | freeze measured at 22.3-33.6 s before any fix; R275.2-R275.5; absorbs 274.C1                              |
+| 275  | 2026-12-31 |            | freeze 33.3 s -> 0.13 s, drain time unchanged; R275.1-R275.6; C1-C2                                       |
 | 277  | 2026-12-31 | 2026-12-31 | docs excluded from the whole-workspace hook; R277.1-R277.5; 277.C2 accepted; PR #784                      |
 | 278  | 2026-12-31 |            | vergen emits four groups, only GIT_DESCRIBE is read; CPU_FREQUENCY varies; absorbs B.145                  |
 | 262  | 2026-12-31 |            | 262.1 (Settings chrome font, R261.9, R79.4) ahead of the rest, which waits on rulings; Q262.1, C1         |

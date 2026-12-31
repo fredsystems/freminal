@@ -1,0 +1,135 @@
+diff --git a/freminal/src/gui/pty.rs b/freminal/src/gui/pty.rs
+index 41aebebb..eb879d75 100644
+--- a/freminal/src/gui/pty.rs
++++ b/freminal/src/gui/pty.rs
+@@ -885,0 +886,2 @@ fn finish_before_pane_ends(emulator: &mut TerminalEmulator) {
++static P_DRAIN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
++
+@@ -3014,0 +3017 @@ fn spawn_pty_consumer_thread(
++                            let (p_q, p_t, mut p_n, mut p_b) = (pty_read_rx.len(), std::time::Instant::now(), 0usize, 0usize);
+@@ -3015,0 +3019 @@ fn spawn_pty_consumer_thread(
++                                p_n += 1; p_b += read.read_amount;
+@@ -3023,0 +3028 @@ fn spawn_pty_consumer_thread(
++                            *P_DRAIN.lock().unwrap() = format!("exit_arm: queued={p_q} applied={p_n} bytes={p_b} drain={:.3}s", p_t.elapsed().as_secs_f64());
+@@ -9839,0 +9845,121 @@ mod tests {
++    /// name:size:bytes:policy:opost
++    #[cfg(unix)]
++    #[test]
++    #[ignore = "probe"]
++    fn probe_exit() {
++        use std::time::{Duration, Instant};
++        let spec = std::env::var("WORK").unwrap();
++        let p: Vec<&str> = spec.split(':').collect();
++        let (w, h) = p[1].split_once('x').unwrap();
++        let (w, h): (usize, usize) = (w.parse().unwrap(), h.parse().unwrap());
++        let bytes: usize = p[2].parse().unwrap();
++        let policy = if p[3] == "hold" { PaneExitPolicy::Hold } else { PaneExitPolicy::Close };
++        let dir = std::env::temp_dir();
++        let base = format!("{}/freminal-275-{}", dir.display(), std::process::id());
++        let mut data = String::new();
++        if p[0] != "seq" {
++            for _ in 0..h { data.push_str(&"abcdefghij".repeat(w / 10 - 1)); data.push_str("\r\n"); }
++        }
++        if p[0] == "blockhalf" { for row in 1..=h { data.push_str(&format!("\x1b[{row};{}H\x1b]66;w=1;x\x1b\\", w - 5)); } }
++        match p[0] {
++            "lfhalf" | "blockhalf" => data.push_str(&format!("\x1b[?69h\x1b[1;{}s\x1b[{h};20H", w / 2)),
++            "lfwide" => data.push_str(&format!("\x1b[?69h\x1b[11;{}s\x1b[{h};20H", w - 10)),
++            _ => {}
++        }
++        if p[0] == "seq" { let mut n = 0; while data.len() < bytes { n += 1; data.push_str(&format!("{n}\n")); } }
++        else { data.push_str(&"\n".repeat(bytes)); }
++        data.push_str("\x1b[?69lLASTLINE\r\n");
++        std::fs::write(&base, &data).unwrap();
++        let raw = if p[4] == "raw" { "stty -opost;" } else { "" };
++        let script = format!("{raw} cat {base}; date +%s%N > {base}.end");
++        let command = [String::from("/bin/sh"), String::from("-c"), script];
++        let args = <Args as clap::Parser>::parse_from(["freminal"]);
++        let started = Instant::now();
++        let ch = spawn_pty_tab(
++            &args, 10_000,
++            PtyTabInitialState {
++                theme: (&freminal_common::themes::CATPPUCCIN_MOCHA).into(),
++                url_detection: UrlDetection::Disabled,
++                cursor_style: freminal_common::cursor::CursorVisualStyle::default(),
++                host_capabilities: HostCapabilities::default(),
++                file_transfer_password: None,
++                color_scheme: ColorScheme::Dark,
++                word_characters: Arc::default(),
++                background_transparency: freminal_common::colors::BackgroundTransparency::default(),
++            },
++            &Arc::new(OnceLock::new()),
++            SpawnSize { terminal: FreminalTerminalSize { width: w, height: h, pixel_width: w * 7, pixel_height: h * 15 }, cell_px: (7, 15) },
++            PtyTabConfig {
++                spawn: PaneSpawnChoice { program: PaneProgram::Command(&command), exit_policy: policy },
++                cwd: Some(&dir), shell_override: None, extra_env: None,
++                recording_swap: RecordingSwap::default(), recording_pane_id: 0,
++                term_program: TermProgramEnv::Omit, sudo_terminfo: SudoTerminfo::Unchanged, term: TermName::default(),
++            },
++        ).unwrap();
++        // Watch publishes; ask a question (a search copy) all the time.
++        let mut last = ch.arc_swap.load_full();
++        let (mut last_pub, mut gap, mut gap_at) = (Instant::now(), Duration::ZERO, Duration::ZERO);
++        let (mut asked, mut wait): (Option<Instant>, Duration) = (None, Duration::ZERO);
++        let death;
++        loop {
++            if asked.is_none() { ch.input_tx.send(InputEvent::RequestSearchBuffer).unwrap(); asked = Some(Instant::now()); }
++            if ch.search_buffer_rx.try_recv().is_ok() { wait = wait.max(asked.take().unwrap().elapsed()); }
++            let now = ch.arc_swap.load_full();
++            if !Arc::ptr_eq(&now, &last) {
++                if last_pub.elapsed() > gap { gap = last_pub.elapsed(); gap_at = started.elapsed(); }
++                last = now; last_pub = Instant::now();
++            }
++            if let Ok(d) = ch.pty_dead_rx.try_recv() { death = d; break; }
++            if std::env::var("DROP").is_ok() && std::fs::metadata(format!("{base}.end")).and_then(|m| m.modified()).is_ok_and(|m| m.elapsed().is_ok_and(|e| e > Duration::from_millis(1500))) {
++                // The user closes the pane 1.5 s after the program ended.
++                drop(ch);
++                let closed = Instant::now();
++                let alive = || std::fs::read_dir("/proc/self/task").unwrap().filter_map(Result::ok)
++                    .any(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.starts_with("freminal-pty-co")));
++                while alive() { std::thread::sleep(Duration::from_millis(5)); }
++                println!("EXIT closed by the user: its thread ran on for {:.3}s", closed.elapsed().as_secs_f64());
++                return;
++            }
++            std::thread::sleep(Duration::from_micros(500));
++        }
++        let total = started.elapsed();
++        if let Some(a) = asked { wait = wait.max(a.elapsed()); }
++        let dead = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
++        let end: u128 = std::fs::read_to_string(format!("{base}.end")).unwrap().trim().parse().unwrap();
++        let text = visible_text(&ch.arc_swap.load_full());
++        println!("EXIT {spec} total={:.2}s program_end_to_pane_end={:.3}s longest_no_update={:.3}s (at {:.2}s) longest_question={:.3}s | {} last_line={} death={death:?}",
++            total.as_secs_f64(), (dead.as_nanos() - end) as f64 / 1e9, gap.as_secs_f64(), gap_at.as_secs_f64(), wait.as_secs_f64(),
++            super::P_DRAIN.lock().unwrap(), text.contains("LASTLINE"));
++        let _ = std::fs::remove_file(&base); let _ = std::fs::remove_file(format!("{base}.end"));
++    }
++
++    #[test]
++    #[ignore = "probe"]
++    fn probe_consent() {
++        use freminal_common::host_capabilities::{HostCapabilities, KittyFileTransmission};
++        use std::time::{Duration, Instant};
++        // One pass with the flood behind the request, one without the request.
++        for ask in [false, true] {
++            let (mut emu, _w) = TerminalEmulator::new_headless(None);
++            emu.handle_resize_event(300, 120, 8, 16);
++            emu.internal.handler.set_host_capabilities(HostCapabilities { kitty_file_transmission: KittyFileTransmission::Ask, ..HostCapabilities::default() });
++            for _ in 0..120 { emu.handle_incoming_data(("abcdefghij".repeat(29) + "\r\n").as_bytes()); }
++            emu.handle_incoming_data(b"\x1b[?69h\x1b[1;150s\x1b[120;20H");
++            let (tx, rx) = unbounded::<PtyRead>();
++            if ask {
++                let request = format!("\x1b_Ga=T,t=f,f=32,s=1,v=1,i=7;{}\x1b\\", freminal_common::base64::encode(b"/nonexistent/image.png"));
++                tx.send(pty_read(&request)).unwrap();
++            }
++            for _ in 0..100 { tx.send(pty_read(&"\n".repeat(4096))).unwrap(); }
++            let t = Instant::now();
++            let mut n = 0;
++            drain_pty_reads(rx.recv().unwrap(), &rx, READ_BATCH_TIME_LIMIT, || t.elapsed(), |r| { n += 1; emu.handle_incoming_data(&r.buf[..r.read_amount]); });
++            let batch = t.elapsed();
++            let held = emu.has_deferred_output();
++            let t = Instant::now();
++            emu.finish_deferred_output();
++            println!("CONSENT ask={ask} reads_in_batch={n} batch={batch:?} held={held} resume={:.3}s", t.elapsed().as_secs_f64());
++            let _ = Duration::ZERO;
++        }
++    }
++

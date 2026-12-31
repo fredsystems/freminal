@@ -1,0 +1,17 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "A pane no longer freezes when its program ends while slow output is still being drawn."
+prs = [794]
+details = """
+When a program ended after printing much output that is slow to draw, such as very many line feeds between left and
+right margins, its pane could stand still for over 20 seconds before it closed or showed that the program had ended.
+It now keeps scrolling, can be searched and can be closed while the rest is drawn. A pane that you close in that time
+stops at once instead of working on out of sight. If a recording is on, output that was not yet drawn when you close the
+pane is then left out of it, as it already was when closing a pane whose program is still running.
+
+If the program left a background job behind that keeps printing slow output, the pane can take about twice as long to
+close or to show that the program has ended. You can still scroll it and close it in that time.
+
+The same kind of pause could follow your answer to a question about reading an image file, when the program had gone on
+printing meanwhile. That output is now drawn step by step too.
+"""

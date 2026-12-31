@@ -8625,29 +8625,264 @@ Nothing blocking, and no fault in the code's behaviour. Each finding and what wa
 
 ## Task 275 — A Pane Freezes When Its Program Ends During a Flood
 
-**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. Stub: not decomposed.
+**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. Reproduced and timed on 2026-12-31.
 
 **The fault.** When a program ends, `drain_after_child_exit` (`freminal/src/gui/pty.rs`) applies every read already queued
 in one go, with no time limit, no publish and no input in between. For output that is slow to apply, the pane stands
 still until that is done, and only then closes or shows that the program ended. Task 274 does not cover it: its limit is
 on the batches of a running program.
 
-**How long.** Up to 256 reads can be queued (`PTY_READ_QUEUE_CAPACITY`). For line feeds between margins 1 and 150 of a
-300x120 screen that is about 23 s, and about 35 s with a text sizing block on each row. **Both are calculated, not
-measured** (256 reads at the measured 90 and 137 ms). The fault was found by reading and has not been reproduced. By the
-same arithmetic ordinary output takes about 30 ms.
+**How long.** First calculated from the code (256 queued reads at 90 and 137 ms: 23 and 35 s), then **measured** at 22.3
+to 22.7 s and 33.6 s. See "Task 275 reproduction".
 
 **Why it is so today.** On purpose: a held pane must keep its program's last lines, so everything queued is applied. The
 one-second limit on output that arrives later (`EXIT_DRAIN_TOTAL`) does not apply to it.
 
-**Approach, not ruled.** Publish and serve input between batches limited as in Task 274, and still apply every read.
-Settle at activation: what keys do once the program has gone (closing the pane is the one that matters), and that the
-pane does not look ended before its last output is in.
+### Task 275 reproduction
 
-**Verification.** First reproduce and time it. Then a consumer-thread test with a limit of zero that sees publishes while
-the queue drains, the existing exit tests unchanged, and a test that a held pane keeps its last line.
+A real program under `/bin/sh`, the real reader thread and the production consumer loop, with no window. The program
+fills a 300x120 screen, sets the margins, prints line feeds, prints a last line and ends. The probe watched the published
+snapshots and kept asking the pane a question (a copy of its text for the search). AMD Ryzen 9 9950X, Linux 7.4.0, on
+`main` at `91ddb587`; CPU pressure under 2% as each run started. The probe is not part of the test suite; it is kept in
+`assets/profiling/exit-drain/`.
+
+| Output                                                               | Runs | Longest time with no update and no answer |
+| -------------------------------------------------------------------- | ---- | ----------------------------------------- |
+| Line feeds, margins 11 to 290                                        | 2    | 5.2 s                                     |
+| Line feeds, margins 1 to 150                                         | 4    | 22.3 to 22.7 s                            |
+| The same, with line breaks as a terminal normally sends them (CR LF) | 1    | 10.0 s                                    |
+| Margins 1 to 150 with a text sizing block a row                      | 1    | 33.6 s                                    |
+| Plain lines, 20 MB, 200x50                                           | 2    | 2 ms or less                              |
+
+- **Left out, for load:** one run with margins 11 to 290 (12.0 s) and two with blocks (48.4 and 36.3 s). Other work
+  started on the machine during those passes. The block figure therefore rests on one quiet run.
+- **The queue was full (256 reads) each time it froze,** and 258 to 262 reads were applied in one go. The last line was
+  always on screen at the end, with a pane that closes and with one that is held.
+- **Ordinary output does not freeze.** The queue is empty by the time the program has ended, so the pane ends by the
+  other route, the closed read channel, and never enters this drain.
+- **A pane the user closes meanwhile keeps working out of sight:** its thread ran on for 21 s, because the drain never
+  looks at its input.
+
+### Task 275 findings
+
+- **A second drain loop is not needed.** `drain_after_child_exit` exists only because the main loop stops being a loop
+  once the child has ended. If the end of the child is instead remembered and the main loop goes on, the batches of
+  Task 274, the publish after each and the turn for waiting input all apply as they are. Two things are new: how many of
+  the reads queued at the exit are still to be applied, and the two waits that follow them (200 ms of silence, one second
+  in all). `drain_after_child_exit` then goes, and so does one of the two copies of the code that ends the pane.
+- **Input must be handled as for an ended child during the drain.** Otherwise a key pressed then would count as input
+  the program received (`ChildInput::Received`), which decides whether a restored session is saved.
+- **No wait is shared with Task 273 or `B.130`** (read, not run). The drain waits only on its own read channel and always
+  with a limit. Recording from it uses `try_send` and never waits for the disk. It learns of the child's end from
+  the thread that waits for the process, not from the end of a pipe.
+- **A related fault, `275.C1`,** below.
+
+### Task 275 rulings
+
+- **`R275.1`** (maintainer) — the task ships in v0.14.0.
+- **`R275.2`** (orchestrator) — the main loop finishes the drain. There is no second drain loop. **This removes a duplicate
+  on purpose:** `drain_after_child_exit` and one of the two copies of the code that ends a pane go away.
+- **`R275.3`** (orchestrator) — all output is kept. The drain takes as long as before, but the pane scrolls, takes input and
+  can be closed. Dropping the rest would lose it from the scrollback of a held pane, which the user kept open to read it,
+  and from a recording.
+- **`R275.4`** (orchestrator) — `275.C1` is fixed in this task, in a commit of its own.
+- **`R275.5`** (orchestrator) — when the user closes a pane during the drain, the rest of its output may go unrecorded. It
+  was recorded before. Closing a running pane already works that way. The changelog must say it in users' terms.
+- **`R275.6`** (orchestrator) — four comments in `freminal-terminal-emulator` and one sentence in
+  `KITTY_PROTOCOL_REFERENCE.md` said that nothing can hold an ended program's output again. They are corrected here, prose
+  only. The cost of the second round (a background job can about double the drain) goes in the changelog too.
+
+**The drain waits only on its own output queue, always with a limit, and recording from it never waits for the disk.** So
+this is not `B.130`, and the two must not be merged.
+
+### Task 275 subtasks
+
+In order, one commit each.
+
+#### 275.1 — Reproduce and time the freeze
+
+- _Done:_ `d0c01dac`. See "Task 275 reproduction".
+
+#### 275.2 — End a batch once output is held (`275.C1`)
+
+- _Done:_ `5c819801`.
+- _Scope:_ `freminal/src/gui/pty/read_batch.rs`, and the read arm and tests in `freminal/src/gui/pty.rs`.
+- _What:_ the `sink` of `drain_pty_reads` returns the emulator's `InputHold` after the read it applied. `Held` ends the
+  batch, so no further read is taken off the queue. This is the same question `read_arm_for` asks before each wait.
+- _Deliverable:_ the change; a fake-sink test that a hold ends the batch and leaves the rest queued in order; and a
+  consumer-thread test with an image-file request, showing that the reads behind it stay on the channel.
+- _Verification:_ `cargo xtask test`, clippy, `check-docs`, `cargo machete`; each new test shown to fail with the check
+  removed.
+- _Prohibitions:_ no change to what is held or for how long; nothing outside the two files.
+
+#### 275.3 — The main loop finishes the output of an ended program
+
+- _Done:_ `8bb72144`, and `fix: 275.3 -- review` for what the review found.
+- _Scope:_ `freminal/src/gui/pty.rs` and a new module `freminal/src/gui/pty/exit_drain.rs`.
+- _What:_
+  - `ExitDrain` holds the exit status, how many of the reads queued at the exit are still to be applied, and the two
+    limits that start once those are applied: `EXIT_DRAIN_IDLE` with no read, and `EXIT_DRAIN_TOTAL` in all. It takes
+    the time as an argument, so its tests need no real time.
+  - The child-exit arm calls `finish_before_pane_ends`, sets `child_life` to `Ended`, replaces `child_exit` by a channel
+    that never yields, starts the `ExitDrain` and goes back to the loop. It applies nothing itself.
+  - While an `ExitDrain` is active the loop works as before: timed batches, a publish after each, one turn for waiting input.
+    Input is handled as for an ended child, so a key does not count as input the program received.
+  - The drain is over when the total limit has passed, when the idle limit has passed **and** the queue is empty, or when
+    the read channel closes. It is never over while a read queued at the exit is still to be applied.
+    (After the review: nor while one that was waiting when those were done is. The two limits start after both rounds.)
+  - The pane ends in one place in the loop, for the closed read channel and for the finished drain, with the same steps
+    in the same order as today for each `PaneExitPolicy`. (One step moved: a held pane whose read channel closes now
+    waits up to 500 ms for the exit status before it finishes held output, not after. The reader has ended by then.)
+  - `drain_after_child_exit` goes away.
+- _Deliverable:_ the change and the tests under "Verification" below.
+- _Verification:_ as 275.2.
+- _Prohibitions:_ no read queued at the exit is dropped; no change to the two limits, to `PaneDeath` or to what a held
+  pane shows; no `bool` parameter; no new `#[allow]`; nothing outside the scope.
+
+#### 275.4 — Measure again, changelog, review
+
+- _Done:_ measured on 2026-12-31. See "Task 275 measurements".
+- _Scope:_ this section, `Documents/MASTER_PLAN.md` (this task's rows) and `changelog.d/`.
+
+**Verification.** The probe above, before and after, for every row. Tests of the real consumer thread with all of its
+channels filled before it starts, so that no outcome depends on speed:
+
+- input is served between the reads applied after the program has ended;
+- a pane whose input channel closes during the drain ends its thread without applying the rest;
+- a key that arrives during the drain is not counted as input the program received;
+- every read queued at the exit is applied, for both exit policies, and a held pane shows its last line;
+- a snapshot is published for the reads applied after the program has ended;
+- output of an ended program is not held after the image-file policy changes.
+
+**Break-checks**, each alone and restored afterwards, over the `freminal` tests:
+
+| Break                                                           | Tests that fail                           |
+| --------------------------------------------------------------- | ----------------------------------------- |
+| Output that is held does not end a batch                        | 3                                         |
+| The whole queue is applied at the exit, as before               | 2: input between the reads; a closed pane |
+| Waiting input gets no turn during the drain                     | 3: the two above; a key during the drain  |
+| A closed input channel is ignored during the drain              | 1: a closed pane                          |
+| Input is handled as for a running program                       | 1: a key during the drain                 |
+| The total limit runs from the exit, the queued count is ignored | 4                                         |
+| The idle limit ends the drain with a read waiting               | 2                                         |
+| The total limit is never reached                                | 6                                         |
+
+- **A closed pane's thread ends** (it ran on for 21 s before). `a_pane_closed_during_the_drain_leaves_the_rest_of_the_output`
+  pins it. It fails when the old drain is put back.
+- **After the review,** each alone, over the 7,030 `freminal` tests: held output not let go during the drain, 1; no second
+  round, 1; a second round that repeats, 1; nothing published during the drain, 1.
+- **No Callgrind run.** Only `freminal/src/gui/pty*` changed, and no benchmark builds that loop. The library code that
+  `bench_flood_pipeline` counts is untouched, and so are `Cell` and `Row`.
+- **Fuzzing:** none. No parser, buffer or protocol code changed, and no fuzz target runs the consumer thread.
+- **File transfers (275.2), read and not measured:** only a delta packet that is partly applied holds output. Each one
+  already waits for its own step, so ending the batch there adds at most one publish a packet.
+
+**Review.** An independent review found nothing blocking. What it found, and what became of it:
+
+- **A settings change could make an ended program's output be held again** (a stall of over 10 s reproduced). The loop now serves input during
+  the drain, so a change of the image-file policy to `ask` made the next request prompt for a dead program. By reading: a
+  stall of up to 30 s for each request, and lost output if it came after the queued reads. Fixed: held output is let go at once during the drain. The prompt is taken back in the same
+  step as it is raised, so it can show for one frame at most, as when a program ends with a prompt open.
+- **The program's very last reads could be lost** (by reading). Only the reads queued at the exit had no time limit; those
+  still with the blocked reader shared one second with publishing and input. Fixed: the reads waiting when the first ones
+  are done are also applied without a limit, once. This relies on the reader having run meanwhile. It is covered by unit
+  tests of `ExitDrain`, not by a test of the thread. **Its cost, accepted:** a background job that keeps printing slow
+  output after the program has ended can fill the queue again meanwhile, so the drain can take about twice as long (by
+  reading). The pane scrolls and can be closed, and the drain still ends.
+- **No test failed when nothing was published during the drain.** Fixed with a test.
+- **Smaller ones:** a stale comment, a test that drove its own copy of the loop (removed), the odds in the test comments,
+  the changelog's figure, a sentence in `docs/shell-integration.md`, and one in the contract of 275.3. All fixed.
+
+- **Pull request review: the queue and the clock were looked at too early.** Right, and fixed after the measurements. When
+  the last read of a round held output, the reads waiting were counted and the limits started before that output was let
+  go. Reads that arrived during that time, about 0.1 s for slow output, then had one second in all instead of no limit,
+  and those not applied by then were lost. It takes an ended program whose last output in a round asks for an image file
+  or the like, after a change to the `ask` policy, and more than a second of slow output behind it. `ExitDrain::finish_batch` now
+  holds the order: let go, count, start the limits. Two unit tests pin it, and both fail with the old order. They run that
+  function, not the thread.
 
 **Dependencies:** Task 274. **Scope:** Small to Medium.
+
+### Task 275 measurements
+
+**The pane no longer stands still while an ended program's output is applied. The output is not finished any sooner.** That
+is by design (`R275.3`: all of it is kept). In the first table, "freeze" is what the task changes; "program end to pane
+end" is the time the output takes, and it is about the same before and after.
+
+Each figure is the range over 3 runs per build. "Freeze" is the longest time with no published update. The longest wait for
+an answer from the pane was within 1 ms of it in every run.
+
+| Workload                                        | Freeze before      | Freeze after  | Program end to pane end, before | Program end to pane end, after |
+| ----------------------------------------------- | ------------------ | ------------- | ------------------------------- | ------------------------------ |
+| Line feeds, margins 11 to 290                   | 5.22 to 5.32 s     | 0.031-0.033 s | 5.24 to 5.34 s                  | 5.27 to 5.33 s                 |
+| Line feeds, margins 1 to 150                    | 22.39 to 22.48 s   | 0.087-0.096 s | 22.48 to 22.58 s                | 22.08 to 22.29 s               |
+| The same, CR LF                                 | 10.81 to 11.13 s   | 0.054-0.058 s | 10.83 to 11.26 s                | 10.39 to 11.03 s               |
+| Margins 1 to 150 with a text sizing block a row | 32.96 to 33.27 s   | 0.132-0.134 s | 33.48 to 33.79 s                | 33.25 to 33.45 s               |
+| Plain lines, 20 MB, 200x50                      | 1 to 2 ms (2 runs) | 1 to 2 ms     | 1 ms or less                    | 1 ms or less                   |
+
+The last line was on screen at the end of every completed run.
+
+| Check                                                  | Runs per build | Before              | After               |
+| ------------------------------------------------------ | -------------- | ------------------- | ------------------- |
+| The thread runs on after the user closes the pane      | 3              | 20.4 to 21.0 s      | 0.025 to 0.031 s    |
+| Longest step once an image-file prompt ends (`275.C1`) | 3              | 5.45 to 5.55 s      | 0.086 to 0.087 s    |
+| Ordinary output, `flood_seq`, median (range)           | 10             | 792 ms (768 to 814) | 783 ms (756 to 804) |
+| Ordinary output, `flood_zeros`, median (range)         | 10             | 852 ms (846 to 882) | 848 ms (842 to 856) |
+
+`flood_seq` and `flood_zeros` show no slowdown for ordinary output.
+
+**Why the worst case is 0.13 s and not 16 ms, or zero.** The 16 ms limit of Task 274 is looked at between reads, never
+inside one. One read of up to 4 KB of this output takes about 90 to 130 ms to apply and cannot be split, so a batch is then
+one read long and the pane updates about 8 to 11 times a second. A shorter limit would change nothing; only applying such
+a read faster, or in parts, would.
+
+**Method.** Headless: a real program under `/bin/sh` on a PTY, the real reader thread and the production consumer loop. No
+window and no desktop input. The `275.C1` check drives the emulator and the batch code without the thread. The machine is
+the one of the reproduction, just restarted and otherwise idle. The two builds alternated, and the one that went first
+changed each pass.
+
+- **82 runs:** 30 for the first table, 12 for the two checks with 3 runs per build, 40 for ordinary output. (The first
+  report to the orchestrator said 76. That was wrong.)
+- **Load average** 1.61 at the start, 2.39 at the end, 1.37 to 2.39 throughout. CPU stall was under 0.1% in the slow runs
+  and under 1% in the short ones.
+- **Builds:** "before" is `91ddb587` plus the probe. "After" is the code of `23758d12` plus the probe; the tree it was built
+  from differed from that commit in comments and documents only.
+- **The tables describe `23758d12`, not the code as merged.** One fix came later: `ExitDrain::finish_batch` (see "Review").
+  It was not measured again. It changes only what happens when a batch ends with output held, and no program in the tables
+  asks for an image file or transfers a file, so none of them holds any. For them the loop does the same steps, in
+  another order. The `275.C1` check does not run `ExitDrain` at all.
+  The merge of `main` after the measurements (`9d91d8d4`) changed no consumer, emulator or buffer source, only a build script.
+- **Evidence:** `assets/profiling/exit-drain/` has the script, its raw output and the probe as a diff for each build.
+
+**Limits.**
+
+- One "before" run (plain lines, second pass) ended in a panic of the probe and gave no figure. It is a race in the probe,
+  not a fault in the fix (`275.C2`).
+- The "freeze" is taken over the whole run, the time before the program ended included. After the change its longest gap
+  often fell there, so it is an upper bound for the drain.
+- **Not measured:** the background job that keeps printing. That it can make the drain take about twice as long still rests
+  on reading the code.
+
+### Task 275 cleanup entries
+
+- **`275.C1` — output held behind a prompt is applied in one go.** _Found:_ 275, by reading, then timed. _Impact:_ while a
+  program waits for the user to allow an image file, or for a file-transfer step, its later output is kept unread.
+  Keeping it costs almost nothing, so the 16 ms limit does not end the batch: 65 reads were taken in 0.07 ms. When the
+  wait ends all of it is applied at once, 5.5 s for line feeds at margins 1 to 150 (two runs of the emulator alone, not
+  through the consumer thread). It happens to a running program as well as at the exit. Task 274 missed it.
+  _Scope:_ `drain_pty_reads` in `freminal/src/gui/pty/read_batch.rs`. _Approach:_ end a batch once output is held; the
+  rest stays queued and is applied in batches later. _Verification:_ a test that counts the reads taken after such a
+  request. _Status:_ fixed in 275.2 (`R275.4`).
+- **`275.C2` — the probe can panic when a pane closes under it.** _Found:_ 275.4, one run of 82. _Impact:_ a pane that closes
+  reports its end and then drops its input channel. If both happen between the probe's check for the end and its next
+  question, sending that question fails and the probe unwraps the error. **It can lose a run but not change a figure:**
+  the panic comes before anything is printed, so there is no partial result. It needs a pane that closes (not one that is
+  held) and no question open at that moment, so it cannot strike a frozen pane, whose question is open until the end.
+  Which runs are lost therefore depends on half a millisecond of timing, not on the length of a freeze. Only the
+  plain-lines row lost one. _Scope:_ `probe_exit` in `assets/profiling/exit-drain/`; no product code and no test of the
+  suite. _Approach:_ take a failed send as the end of the pane and read the reported end. _Verification:_ repeated runs of the
+  plain-lines workload. _Status:_ recorded, and left as it ran, because the diffs are the evidence for the figures above. To be
+  fixed by whoever next uses the probe, before the first run.
 
 ---
 
