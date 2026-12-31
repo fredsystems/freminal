@@ -98,7 +98,9 @@ what the `apply_preview_*` helper actually does.
    position, cursor trail, ligatures): write the field directly (usually
    straight into `self.config` or a per-window `terminal_widget` toggle) and
    call `self.request_repaint_all_windows(handle)` -- effective next frame,
-   no PTY round trip needed. Anything needing a live GL context (background
+   no PTY round trip needed. Ligatures write no field: each pane reads
+   `self.applied_preview.ligatures` when it is drawn
+   (`FreminalGui::pane_ligatures`), so only the repaint is needed. Anything needing a live GL context (background
    image texture upload, shader compile) instead stashes into a
    `pending_*` field (`RenderState::set_pending_bg_image`,
    `WindowPostRenderer::pending_shader`) that is only consumed inside the

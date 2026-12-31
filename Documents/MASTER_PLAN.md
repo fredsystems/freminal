@@ -210,7 +210,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 77  | Smart Paste Guard                           | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0                        |
 | 78  | Profiles + Quick Profile Switching          | `PLAN_VERSION_140.md` (Task 78)               | Complete    | Task 260                      |
 | 79  | Theme Preview + Color Picker                | `PLAN_VERSION_140.md` (Task 79)               | Complete    | Tasks 260, 261                |
-| 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Planned     | Task 78                       |
+| 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | In progress | Task 78                       |
 | 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Complete    | None (re-scoped, R140.1)      |
 | 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Planned     | Tasks 260, 261                |
 | 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | Complete    | Task 260                      |
@@ -1127,6 +1127,7 @@ Update this section as tasks complete:
 | 267  | 2026-12-30 |            | 267.1-267.3, C1-C4 (C3 B.135), R267.1-R267.4; two review passes; PR pending                               |
 | 268  | 2026-12-30 |            | linear URL detection, limits; C1-C6 (C2 with Task 270, C3/C4 own items), R268.1-R268.6                    |
 | 271  | 2026-12-30 |            | margin cells moved, not copied; line feed 11 to 92 times cheaper; C1 (batch time limit) is Task 274       |
+| 80   | 2026-12-30 |            | 80.1-80.5, C1, R80.1-R80.15; a mode per pane, by preset or toggle; clig follows the setting; PR pending   |
 | 273  | 2026-12-30 |            | macOS can lose a named pipe's end; test harness, not the stop; C1                                         |
 | 274  | 2026-12-30 |            | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1 B.141, C2 Task 275              |
 

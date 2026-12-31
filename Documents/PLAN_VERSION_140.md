@@ -66,7 +66,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete      | None                  |
 | 78  | Profiles + Quick Profile Switching   | Large  | Complete      | Task 260              |
 | 79  | Theme Preview + Colour Picker        | Medium | In progress   | Tasks 260, 261        |
-| 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
+| 80  | Font Ligatures Per-Profile Toggle    | Small  | In progress   | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
@@ -2332,6 +2332,8 @@ Rulings (orchestrator, 2026-12-30):
   show on that pane looks like a bug and not like the user's own earlier choice. If this is noticed in
   hands-on use, the fix is to make the override visible, not to change the precedence. Cancel must not
   clear the toggle: that would make it a statement about the pane, when it is the opposite.
+- **`R80.15`** The `freminal-pending-visual-preview` skill, which said a ligature preview is written to a
+  field, is corrected here. Only that statement changes.
 
 Subtasks, in order. 80.3 was to wait for Task 96, which edits the same render loop. It did not have to:
 Task 96 leaves `widget.rs` alone and its loop still makes one identical `show()` call per pane. 80.4 needs
