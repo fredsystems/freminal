@@ -7978,13 +7978,17 @@ whole test suite: `xtask-check` has no file filter, so it runs `cargo xtask pc` 
 ### Task 277 rulings
 
 - **`R277.1`** (orchestrator) A list of files to skip, not of files to run on. An unlisted file still runs the hook, alone or beside
-  listed ones.
+  listed ones. The hook's own `files` is empty, so everything else keeps triggering it, `flake.lock` and
+  `rust-toolchain.toml` included; a list of files to run on would have to name every such trigger in advance.
 - **`R277.2`** (orchestrator) Not "skip Markdown". Tests read `docs/*.md`, `CHANGELOG.md`, the `ESCAPE_SEQUENCE_*.md` files and
   `docs/vt/`, and `shell-integration/README.md` is compiled into the binary. All of these still run the hook.
 - **`R277.3`** (maintainer, replacing the orchestrator's first ruling) The shared repository, `pre-commit-checks`, is in scope,
   but not inside this task. freminal takes a local override now and adopts the upstream mechanism when it exists.
 - **`R277.4`** (orchestrator) The list in `flake.nix` and the one in `ci.yml` name each other in comments. A test that starts to read a
-  listed file would be missed in both places.
+  listed file would be missed in both places, and freminal has less behind it than the other repositories with this hook:
+  six of the seven run it in CI over all files, while freminal's CI skips it (`SKIP=xtask-check`) and filters its Rust jobs by
+  the same list. The merge queue does not filter by path, but it skips every job when the pull request is up to date and
+  first in the queue. The first run certain to catch a wrong entry is the nightly's `cargo test --all`.
 
 ### Task 277 subtasks
 
@@ -7993,7 +7997,20 @@ whole test suite: `xtask-check` has no file filter, so it runs `cargo xtask pc` 
   files are `Documents/**/*.md` except `ESCAPE_SEQUENCE_*`, `README.md`, `agents.md`, `ATTRIBUTIONS.md`, `LICENSE` and
   `.opencode/`. `ci.yml`: a comment only. **Done.** In the generated configuration, that hook's `exclude` is the only
   difference among all 31 hooks.
-- **277.2 — Proof by real commits.** Not by dry run, because a filter that skips always looks the same as one that works.
+- **277.2 — Proof by real commits.** Not by dry run, and not by a skip alone: a partial `extraHooks` entry, without the `//`
+  merge, deletes the hook without an error, and a deleted hook is skipped too.
+  **Done.** `git commit` with the installed hooks, the documentation-only case also on this branch and the rest in a scratch
+  clone:
+
+  | Commit                                      | `xtask-check` | Time  |
+  | ------------------------------------------- | ------------- | ----- |
+  | One `.rs` file                              | ran, passed   | 468 s |
+  | A listed document and a `.rs` file          | ran, passed   | 206 s |
+  | `docs/install.md`, which a test reads       | ran, passed   | 220 s |
+  | `Documents/FUTURE_PLANS.md` and `README.md` | skipped       | 2 s   |
+  | A skill under `.opencode/`                  | skipped       | 1 s   |
+
+  The first time includes building the clone from nothing.
 
 ### Task 277: nothing the hook runs reads a skipped file
 
