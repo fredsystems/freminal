@@ -3841,8 +3841,9 @@ cargo xtask check-docs
 | 82.C3 | The other findings of the first branch review          | Done        |
 | 82.C4 | Links whose text only seems to be the address          | Done        |
 | 82.C5 | A configured shortcut adds to the default              | B.147       |
+| 82.C6 | The findings of the recheck                            | Done        |
 | 82.6  | Fuzz target (after Task 269, `R82.8`)                  | Planned     |
-| 82.7  | Docs, changelog, branch review                         | In progress |
+| 82.7  | Docs, changelog, branch review                         | Done        |
 
 #### 82.1 — Detectors for the new kinds
 
@@ -3893,8 +3894,8 @@ cargo xtask check-docs
 #### 82.2 — Targets from a snapshot, and what they cost
 
 - **Files:** new `freminal-terminal-emulator/src/hints/`; its `mod` line; `benches/buffer_benches.rs` there.
-- **Types:** `HintTarget { kind, content, shown, cells }`. `HintTargetKind` is `Link(LinkText)` or
-  `Detected(HintKind)`; `LinkText` is `SameAsAddress` or `DiffersFromAddress`, by exact comparison.
+- **Types:** `HintTarget { kind, content, shown, cells }`. `HintTargetKind` is `Link` or
+  `Detected(HintKind)`. Whether a link's text is its address stays private (`R82.17`).
   `HintContent` is `Address(Arc<Url>)` or `Text(String)`: an address is never copied per target, because
   20,000 links of 8 KB would then need 160 MB. `shown` is the text on screen. `cells` is one
   `HintCells { row: RowNumber, columns: Range<usize> }` for each row, in order. `HintPresence` is `Shown` or
@@ -4056,7 +4057,7 @@ cargo xtask check-docs
   for the copy notice.
 - **Change:** Ctrl+Shift+E (Cmd+Shift+E on macOS); the arm that opens the surface; `Applies` whenever the focused
   pane exists; `MayMove`. The action leaves the shared "does nothing yet" arms and their three tests, and the
-  published description says what it does. Opening goes only through `link_open::open_link`.
+  published description says what it does. Opening goes only through `link_open`.
 - **Typed ahead:** a tag typed in the same slow frame as the shortcut picks its target (`R82.9`), and none of it
   reaches the program. Shift is not carried out of that frame, so a link typed ahead is copied and never
   opened.
@@ -4109,6 +4110,17 @@ cargo xtask check-docs
   B.147** (orchestrator, 2026-12-31), with the facts, the impact, the approach and how to verify it. The lead and the
   orchestrator both recommend that a configured shortcut replaces the default, as a task of its own; the maintainer
   decides. The user documentation of hints mode describes what happens today.
+
+#### 82.C6 — The findings of the recheck
+
+- **Found:** a recheck by the same reviewer of `97d2e9fd..21206b16`, because 82.C3 and 82.C4 came after the first review
+  and the second covers only the fuzz target. R1 to R10 are closed; it reran its own cases for R1, R2, R3, R4 and R6.
+- **R11.** "Link not opened" could be said long after the link had opened: the launcher may run the browser itself, and
+  returns a failure when that crashes later. A failure of the launcher is told only within 5 seconds of asking it.
+  **Accepted:** one that takes longer to fail is only logged.
+- **R12.** No test covered the wake that shows a late failure. **R13.** The failure was shown in every window; it is
+  shown in the one that asked. **R14.** Out-of-date text in `link_open.rs`, 82.2 and 82.5. **R15.** The limit of 512
+  counts the address as it is shown, and the documentation says so.
 
 #### 82.6 — Fuzz target
 

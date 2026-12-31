@@ -5064,6 +5064,13 @@ mod tests {
 
     // ── Hints mode, from key presses to what is copied or opened ────
 
+    use crate::gui::link_open::{FrameRequest, LinkFailure, LinkReport};
+    use crate::gui::panes::copy_request::CopyNotice;
+    use crate::gui::terminal::input::ResetRefusal;
+    use crate::gui::terminal::middle_click::MiddleClickPasteRequest;
+    use crate::gui::terminal::widget::PaneShowOutcome;
+    use crate::gui::toast::{ToastKind, ToastPlacement};
+
     const ADDRESS: &str = "https://a.example/";
 
     /// The app's configuration as the loader reads it from a file whose
@@ -5538,5 +5545,81 @@ mod tests {
             Err(std::io::Error::other("no opener"))
         });
         assert_eq!(told, Some(not_opened("the system could not open it")));
+    }
+
+    // ── A failure found later ───────────────────────────────────────
+
+    /// The windows that have been asked for a frame.
+    #[derive(Clone, Default)]
+    struct AskedFrames(Arc<std::sync::Mutex<Vec<WindowId>>>);
+
+    impl FrameRequest for AskedFrames {
+        fn request_frame(&self, window: WindowId) {
+            self.0.lock().expect("not poisoned").push(window);
+        }
+    }
+
+    impl AskedFrames {
+        fn taken(&self) -> Vec<WindowId> {
+            std::mem::take(&mut *self.0.lock().expect("not poisoned"))
+        }
+    }
+
+    #[test]
+    fn a_failure_a_worker_finds_wakes_and_is_shown_on_the_window_that_asked() {
+        let mut live = Live::split();
+        // Where a worker would say why, kept for the test to say it.
+        let reports: Rc<RefCell<Vec<LinkReport>>> = Rc::default();
+        let kept = Rc::clone(&reports);
+        live.win
+            .terminal_widget
+            .links
+            .set_opener(Box::new(move |_, report| {
+                kept.borrow_mut().push(report);
+                Ok(())
+            }));
+        let frames = AskedFrames::default();
+        let handle = Arc::new(std::sync::OnceLock::new());
+        assert!(handle.set((frames.clone(), window_id())).is_ok(), "setup");
+        let pane = live.panes[1].0;
+        let request = |live: &Live, open_address| {
+            let mut outcome = PaneShowOutcome {
+                left_clicked: false,
+                middle_click_paste: MiddleClickPasteRequest::NotRequested,
+                copy_notice: CopyNotice::None,
+                deferred_actions: Vec::new(),
+                reset_refused: ResetRefusal::NotRefused,
+                open_address,
+            };
+            live.gui.handle_pane_requests(
+                window_id(),
+                pane,
+                &mut outcome,
+                &live.win.terminal_widget.links,
+                &handle,
+                &mut Vec::new(),
+            );
+        };
+
+        request(&live, Some(ADDRESS.to_owned()));
+        assert_eq!(frames.taken(), [], "nothing has failed");
+        let report = reports.borrow_mut().pop().expect("setup: asked to open");
+        std::thread::spawn(move || report(LinkFailure::Opener))
+            .join()
+            .expect("the worker ends");
+        assert_eq!(frames.taken(), [window_id()]);
+        assert!(live.gui.toasts.borrow().is_empty(), "not said yet");
+
+        // The frame that was asked for, in which the other pane may be first.
+        request(&live, None);
+        let toasts = live.gui.toasts.borrow();
+        assert_eq!(toasts.last_kind(), Some(ToastKind::Error));
+        assert_eq!(
+            toasts.last_placement(),
+            Some(ToastPlacement::pane_centered_in_origin_window(
+                window_id(),
+                pane
+            ))
+        );
     }
 }

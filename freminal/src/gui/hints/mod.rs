@@ -238,7 +238,7 @@ enum OpenedOn {
 /// Whether the user has had the tags in front of them.
 ///
 /// Until then Shift copies: letters typed ahead of the tags pick by chance,
-/// and must not open anything.
+/// and must not lead on to opening anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TagsSeen {
     NotYet,

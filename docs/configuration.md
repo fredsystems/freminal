@@ -210,7 +210,8 @@ Copying gives you the address as it is. Only the main Enter key opens a link, no
 number pad.
 
 Some links are never opened, such as one to a file that would run as a program, or one where the
-part of the address that says where it goes is over 512 characters. Freminal tells you why.
+part of the address that says where it goes is over 512 characters long as shown. Freminal tells you
+why.
 
 What you type goes to hints mode until you leave it, and not to your shell. Output does not end the
 mode. If a target is overwritten or scrolls away, its tag goes and the others keep theirs. New output

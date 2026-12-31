@@ -39,7 +39,7 @@ use super::hover_focus::{
     record_active_pane_at_frame_end, shown_pane, title_bar_press,
 };
 use super::layout_ops::{PendingLayoutWindow, SourcedLayout};
-use super::link_open::LinkRoute;
+use super::link_open::{FrameRequest, LinkRoute, frame_wake};
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::osc99::WindowMinimized;
 use super::pane_grid;
@@ -5452,29 +5452,31 @@ impl FreminalGui {
 
     /// Do what a pane's frame asks of the window: open the address hints mode
     /// gave, queue its actions on `deferred`, raise its copy toast, and say
-    /// which links asked for in this window have failed to open.
-    pub(super) fn handle_pane_requests(
+    /// which links asked for in this window have failed to open, each on the
+    /// pane that asked.
+    pub(super) fn handle_pane_requests<F: FrameRequest>(
         &self,
         window_id: WindowId,
         pane_id: panes::PaneId,
         outcome: &mut PaneShowOutcome,
         links: &LinkRoute,
-        repaint: &Arc<OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
+        repaint: &Arc<OnceLock<(F, WindowId)>>,
         deferred: &mut Vec<freminal_common::keybindings::KeyAction>,
     ) {
         if let Some(address) = outcome.open_address.take() {
-            links.open(
-                address,
-                super::shell_history::repaint_wake(Arc::clone(repaint)),
-            );
+            links.open(pane_id, address, frame_wake(Arc::clone(repaint)));
         }
         deferred.append(&mut outcome.deferred_actions);
         self.raise_copy_toast(outcome.copy_notice, window_id, pane_id);
-        for failure in links.take_failures() {
+        for (asked_by, failure) in links.take_failures() {
             // The address is a program's text, so it is not repeated.
-            self.toasts.borrow_mut().error(
+            self.toasts.borrow_mut().push_positioned(
+                crate::gui::toast::ToastKind::Error,
                 "Link not opened",
                 Some(format!("Not opened: {}.", failure.words())),
+                crate::gui::toast::ToastPlacement::pane_centered_in_origin_window(
+                    window_id, asked_by,
+                ),
             );
         }
     }
