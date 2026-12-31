@@ -23,11 +23,7 @@ use freminal_buffer::hint_detect::{HintKind, find_hints_bytes};
 use freminal_buffer::row::RowJoin;
 use freminal_buffer::url_detect::{MAX_ROW_SCAN_BYTES, MAX_WRAPPED_LINE_SCAN_BYTES};
 use freminal_common::buffer_states::{
-    format_tag::FormatTag,
-    row_number::RowNumber,
-    tchar::TChar,
-    url::Url,
-    wrap_gap::{WrappedHead, wrap_gap_joins},
+    format_tag::FormatTag, row_number::RowNumber, tchar::TChar, url::Url,
 };
 
 use crate::snapshot::TerminalSnapshot;
@@ -518,36 +514,6 @@ impl<'a> Window<'a> {
         }
         (line <= MAX_WRAPPED_LINE_SCAN_BYTES).then_some(line)
     }
-
-    /// Whether the soft-wrapped row `lower` continues the text of the row above
-    /// it with nothing between them, given the columns that row has cells in.
-    ///
-    /// The same rule as selecting a word over a wrap in the GUI.
-    fn joins_over_wrap(&self, upper: usize, used: usize, lower: usize) -> bool {
-        let width = self.snapshot.term_width;
-        let wrap_column = match self.snapshot.visible_line_widths.get(upper) {
-            Some(line) if line.is_double_width() => (width / 2).max(1),
-            _ => width,
-        };
-        let head = self
-            .cells(lower)
-            .next()
-            .map_or(WrappedHead::Ordinary, |cell| wrapped_head(&cell));
-        wrap_gap_joins(wrap_column.saturating_sub(used), head)
-    }
-}
-
-/// What the first cell of a soft-wrapped row is, as the head of the wrap.
-///
-/// A cell of two or more columns with text is a wide glyph or the top left cell
-/// of a text sizing block. A blank one is a lower row of a tall block.
-const fn wrapped_head(cell: &WindowCell<'_>) -> WrappedHead {
-    match cell.width {
-        _ if cell.text.is_selection_blank() => WrappedHead::Ordinary,
-        0 | 1 => WrappedHead::Ordinary,
-        2 => WrappedHead::WideGlyph,
-        columns => WrappedHead::BlockOrigin { columns },
-    }
 }
 
 /// A cell of a [`Line`].
@@ -591,8 +557,11 @@ impl<'a> Line<'a> {
         let mut used = 0;
         for row in rows.clone() {
             // The blank belongs to no cell, so it also ends a link.
-            if row > rows.start && !window.joins_over_wrap(row - 1, used, row) {
-                self.text.push(b' ');
+            if row > rows.start {
+                let head = window.cells(row).next().map(|c| (c.width, *c.text));
+                if !window.snapshot.joins_over_wrap(row - 1, used, head) {
+                    self.text.push(b' ');
+                }
             }
             used = 0;
             for cell in window.cells(row) {

@@ -3804,7 +3804,7 @@ cargo xtask check-docs
 | ---- | ------------------------------------------- | ----------- |
 | 82.1 | Detectors for the new kinds                 | Done        |
 | 82.2 | Targets from a snapshot, and what they cost | Done        |
-| 82.3 | Tags, typed keys and following the text     | Planned     |
+| 82.3 | Tags, typed keys and following the text     | In progress |
 | 82.4 | The surface: labels, footer, keyboard       | Planned     |
 | 82.5 | The action, its shortcut, copy and open     | Planned     |
 | 82.6 | Fuzz target (after Task 269, `R82.8`)       | Planned     |
@@ -3934,7 +3934,7 @@ cargo xtask check-docs
 - **Impact:** a change to one would make a double click and a hint disagree about where a wrapped word ends.
 - **Fix:** one function over a snapshot in `freminal-terminal-emulator`, used by both; no change of behaviour. The
   tests of both callers stay as they are.
-- **Scheduled:** this task, its own commit, before 82.3.
+- **Done** in its own commit, before 82.3: `TerminalSnapshot::joins_over_wrap`.
 
 #### 82.3 — Tags, typed keys and following the text
 
