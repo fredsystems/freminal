@@ -228,7 +228,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 93  | Config Import from Other Terminals          | `PLAN_VERSION_160.md` (Task 93)               | Stub        | None                          |
 | 94  | Tab Title Precedence (OSC vs custom)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
 | 95  | Persist Custom Tab Names in Layouts         | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1), Task 61        |
-| 96  | Per-Pane Title Bar                          | `PLAN_VERSION_140.md` (Task 96)               | In progress | Tasks 58, 261                 |
+| 96  | Per-Pane Title Bar                          | `PLAN_VERSION_140.md` (Task 96)               | Complete    | Tasks 58, 261                 |
 | 97  | Dynamic Tab Width & Overflow                | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
 | 98  | Block Close on Running Commands             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 72                       |
 | 99  | Kitty Desktop Notifications (OSC 99)        | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | v0.9.0 (Task 76)              |
@@ -383,15 +383,15 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 263 | Stale Soft-Wrap Marks After an Erase        | `PLAN_VERSION_140.md` (Task 263)              | Complete    | None                          |
 | 264 | Insert-Mode Text Never Wraps                | `PLAN_VERSION_140.md` (Task 264)              | Complete    | Task 263                      |
 | 265 | Keyboard Pane Moves                         | `PLAN_VERSION_140.md` (Task 265)              | Complete    | None; before Task 96          |
-| 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | In progress | Task 83 (found it)            |
-| 267 | A Covered Dialog Still Answers Keys         | `PLAN_VERSION_140.md` (Task 267)              | In progress | Task 83 (found it)            |
-| 268 | URL Detection Cost and Caps                 | `PLAN_VERSION_140.md` (Task 268)              | In progress | None (from the 83a audit)     |
+| 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | Complete    | Task 83 (found it)            |
+| 267 | A Covered Dialog Still Answers Keys         | `PLAN_VERSION_140.md` (Task 267)              | Complete    | Task 83 (found it)            |
+| 268 | URL Detection Cost and Caps                 | `PLAN_VERSION_140.md` (Task 268)              | Complete    | None (from the 83a audit)     |
 | 269 | Fuzz Coverage of Buffer Consumers           | `PLAN_VERSION_140.md` (Task 269)              | In progress | None (from Task 268)          |
-| 270 | OSC 8 Link Hashing and Comparison           | `PLAN_VERSION_140.md` (Task 270)              | In progress | None (from Task 269)          |
-| 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | In progress | 142, 195, 207, 213; from 269  |
-| 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | In progress | Lands in Task 270 (R270.5)    |
-| 273 | Held-Writer Recording Test Hang (macOS)     | `PLAN_VERSION_140.md` (Task 273)              | In progress | Task 259 (its tests)          |
-| 274 | A Time Limit for a Batch of Output          | `PLAN_VERSION_140.md` (Task 274)              | In progress | None (from Task 271)          |
+| 270 | OSC 8 Link Hashing and Comparison           | `PLAN_VERSION_140.md` (Task 270)              | Complete    | None (from Task 269)          |
+| 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | Complete    | 142, 195, 207, 213; from 269  |
+| 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | Complete    | Lands in Task 270 (R270.5)    |
+| 273 | Held-Writer Recording Test Hang (macOS)     | `PLAN_VERSION_140.md` (Task 273)              | Complete    | Task 259 (its tests)          |
+| 274 | A Time Limit for a Batch of Output          | `PLAN_VERSION_140.md` (Task 274)              | Complete    | None (from Task 271)          |
 | 275 | Pane Freeze When a Program Ends in a Flood  | `PLAN_VERSION_140.md` (Task 275)              | Stub        | Task 274                      |
 
 ---
@@ -1122,13 +1122,15 @@ Update this section as tasks complete:
 | 83   | 2026-12-29 | 2026-12-29 | 83.1-83.6, R83.1-R83.29; B.126/B.127, Tasks 266/267; merged via PR #759 (`53977fac`)                      |
 | 79   | 2026-12-28 | 2026-12-30 | 79.1-79.9, C1-C23, R79.1-R79.20; four flash routes, save refusal; PR #764 (`3a7da37e`)                    |
 | 259  | 2026-12-30 | 2026-12-30 | 259.1-259.8, C1-C13, R259.1-R259.8; layout events, FREC stays v3; PR #765 (`37602b23`)                    |
-| 96   | 2026-12-30 |            | 96.1-96.7, C1-C10 (C4 B.136), R96.1-R96.40; B.131, B.136, B.138; PR pending                               |
-| 266  | 2026-12-30 |            | 266.1-266.6, C1-C5 (C2 B.133), R266.1-R266.13; B.132, B.134; closes B.127; PR pending                     |
-| 267  | 2026-12-30 |            | 267.1-267.3, C1-C4 (C3 B.135), R267.1-R267.4; two review passes; PR pending                               |
-| 268  | 2026-12-30 |            | linear URL detection, limits; C1-C6 (C2 with Task 270, C3/C4 own items), R268.1-R268.6                    |
-| 271  | 2026-12-30 |            | margin cells moved, not copied; line feed 11 to 92 times cheaper; C1 (batch time limit) is Task 274       |
-| 273  | 2026-12-30 |            | macOS can lose a named pipe's end; test harness, not the stop; C1                                         |
-| 274  | 2026-12-30 |            | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1 B.141, C2 Task 275              |
+| 96   | 2026-12-30 | 2026-12-31 | 96.1-96.7, C1-C10 (C4 B.136), R96.1-R96.40; B.131/B.136/B.138; PR #777 (`6b02d3fd`)                       |
+| 266  | 2026-12-30 | 2026-12-30 | 266.1-266.6, C1-C5 (C2 B.133), R266.1-R266.14; B.132, B.134; closes B.127; PR #770 (`3fd3ae8f`)           |
+| 267  | 2026-12-30 | 2026-12-30 | 267.1-267.3, C1-C4 (C3 B.135), R267.1-R267.4; two review passes; PR #770 (`3fd3ae8f`)                     |
+| 268  | 2026-12-30 | 2026-12-30 | linear URL detection, caps; C1-C6 (C2 with Task 270), R268.1-R268.6; GHSA-6g2j-m943-5mcq; PR #769         |
+| 270  | 2026-12-30 | 2026-12-30 | OSC 8 link hashing and comparison; R270.1-R270.14; two advisories; absorbs 272; PR #772 (`a9989c77`)      |
+| 271  | 2026-12-30 | 2026-12-30 | margin cells moved, not copied; 0.46 ms to 5 us per line feed; R271.1-R271.6; PR #774 (`a1987678`)        |
+| 272  | 2026-12-30 | 2026-12-30 | landed inside Task 270 (R270.5); caps alone were not enough for scrollback memory; PR #772 (`a9989c77`)   |
+| 273  | 2026-12-30 | 2026-12-30 | macOS can lose a named pipe's end; test harness, not the stop; C1; R273.1-R273.3; PR #775 (`cd5981b7`)    |
+| 274  | 2026-12-30 | 2026-12-30 | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1 B.141, C2 Task 275; PR #776     |
 
 ---
 

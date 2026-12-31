@@ -50,6 +50,21 @@ All six were taken by the maintainer on 2026-12-26.
   version; both triggers have fired.
 - **`R140.6`** — issues #671 and #674 were verified against the shipped code and closed
   (2026-12-26). The one item #671 asked for that is not delivered stays tracked as B.34.
+- **`R140.7` — URL detection stays eager** (2026-12-30), asked and answered before Task 82 begins,
+  because a hints mode is a consumer of detection and 83a would turn on the same question. Detection
+  runs as rows are flattened, as it does today; it is not deferred to the moment a pointer or a
+  hints mode asks for it. Three reasons, in the order they decided it. Task 268's caps already bound
+  the work, so the open-ended cost the lazy design was meant to avoid no longer exists. Going lazy
+  would mean rebuilding the wrap-group pass (`freminal/src/gui/flatten.rs:2345-2357`,
+  `refined_auto_urls`) on demand, which _moves_ the cost into a user-visible interaction rather
+  than removing it. And a hints mode must label every link on screen anyway, so for its own workload
+  lazy detection is the same work, merely postponed to the instant a user is waiting on it. The
+  accepted cost of staying eager is `FUTURE_PLANS.md` B.140: detection splits shaped runs, so an
+  OpenType ligature never forms across a link edge.
+
+  What this does **not** decide: whether _expanding_ detection is worth doing. That is the question
+  Task 83a was commissioned to answer and it has still not been put to the maintainer. `R140.7`
+  settles how detection runs, not how much of it there should be.
 
 ### Not activated
 
@@ -65,24 +80,26 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 260 | v0.14.0 UI and Action Foundation     | Medium | Complete      | None                  |
 | 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete      | None                  |
 | 78  | Profiles + Quick Profile Switching   | Large  | Complete      | Task 260              |
-| 79  | Theme Preview + Colour Picker        | Medium | In progress   | Tasks 260, 261        |
+| 79  | Theme Preview + Colour Picker        | Medium | Complete      | Tasks 260, 261        |
 | 80  | Font Ligatures Per-Profile Toggle    | Small  | Planned       | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
-| 96  | Per-Pane Title Bar                   | Medium | In progress   | Tasks 58, 261, 265    |
+| 96  | Per-Pane Title Bar                   | Medium | Complete      | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
-| 259 | GUI-Originated Changes in Recordings | Medium | In progress   | Task 210 (was B.36)   |
+| 259 | GUI-Originated Changes in Recordings | Medium | Complete      | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
-| 266 | Keys Reach the Shell Past a Surface  | Medium | In progress   | Task 83 (found it)    |
-| 267 | A Covered Dialog Still Answers Keys  | Medium | In progress   | Task 83 (found it)    |
-| 268 | URL Detection Cost and Caps          | Medium | In progress   | None (security fix)   |
-| 271 | Line Feed With Left/Right Margins    | Small  | In progress   | 142, 195, 207, 213    |
-| 273 | Held-Writer Recording Test Hang      | Small  | In progress   | Task 259 (its tests)  |
-| 274 | A Time Limit for a Batch of Output   | Small  | In progress   | None (from 271.C1)    |
+| 266 | Keys Reach the Shell Past a Surface  | Medium | Complete      | Task 83 (found it)    |
+| 267 | A Covered Dialog Still Answers Keys  | Medium | Complete      | Task 83 (found it)    |
+| 268 | URL Detection Cost and Caps          | Medium | Complete      | None (security fix)   |
+| 270 | OSC 8 Link Hashing and Comparison    | Medium | Complete      | None (from Task 269)  |
+| 272 | OSC 8 Link Memory in Scrollback      | Small  | Complete      | Lands in Task 270     |
+| 271 | Line Feed With Left/Right Margins    | Small  | Complete      | 142, 195, 207, 213    |
+| 273 | Held-Writer Recording Test Hang      | Small  | Complete      | Task 259 (its tests)  |
+| 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
 | 275 | Pane Freeze When a Program Ends      | Medium | Stub          | Task 274              |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
