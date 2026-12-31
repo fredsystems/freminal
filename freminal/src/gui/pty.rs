@@ -51,6 +51,9 @@ use super::pane_spawn_site::PaneSpawnChoice;
 use super::pane_visibility::{PaneVisibility, PaneVisibilityHandle};
 use super::search_reply::{SearchReplySender, search_reply_channel};
 
+mod read_batch;
+use read_batch::{READ_BATCH_TIME_LIMIT, drain_pty_reads, input_waiting_after_batch};
+
 /// Ask the system allocator to release free heap pages back to the OS.
 ///
 /// After idle scrollback compaction frees a large number of small
@@ -126,23 +129,6 @@ pub(crate) fn forward_command_events(
         );
     }
 }
-
-/// Upper bound on how many *additional* queued `PtyRead` messages a single
-/// [`drain_pty_reads`] call folds into one batch before yielding back to the
-/// consumer thread's `select!` loop.
-///
-/// The blocking-recv'd message is always processed; this caps only the
-/// non-blocking `try_recv` drain that follows. It exists so a sustained
-/// high-throughput producer that outpaces parsing cannot keep the consumer
-/// inside the drain loop indefinitely and starve `input_rx` / `child_exit`.
-/// At the reader thread's 4096-byte read buffer, 64 chunks is ~256 KiB of
-/// output per batch — comfortably more than any single interactive redraw,
-/// while bounding worst-case input-handling latency to one batch of parses.
-///
-/// The channel the batch is drained from holds `PTY_READ_QUEUE_CAPACITY` (256)
-/// reads, just under four batches of 65 (the read waited for plus these 64),
-/// so a full batch is always available without waiting for the reader.
-const MAX_PTY_READ_BATCH: usize = 64;
 
 /// The channel carrying `ExtractSelection` replies to the GUI.
 ///
@@ -480,7 +466,9 @@ enum RepaintRequest {
     PtyOutput,
 }
 
-/// What caused the trailing publish at the bottom of the consumer loop.
+/// What caused a publish at the bottom of the consumer loop. The loop keeps the
+/// last one, to give input a turn after a batch of reads (see
+/// [`input_waiting_after_batch`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PublishCause {
     /// Output from the child arrived on the PTY read channel.
@@ -1280,58 +1268,6 @@ impl IdleTickArming {
     /// Record what a tick left behind.
     const fn ticked(&mut self, backlog: CompactionBacklog) {
         self.backlog = backlog;
-    }
-}
-
-/// Feed a just-received `PtyRead` and every `PtyRead` already queued behind it
-/// (up to [`MAX_PTY_READ_BATCH`]) into `sink`, in arrival order, in a single
-/// batch.
-///
-/// The PTY consumer thread's `select!` loop calls `post_event`
-/// (`build_snapshot` then `arc_swap.store` then a repaint request) exactly once
-/// per loop iteration. Before this batching, a single visual redraw from a
-/// full-screen TUI (btop, htop, vim, less) exceeded the reader thread's
-/// 4096-byte buffer and so arrived as N separate `PtyRead` messages, each
-/// triggering its own iteration and thus its own full vertex rebuild plus
-/// repaint: a ~20-40x over-draw for a screen that visually changes ~2x/sec.
-///
-/// This helper feeds `first` (the message the blocking `recv` already took)
-/// and then non-blockingly drains up to [`MAX_PTY_READ_BATCH`] further queued
-/// messages via `try_recv`, so a burst of currently-available output is folded
-/// into the emulator before the single trailing `post_event`. It mirrors the
-/// write-side drain idiom in `freminal-terminal-emulator/src/io/pty.rs`.
-///
-/// The batch is **capped** rather than draining to exhaustion: under a
-/// sustained high-throughput producer that outpaces parsing (`yes`,
-/// `cat bigfile`, a log flood), an unbounded drain could keep the consumer
-/// thread inside this loop indefinitely, starving the sibling `select!` arms
-/// (`input_rx` keystrokes/resize, `child_exit`). Capping at
-/// [`MAX_PTY_READ_BATCH`] bounds worst-case input latency to one batch of
-/// parses while still coalescing any realistic single visual redraw (btop's is
-/// ~5-6 chunks) into one snapshot. Anything beyond the cap simply stays queued
-/// and is drained by the next `select!` iteration, which also re-services the
-/// other arms first-come-first-served.
-///
-/// It is architecturally clean: the consumer thread owns the emulator
-/// exclusively, and the terminal handler's `handle_incoming_data` never itself
-/// builds a snapshot or requests a repaint — it only mutates emulator state and
-/// sets per-row dirty flags that the single trailing `build_snapshot` consults
-/// once. Ordering is preserved (crossbeam channels are FIFO), which is required
-/// for both correct escape-sequence parsing and byte-accurate recording.
-///
-/// Extracted as a free function so the "process the first message, then drain
-/// up to the cap in order, exactly once each" contract is unit-testable without
-/// spinning up a real shell.
-fn drain_pty_reads<F>(first: PtyRead, rx: &Receiver<PtyRead>, mut sink: F)
-where
-    F: FnMut(PtyRead),
-{
-    sink(first);
-    for _ in 0..MAX_PTY_READ_BATCH {
-        match rx.try_recv() {
-            Ok(read) => sink(read),
-            Err(_) => break,
-        }
     }
 }
 
@@ -2379,7 +2315,6 @@ pub fn spawn_pty_tab(
     let (pty_dead_tx, pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
     let (command_event_tx, command_event_rx) = unbounded::<CommandFinishedEvent>();
 
-    let repaint_handle_pty = Arc::clone(repaint_handle);
     // `Shown` until the GUI has placed the pane: waking as before is the safe
     // answer. The first frame after the pane is added corrects a background
     // tab's pane to `Hidden`.
@@ -2433,7 +2368,7 @@ pub fn spawn_pty_tab(
         search_buffer_tx,
         child_exit_rx,
         arc_swap,
-        repaint_handle_pty,
+        Arc::clone(repaint_handle),
         pty_dead_tx,
         tab_cfg.recording_swap,
         tab_cfg.recording_pane_id,
@@ -2443,6 +2378,7 @@ pub fn spawn_pty_tab(
         Arc::clone(&echo_off),
         window_cmd_budget.clone(),
         visibility.clone(),
+        READ_BATCH_TIME_LIMIT,
     );
 
     Ok(TabChannels {
@@ -2515,6 +2451,9 @@ fn record_and_apply_output(
 /// that closes on exit it also exits when the PTY read channel closes (shell
 /// exited) or the child-exit signal fires; a held pane instead shows how the
 /// child ended and keeps serving input until the input channel closes.
+///
+/// `batch_time_limit` is how long one batch of PTY reads may run before it is
+/// published (see [`drain_pty_reads`]).
 // Inherently large: the PTY consumer thread event loop. Each section handles a different
 // signal (PTY read, GUI input, child exit) and must remain together for clarity.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -2537,6 +2476,7 @@ fn spawn_pty_consumer_thread(
     echo_off: Arc<AtomicBool>,
     window_cmd_budget: WindowCommandBudget,
     visibility: PaneVisibilityHandle,
+    batch_time_limit: std::time::Duration,
 ) {
     let thread_name = format!("freminal-pty-consumer-{recording_pane_id}");
     if let Err(e) = std::thread::Builder::new()
@@ -2973,6 +2913,15 @@ fn spawn_pty_consumer_thread(
             // means the drain found the channel closed.
             let mut carried_input: Option<Result<InputEvent, RecvError>> = None;
 
+            // Whether the last pass that took input or output was a batch of
+            // reads. Before the first one there is no batch to give input a
+            // turn after.
+            // A pass that takes neither (paced retry, idle tick, holding the
+            // pane) leaves it alone: if it still names a batch, the channel was
+            // empty when it was looked at, and taking an event that has arrived
+            // since is still no more than one turn for that batch.
+            let mut last_publish = PublishCause::Input;
+
             // Stands in for `pty_read_rx` while the program's output is held
             // back; it never yields.
             let no_reads = crossbeam_channel::never::<PtyRead>();
@@ -2982,44 +2931,31 @@ fn spawn_pty_consumer_thread(
             loop {
                 let input_msg = if let Some(carried) = carried_input.take() {
                     Some(carried)
+                } else if let Some(waiting) = input_waiting_after_batch(last_publish, &input_rx) {
+                    Some(waiting)
                 } else {
                     let read_arm = read_arm_for(&emulator, &pty_read_rx, &no_reads);
                     crossbeam_channel::select! {
                         recv(read_arm) -> msg => {
                             if let Ok(read) = msg {
-                                // Batch-drain: a single visual redraw
-                                // from a full-screen TUI (btop, htop, vim, less)
-                                // exceeds the 4096-byte reader buffer, so one
-                                // redraw arrives as N `PtyRead` chunks. Feed the
-                                // blocking-recv'd chunk AND every chunk already
-                                // queued behind it into the emulator, then fall
-                                // through to a SINGLE `post_event` (build_snapshot
-                                // + arc_swap.store + repaint) at the bottom of the
-                                // loop. Without this drain, N chunks became N full
-                                // vertex rebuilds + N repaint requests — a ~20-40x
-                                // over-draw for a screen that changes ~2x/sec.
-                                //
-                                // This mirrors the write-side drain idiom in
-                                // `io/pty.rs` (`while let Ok(..) = try_recv()`) and
-                                // the `child_exit` drain arm below. It is
-                                // architecturally clean: this consumer thread owns
-                                // the emulator exclusively, and `handle_incoming_data`
-                                // never itself builds a snapshot or requests a
-                                // repaint — it only mutates emulator state and sets
-                                // per-row dirty flags that the single trailing
-                                // `build_snapshot` consults once.
-                                //
-                                // Recording fidelity is preserved: every chunk is
-                                // still emitted to the recorder individually, in
-                                // arrival order, exactly as before.
-                                drain_pty_reads(read, &pty_read_rx, |read: PtyRead| {
-                                    record_and_apply_output(
-                                        &mut emulator,
-                                        &read,
-                                        &recording_swap,
-                                        recording_pane_id,
-                                    );
-                                });
+                                // The batch is published once, at the bottom
+                                // of the loop. Each read is still recorded on
+                                // its own.
+                                let batch_started = std::time::Instant::now();
+                                drain_pty_reads(
+                                    read,
+                                    &pty_read_rx,
+                                    batch_time_limit,
+                                    || batch_started.elapsed(),
+                                    |read: PtyRead| {
+                                        record_and_apply_output(
+                                            &mut emulator,
+                                            &read,
+                                            &recording_swap,
+                                            recording_pane_id,
+                                        );
+                                    },
+                                );
                                 // The idle deadline is re-armed after the
                                 // trailing `post_event` at the bottom of the loop.
                                 None
@@ -3312,6 +3248,7 @@ fn spawn_pty_consumer_thread(
                 } else {
                     PublishCause::PtyRead
                 };
+                last_publish = cause;
                 let mut touch = ScrollbackTouch::Untouched;
                 if let Some(msg) = input_msg {
                     // A resize superseded by a LATER queued resize
@@ -3416,133 +3353,6 @@ mod tests {
     /// Helper: build a fresh `CommandBlock` with the given aid.
     fn block_with_aid(aid: &str) -> CommandBlock {
         CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal(aid))
-    }
-
-    #[test]
-    fn drain_pty_reads_processes_first_then_queue_in_order_exactly_once() {
-        // The consumer must fold the blocking-recv'd chunk plus
-        // every already-queued chunk into ONE batch, in FIFO order, each
-        // exactly once, before the single trailing `post_event`. Collect the
-        // read_amounts to prove order + exactly-once without touching a parser.
-        let (tx, rx) = crossbeam_channel::unbounded::<PtyRead>();
-        tx.send(PtyRead {
-            buf: b"CD".to_vec(),
-            read_amount: 2,
-        })
-        .unwrap();
-        tx.send(PtyRead {
-            buf: b"EF".to_vec(),
-            read_amount: 3,
-        })
-        .unwrap();
-
-        let first = PtyRead {
-            buf: b"AB".to_vec(),
-            read_amount: 1,
-        };
-        let mut seen: Vec<usize> = Vec::new();
-        drain_pty_reads(first, &rx, |read| seen.push(read.read_amount));
-
-        assert_eq!(
-            seen,
-            vec![1, 2, 3],
-            "first message must be processed first, then the queue in FIFO order, each once"
-        );
-        assert!(rx.try_recv().is_err(), "the queue must be fully drained");
-    }
-
-    #[test]
-    fn drain_pty_reads_single_message_processes_only_that_one() {
-        // The common steady-state case: nothing queued behind the recv'd
-        // message. Exactly one sink call, queue left empty.
-        let (_tx, rx) = crossbeam_channel::unbounded::<PtyRead>();
-        let first = PtyRead {
-            buf: b"x".to_vec(),
-            read_amount: 1,
-        };
-        let mut count = 0u32;
-        drain_pty_reads(first, &rx, |_read| count += 1);
-        assert_eq!(count, 1, "a lone message must be processed exactly once");
-    }
-
-    #[test]
-    fn drain_pty_reads_caps_batch_and_leaves_remainder_queued() {
-        // Responsiveness guard: a sustained producer must not keep the consumer
-        // inside the drain forever. `drain_pty_reads` processes `first` plus at
-        // most MAX_PTY_READ_BATCH queued messages, then returns so the caller's
-        // `select!` loop can re-service input_rx / child_exit. Anything beyond
-        // the cap stays queued for the next iteration.
-        let (tx, rx) = crossbeam_channel::unbounded::<PtyRead>();
-        // Queue far more than the cap behind the first message.
-        let queued = MAX_PTY_READ_BATCH * 3;
-        for _ in 0..queued {
-            tx.send(PtyRead {
-                buf: b"y".to_vec(),
-                read_amount: 1,
-            })
-            .unwrap();
-        }
-        let first = PtyRead {
-            buf: b"y".to_vec(),
-            read_amount: 1,
-        };
-        let mut count = 0usize;
-        drain_pty_reads(first, &rx, |_read| count += 1);
-
-        // Exactly first (1) + MAX_PTY_READ_BATCH processed this call.
-        assert_eq!(
-            count,
-            1 + MAX_PTY_READ_BATCH,
-            "must process the first message plus at most MAX_PTY_READ_BATCH queued"
-        );
-        // The rest remain queued for the next select! iteration.
-        assert_eq!(
-            rx.len(),
-            queued - MAX_PTY_READ_BATCH,
-            "over-cap messages must stay queued, not be dropped"
-        );
-    }
-
-    #[test]
-    fn drain_pty_reads_feeds_emulator_bytes_in_order() {
-        // End-to-end against a real headless emulator: three chunks whose
-        // concatenation spells "ABCDEF" must be parsed as "ABCDEF" — an
-        // out-of-order or duplicated feed would produce a different string.
-        use freminal_terminal_emulator::interface::TerminalEmulator;
-
-        let (mut emu, _write_rx) = TerminalEmulator::new_headless(None);
-        let (tx, rx) = crossbeam_channel::unbounded::<PtyRead>();
-        tx.send(PtyRead {
-            buf: b"CD".to_vec(),
-            read_amount: 2,
-        })
-        .unwrap();
-        tx.send(PtyRead {
-            buf: b"EF".to_vec(),
-            read_amount: 2,
-        })
-        .unwrap();
-
-        let first = PtyRead {
-            buf: b"AB".to_vec(),
-            read_amount: 2,
-        };
-        drain_pty_reads(first, &rx, |read| {
-            emu.handle_incoming_data(&read.buf[0..read.read_amount]);
-        });
-
-        let text = emu.extract_selection_text(
-            RowNumber::ZERO,
-            0,
-            RowNumber::ZERO,
-            5,
-            SelectionShape::Linear,
-        );
-        assert!(
-            text.contains("ABCDEF"),
-            "batched chunks must be parsed in arrival order; got: {text:?}"
-        );
-        assert!(rx.try_recv().is_err(), "the queue must be fully drained");
     }
 
     #[test]
@@ -4762,6 +4572,7 @@ mod tests {
             echo_off,
             WindowCommandBudget::default(),
             PaneVisibilityHandle::default(),
+            READ_BATCH_TIME_LIMIT,
         );
 
         // The emulator owns every sender of `write_rx`, so the channel
@@ -4817,6 +4628,150 @@ mod tests {
                 ChildSaw::Resize(74),
             ]
         );
+    }
+
+    /// How many reads, and how many keys, [`run_consumer_over_a_backlog`]
+    /// queues.
+    const BACKLOG_READS: usize = 20;
+    const BACKLOG_KEYS: usize = 1000;
+
+    /// One write the child saw from a backlog run.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum BacklogWrite {
+        /// The answer to the DA1 query one read holds.
+        Reply,
+        Key(Vec<u8>),
+    }
+
+    fn backlog_key(number: usize) -> Vec<u8> {
+        format!("k{number};").into_bytes()
+    }
+
+    /// Queue [`BACKLOG_READS`] reads, each with one DA1 query, and
+    /// [`BACKLOG_KEYS`] keys, THEN start the real consumer thread with
+    /// `batch_time_limit`, and return what it wrote to the child, in order, once
+    /// it has exited.
+    ///
+    /// The input channel is closed before the thread starts, so it exits when it
+    /// has taken every key. With far more keys than reads, it takes every read
+    /// before that.
+    fn run_consumer_over_a_backlog(batch_time_limit: std::time::Duration) -> Vec<BacklogWrite> {
+        let (terminal, write_rx) = TerminalEmulator::new_headless(None);
+        let (pty_read_tx, pty_read_rx) = freminal_terminal_emulator::io::pty_read_channel();
+        let (input_tx, input_rx) = unbounded::<InputEvent>();
+        let (window_cmd_tx, _window_cmd_rx) = unbounded::<WindowCommand>();
+        let (clipboard_tx, _clipboard_rx) = crossbeam_channel::bounded::<String>(1);
+        let (search_buffer_tx, _search_buffer_rx) = search_reply_channel();
+        let (pty_dead_tx, _pty_dead_rx) = crossbeam_channel::bounded::<PaneDeath>(1);
+        let (command_event_tx, _command_event_rx) = unbounded::<CommandFinishedEvent>();
+
+        // The text ahead of the query gives each read a cost that no clock can
+        // measure as under a nanosecond.
+        let read = format!("{}\x1b[c", "x".repeat(2000));
+        for _ in 0..BACKLOG_READS {
+            pty_read_tx.try_send(pty_read(&read)).unwrap();
+        }
+        for number in 0..BACKLOG_KEYS {
+            input_tx.send(InputEvent::Key(backlog_key(number))).unwrap();
+        }
+        drop(input_tx);
+        assert_eq!(pty_read_rx.len(), BACKLOG_READS);
+        assert_eq!(input_rx.len(), BACKLOG_KEYS);
+
+        spawn_pty_consumer_thread(
+            terminal,
+            pty_read_rx,
+            input_rx,
+            window_cmd_tx,
+            clipboard_tx,
+            search_buffer_tx,
+            None,
+            Arc::new(ArcSwap::from_pointee(TerminalSnapshot::empty())),
+            Arc::new(OnceLock::new()),
+            pty_dead_tx,
+            freminal_terminal_emulator::recording::empty_recording_swap(),
+            7,
+            PaneExitPolicy::Close,
+            command_event_tx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            WindowCommandBudget::default(),
+            PaneVisibilityHandle::default(),
+            batch_time_limit,
+        );
+
+        let mut writes = Vec::new();
+        loop {
+            match write_rx.recv_timeout(EXIT_WAIT) {
+                Ok(PtyWrite::Write(bytes)) if bytes.starts_with(b"\x1b[?") => {
+                    writes.push(BacklogWrite::Reply);
+                }
+                Ok(PtyWrite::Write(bytes)) => writes.push(BacklogWrite::Key(bytes)),
+                Ok(PtyWrite::Resize(_) | PtyWrite::ApplyPendingResize) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    panic!("consumer thread did not exit after the input channel closed")
+                }
+            }
+        }
+        drop(pty_read_tx);
+
+        let replies = writes
+            .iter()
+            .filter(|write| **write == BacklogWrite::Reply)
+            .count();
+        assert_eq!(replies, BACKLOG_READS, "every read was applied");
+        let keys: Vec<_> = writes
+            .iter()
+            .filter_map(|write| match write {
+                BacklogWrite::Key(bytes) => Some(bytes.clone()),
+                BacklogWrite::Reply => None,
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            (0..BACKLOG_KEYS).map(backlog_key).collect::<Vec<_>>(),
+            "every key reached the child once, in order"
+        );
+        writes
+    }
+
+    /// How many keys the child saw between each reply and the next.
+    fn keys_between_replies(writes: &[BacklogWrite]) -> Vec<usize> {
+        let replies: Vec<usize> = writes
+            .iter()
+            .enumerate()
+            .filter_map(|(at, write)| (*write == BacklogWrite::Reply).then_some(at))
+            .collect();
+        replies
+            .windows(2)
+            .map(|pair| pair[1] - pair[0] - 1)
+            .collect()
+    }
+
+    /// With no time for a second read in any batch, a waiting key is served
+    /// after each one, whichever channel `select!` would have picked.
+    #[test]
+    fn consumer_thread_serves_a_waiting_key_after_each_batch_of_reads() {
+        let gaps = keys_between_replies(&run_consumer_over_a_backlog(std::time::Duration::ZERO));
+        assert!(gaps.iter().all(|&keys| keys >= 1), "{gaps:?}");
+    }
+
+    /// The limit is measured against the time the batch has really run: a
+    /// nanosecond is over after any read, though not before one.
+    #[test]
+    fn consumer_thread_times_each_batch_from_its_start() {
+        let limit = std::time::Duration::from_nanos(1);
+        let gaps = keys_between_replies(&run_consumer_over_a_backlog(limit));
+        assert!(gaps.iter().all(|&keys| keys >= 1), "{gaps:?}");
+    }
+
+    /// Without a time limit the queued reads are one batch, so no key comes
+    /// between their replies.
+    #[test]
+    fn consumer_thread_applies_queued_reads_as_one_batch_within_the_limit() {
+        let gaps = keys_between_replies(&run_consumer_over_a_backlog(std::time::Duration::MAX));
+        assert_eq!(gaps, vec![0; BACKLOG_READS - 1]);
     }
 
     /// A recording that is on, written to a file of its own.
@@ -5009,6 +4964,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             WindowCommandBudget::default(),
             visibility.clone(),
+            READ_BATCH_TIME_LIMIT,
         );
 
         ExitHarness {
@@ -7112,6 +7068,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             budget.clone(),
             PaneVisibilityHandle::default(),
+            READ_BATCH_TIME_LIMIT,
         );
 
         // DA1 is answered on the PTY thread itself, after everything above in
@@ -7855,6 +7812,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             WindowCommandBudget::default(),
             PaneVisibilityHandle::default(),
+            READ_BATCH_TIME_LIMIT,
         );
 
         // The read channel stays open, so the only way out is the input path.
