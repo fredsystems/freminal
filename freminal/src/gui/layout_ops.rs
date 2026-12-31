@@ -2272,6 +2272,41 @@ mod spawn_site_tests {
         assert_eq!(pending, Some(monitor_only(2)));
     }
 
+    /// A window built from a pending layout makes its own widget, which in a
+    /// test must not depend on the fonts the host has installed.
+    #[test]
+    fn a_window_built_from_a_pending_layout_reads_no_host_fonts() {
+        let mut gui = gui_started_with_hold_and_a_command();
+        gui.pending_layout_windows
+            .push_back(from_library(window_on_monitor(1)));
+        let ctx = egui::Context::default();
+
+        let built = gui.build_window_from_pending_layout(
+            WindowId::for_test(2),
+            &ctx,
+            None,
+            (800, 600),
+            ColorScheme::Dark,
+            None,
+        );
+
+        assert!(built.is_some(), "the window was built");
+        let win = gui
+            .windows
+            .get(&WindowId::for_test(2))
+            .expect("the built window is registered");
+        assert_eq!(
+            win.terminal_widget.chrome_font_source(),
+            crate::gui::fonts::FontSource::Test,
+            "the chrome fonts read the host"
+        );
+        assert_eq!(
+            win.terminal_widget.font_database_len(),
+            0,
+            "the terminal fonts read the host"
+        );
+    }
+
     /// A saved layout records each window's absolute desktop position and no
     /// monitor, so loading it asks for that same absolute position: the
     /// window goes back where it was.

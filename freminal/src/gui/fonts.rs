@@ -242,7 +242,30 @@ pub struct ChromeFonts {
     test_families: Option<Box<TestFamilies>>,
 }
 
+/// Where a font consumer looks for installed fonts, so that a test can check
+/// that a fixture does not read the host's.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FontSource {
+    /// The fonts installed on the host.
+    Host,
+    /// A database that belongs to the test and starts out empty.
+    Test,
+}
+
 impl ChromeFonts {
+    /// Where this value looks up family names and fallbacks. It reports how
+    /// the value was built, so it says [`FontSource::Host`] even on a host with
+    /// no fonts installed.
+    #[cfg(test)]
+    pub(crate) const fn font_source(&self) -> FontSource {
+        if self.test_families.is_some() {
+            FontSource::Test
+        } else {
+            FontSource::Host
+        }
+    }
+
     /// Build and register the chrome fonts for `family` (`None` is the
     /// bundled default).
     #[must_use]
@@ -368,6 +391,12 @@ impl SettingsFonts {
             fonts,
             check: FontCheck::Done,
         }
+    }
+
+    /// [`ChromeFonts::font_source`] of the fonts held.
+    #[cfg(test)]
+    pub(crate) const fn font_source(&self) -> FontSource {
+        self.fonts.font_source()
     }
 
     /// Have the next [`Self::refresh`] compare the fonts with the config.

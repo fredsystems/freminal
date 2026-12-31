@@ -654,6 +654,12 @@ impl FontManager {
         Self::with_font_database(config, pixels_per_point, Database::new())
     }
 
+    /// The number of faces in the database system fonts are looked up in.
+    #[cfg(test)]
+    pub(crate) fn font_database_len(&self) -> usize {
+        self.font_db.len()
+    }
+
     /// [`Self::new`] over an already-built font database.
     ///
     /// Scanning the installed system fonts dominates construction, and a

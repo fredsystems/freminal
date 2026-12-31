@@ -1130,6 +1130,11 @@ impl FreminalGui {
     /// its own egui context, so the terminal windows' registrations do not
     /// reach it.
     pub(super) fn register_settings_fonts(&mut self, ctx: &egui::Context) {
+        // Test builds skip the system-font lookup, so that a test does not
+        // depend on which fonts the host has installed.
+        #[cfg(test)]
+        let fonts = ChromeFonts::without_system_fonts(ctx, self.config.font.family.as_deref());
+        #[cfg(not(test))]
         let fonts = ChromeFonts::new(ctx, self.config.font.family.as_deref());
         self.settings_fonts = Some(SettingsFonts::new(fonts));
     }
@@ -4630,6 +4635,18 @@ mod settings_font_tests {
     /// Whether the user font egui holds is the drafted file.
     fn draws_the_drafted_face(ctx: &egui::Context) -> bool {
         loaded_user_font(ctx).is_some_and(|data| data.font.as_ref().as_ref() == DRAFTED_FACE)
+    }
+
+    #[test]
+    fn the_settings_window_fonts_read_no_host_fonts_in_a_test() {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+
+        gui.register_settings_fonts(&egui::Context::default());
+
+        assert_eq!(
+            gui.settings_fonts.as_ref().map(SettingsFonts::font_source),
+            Some(crate::gui::fonts::FontSource::Test)
+        );
     }
 
     #[test]

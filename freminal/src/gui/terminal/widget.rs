@@ -3737,6 +3737,18 @@ impl FreminalTerminalWidget {
         &self.key_identities
     }
 
+    /// Where the widget's chrome fonts look for installed fonts.
+    #[cfg(test)]
+    pub(in crate::gui) const fn chrome_font_source(&self) -> crate::gui::fonts::FontSource {
+        self.chrome_fonts.font_source()
+    }
+
+    /// The number of faces in the database the terminal fonts are looked up in.
+    #[cfg(test)]
+    pub(in crate::gui) fn font_database_len(&self) -> usize {
+        self.font_manager.font_database_len()
+    }
+
     /// Returns the authoritative cell size in integer pixels `(width, height)`.
     ///
     /// Computed once from swash font metrics and updated on font change.

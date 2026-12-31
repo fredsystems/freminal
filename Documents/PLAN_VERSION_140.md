@@ -5193,10 +5193,30 @@ the work is the same work, and it belongs here.
 
 Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
 
-Open for the lead (`Q262.x`): how far to go on the menu bar.
+The lead's open question (`Q262.x`), how far to go on the menu bar, is answered by `R262.1`.
 
-**262.1 started ahead of the rest** (2026-12-31), because `R261.9` and `R79.4` already rule it. The
-other subtasks wait for the maintainer's taste rulings and are not decomposed yet.
+**262.1 started ahead of the rest** (2026-12-31), because `R261.9` and `R79.4` already rule it.
+
+### Task 262 rulings (2026-12-31)
+
+- **`R262.1` (orchestrator) — the menu bar and the context menus stay as they are.** They already follow
+  the theme, and a height change there resizes every terminal, so restyling them would reflow the user's
+  text. Task 82's footer and labels are left alone too.
+- **`R262.2` (orchestrator) — the "Drop files here" overlay takes theme colours**, with contrast tests per
+  theme and per profile. If a bundled theme cannot give legible text there, report it; do not pick a
+  colour that is nearly legible.
+- **`R262.3` (orchestrator) — the Presets list is one Tab stop, and the arrow keys move within it.** Tab
+  must still leave the list, and both directions are tested. For the startup layout: if the value is a
+  draft that Cancel reverts, the arrows select there too; if it is applied at once, they only move the
+  highlight. Say in the commit which it is.
+- **`R262.4` (orchestrator) — the search bar's buttons become icons and keep their tooltips.** The glyphs
+  must come from a bundled face, checked with the fallback chain unavailable.
+- **`R262.5` (maintainer) — the Settings tab strip becomes pills matching the main tab bar**: the same 15
+  tabs in the same order. One painter decides what a pill is; a second one that looks like it is not
+  acceptable. Check the narrowest window, both profiles, the longest name and a translated length.
+- **`R262.6` (maintainer) — the resize readout becomes a theme card**: theme fill, rounded, chrome font,
+  fading as now. It closes `261.C5`. It must not become a toast: no placement, category, routing field or
+  `push_positioned`. It is drawn during a drag, so its cost per frame is compared with what it replaces.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -5224,7 +5244,21 @@ which reads the installed fonts, although `DESIGN_DECISIONS.md` says font tests 
 - **Fix:** build the fixture's widgets with `FreminalTerminalWidget::new_for_tests`, and let
   `register_settings_fonts` be tested without the system fonts.
 - **Verified by:** the whole suite, and a run with no system fonts installed.
-- **Scheduled:** the next subtask of this task, before the task closes.
+- **Status: done (2026-12-31).** The fixture was not the only path: 12 tests scanned through
+  `new_terminal_widget_or_exit` and 2 through the tab-width helpers, so those are fixed too. One test
+  still scans, on purpose. Guard tests cover the fixture, a window built from a layout and the Settings
+  window's fonts. No assertion needed the host's fonts: all tests pass with none installed.
+
+**`262.C2` — two tests are large enough to hit the 120 s limit under load.** Found while timing
+`262.C1`: `a_prompt_over_a_focused_menu_entry_leaves_it_alone` timed out once at load 63.
+
+- **Impact:** a sporadic suite failure on a busy machine. The font scan is not the main cause: without
+  it the test still took 25 to 42 s in full runs at load 68 to 107, and 8.5 s alone (7.1 s of CPU). It
+  builds a window for each of 54 cases. `no_icon_is_drawn_over_the_space_after_it` took 13.6 s alone.
+- **Fix:** split each into tests that run in parallel and together cover the same cases. No longer limit
+  and no fewer cases.
+- **Verified by:** the case count before and after, and the time of the slowest part, alone and loaded.
+- **Scheduled:** this task, directly after `262.C1`.
 
 **Open for the maintainer (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
