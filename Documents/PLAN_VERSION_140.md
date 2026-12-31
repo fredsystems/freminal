@@ -5205,18 +5205,117 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **`R262.2` (orchestrator) — the "Drop files here" overlay takes theme colours**, with contrast tests per
   theme and per profile. If a bundled theme cannot give legible text there, report it; do not pick a
   colour that is nearly legible.
+  **Amended the same day: a light theme-coloured scrim, with the text on an opaque card.** Text straight
+  on a scrim needs 93 to 96% opacity to reach 4.5:1 over any content in `solarized-light`,
+  `everforest-light` and `solarized-dark` (calculated), which would hide the terminal the drop is aimed
+  at. On an opaque card all 27 themes reach it; the lowest is 4.99:1.
 - **`R262.3` (orchestrator) — the Presets list is one Tab stop, and the arrow keys move within it.** Tab
   must still leave the list, and both directions are tested. For the startup layout: if the value is a
   draft that Cancel reverts, the arrows select there too; if it is applied at once, they only move the
   highlight. Say in the commit which it is.
+  **Settled the same day:** in the Presets list the arrows also select. The startup layout is a combo box,
+  already one Tab stop, and its value is a draft that Cancel discards, so it is left alone.
 - **`R262.4` (orchestrator) — the search bar's buttons become icons and keep their tooltips.** The glyphs
   must come from a bundled face, checked with the fallback chain unavailable.
 - **`R262.5` (maintainer) — the Settings tab strip becomes pills matching the main tab bar**: the same 15
   tabs in the same order. One painter decides what a pill is; a second one that looks like it is not
   acceptable. Check the narrowest window, both profiles, the longest name and a translated length.
+  The rule for a tab's text colour (`tab_text_color`) moves from `menu.rs` into `chrome_paint/`: a move,
+  not a rewrite, and the main tab bar uses the moved function, so there is one copy.
 - **`R262.6` (maintainer) — the resize readout becomes a theme card**: theme fill, rounded, chrome font,
   fading as now. It closes `261.C5`. It must not become a toast: no placement, category, routing field or
   `push_positioned`. It is drawn during a drag, so its cost per frame is compared with what it replaces.
+
+### Task 262 breakdown (2026-12-31)
+
+| Order | Subtask                                  | Main files                                                                      |
+| ----- | ---------------------------------------- | ------------------------------------------------------------------------------- |
+| 1     | 262.2 Drop overlay and resize readout    | `chrome_paint/`, `terminal/widget.rs`, `app_impl.rs`                            |
+| 2     | 262.3 Picker rows                        | `select_list.rs`, `command_history.rs`, the two pickers, `command_palette.rs`   |
+| 3     | 262.4 Search and command history buttons | `search.rs`, `command_history.rs`, `icons.rs`                                   |
+| 4     | 262.6 Settings pills, headings and help  | `settings.rs`, `theme_editor_panel.rs`, `menu.rs`, `chrome_paint/`              |
+| 5     | 262.5 Presets list                       | `settings_presets.rs`, `settings_theme.rs`                                      |
+| 6     | 262.7 Text-field padding                 | every file with a product text field                                            |
+| 7     | 262.8 Close-out                          | plan, docs, changelog                                                           |
+
+- **One editor at a time.** 262.3 and 262.4 both edit `command_history.rs`, 262.5 to 262.7 all edit the
+  Settings files, and 262.7 returns to files of 262.3 and 262.4. The subtasks do not run in parallel.
+- **Task 284 lands before 262.4.** The search bar's border is drawn at its old size after a resize, and
+  262.4 changes the button widths that depends on. If 284 is not merged when 262.4 is reached, 262.6 and
+  262.5 go first.
+- **262.3 does not wait for Task 82.** The only overlap is a few lines of `command_palette.rs`.
+- **Every subtask:** contrast of at least 4.5:1 for its text in every bundled theme and both profiles, a
+  `widget_info` entry for newly painted text, no change to `build_visuals`, no new config option.
+
+#### 262.2 — The drop overlay and the resize readout
+
+- **What:** one painter in `chrome_paint/` draws a centred label on `card_frame`, with an opacity for the
+  fade. The "Drop files here" overlay uses it over a light theme-coloured scrim (`R262.2`), and the resize
+  readout uses it in place of its white-on-black box (`R262.6`, closes `261.C5`). The readout also takes
+  `MIN_COLUMNS` as its minimum, which is one half of `FUTURE_PLANS.md` B.101.
+- **Not:** no toast machinery; no other change in `app_impl.rs`; not the `pty.rs` half of B.101.
+- **Verified by:** contrast tests; the fade reaches zero; the shown size is never under two columns; the
+  readout's cost per frame against the box it replaces.
+
+#### 262.3 — Picker rows in the chrome idiom
+
+- **What:** the command history, the layout picker and the preset picker draw their rows as
+  `RowDrawing::Item`, as the command palette does: rounded, roomier, highlighted on hover.
+  `RowDrawing::Plain` then has no user and is deleted, with `plain_row` and `list_row`.
+- **Not:** the hints surface is left alone.
+- **Watch:** a `Plain` row's closure draws the whole row, and an `Item` row's closure draws only what
+  stands at the right of the label, so each list's row content is divided again.
+- **Verified by:** the list tests in both shapes; in each list, a long entry is cut and does not push out
+  what stands at its right; unavailable rows stay unchoosable; keyboard and pointer choose as before.
+
+#### 262.4 — Search bar and command history buttons
+
+- **What:** the search bar's previous, next and close buttons and the command history window's `X` become
+  icons and keep their tooltips (`R262.4`). Close is the shared `close_button`; previous and next are new
+  `ChromeIcon`s. Each gets an accessible name.
+- **After:** Task 284, and 262.3, which edits `command_history.rs` too.
+- **Verified by:** each codepoint is in the bundled face alone; the search bar is no wider than before; a
+  click and the keys do what they did.
+
+#### 262.5 — The Presets list
+
+- **What:** `one_stop_list` and `keys_in_lists` move out of `settings_theme.rs` into a module both tabs
+  use, and the Presets list draws its rows with `item_row_with_stop`: one Tab stop, and the arrow keys
+  move and select (`R262.3`). Closes B.124.
+- **Verified by:** Tab and Shift-Tab leave the list; the arrows stop at its ends; the Theme tab's own
+  tests pass unchanged.
+
+#### 262.6 — Settings: tab pills, one heading style, one help-text style
+
+- **What:** the tab strip becomes pills drawn with `ChromeShape::item_frame`, and `tab_text_color` moves
+  into `chrome_paint/` (`R262.5`). Across all 15 tabs there is then **one heading style and one help-text
+  style**. Headings are now drawn two ways (`ui.heading` and strong labels), and help text as weak, weak
+  and small, or plain labels.
+- **Size:** the headings and help text are the larger part, done by hand tab by tab.
+- **Watch:** a test in `settings.rs` finds group titles by searching the source for `.heading(` and
+  `.strong(`. It must be taught the new helper, or it will pass while checking nothing.
+- **Known:** the Settings window has no minimum size. None is added here; if the strip cannot work below
+  some width, that is reported as its own decision.
+- **Verified by:** a headless look at every tab in both profiles, at 600 pt wide and much narrower, for
+  text that is cut, elided or overlapping; the longest tab name and a translated length; every pill state.
+
+#### 262.7 — Text-field padding
+
+- **What:** `text_edit_margin`, which the style defines and nothing uses yet, is applied to the product
+  text fields: search, the list filters, Settings, Save Layout, the theme editor, the tab-group name and
+  the paste prompt.
+- **Deliberately not the tab rename field.** That field once made the tab bar taller while a tab was
+  renamed (`261.C11`), and a change of the bar's height resizes every terminal. It pads its text with only
+  what the row leaves. The difference is intended; do not make it consistent.
+- **Verified by:** each named field takes the margin in both profiles; the tab bar is as tall while
+  renaming as at rest; fields that share a row still fit at 600 pt.
+
+#### 262.8 — Close-out
+
+- **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
+  and docs pages; the whole-branch review with every finding settled.
+- **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` and
+  `262.C2` (both done), and the readout half of B.101, whose `pty.rs` half stays open.
 
 ### 262.1 — The Settings window's chrome font
 

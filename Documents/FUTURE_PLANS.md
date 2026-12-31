@@ -2856,6 +2856,9 @@ loses text. A third, the width a resize is recorded with, was fixed in Task 259.
 **Trigger:** the next change to the resize readout or to how a pane is spawned.
 Not done in Task 81 because Task 78 was changing both files. **Scope:** Small.
 
+**Only the first half is scheduled.** Task 262 (262.2) fixes the size shown while resizing. **The second half,
+the size a new pane is noted as starting at in `pty.rs`, stays open**, so 262.2 does not close this entry.
+
 ---
 
 ### B.105 — Search All the Text, However Long It Is Written Out
