@@ -49,6 +49,8 @@
 //!   pane's title is the tab's, so the whole window is presented.
 //! * `long_invisible_titles_change/4`: the same with titles made only of
 //!   characters that are removed before display.
+//! * `steady_blank_titles/4`: a frame with nothing changed where all four
+//!   panes have such a title, so every bar shows its pane's folder.
 
 use std::hint::black_box;
 use std::time::Duration;
@@ -185,6 +187,14 @@ fn bench_pane_frame(c: &mut Criterion) {
             });
         });
     }
+
+    let mut window = four_panes();
+    window.give_blank_titles_and_folders();
+    let _ = window.decide_pane_frame();
+    assert!(matches!(window.decide_pane_frame(), FrameDamage::None));
+    group.bench_function("steady_blank_titles/4", |b| {
+        b.iter(|| black_box(window.decide_pane_frame()));
+    });
 
     group.finish();
 }

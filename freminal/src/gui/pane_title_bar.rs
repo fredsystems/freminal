@@ -23,8 +23,9 @@
 //! [`ChromeDamage`](freminal_windowing::ChromeDamage) signal, which can only
 //! say that the chrome changed and so presents the whole window.
 //!
-//! The record holds each bar's pane, rectangle and text, the text as it came
-//! and as much of it as is shown, and nothing else.
+//! The record holds each bar's pane and rectangle, the title as the pane gave
+//! it and whether that names the pane, the folder's name while the bar falls
+//! back to it, and as much of the one it shows as fits.
 //! Everything else that changes how a bar looks presents the whole window:
 //!
 //! * which pane is focused (`active_pane_changed` forces the frame's damage to
@@ -35,7 +36,11 @@
 //! * broadcast input (`broadcast_state_changed`);
 //! * the window's focus (`focus_changed`).
 
+use std::sync::Arc;
+
+use arc_swap::Guard;
 use freminal_common::geometry::Rect;
+use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
 use super::chrome_paint::pane_title_bar::{ELLIPSIS, most_characters};
 use super::geometry_interop;
@@ -64,22 +69,13 @@ const EXAMINED_PER_CHARACTER: usize = 2;
 /// a folder with more bytes than this.
 const FOLDER_SEARCH_BYTES: usize = 4096;
 
-/// `title`, if it names its pane: it is neither empty nor [`UNNAMED_TITLE`].
+/// `title`, unless it is [`UNNAMED_TITLE`].
 ///
-/// A title of nothing but blanks is not empty: a program chose it, and it is
-/// shown as it is. Nor is one of nothing but characters that are removed before
-/// display, which leaves its bar blank rather than naming the folder: finding
-/// that out would be work on every frame over whatever a program sends.
+/// Whether what is left names its pane is for [`clean_into`] to find, from as
+/// much of it as the bar reads. A title it finds nothing visible in, an empty
+/// one among them, names the pane no more than [`UNNAMED_TITLE`] does.
 fn own_title(title: &str) -> Option<&str> {
-    (!title.is_empty() && title != UNNAMED_TITLE).then_some(title)
-}
-
-/// The text of a pane's title bar: the pane's [`own_title`], or else the name
-/// of the folder `cwd`, or else [`UNNAMED_TITLE`].
-///
-/// `cwd` is not looked at for a pane its title names.
-fn bar_text<'a>(title: &'a str, cwd: Option<&'a str>) -> &'a str {
-    own_title(title).unwrap_or_else(|| cwd.and_then(folder_name).unwrap_or(UNNAMED_TITLE))
+    (title != UNNAMED_TITLE).then_some(title)
 }
 
 /// The last component of the absolute path `path`, or the path itself when it
@@ -112,12 +108,29 @@ fn folder_name(path: &str) -> Option<&str> {
     trimmed.rsplit(separators).next()
 }
 
+/// Whether a title, or a folder's name, has anything in it to name a pane by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TitleStanding {
+    /// A character that was read is visible: not removed before display, and
+    /// not whitespace.
+    NamesPane,
+    /// Every character that was read is removed before display or is
+    /// whitespace, or there was none.
+    NamesNothing,
+}
+
 /// Replace `shown` with what a bar that fits `most` characters says of
 /// `text`: its first `most` characters that are not removed before display,
 /// found among its first characters, [`EXAMINED_PER_CHARACTER`] of them for
 /// each of the `most`, with an ellipsis after them if anything was left over.
-fn clean_into(shown: &mut String, text: &str, most: usize) {
+/// Returns whether anything that was read is visible.
+///
+/// Nothing past what is read can make a text visible, since reading it is the
+/// unbounded work the limit prevents. So a text with a long invisible start
+/// can name its pane on a wide bar and not on a narrow one.
+fn clean_into(shown: &mut String, text: &str, most: usize) -> TitleStanding {
     shown.clear();
+    let mut standing = TitleStanding::NamesNothing;
     let mut chars = text.chars();
     let mut room = most;
     let mut left_over = false;
@@ -125,6 +138,9 @@ fn clean_into(shown: &mut String, text: &str, most: usize) {
     for c in chars.by_ref().take(examined) {
         if is_removed(c) {
             continue;
+        }
+        if !c.is_whitespace() {
+            standing = TitleStanding::NamesPane;
         }
         let Some(rest) = room.checked_sub(1) else {
             left_over = true;
@@ -135,6 +151,17 @@ fn clean_into(shown: &mut String, text: &str, most: usize) {
     }
     if (left_over || chars.next().is_some()) && !shown.ends_with(ELLIPSIS) {
         shown.push(ELLIPSIS);
+    }
+    standing
+}
+
+/// Replace `shown` with what a bar that fits `most` characters says of a pane
+/// its title does not name: the name of its `folder`, or else
+/// [`UNNAMED_TITLE`].
+fn clean_folder_into(shown: &mut String, folder: &str, most: usize) {
+    if clean_into(shown, folder, most) == TitleStanding::NamesNothing {
+        // What this finds is of no interest: there is nothing to fall back to.
+        let _ = clean_into(shown, UNNAMED_TITLE, most);
     }
 }
 
@@ -154,13 +181,18 @@ struct DrawnBar {
     pane: PaneId,
     /// Where the bar is, in logical points.
     rect: egui::Rect,
-    /// What it says, as the pane gave it: what the next frame's is compared
-    /// with.
-    text: String,
-    /// What is painted: as much of [`Self::text`] as the bar can show, without
-    /// its control and formatting characters, which a program in the pane can
-    /// put in its title. Made when the text or the room for it changes, not on
-    /// every frame.
+    /// The title as the pane gave it: what the next frame's is compared with.
+    title: String,
+    /// Whether [`Self::title`] names the pane on a bar of [`Self::rect`].
+    standing: TitleStanding,
+    /// The name of the pane's folder, or nothing when it has none: what the
+    /// next frame's is compared with. Kept up only while the title does not
+    /// name the pane.
+    folder: String,
+    /// What is painted: as much of the title, or of the folder's name, as the
+    /// bar can show, without its control and formatting characters, which a
+    /// program in the pane can put in either. Made when the text or the room
+    /// for it changes, not on every frame.
     shown: String,
 }
 
@@ -207,19 +239,12 @@ impl PaneTitleBars {
             let Some(pane) = tab.pane_tree.find(pane_id) else {
                 continue;
             };
-            // The folder is in the snapshot, which is loaded only for a
-            // pane that needs it.
-            let snapshot = own_title(&pane.title)
-                .is_none()
-                .then(|| pane.arc_swap.load());
-            let cwd = snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.cwd.as_deref());
             let recorded = self.record(
                 kept,
                 pane_id,
                 geometry_interop::rect_to_egui(bar),
-                bar_text(&pane.title, cwd),
+                &pane.title,
+                || pane.arc_swap.load(),
             );
             if recorded == Recorded::Appeared {
                 self.damaged.push(pane_rect);
@@ -256,57 +281,94 @@ impl PaneTitleBars {
             .map(|bar| bar.rect)
     }
 
-    /// Make the bar of `pane` the one at `index`, with `rect` and `text`,
-    /// noting what that changes. The bars before `index` are this frame's;
-    /// those from `index` on are still the last frame's.
+    /// Make the bar of `pane` the one at `index`, with `rect` and saying what
+    /// `title` and its folder give, noting what that changes. The bars before
+    /// `index` are this frame's; those from `index` on are still the last
+    /// frame's.
+    ///
+    /// The folder is in the pane's snapshot, which `snapshot` loads. It is
+    /// called only for a pane its title does not name.
     ///
     /// The damage of a bar that [`Recorded::Appeared`] is the caller's to add.
-    fn record(&mut self, index: usize, pane: PaneId, rect: egui::Rect, text: &str) -> Recorded {
+    fn record(
+        &mut self,
+        index: usize,
+        pane: PaneId,
+        rect: egui::Rect,
+        title: &str,
+        snapshot: impl FnOnce() -> Guard<Arc<TerminalSnapshot>>,
+    ) -> Recorded {
+        let mut recorded = Recorded::Stayed;
         // While the layout holds, the pane's bar is already at `index`.
         if self.drawn.get(index).is_none_or(|bar| bar.pane != pane) {
-            let Some(offset) = self
+            if let Some(offset) = self
                 .drawn
                 .iter()
                 .skip(index)
                 .position(|bar| bar.pane == pane)
-            else {
-                let mut shown = String::new();
-                clean_into(&mut shown, text, most_characters(rect));
+            {
+                self.drawn.swap(index, index + offset);
+            } else {
+                recorded = Recorded::Appeared;
                 self.drawn.insert(
                     index,
                     DrawnBar {
                         pane,
                         rect,
-                        text: text.to_owned(),
-                        shown,
+                        title: title.to_owned(),
+                        standing: TitleStanding::NamesNothing,
+                        folder: String::new(),
+                        shown: String::new(),
                     },
                 );
-                return Recorded::Appeared;
-            };
-            self.drawn.swap(index, index + offset);
+            }
         }
         let Some(bar) = self.drawn.get_mut(index) else {
-            return Recorded::Stayed;
+            return recorded;
         };
-        if bar.rect == rect && bar.text == text {
-            return Recorded::Stayed;
+        let moved_from = (bar.rect != rect).then_some(bar.rect);
+        let retitled = bar.title != title;
+        if recorded == Recorded::Stayed
+            && moved_from.is_none()
+            && !retitled
+            && bar.standing == TitleStanding::NamesPane
+        {
+            return recorded;
+        }
+        bar.rect = rect;
+        if retitled {
+            bar.title.clear();
+            bar.title.push_str(title);
         }
         let most = most_characters(rect);
-        let mut stale = most != most_characters(bar.rect);
-        if bar.rect != rect {
-            self.damaged.push(bar.rect);
-            bar.rect = rect;
+        // Whether what is shown, and what the title was found to be, are out
+        // of date.
+        let outdated = recorded == Recorded::Appeared
+            || retitled
+            || moved_from.is_some_and(|old| most_characters(old) != most);
+        if outdated {
+            bar.standing = own_title(&bar.title).map_or(TitleStanding::NamesNothing, |title| {
+                clean_into(&mut bar.shown, title, most)
+            });
         }
-        self.damaged.push(rect);
-        if bar.text != text {
-            bar.text.clear();
-            bar.text.push_str(text);
-            stale = true;
+        let mut refoldered = false;
+        if bar.standing == TitleStanding::NamesNothing {
+            let snapshot = snapshot();
+            let folder = snapshot.cwd.as_deref().and_then(folder_name).unwrap_or("");
+            if bar.folder != folder {
+                bar.folder.clear();
+                bar.folder.push_str(folder);
+                refoldered = true;
+            }
+            if outdated || refoldered {
+                clean_folder_into(&mut bar.shown, &bar.folder, most);
+            }
         }
-        if stale {
-            clean_into(&mut bar.shown, text, most);
+        if recorded == Recorded::Stayed && (moved_from.is_some() || retitled || refoldered) {
+            self.damaged.extend(moved_from);
+            self.damaged.push(rect);
         }
-        Recorded::Stayed
+        recorded
     }
 }
 
@@ -317,7 +379,7 @@ mod tests {
     use freminal_common::config::PaneTitleBar;
     use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
-    use super::{PaneTitleBars, bar_text};
+    use super::PaneTitleBars;
     use crate::gui::app_impl::window_bench::detached_pane;
     use crate::gui::geometry_interop;
     use crate::gui::pane_grid::{PaneGridMetrics, tab_pane_layout};
@@ -334,7 +396,7 @@ mod tests {
             // Only that exact word stands for "no title".
             ("terminal", Some("/home/u/src"), "terminal"),
             ("Terminal 2", Some("/home/u/src"), "Terminal 2"),
-            ("  ", Some("/home/u/src"), "  "),
+            ("  ", Some("/home/u/src"), "src"),
             ("", None, "Terminal"),
             ("Terminal", None, "Terminal"),
             ("", Some(""), "Terminal"),
@@ -350,7 +412,14 @@ mod tests {
             ("", Some("C:/"), "C:/"),
         ];
         for (title, cwd, expected) in cases {
-            assert_eq!(bar_text(title, cwd), expected, "{title:?} in {cwd:?}");
+            let (mut tab, _, right) = split_tab();
+            set_title(&mut tab, right, title);
+            if let Some(cwd) = cwd {
+                set_cwd(&tab, right, cwd);
+            }
+            let mut bars = PaneTitleBars::default();
+            refresh(&mut bars, &tab);
+            assert_eq!(shown(&bars)[1], expected, "{title:?} in {cwd:?}");
         }
     }
 
@@ -442,8 +511,8 @@ mod tests {
             .store(Arc::new(snapshot));
     }
 
-    fn texts(bars: &PaneTitleBars) -> Vec<&str> {
-        bars.drawn.iter().map(|bar| bar.text.as_str()).collect()
+    fn titles(bars: &PaneTitleBars) -> Vec<&str> {
+        bars.drawn.iter().map(|bar| bar.title.as_str()).collect()
     }
 
     /// A window that has drawn the bars of [`split_tab`] once.
@@ -471,7 +540,7 @@ mod tests {
         let (mut bars, mut tab, _, right) = drawn();
         set_title(&mut tab, right, "htop");
         assert_eq!(refresh(&mut bars, &tab), vec![right_bar()]);
-        assert_eq!(texts(&bars)[1], "htop");
+        assert_eq!(shown(&bars)[1], "htop");
         assert_eq!(refresh(&mut bars, &tab), Vec::new(), "the frame after");
     }
 
@@ -481,12 +550,12 @@ mod tests {
         set_title(&mut tab, right, "Terminal");
         set_cwd(&tab, right, "/srv/one");
         assert_eq!(refresh(&mut bars, &tab), vec![right_bar()]);
-        assert_eq!(texts(&bars)[1], "one");
+        assert_eq!(shown(&bars)[1], "one");
 
         set_cwd(&tab, right, "/srv/two");
         set_cwd(&tab, left, "/srv/unseen");
         assert_eq!(refresh(&mut bars, &tab), vec![right_bar()]);
-        assert_eq!(texts(&bars)[1], "two");
+        assert_eq!(shown(&bars)[1], "two");
     }
 
     #[test]
@@ -525,7 +594,7 @@ mod tests {
         // now fills the area; the right one is gone, so only where its bar was
         // is damaged.
         assert_eq!(refresh(&mut bars, &tab), vec![central(), right_bar()]);
-        assert_eq!(texts(&bars), Vec::<&str>::new());
+        assert_eq!(titles(&bars), Vec::<&str>::new());
 
         tab.pane_tree
             .split_with_id(left, SplitDirection::Horizontal, closed)
@@ -560,7 +629,7 @@ mod tests {
             vec![last_bar, right_bar(), middle_bar]
         );
         assert_eq!(
-            texts(&bars),
+            titles(&bars),
             vec![format!("pane-{left}"), format!("pane-{right}")]
         );
     }
@@ -605,7 +674,7 @@ mod tests {
             shown(&bars),
             vec![format!("pane-{left}"), "a[31mbcd".to_owned()]
         );
-        assert_eq!(texts(&bars)[1], title, "compared as the pane gave it");
+        assert_eq!(titles(&bars)[1], title, "compared as the pane gave it");
         assert_eq!(refresh(&mut bars, &tab), Vec::new());
 
         set_title(&mut tab, right, "e\u{7}f");
@@ -613,14 +682,91 @@ mod tests {
         assert_eq!(shown(&bars)[1], "ef");
     }
 
-    #[test]
-    fn a_title_of_invisible_characters_alone_leaves_the_bar_blank() {
+    /// What the right pane's bar says when its title is `title` and its folder
+    /// is `cwd`.
+    fn said(title: &str, cwd: &str) -> String {
         let (mut bars, mut tab, _, right) = drawn();
-        set_cwd(&tab, right, "/srv/unseen");
-        // A zero-width space and a right-to-left override.
-        set_title(&mut tab, right, "\u{200b}\u{202e}");
+        set_cwd(&tab, right, cwd);
+        set_title(&mut tab, right, title);
         refresh(&mut bars, &tab);
-        assert_eq!(shown(&bars)[1], "");
+        shown(&bars)[1].to_owned()
+    }
+
+    #[test]
+    fn a_title_with_nothing_visible_does_not_name_its_pane() {
+        // More soft hyphens than either bar reads: 200 on one 399.5 points
+        // wide, which reads 350.
+        let past_the_limit = "\u{ad}".repeat(1000);
+        for title in [
+            // A zero-width space and a right-to-left override.
+            "\u{200b}\u{202e}",
+            past_the_limit.as_str(),
+            "   ",
+            // An ideographic space and a line feed among them.
+            " \u{200b}\u{3000}\n\u{ad} ",
+        ] {
+            assert_eq!(said(title, "/srv/data"), "data", "{title:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_with_anything_visible_names_its_pane() {
+        assert_eq!(said("…", "/srv/data"), "…");
+        assert_eq!(said(" \u{200b}x ", "/srv/data"), " x ");
+    }
+
+    #[test]
+    fn a_folder_with_nothing_visible_leaves_that_it_is_a_terminal() {
+        assert_eq!(said("", "/srv/ \u{200b}"), "Terminal");
+        assert_eq!(said("  ", ""), "Terminal");
+    }
+
+    #[test]
+    fn a_title_turning_blank_or_visible_is_shown_at_once() {
+        let (mut bars, mut tab, _, right) = drawn();
+        set_cwd(&tab, right, "/srv/data");
+        for (title, says) in [("vim", "vim"), ("  ", "data"), ("top", "top")] {
+            set_title(&mut tab, right, title);
+            assert_eq!(refresh(&mut bars, &tab), vec![right_bar()], "{title:?}");
+            assert_eq!(shown(&bars)[1], says);
+        }
+    }
+
+    #[test]
+    fn a_folder_change_damages_only_a_bar_that_shows_it() {
+        let (mut bars, mut tab, _, right) = drawn();
+        set_title(&mut tab, right, "\u{200b}");
+        set_cwd(&tab, right, "/srv/one");
+        refresh(&mut bars, &tab);
+
+        set_cwd(&tab, right, "/srv/two");
+        assert_eq!(refresh(&mut bars, &tab), vec![right_bar()]);
+        assert_eq!(shown(&bars)[1], "two");
+        assert_eq!(refresh(&mut bars, &tab), Vec::new());
+
+        set_title(&mut tab, right, "vim");
+        refresh(&mut bars, &tab);
+        set_cwd(&tab, right, "/srv/three");
+        assert_eq!(refresh(&mut bars, &tab), Vec::new());
+        assert_eq!(shown(&bars)[1], "vim");
+
+        // The folder it fell back to before is not remembered as current.
+        set_title(&mut tab, right, " ");
+        refresh(&mut bars, &tab);
+        assert_eq!(shown(&bars)[1], "three");
+    }
+
+    /// A frame on which nothing changed does not clean a blank title, or its
+    /// folder's name, again.
+    #[test]
+    fn a_steady_blank_title_is_not_cleaned_again() {
+        let (mut bars, mut tab, _, right) = drawn();
+        set_title(&mut tab, right, "\u{200b}");
+        set_cwd(&tab, right, "/srv/data");
+        refresh(&mut bars, &tab);
+        "kept".clone_into(&mut bars.drawn[1].shown);
+        assert_eq!(refresh(&mut bars, &tab), Vec::new());
+        assert_eq!(shown(&bars)[1], "kept");
     }
 
     #[test]
@@ -658,15 +804,15 @@ mod tests {
         set_title(&mut tab, right, "a longer title than any that follows");
         refresh(&mut bars, &tab);
         let list = bars.drawn.as_ptr();
-        let text = bars.drawn[1].text.as_ptr();
+        let title = bars.drawn[1].title.as_ptr();
 
         set_title(&mut tab, right, "short");
         refresh(&mut bars, &tab);
         refresh(&mut bars, &tab);
 
         assert_eq!(bars.drawn.as_ptr(), list);
-        assert_eq!(bars.drawn[1].text.as_ptr(), text);
-        assert_eq!(texts(&bars)[1], "short");
+        assert_eq!(bars.drawn[1].title.as_ptr(), title);
+        assert_eq!(titles(&bars)[1], "short");
     }
 }
 
@@ -679,7 +825,12 @@ mod bound_tests {
     //! either side, can show at most 63 characters (142 / 2.24) and has 126 of
     //! its title looked at; 600 wide, 264 and 528.
 
-    use super::{PaneTitleBars, bar_text};
+    use std::sync::Arc;
+
+    use arc_swap::ArcSwap;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
+
+    use super::{PaneTitleBars, folder_name};
     use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::program_status_badge::sanitize_for_display;
 
@@ -694,11 +845,33 @@ mod bound_tests {
         PaneIdGenerator::new(0).next_id()
     }
 
-    /// Record `title` on a bar of `rect`, and give what it shows.
-    fn record(bars: &mut PaneTitleBars, rect: egui::Rect, title: &str) -> String {
+    /// How often a record loaded its pane's snapshot.
+    #[derive(Debug, Default)]
+    struct Loads(usize);
+
+    /// Record `title` on a bar of `rect`, for a pane in the folder
+    /// `/srv/folder`, counting in `loads` each load of its snapshot, and give
+    /// what the bar shows.
+    fn record_counting(
+        bars: &mut PaneTitleBars,
+        rect: egui::Rect,
+        title: &str,
+        loads: &mut Loads,
+    ) -> String {
+        let mut snapshot = TerminalSnapshot::empty();
+        snapshot.cwd = Some("/srv/folder".to_owned());
+        let snapshot = ArcSwap::new(Arc::new(snapshot));
         bars.damaged.clear();
-        let _ = bars.record(0, pane(), rect, title);
+        let _ = bars.record(0, pane(), rect, title, || {
+            loads.0 += 1;
+            snapshot.load()
+        });
         bars.bars().map(|(_, _, shown)| shown.to_owned()).collect()
+    }
+
+    /// [`record_counting`] without the count.
+    fn record(bars: &mut PaneTitleBars, rect: egui::Rect, title: &str) -> String {
+        record_counting(bars, rect, title, &mut Loads::default())
     }
 
     fn shown(width: f32, title: &str) -> String {
@@ -718,7 +891,7 @@ mod bound_tests {
 
     #[test]
     fn a_title_that_fits_is_shown_to_the_byte() {
-        for title in [String::new(), "vim ~/src".to_owned(), xs(63)] {
+        for title in ["vim ~/src".to_owned(), xs(63)] {
             assert_eq!(shown(150.0, &title), title);
         }
         // Nothing that would have been shown is left out.
@@ -730,10 +903,10 @@ mod bound_tests {
         let removed = |count| HIDDEN.repeat(count);
         // The 126th character is looked at, the 127th is not.
         assert_eq!(shown(150.0, &format!("{}y", removed(125))), "y");
-        assert_eq!(shown(150.0, &format!("{}y", removed(126))), "…");
+        assert_eq!(shown(150.0, &format!("{}y", removed(126))), "folder");
         assert_eq!(shown(150.0, &format!("{}yz", removed(125))), "y…");
         assert_eq!(shown(600.0, &format!("{}y", removed(527))), "y");
-        assert_eq!(shown(600.0, &format!("{}y", removed(528))), "…");
+        assert_eq!(shown(600.0, &format!("{}y", removed(528))), "folder");
     }
 
     #[test]
@@ -797,10 +970,48 @@ mod bound_tests {
             let got = record(&mut bars, sized(width, height), &title);
             assert_eq!(got, format!("{}…", xs(fit)), "{width} by {height}");
         }
-        // Also when only what was looked at had cut it.
+    }
+
+    /// A narrow bar reads less of a title than a wide one, so one that starts
+    /// with more than the narrow bar reads names its pane only on the wide one.
+    #[test]
+    fn a_long_invisible_start_names_the_pane_on_a_wide_bar_alone() {
+        let mut bars = PaneTitleBars::default();
         let title = format!("{}tail", HIDDEN.repeat(300));
-        assert_eq!(record(&mut bars, sized(150.0, 16.0), &title), "…");
-        assert_eq!(record(&mut bars, sized(600.0, 16.0), &title), "tail");
+        for (width, says) in [(150.0, "folder"), (600.0, "tail"), (150.0, "folder")] {
+            let rect = sized(width, 16.0);
+            assert_eq!(record(&mut bars, rect, &title), says, "{width}");
+        }
+        assert_eq!(bars.damaged().len(), 2, "where it was and where it is");
+    }
+
+    /// Blanks fill the bar before what follows them is reached: one past the
+    /// last that fits is still read, and one further on is not.
+    #[test]
+    fn blanks_are_read_only_until_the_bar_is_full() {
+        let blanks = |count| " ".repeat(count);
+        let title = format!("{}y", blanks(63));
+        assert_eq!(shown(150.0, &title), format!("{}…", blanks(63)));
+        let title = format!("{}y", blanks(64));
+        assert_eq!(shown(150.0, &title), "folder");
+    }
+
+    #[test]
+    fn a_snapshot_is_loaded_only_for_a_pane_its_title_does_not_name() {
+        let mut bars = PaneTitleBars::default();
+        let mut loads = Loads::default();
+        let mut after = |title: &str, width: f32| {
+            record_counting(&mut bars, sized(width, 16.0), title, &mut loads);
+            loads.0
+        };
+        // Appearing, unchanged, retitled and resized, all with a visible title.
+        assert_eq!(after("vim", 150.0), 0);
+        assert_eq!(after("vim", 150.0), 0);
+        assert_eq!(after("top", 150.0), 0);
+        assert_eq!(after("top", 600.0), 0);
+        // A blank one loads it on every frame, to see the folder change.
+        assert_eq!(after("  ", 600.0), 1);
+        assert_eq!(after("  ", 600.0), 2);
     }
 
     #[test]
@@ -819,14 +1030,15 @@ mod bound_tests {
     fn only_the_end_of_a_very_long_folder_path_is_searched() {
         // 4,096 bytes from the end: here all of them the folder's name.
         let path = format!("/{}", "d".repeat(5000));
-        assert_eq!(bar_text("", Some(&path)), "d".repeat(4096));
+        assert_eq!(folder_name(&path), Some("d".repeat(4096).as_str()));
         // The cut falls between characters.
         let path = format!("/{}b", "é".repeat(3000));
-        assert_eq!(bar_text("", Some(&path)), format!("{}b", "é".repeat(2047)));
+        let name = format!("{}b", "é".repeat(2047));
+        assert_eq!(folder_name(&path), Some(name.as_str()));
         // A name before 4,096 separators is not reached.
         let path = format!("/a{}", "/".repeat(4096));
-        assert_eq!(bar_text("", Some(&path)), "/");
+        assert_eq!(folder_name(&path), Some("/"));
         let path = format!("/a{}", "/".repeat(4095));
-        assert_eq!(bar_text("", Some(&path)), "a");
+        assert_eq!(folder_name(&path), Some("a"));
     }
 }

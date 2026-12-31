@@ -581,6 +581,20 @@ impl WindowFixture {
         }
     }
 
+    /// Give every pane of the active tab a long invisible title and the folder
+    /// `/srv/projects`, so that each title bar falls back to the folder.
+    pub fn give_blank_titles_and_folders(&mut self) {
+        self.give_long_titles(LongTitle::Invisible);
+        let tab = self.win.tabs.active_tab();
+        for (id, _) in &self.pane_layout {
+            if let Some(pane) = tab.pane_tree.find(*id) {
+                let mut snapshot = TerminalSnapshot::empty();
+                snapshot.cwd = Some("/srv/projects".to_owned());
+                pane.arc_swap.store(Arc::new(snapshot));
+            }
+        }
+    }
+
     /// The staging step of [`Self::stage_chrome_frame`], returning the signals.
     fn stage_signals(&mut self) -> ChromeSignals {
         let win = &mut self.win;
@@ -2315,6 +2329,25 @@ mod tests {
             fixture.swap_long_titles();
             assert_eq!(active_tab_titles(&fixture), first);
         }
+    }
+
+    #[test]
+    fn blank_titles_leave_every_bar_showing_its_folder() {
+        let mut fixture = fixture();
+        fixture.give_blank_titles_and_folders();
+        let _ = fixture.decide_pane_frame();
+
+        let shown: Vec<&str> = fixture
+            .win
+            .pane_title_bars
+            .bars()
+            .map(|(_, _, text)| text)
+            .collect();
+        assert_eq!(shown, ["projects", "projects", "projects"]);
+        assert!(matches!(
+            fixture.decide_pane_frame(),
+            freminal_windowing::FrameDamage::None
+        ));
     }
 
     #[test]

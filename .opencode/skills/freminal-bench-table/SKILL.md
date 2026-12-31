@@ -320,6 +320,7 @@ per pane:
 | `pane_frame` | `inactive_title_change/4`        | The same after an inactive pane's title changed: its title bar cleans the new title, and `add_logical_damage` presents that bar's rectangle alone                                                                                                                       |
 | `pane_frame` | `long_titles_change/4`           | The same after all four titles changed, each 4,096 bytes of printable ASCII: cleaning what each title bar can show of its title                                                                                                                                         |
 | `pane_frame` | `long_invisible_titles_change/4` | The same with titles made only of characters removed before display, so each bar looks at as much of its title as it ever does                                                                                                                                          |
+| `pane_frame` | `steady_blank_titles/4`          | A frame with nothing changed where all four titles are 4,096 bytes of invisible characters, so every bar shows its pane's folder: a snapshot load and a folder search per pane, and no title read                                                                       |
 
 ## freminal/benches/tab_bar_bench.rs
 
