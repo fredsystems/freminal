@@ -6224,9 +6224,43 @@ source. Their blind spot is bulk byte operations, where an in-code counter is th
   return a doubtful number. No crate is adequate, but LLVM's mapped counter file needs no
   `unsafe` and passed its check on Linux, so the grant was **returned unused**.
 
-- **Q269.2 — May the fuzz crate link the GUI crate? Open, for the maintainer.** No fuzz target links
-  `freminal`, so shaping, selection, extraction and search are not fuzzed. 269.4 cannot be built
-  without this. Measured in a scratch copy on 2026-12-30, nothing committed:
+- **Q269.2 — May the fuzz crate link the GUI crate? Ruled `R269.3` (maintainer, 2026-12-30): yes**, as an
+  optional dependency that only the targets needing it turn on. The ruling covers the link, not making
+  anything in the GUI crate more visible: that is reported first, never done on the way. Every GUI target
+  names its oracle. An earlier version of this question said shaping, selection, extraction and
+  search all need the crate. Only two things do (read on 2026-12-30):
+
+  | Consumer                   | Where it is                                             | Needs the GUI crate |
+  | -------------------------- | ------------------------------------------------------- | ------------------- |
+  | Shaping                    | `freminal/src/gui/shaping.rs:618`, public               | Yes                 |
+  | Search: matching the text  | `freminal/src/gui/search_engine.rs:434`, `:593`, public | Yes                 |
+  | Search: cutting the text   | `Buffer::search_text_corpus`, fuzzed by `multicell_ops` | No                  |
+  | Extracting a selection     | `TerminalEmulator::extract_selection_text`              | No                  |
+  | Word or line under a click | `Buffer::resolve_word_around`, `resolve_line_around`    | No                  |
+  | The same, in the window    | `freminal/src/gui/selection_unit.rs`, a private module  | Left out            |
+
+  **Nothing was widened, and nothing needs to be.** `freminal` has had a library target since 2024-11-13
+  (`freminal/src/lib.rs`, `pub mod gui` at line 24). Eight of its nine benchmarks depend on it, since a
+  benchmark is a crate of its own and can only reach a library; fuzzing did not add it. The scratch
+  target compiled against it unchanged. The one private module stays out.
+
+  **What would be fuzzed.** Both take text a program prints, so any program reaches them.
+
+  1. _Shaping._ **Oracle, correctness:** the lines from one `ShapingCache` kept across snapshots, with
+     the row keys the GUI passes, equal those from a new cache with no keys. That catches a line drawn
+     stale because a key or hash failed to change. `ShapedLine` has no `PartialEq`, but its fields are
+     public, so the comparison is written in the fuzz crate. **Oracle, cost:** counted work at most a
+     fixed amount plus a multiple of the cells and bytes held. Task 270's stall was here, and the
+     counter comparison above shows these counters see it.
+  2. _Search matching._ **Oracle, correctness:** for a plain, case-sensitive query, the matches equal
+     those of a simple search over the same rows. **Oracle, cost:** as above. The query is typed by the
+     user, not sent by a program; only the text is hostile.
+
+  **What can be had without linking.** The shaping comparison could also be a property test inside
+  `freminal`, which already uses `proptest`. That costs no crates, but it has no coverage guidance and
+  cannot count work. The cost bound is the part that needs the link.
+
+  Cost, measured in a scratch copy, nothing committed:
 
   | What                                  | Without the GUI crate | With it |
   | ------------------------------------- | --------------------- | ------- |
@@ -6237,10 +6271,10 @@ source. Their blind spot is bulk byte operations, where an in-code counter is th
 
   Counting works there: shaping 25, 50 and 100 lines counted 213,590, 436,078 and 881,102, and a repeat
   of the last two differed by 6 and 10. Building the font manager takes 0.24 s, once per process.
-  **Recommendation: yes, as an optional dependency** that only the targets needing it turn on, so
-  that every other target keeps today's build time. The cost is then about 100 s more for the
-  jobs that build those targets, and the GUI's dependencies in the fuzz lock file for Renovate to
-  update. Not tried: whether `cargo fuzz build` skips a target whose feature is off.
+  **`cargo fuzz` handles the optional dependency** (tried in a scratch copy, 2026-12-30). With the feature
+  off, a build of every target skips the one that needs it and compiles nothing of the GUI. Asking for
+  that target alone fails and names the missing feature. With `--features gui` it builds. The lock file
+  lists the GUI's dependencies either way. Linting with every feature on checks the GUI crate too.
 
 ### Task 269 subtasks
 
@@ -6299,24 +6333,40 @@ and starts them with the variable; every other target is built as before. A test
 the harnesses disagree. `terminal_state` is the first: it counts its last snapshot and allows
 2,000,000 plus 1,000 for each cell, byte of text and row held.
 
-- **It catches the real fault.** With the emulator crates from before Task 268, a run of 16,000 closing
-  brackets counted 256,939,574 against a limit of 54,118,000. The fork-mode run reported it and
-  triage reproduced it with both numbers. With today's code the same input counts 813,645, and an
-  equal run of letters passes on both.
+- **The counter catches the fault once the input exists; supplying the input is the job of 269.3 to
+  269.6.** With the emulator crates from before Task 268, a run of 16,000 closing brackets counted
+  256,939,574 against a limit of 54,118,000. The fork-mode run reported it and triage reproduced it
+  with both numbers. With today's code the same input counts 813,645, and an equal run of letters
+  passes on both. **That input was written by hand.** The three URL seeds from Task 268 pass on the old
+  code as well, so replaying the committed seeds would not have caught this fault.
 - **It has room.** Over all 19,841 pulled inputs, the nearest came to 25% of its limit.
-- **It needs the input.** The three URL seeds from Task 268 pass on the old code as well, so replaying
-  the committed seeds would not have caught this fault. A 60-second fork run was given the long input; it did not find it.
 
-What counting costs, in executions per second against a plain build, over three seeds and two starting
-corpora on a shared machine:
+What counting costs, in user-space instructions against a plain build (2026-12-30, 18:54 to 19:10). Every
+build ran the same inputs, twice. The machine was shared, with a load of 11 to 52, but the rounds agree
+to within 0.01%, which times taken there did not:
 
-| Build                          | Slower by    |
-| ------------------------------ | ------------ |
-| Flags only                     | 10% to 29%   |
-| One snapshot counted per input | 13% to 37%   |
-| Every snapshot counted         | 3 to 4 times |
+| Build                          | 281 committed seeds | 2,480 pulled inputs |
+| ------------------------------ | ------------------- | ------------------- |
+| Flags only                     | 1.39 times          | 1.41 times          |
+| One snapshot counted per input | 2.12 times          | 1.45 times          |
+| Every snapshot counted         | 6.61 times          | 2.02 times          |
 
-One measurement takes 1.4 ms, so only the last snapshot is counted. `fuzz-replay` and `fuzz-smoke` build
+In real fuzzing runs from the same two corpora (16:45 to 17:21, wall clock, so rougher), counting one
+snapshot left 63% to 87% of a plain build's executions per second, and counting every snapshot 28% to 36%.
+
+**So only the last snapshot is counted:** counting them all gave 1.8 to 2.5 times fewer executions than
+counting one. Once the flags are on, the one measurement costs 3% on pulled inputs; the seeds are small,
+so its fixed cost weighs more there. Counting every snapshot of all 2,480 pulled inputs found none over
+the limit.
+
+**What that gives up.** Up to 16 earlier snapshots go uncounted, so a fault is missed when the state
+that triggers it is gone by the end: cleared, reset, resized away, or on the other screen. A snapshot
+also reuses what the one before it built, so the counted one may do less work than an earlier one did.
+Missing such a fault is unlikely, not impossible. An input cut off at the costly moment has its last
+snapshot there, and libFuzzer does shorten inputs, but nothing steers it to that cut, and cutting also
+moves the resize, which comes halfway through. Old-format inputs are not counted at all.
+
+`fuzz-replay` and `fuzz-smoke` build
 `terminal_state` twice, about a minute more from clean.
 
 **Linux check: passed (2026-12-30, 11 minutes).** Under the sanitizer, in the sandbox, and in
@@ -6354,8 +6404,9 @@ fault nobody owns is reported, not fixed.
 
 #### 269.4 — The direct consumer target
 
-`consumer_work`, in `fuzz/fuzz_targets/` and `fuzz/src/consumer_work/`. The fuzz crate gains a
-dependency on `freminal`, which waits for Q269.2.
+`consumer_work`, in `fuzz/fuzz_targets/` and `fuzz/src/consumer_work/`. The fuzz crate gains an
+optional dependency on `freminal` (`R269.3`). Selection and extraction do not need it: 269.3 covers their
+cost.
 
 - **Input:** a header (grid size, operation mix), then three-byte (token, repeat count) operations.
   Tokens: every printable ASCII character, URL schemes, line breaks, styles, wide and combining
@@ -6363,14 +6414,23 @@ dependency on `freminal`, which waits for Q269.2.
   so that one mutation doubles a size. Expanded input is capped per execution.
 - **Steps:** feed a headless emulator, build a snapshot, shape the visible lines through one
   `ShapingCache` kept across steps and keyed as the GUI keys it, then scroll, resize, or idle with
-  compaction and compression, and repeat. Selection, extraction and search run on the same state.
-- **Oracle, after every step:** counted work at most `A + B * (cells + bytes held)` for the
-  consumer, the bytes of one large value counted once however many cells share it; serialized
-  scrollback at most a fixed multiple of the bytes that built it.
-- **Gap:** comparing two long links is a `memcmp`, which the compiler counters do not see. Bounding
-  bytes compared needs a counter in `shaping.rs`, which is Task 270's file.
+  compaction and compression, and repeat. Search runs on the same state, with the query taken from a
+  fixed list of plain strings, since a program does not send the query.
+- **Fonts:** the bundled ones only, so that a finding does not depend on the host's fonts.
+- **Oracles, after every step.** A program's output reaches all of these.
+  1. _Shaping, correctness:_ the lines from the kept cache with row keys equal those from a new cache
+     without keys, field by field. The GUI crate's own test makes this comparison over fixed steps
+     (`terminal/widget.rs`); the target makes it over any steps.
+  2. _Search, correctness:_ for a plain, case-sensitive query, the matches equal those of a simple
+     search over the same rows.
+  3. _Cost of each:_ counted work at most `A + B * (cells + bytes held)`, the bytes of one large value
+     counted once however many cells share it.
+  4. _Memory:_ serialized scrollback at most a fixed multiple of the bytes that built it.
+- **Gap:** comparing two long links is a `memcmp`, which the compiler counters do not see.
+- **Each oracle must be seen to fail:** a planted stale line, a planted wrong match and a planted
+  excess of work each stop the target, next to a control run that passes.
 - **Seeds, from Task 270:** one link over alternating styles, two nearly identical links interleaved,
-  and one link sent twice. Committed after Task 270 is on `main`.
+  and one link sent twice.
 - **Speed:** the full pipeline managed about 2 executions per second in the audit on 64 KB inputs,
   and a direct call thousands. Expanded size is capped so the target stays above 100 per second.
 
