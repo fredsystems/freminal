@@ -9366,6 +9366,75 @@ In order, one branch, no parallel work.
 
 ---
 
+## Task 284 — The Search Bar's Damage Rect Misses Part of the Bar
+
+**In v0.14.0** (2026-12-31). Found by hand during the maintainer's v0.14.0 validation: with a large scrollback, a search for
+`\w` leaves the search bar's border drawn at its old size. Moving the pointer does not repair it; scrolling the buffer does.
+
+The search bar is presented as a bounded region: only the pixels in `SearchBarFrame::paint_rect` are cleared, drawn and
+presented. **Two separate faults made that rect smaller than, or beside, what the bar painted.** Only the second involves
+resizing. The union of the old and new rects (`SearchDamageState::finish_overlay_frame`) is right, and was given wrong rects.
+
+### Task 284 findings
+
+- **Fault 1, on every frame since the rect was introduced: the bar's top and left edges were outside it.** This is the more
+  important of the two. `expand_by_shadow_margin` added `Shadow::margin()` to the bar's rect, but that margin is **negative** on the
+  sides the shadow is offset away from. The popup shadow is offset by `[6, 10]` with a blur of 8, so the rect **shrank**, by 6 pt
+  at the top and 2 pt at the left, resize or not. The top and left borders lie in those strips, and the 1 px safety pad does
+  not reach them. The function has one caller, the search bar, and it is the only use of `Shadow::margin()` in `freminal/src`.
+- **Fault 2, on a frame that resizes the bar: egui reports a rect that is not where it drew.** egui 0.38.1 places an `Area` from
+  **last frame's** size (`AreaState::left_top_pos`), then reports a rect made from the **new** size and the same pivot
+  (`Prepared::end`). It asks for another frame only after a sizing pass, so a later resize gets none. For a `LEFT_TOP` pivot the size
+  cancels out; the search bar's pivot is `RIGHT_TOP`.
+
+Measured by drawing the real bar without a window, `x` in points, pane edge at 800:
+
+| Frame                                  | Reported | Painted |
+| -------------------------------------- | -------- | ------- |
+| Grow, `1/2` to `1/90000`               | 453–806  | 480–835 |
+| Shrink, `1/90000` to `1/2`             | 482–806  | 451–777 |
+| Shrink, "No matches" to `1/90000`      | 453–806  | 431–786 |
+| Settled, `1/2` (fault 1 only)          | 482–806  | 480–806 |
+| Settled, any counter, `y` (fault 1)    | 10–76    | 4–76    |
+
+What each direction of fault 2 leaves on screen:
+
+- **Shrink strands a strip on the left.** The next frame's damage starts at the new left edge (482), so 451 to 482 is never erased.
+- **Grow cuts off the right end** until the next frame: a partial present clips egui's shapes to the damage region. The
+  overhang is stranded only if other damage in that frame widened the region.
+
+"No matches" is **wider** than `1/90000`, so the maintainer's case is probably a shrink: the old left border stays behind.
+A scroll repairs both faults because the terminal's own damage covers the stale pixels.
+
+### Task 284 rulings
+
+- **`R284.1`** (maintainer) A rule plus the one fix. No shared layer that remembers previous rectangles, and the other
+  surfaces do not become bounded. The search bar is the only surface that is both bounded and placed late by egui. The others
+  are presented in Full while visible, and pane title bars take their rect from `pane_rects`. The maintainer checked by hand
+  that neither the command palette nor the command history shows the symptom.
+- **`R284.2`** (orchestrator) Never by forcing Full.
+- **`R284.3`** (orchestrator) Fault 1 is fixed here too, and recorded as a fault of its own.
+- **`R284.4`** (orchestrator) The damage rect comes from the inner popup `Frame`'s own rect, united with its shadow's. The bar asks
+  for a follow-up frame when the drawn and reported positions differ by more than one physical pixel; without that threshold,
+  rounding could ask for frames forever.
+
+### Task 284 subtasks
+
+- **284.1 — This section and the `MASTER_PLAN.md` rows.** **Done.**
+- **284.2 — Both fixes, with tests.** `search.rs`.
+  - `expand_by_shadow_margin` returns the rect united with the shadow-expanded one, so it can never be smaller than its input.
+  - `show_search_bar` takes `paint_rect` from the popup `Frame`'s response, not the `Area`'s.
+  - `changes_in` is zero when the drawn and reported top-left corners differ by more than one physical pixel, on either axis. The
+    caller already passes it to `PaneRenderCache::request_repaint_after`.
+  - Tests: everything painted lies inside `paint_rect` when growing, when shrinking and when settled; a resize asks for a frame at
+    once, and that frame puts the bar back at its anchor; a settled bar does not ask; the shadow helper never shrinks a rect.
+    Each fails without the fix it covers.
+- **284.3 — The rule and the egui assumption.** `freminal-damage-model`, and A18 in `EGUI_UPGRADE_ASSUMPTIONS.md`.
+- **284.4 — Changelog fragment.**
+- **284.5 — Close-out.** Review of the whole branch, full verification, the pixel harness and `check-windows`.
+
+---
+
 ## Settings tab consolidation — ideas, not a plan
 
 The maintainer raised that the Settings window has a lot of tabs. Recon confirms **14**
