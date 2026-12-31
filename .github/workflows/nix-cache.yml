@@ -9,8 +9,11 @@ name: Nix cache
 # This must never be triggered by pull_request, pull_request_target or
 # merge_group: it holds a token that can write to a cache users trust.
 #
-# Callers must pass the secret by name, because GitHub otherwise gives an empty
-# string without an error.
+# Callers pass the secret by name. A secret that does not exist arrives as an
+# empty string without an error, which the first step catches.
+#
+# Retry a failed release push before the next release is tagged, because a pin's
+# newest revision is whichever was pinned last.
 on:
   workflow_call:
     secrets:
@@ -95,7 +98,7 @@ jobs:
         env:
           FREMINAL: ${{ steps.build.outputs.freminal }}
           TERMINFO: ${{ steps.build.outputs.terminfo }}
-        run: assets/ci/check-nix-cache.sh https://freminal.cachix.org freminal.cachix.org-1 "$FREMINAL" "$TERMINFO"
+        run: assets/ci/check-nix-cache.sh https://freminal.cachix.org freminal.cachix.org-1:Dk3FSh3+2eo2T/KSBn/gxHAtSQI0NNXqa7kEaAIgqYM= "$FREMINAL" "$TERMINFO"
 
       # Pinned paths are exempt from garbage collection. Nightlies are not
       # pinned, so the oldest of them go first. A tag with a hyphen is a
@@ -114,23 +117,42 @@ jobs:
             nix shell --inputs-from . nixpkgs#cachix --command cachix "$@"
           }
 
-          # Fails when there is no pin of this name yet.
-          pinned_path() {
-            cachix pins get freminal "$1" --json | jq -r .lastRevision.storePath
+          errors="$(mktemp)"
+
+          # Sets current to the path the pin holds, or to nothing if there is no
+          # such pin. Any other failure ends the step, so that it is never taken
+          # for a missing pin. The errors are kept apart from the JSON.
+          lookup() {
+            local name="$1" output status=0
+            current=""
+            output="$(cachix pins get freminal "$name" --json 2>"$errors")" || status=$?
+            if [ "$status" -eq 0 ]; then
+              if current="$(jq -er .lastRevision.storePath <<<"$output")" && [ -n "$current" ]; then
+                return 0
+              fi
+            elif grep -qF "Pin $name was not found in cache freminal." <<<"$output" ||
+              grep -qF "Pin $name was not found in cache freminal." "$errors"; then
+              return 0
+            fi
+            echo "::error::could not look up pin $name (status $status)"
+            echo "$output"
+            cat "$errors"
+            exit 1
           }
 
           pin() {
             local name="$1" path="$2" current
             # Pinning the same path again would use up one of the kept
             # revisions.
-            if current="$(pinned_path "$name")" && [ "$current" = "$path" ]; then
+            lookup "$name"
+            if [ "$current" = "$path" ]; then
               echo "$name already pins $path"
               return 0
             fi
             cachix pin freminal "$name" "$path" --keep-revisions 3
-            current="$(pinned_path "$name")"
+            lookup "$name"
             if [ "$current" != "$path" ]; then
-              echo "::error::pin $name reads back as $current, not $path"
+              echo "::error::pin $name reads back as '$current', not $path"
               exit 1
             fi
             echo "$name pins $path"

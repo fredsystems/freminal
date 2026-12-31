@@ -350,10 +350,10 @@ jobs:
   # from a runner: no setuid or setgid bits, no network, HOME is a
   # nonexistent directory, and only the package's declared sources and inputs
   # are present. A test that passes in `test` can still fail here, and
-  # nothing else builds the package. The three systems are the ones the flake
-  # offers. The job only reads the binary caches and holds no token. The
-  # freminal cache hits only when the package's inputs are unchanged, because
-  # the package is one derivation.
+  # no other pull request job builds the package. The three systems are the
+  # ones the flake offers. The job only reads the binary caches and holds no
+  # token. The freminal cache hits only when the package's inputs are
+  # unchanged, because the package is one derivation.
   nix-build:
     name: Nix package ${{ matrix.os }}
     needs: skip-if-clean

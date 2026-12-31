@@ -4565,7 +4565,7 @@ Nobody has seen any of this on screen. Completed in 96.7.
 
 ## Task 208 — Nix Binary Cache (Cachix)
 
-**In v0.14.0** (maintainer, 2026-12-30), from `FUTURE_PLANS.md` C.7, which keeps the 2026-12-21 rulings
+**In v0.14.0** (maintainer, 2026-12-31), from `FUTURE_PLANS.md` C.7, which keeps the 2026-12-21 rulings
 and the facts about Cachix retention. From issue #677.
 
 **Goal.** Users who install freminal from the flake download it instead of building it.
@@ -4659,8 +4659,10 @@ nothing is uploaded.
 ### Task 208 questions
 
 - **`Q208.1`** (open, does not block) Move the secret into an environment limited to `main` and `v*` tags, as `site-sync`
-  is? Recommended: fork pull requests get no secrets, but merge-queue runs do. The workflow is written so that this is
-  one added line.
+  is? Recommended, before the first push. As a repository secret, the token can be read by anyone who can push a branch
+  here, because a branch can change the workflows it runs; the branch check in `nix-cache.yml` does not stop that. Merge
+  queue runs could read it too. Fork pull requests cannot. In the repository it is one added line, because GitHub accepts
+  a secret passed by name that exists only in the environment.
 
 ### Task 208 subtasks
 
@@ -4674,17 +4676,20 @@ nothing is uploaded.
   first build on the other two.
 - **208.2 — CI reads the cache and builds `aarch64-linux`.** `ci.yml`, job `nix-build` only. **Done;** the arm64 leg first runs on the
   pull request.
-- **208.3 — `nix-cache.yml`.** Build, push, check, and pin on request, with the `cachix` from the flake's dev shell, so there is
+- **208.3 — `nix-cache.yml`.** Build, push, check, and pin on stable `v*` tags, with `cachix` from the flake's locked nixpkgs, so there is
   no action to pin.
-  **Done.** It also refuses any branch but `main` and any tag but `v*`. The check is `assets/ci/check-nix-cache.sh`. Tried: it
-  fails on the empty cache, on a wrong key and on an unknown path, and passes for a package on `cache.nixos.org`. Pins are
+  **Done.** It also refuses any branch but `main` and any tag but `v*`. The check is `assets/ci/check-nix-cache.sh`, which
+  downloads what the cache serves and verifies its hash and signature. Tried: it fails on the empty cache, on a forged key
+  of the right name and on an unknown path, and passes for a package on `cache.nixos.org`. Pins are
   read back, and a retry does not use up a revision; that was tried against a stand-in for `cachix`, not the real one.
   Pre-release tags (with a hyphen) are pushed but not pinned.
 - **208.4 — Call it from the nightly and release workflows.** A failed push shows as a failed run and does not hold back the
   release. **Done.** The nightly's job is skipped only when there are no new commits or its CI job failed; the release's runs
   on every `v*` tag. A failed push is retried by dispatching `nix-cache.yml`, on the tag for a release.
 - **208.5 — Users.** `nixConfig`, `docs/install.md`, changelog. **Done.**
-- **208.6 — Final review and full verification.**
+- **208.6 — Final review and full verification.** **Done.** Nothing blocking; five should-fix findings and eight nits. All are
+  fixed here but one: `208.C3`. The larger ones: the check only read the cache's listing, a failed pin lookup counted
+  as "no pin", and the install page was wrong for nix-darwin with the Determinate module and silent about older releases.
 - **208.7 — After the merge.** The dispatch (`R208.9`), then an install into an empty store with building disabled.
 
 ### Task 208 verification ladder
@@ -4709,6 +4714,9 @@ before the first push: `hello` installs, and both freminal packages fail.
   pinned. _Impact:_ a failed push would show only as a red job. _Fix:_ add that check, and the retry by dispatching
   `nix-cache.yml` on the tag. _Verify:_ by reading. **Scheduled:** the orchestrator's next skills change, before the v0.14.0
   tag, because skills are not this task's to edit.
+- **`208.C3` — `FUTURE_PLANS.md` C.7 still reads as a stub.** _Found:_ final review. It says "Stub" and lists the secret's name,
+  the systems and the pin count as open. _Fix:_ mark it activated and point here. **Scheduled:** the orchestrator's next
+  bookkeeping change, because this task may edit only the secret's name in that file.
 
 ---
 
