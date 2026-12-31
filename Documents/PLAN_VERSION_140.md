@@ -7862,6 +7862,7 @@ In order, one commit each.
 
 #### 275.2 — End a batch once output is held (`275.C1`)
 
+- _Done:_ `5c819801`.
 - _Scope:_ `freminal/src/gui/pty/read_batch.rs`, and the read arm and tests in `freminal/src/gui/pty.rs`.
 - _What:_ the `sink` of `drain_pty_reads` returns the emulator's `InputHold` after the read it applied. `Held` ends the
   batch, so no further read is taken off the queue. This is the same question `read_arm_for` asks before each wait.
@@ -7873,6 +7874,7 @@ In order, one commit each.
 
 #### 275.3 — The main loop finishes the output of an ended program
 
+- _Done:_ in the commit `fix: 275.3`.
 - _Scope:_ `freminal/src/gui/pty.rs` and a new module `freminal/src/gui/pty/exit_drain.rs`.
 - _What:_
   - `ExitDrain` holds the exit status, how many of the reads queued at the exit are still to be applied, and the two
@@ -7894,6 +7896,7 @@ In order, one commit each.
 
 #### 275.4 — Measure again, changelog, review
 
+- **Open:** the measurements after the change. They wait for a quiet machine (orchestrator).
 - _Scope:_ this section, `Documents/MASTER_PLAN.md` (this task's rows) and `changelog.d/`.
 
 **Verification.** The probe above, before and after, for every row. Tests of the real consumer thread with all of its
@@ -7903,6 +7906,29 @@ channels filled before it starts, so that no outcome depends on speed:
 - a pane whose input channel closes during the drain ends its thread without applying the rest;
 - a key that arrives during the drain is not counted as input the program received;
 - every read queued at the exit is applied, for both exit policies, and a held pane shows its last line.
+
+**Break-checks**, each alone and restored afterwards, over the `freminal` tests:
+
+| Break                                                           | Tests that fail                           |
+| --------------------------------------------------------------- | ----------------------------------------- |
+| Output that is held does not end a batch                        | 3                                         |
+| The whole queue is applied at the exit, as before               | 2: input between the reads; a closed pane |
+| Waiting input gets no turn during the drain                     | 3: the two above; a key during the drain  |
+| A closed input channel is ignored during the drain              | 1: a closed pane                          |
+| Input is handled as for a running program                       | 1: a key during the drain                 |
+| The total limit runs from the exit, the queued count is ignored | 4                                         |
+| The idle limit ends the drain with a read waiting               | 2                                         |
+| The total limit is never reached                                | 6                                         |
+
+- **A closed pane's thread ends** (it ran on for 21 s before). `a_pane_closed_during_the_drain_leaves_the_rest_of_the_output`
+  pins it. It fails when the old drain is put back.
+- **Not covered by a test of its own:** that a snapshot is published during the drain. The publish is the common one at
+  the end of each pass of the loop, and the probe watches it.
+- **No Callgrind run.** Only `freminal/src/gui/pty*` changed, and no benchmark builds that loop. The library code that
+  `bench_flood_pipeline` counts is untouched, and so are `Cell` and `Row`.
+- **Fuzzing:** none. No parser, buffer or protocol code changed, and no fuzz target runs the consumer thread.
+- **File transfers (275.2), read and not measured:** only a delta packet that is partly applied holds output. Each one
+  already waits for its own step, so ending the batch there adds at most one publish a packet.
 
 **Dependencies:** Task 274. **Scope:** Small to Medium.
 
