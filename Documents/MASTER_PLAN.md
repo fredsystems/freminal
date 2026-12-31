@@ -1123,7 +1123,7 @@ Update this section as tasks complete:
 | 266  | 2026-12-30 |            | 266.1-266.6, C1-C5 (C2 B.133), R266.1-R266.13; B.132, B.134; closes B.127; PR pending                     |
 | 267  | 2026-12-30 |            | 267.1-267.3, C1-C4 (C3 B.135), R267.1-R267.4; two review passes; PR pending                               |
 | 268  | 2026-12-30 |            | linear URL detection, limits; C1-C6 (C2 with Task 270, C3/C4 own items), R268.1-R268.6                    |
-| 274  | 2026-12-30 |            | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1, C2 need a home                 |
+| 274  | 2026-12-30 |            | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1 B.141, C2 Task 275              |
 
 ---
 

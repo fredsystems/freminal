@@ -2062,6 +2062,28 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.141 — Queued Output Keeps Drawing After Ctrl-C
+
+**Severity: Low** | **Reference: Task 274, `274.C1`**
+
+Ctrl-C reaches a program quickly during a flood of output (Task 274), but output that had already arrived is still
+drawn. Up to 256 reads of 4,096 bytes can be queued (`PTY_READ_QUEUE_CAPACITY`,
+`freminal-terminal-emulator/src/io/mod.rs`). For line feeds between margins 1 and 150 of a 300x120 screen that is about
+23 s of scrolling after the program has stopped, and about 35 s with a text sizing block on each row. **Both are
+calculated, not measured:** 256 reads at the measured 90 and 137 ms. By the same arithmetic ordinary output clears in
+about 30 ms.
+
+**Why it is low:** the pane keeps updating and keeps taking keys meanwhile, the program did produce that output, and only
+output that is very slow to apply shows it.
+
+**Approach:** try a shorter queue and measure what it costs. This is a trade, not a plain fix: the queue is what lets the
+reader run ahead of the parser, so a shorter one may lower throughput. First time the real delay from Ctrl-C to the last
+change on screen. Then run the gates `flood_seq` and `flood_zeros`, which use a real program and the real reader, at
+several queue lengths. Making the line feed itself cheaper would also shorten it.
+**Trigger:** a report of output running on after Ctrl-C, or the next change to the read queue. **Scope:** Small.
+
+---
+
 ### B.137 — Writing a Link's `id` or `url` Would Make Link Equality Wrong
 
 **Severity: Low (latent)** | **Reference: Task 270 (`270.C2`, `R270.7`)**

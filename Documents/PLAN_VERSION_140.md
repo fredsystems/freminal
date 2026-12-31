@@ -6716,8 +6716,11 @@ flood could still hold Ctrl-C and the pane's updates for many seconds.
   (`freminal/src/gui/pty.rs`). One publish follows each batch.
 - **A second cause, found by measuring.** `select!` picks at random among the channels that are ready. While output is
   always waiting, a key loses about half the time, and each loss costs another whole batch. A limit alone leaves that.
-- **Task 271's figures were too low.** Its 5.7 s and 8.4 s were for one batch. A key can wait through several: 12.2 s and
-  18.2 s were measured here. The 8.4 s was derived; one full batch with blocks measures at 8.9 s (137 ms a read).
+- **Task 271's figures were wrong, because they were for one batch.** It gave 5.7 s (measured) and 8.4 s (derived, with a
+  text sizing block a row) as the wait that remained. Its probe queued one batch and sent Ctrl-C while it ran, so it could
+  not show a key losing its turn to the next batch. With more queued, 12.2 s and 18.2 s were measured here. 18.2 s is
+  itself a minimum: that probe queued 130 reads, about 18 s of work, and the key waited for all of it. One full batch
+  with blocks takes 8.9 s (137 ms a read), not 8.4 s.
 
 ### Task 274 rulings
 
@@ -6750,14 +6753,31 @@ flood could still hold Ctrl-C and the pane's updates for many seconds.
 
 #### 274.3 — Changelog and this section
 
-- _Done:_ the changelog entry is in the commit with the code.
+- _Done:_ the changelog entry is in the commit with the code. **Open:** the correction below.
 - _Scope:_ `changelog.d/`, this section and `Documents/MASTER_PLAN.md`.
+
+**Correction to Task 271's changelog entry**, `changelog.d/margin-scroll-stall.toml`. It says "In the same test the
+longest wait is now about six seconds". That is the single-batch 5.7 s, so it was wrong when written. 18.2 s would be
+wrong for a user too: this task ships in the same release and brings that wait to 188 ms. The sentence becomes "Together
+with the change to how keys are handled during heavy output, the longest wait measured in such a flood is now about 0.2
+seconds." The file reaches this branch when `main` is merged in after Task 271, and is corrected then.
+
+### Task 274 limits
+
+- **One slow read can overrun the 16 ms.** The time is checked before a read is taken, never during one. The slowest read
+  measured takes 137 ms, and a key that arrives as it starts waits for all of it.
+- **No test pins the production limit.** The tests pass their own. That the production call passes
+  `READ_BATCH_TIME_LIMIT`, and that it is 16 ms, is checked only by reading.
+- **Output already queued is still drawn after Ctrl-C** (`B.141`), and **output left when a program ends is applied in one
+  go** (Task 275).
 
 ### Task 274 measurements
 
 On an AMD Ryzen 9 9950X (32 threads), Linux 7.4.0, 2026-12-30, on `main` plus Task 271 (`c43e5802`), through the real
 consumer thread with no window. CPU pressure was under 2% as each before-and-after run started. The machine had other
 work on it, so single outliers are likely load. A run made under heavy load was thrown away.
+The reviewer of this task ran 48 busy loops for a load test at some point between 19:47 and 19:59. No figure here was
+taken then: the probe runs ended at 19:46:34, before the review began, and the flood gates ran from 20:03.
 
 **Which limit** (batch limit only, without `R274.4`). One full batch of ordinary output takes 5 to 7 ms here, so a limit of
 8 ms or more does not cut it. The last two columns are the median and longest key wait for line feeds at 300x120.
@@ -6814,26 +6834,16 @@ The line-feed rows give the total time of each pass instead of a rate.
 | The clock passed in never advances                       | Only the consumer-thread test with a limit of one nanosecond |
 | All waiting input is served, not one event               | All three consumer-thread tests and a unit test              |
 
-With the third break, the random choice could still pass by luck, about once in 500,000 runs. **Not covered by a test:** that
-the production call passes `READ_BATCH_TIME_LIMIT`; it is one line, checked by reading.
+With the third break, the random choice could still pass by luck, about once in 500,000 runs.
 
 **Fuzzing:** none. No parser, buffer or protocol code changed, and no fuzz target runs the consumer thread.
 
 ### Task 274 cleanup entries
 
-- **`274.C1` — a pane keeps drawing queued output after Ctrl-C.** _Found:_ 274.1. _Impact:_ Ctrl-C now reaches the program
-  within about 0.2 s, but up to 256 reads can already be queued. For line feeds with half-screen margins that is about 23 s of
-  scrolling (256 reads at 90 ms; derived), and about 35 s with text sizing blocks. The pane updates and takes keys
-  meanwhile. Ordinary output clears in about 30 ms. _Scope:_ `PTY_READ_QUEUE_CAPACITY` and the reader thread.
-  _Approach:_ a shorter queue, at some cost in throughput to be measured, or a cheaper line feed. _Verification:_ the time
-  from Ctrl-C to quiet, and the gates `flood_seq` and `flood_zeros`. _Status:_ outside this task's scope; needs a number
-  and a home from the orchestrator.
-- **`274.C2` — output left when a program ends is applied in one go.** _Found:_ 274.2, by reading. _Impact:_
-  `drain_after_child_exit` applies every queued read with no publish and no input in between, so a pane whose program ends
-  during such a flood can stand still for the same 23 to 35 s (derived) before it closes or shows that it ended. _Scope:_
-  `drain_after_child_exit` and the exit arm. _Approach:_ publish and serve input between timed batches; every read must
-  still be applied, or a held pane loses its last lines. _Verification:_ the exit tests, and a consumer-thread test with
-  a limit of zero. _Status:_ as `274.C1`.
+- **`274.C1` — a pane keeps drawing queued output after Ctrl-C.** _Found:_ 274.1. _Status:_ moved to `FUTURE_PLANS.md`
+  as **`B.141`** (orchestrator), which has the detail. The pane updates and takes keys meanwhile.
+- **`274.C2` — output left when a program ends is applied in one go.** _Found:_ 274.2, by reading. _Status:_ moved to
+  **Task 275** (orchestrator), below.
 
 ### Task 274 final review
 
@@ -6841,11 +6851,39 @@ Nothing blocking, and no fault in the code's behaviour. Each finding and what wa
 
 - **R1** — "8 to 33 ms behaved the same" was false at margins 11 to 290: the ruling, the table and a comment corrected.
 - **R2** — the flood gates had not been run and the plan said nothing covered the loop: run, and corrected.
-- **R3** — `274.C1` and `274.C2` have no home: with the orchestrator, to be settled before the merge.
+- **R3** — `274.C1` and `274.C2` had no home: now `B.141` and Task 275.
 - **R4** to **R7** — the case against 33 ms, two roundings, the cost of the clock and the spread of the line-feed totals:
   corrected.
 - **R8** and **R9** — two comments were not exact: corrected.
 - **R10** — this section relies on Task 271, which must merge first.
+
+---
+
+## Task 275 — A Pane Freezes When Its Program Ends During a Flood
+
+**v0.14.0 placement pending the maintainer** (the orchestrator recommends v0.14.0). From `274.C2`. Stub: not decomposed.
+
+**The fault.** When a program ends, `drain_after_child_exit` (`freminal/src/gui/pty.rs`) applies every read already queued
+in one go, with no time limit, no publish and no input in between. For output that is slow to apply, the pane stands
+still until that is done, and only then closes or shows that the program ended. Task 274 does not cover it: its limit is
+on the batches of a running program.
+
+**How long.** Up to 256 reads can be queued (`PTY_READ_QUEUE_CAPACITY`). For line feeds between margins 1 and 150 of a
+300x120 screen that is about 23 s, and about 35 s with a text sizing block on each row. **Both are calculated, not
+measured** (256 reads at the measured 90 and 137 ms). The fault was found by reading and has not been reproduced. By the
+same arithmetic ordinary output takes about 30 ms.
+
+**Why it is so today.** On purpose: a held pane must keep its program's last lines, so everything queued is applied. The
+one-second limit on output that arrives later (`EXIT_DRAIN_TOTAL`) does not apply to it.
+
+**Approach, not ruled.** Publish and serve input between batches limited as in Task 274, and still apply every read.
+Settle at activation: what keys do once the program has gone (closing the pane is the one that matters), and that the
+pane does not look ended before its last output is in.
+
+**Verification.** First reproduce and time it. Then a consumer-thread test with a limit of zero that sees publishes while
+the queue drains, the existing exit tests unchanged, and a test that a held pane keeps its last line.
+
+**Dependencies:** Task 274. **Scope:** Small to Medium.
 
 ---
 
