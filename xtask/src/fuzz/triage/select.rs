@@ -18,10 +18,8 @@ use super::{super::artifacts::FindingKind, list::Finding};
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Selection {
     /// The findings to replay, in the order to replay them, at most the cap.
+    /// Slow units come last.
     pub(super) replay: Vec<Finding>,
-    /// Slow units: they cannot fail a replay, so they take no slot, and are
-    /// only reported as not replayed.
-    pub(super) slow: Vec<Finding>,
     /// Findings left over once the cap was reached.
     pub(super) over_cap: Vec<Finding>,
 }
@@ -52,30 +50,36 @@ fn round_robin(findings: Vec<Finding>) -> Vec<Finding> {
     }
 }
 
+/// `findings` with those whose label is in `first` ahead of the others, each
+/// of the two groups round-robin over the targets.
+fn ordered(findings: Vec<Finding>, first: &BTreeSet<String>) -> Vec<Finding> {
+    let (priority, others): (Vec<Finding>, Vec<Finding>) = findings
+        .into_iter()
+        .partition(|finding| first.contains(&finding.label()));
+    let mut ordered = round_robin(priority);
+    ordered.extend(round_robin(others));
+    ordered
+}
+
 /// Choose at most `max` findings to replay.
 ///
-/// The findings whose label (`<target>/<name>`) is in `first` come before the
-/// others; within each of those two groups the choice goes round-robin over
-/// the targets.
+/// Slow units get only the slots every other kind leaves, so they are also
+/// replayed last and a time budget is spent on failures first. Within the slow
+/// units, and within the rest, the findings whose label (`<target>/<name>`) is
+/// in `first` come before the others, and each of those two groups goes
+/// round-robin over the targets.
 pub(super) fn select_for_replay(
     findings: Vec<Finding>,
     first: &BTreeSet<String>,
     max: usize,
 ) -> Selection {
-    let (slow, replayable): (Vec<Finding>, Vec<Finding>) = findings
+    let (slow, failures): (Vec<Finding>, Vec<Finding>) = findings
         .into_iter()
         .partition(|finding| finding.kind == FindingKind::SlowUnit);
-    let (priority, others): (Vec<Finding>, Vec<Finding>) = replayable
-        .into_iter()
-        .partition(|finding| first.contains(&finding.label()));
-    let mut replay = round_robin(priority);
-    replay.extend(round_robin(others));
+    let mut replay = ordered(failures, first);
+    replay.extend(ordered(slow, first));
     let over_cap = replay.split_off(max.min(replay.len()));
-    Selection {
-        replay,
-        slow,
-        over_cap,
-    }
+    Selection { replay, over_cap }
 }
 
 #[cfg(test)]
@@ -120,7 +124,7 @@ mod tests {
                 "a/crash-3"
             ]
         );
-        assert!(picked.slow.is_empty() && picked.over_cap.is_empty());
+        assert_eq!(labels(&picked.over_cap), Vec::<String>::new());
     }
 
     #[test]
@@ -174,18 +178,30 @@ mod tests {
     }
 
     #[test]
-    fn slow_units_take_no_slot_and_are_still_reported() {
+    fn slow_units_get_only_the_slots_the_other_kinds_leave() {
         let findings = vec![
-            finding("a", "slow-unit-1"),
+            finding("a", "slow-unit-old"),
+            finding("a", "slow-unit-new1"),
+            finding("a", "slow-unit-new2"),
             finding("a", "crash-1"),
-            finding("b", "slow-unit-2"),
+            finding("b", "slow-unit-new3"),
             finding("b", "crash-2"),
         ];
-        let first = firsts(&["a/slow-unit-1"]);
-        let picked = select_for_replay(findings, &first, 2);
-        assert_eq!(labels(&picked.replay), ["a/crash-1", "b/crash-2"]);
-        assert_eq!(labels(&picked.slow), ["a/slow-unit-1", "b/slow-unit-2"]);
-        assert_eq!(labels(&picked.over_cap), Vec::<String>::new());
+        let first = firsts(&["a/slow-unit-new1", "a/slow-unit-new2", "b/slow-unit-new3"]);
+        // Every failure comes first, even one not named in `first`; then the
+        // slow units named there, round-robin; the rest are past the cap.
+        let picked = select_for_replay(findings, &first, 5);
+        assert_eq!(
+            labels(&picked.replay),
+            [
+                "a/crash-1",
+                "b/crash-2",
+                "a/slow-unit-new1",
+                "b/slow-unit-new3",
+                "a/slow-unit-new2"
+            ]
+        );
+        assert_eq!(labels(&picked.over_cap), ["a/slow-unit-old"]);
     }
 
     #[test]

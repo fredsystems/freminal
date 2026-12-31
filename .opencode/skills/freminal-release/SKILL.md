@@ -171,6 +171,15 @@ integration-branch version, its own plan documents).
      `freminal-site-data`) and `SHA256SUMS` (the checksum of every other
      asset). Download `SHA256SUMS` and a couple of assets and run
      `sha256sum --check --ignore-missing SHA256SUMS`.
+   - **The binary cache got the build.** Deploy calls `nix-cache.yml`,
+     which pushes the `freminal` and `terminfo` packages for all three
+     Nix systems and pins them. Check that the `Nix cache` job
+     succeeded, and that it pinned **both** packages rather than
+     skipping a pin it thought was already in place. A failed push does
+     **not** fail the release, by design -- so nobody learns about it
+     unless this step is done. If it failed, re-dispatch `Nix cache` on
+     the tag rather than leaving flake users to build from source; the
+     published assets are unaffected either way.
    - The website heard about it: the `release` job's "Notify the
      website of the new site-data" step succeeded, with no "website was
      not notified" warning, and `fredsystems/freminal-website` has a

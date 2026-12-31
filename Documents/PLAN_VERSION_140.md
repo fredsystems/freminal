@@ -62,14 +62,22 @@ All six were taken by the maintainer on 2026-12-26.
   accepted cost of staying eager is `FUTURE_PLANS.md` B.140: detection splits shaped runs, so an
   OpenType ligature never forms across a link edge.
 
-  What this does **not** decide: whether _expanding_ detection is worth doing. That is the question
-  Task 83a was commissioned to answer and it has still not been put to the maintainer. `R140.7`
-  settles how detection runs, not how much of it there should be.
+  What this does **not** decide: whether _expanding_ detection is worth doing. `R140.7` settles how
+  detection runs, not how much of it there should be. That question was put to the maintainer on
+  2026-12-31, measured, and answered — see `R140.8`.
+
+- **`R140.8` — expanding auto-detection is declined; Task 83a is dropped** (maintainer,
+  2026-12-31). A read-only audit measured all three of its sub-features against 33 named corpora of
+  real terminal output and none of them earned the always-on detection path. Task 83a is removed
+  from this version and is not deferred: it is in `MASTER_PLAN.md`'s dropped tasks, and the
+  measurements that decided it are in `DESIGN_DECISIONS.md`, "Expanded Auto-Detection Declined
+  (Task 83a)". **Task 82 is unaffected** — `R82.2` already kept file paths out of it, and its
+  detectors are built as a registry so that a later copy-only hints registration needs no redesign.
 
 ### Not activated
 
-**Task 83a remains `TENTATIVE`.** It was not decomposed and must not be started without the
-maintainer explicitly greenlighting it. Do not promote it or fold its detection work into Task 82.
+Every task in the table above is either complete, in progress or a stub with a named owner. Nothing
+in this version is withheld pending the maintainer's approval.
 
 ---
 
@@ -81,30 +89,35 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete      | None                  |
 | 78  | Profiles + Quick Profile Switching   | Large  | Complete      | Task 260              |
 | 79  | Theme Preview + Colour Picker        | Medium | Complete      | Tasks 260, 261        |
-| 80  | Font Ligatures Per-Profile Toggle    | Small  | In progress   | Task 78               |
+| 80  | Font Ligatures Per-Profile Toggle    | Small  | Complete      | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
-| 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
+| 82  | Quick-Select / Hints Mode            | Medium | In progress   | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Complete      | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Medium | Complete      | Task 210 (was B.36)   |
-| 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
+| 262 | Modern-Look Retrofit                 | Medium | In progress   | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Complete      | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | Complete      | Task 83 (found it)    |
 | 268 | URL Detection Cost and Caps          | Medium | Complete      | None (security fix)   |
+| 269 | Fuzz the Consumers of Stored State   | Medium | In progress   | None                  |
 | 270 | OSC 8 Link Hashing and Comparison    | Medium | Complete      | None (from Task 269)  |
 | 272 | OSC 8 Link Memory in Scrollback      | Small  | Complete      | Lands in Task 270     |
 | 271 | Line Feed With Left/Right Margins    | Small  | Complete      | 142, 195, 207, 213    |
 | 273 | Held-Writer Recording Test Hang      | Small  | Complete      | Task 259 (its tests)  |
 | 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
 | 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
-| 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
+| 276 | Copy and Resize Packed Scrollback    | Small  | Stub          | Task 269 (its tests)  |
+| 208 | Nix Binary Cache (Cachix)            | Medium | Complete      | None                  |
+| 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
+| 278 | Build Script Churn and `vergen`      | Medium | In progress   | None                  |
+| 279 | The Right Checks for the Change      | Small  | In progress   | None (from Task 277)  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
-Task 258 absorbs B.79 and Task 259 absorbs B.36.
+Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
 
 Two scopes were corrected at activation against the code:
 
@@ -4077,23 +4090,6 @@ at the end.
 
 ---
 
-## Task 83a — Expanded Auto-Detection (TENTATIVE)
-
-**STATUS: TENTATIVE. Not activated. Do not start without maintainer approval.** The stub body is
-unchanged from before activation and is kept below for when it is ruled on.
-
-Follow-up brainstorm to Task 71.7b (auto-detection of plain `http`/`https`/`file`/`ftp`/`mailto`
-URLs). Three independent sub-features, each shippable alone: absolute file paths (optimistic, no
-filesystem I/O on the flatten path); schemeless URLs with a TLD allow-list (**opt-in only, default
-false** — the `.rs`/`.io`/`.sh`/`.dev` collision with filenames is too dangerous to default on in a
-Rust-first terminal); and explicit relative paths (`./`, `../` only, needing OSC 7 to open). Bare
-relative paths are out of scope. `UrlMatch` would gain a `kind: UrlKind` field.
-
-Non-goals: no filesystem I/O on the flatten path ever; no bare relative path detection; no
-hover-time existence verification in v1.
-
----
-
 ## Task 96 — Per-Pane Title Bar
 
 A title bar at the top of each pane of a split tab, showing that pane's title or, without one, the
@@ -4563,6 +4559,208 @@ Nobody has seen any of this on screen. Completed in 96.7.
 
 ---
 
+## Task 208 — Nix Binary Cache (Cachix)
+
+**In v0.14.0** (maintainer, 2026-12-31), from `FUTURE_PLANS.md` C.7, which keeps the 2026-12-21 rulings
+and the facts about Cachix retention. From issue #677.
+
+**Goal.** Users who install freminal from the flake download it instead of building it.
+
+The maintainer created the cache and added the repository secret, `CACHIX_DEPLOY`:
+
+- `https://freminal.cachix.org`, public, zstd
+- `freminal.cachix.org-1:Dk3FSh3+2eo2T/KSBn/gxHAtSQI0NNXqa7kEaAIgqYM=`
+
+### Task 208 activation pass (2026-12-31)
+
+- **The package kept the whole Rust toolchain as a runtime dependency.** The closure on `x86_64-linux` was 2,516 MB;
+  without the toolchain it is 145 MB (both measured). The cause was 51 panic-location
+  strings in the binary that name `rust-default-1.101.0`. None of those 10 toolchain paths is on `cache.nixos.org`,
+  so a push would have uploaded them, about 458 MB compressed next to 37 MB for freminal, and every user would have
+  downloaded them. Anyone who installs freminal from the flake keeps them today. Fixed by 208.1.
+- **Why it happened, and why it can happen again.** The toolchain includes the standard library's source, so generic
+  library code compiled into freminal records its panic locations as paths inside the toolchain's store path. Nix treats
+  any store path found in an output as a runtime dependency. A build flag, environment variable or `env!` that embeds a
+  build input's path does the same, silently. `disallowedReferences` lists the toolchain, so it catches this case; a new
+  build input that must not be kept has to be added to that list.
+- **No CI job built the `aarch64-linux` Nix package**, although `docs/install.md` offers it. The arm64 runner only does
+  cargo builds and tests. `x86_64-linux` and `aarch64-darwin` are built by the `nix-build` job. The nightly and
+  release workflows build no Nix package.
+- **The flake's `nixConfig` reaches few users.** Nix ignores it when freminal is an input of someone else's flake
+  (Home Manager, overlay, NixOS) and for users the daemon does not trust. `nix.settings` is therefore the main route,
+  not the fallback. A downstream `inputs.nixpkgs.follows` usually changes the derivation and misses the cache.
+- **Runner-built paths match what users ask for.** The derivations from a git checkout and from the GitHub tarball
+  are identical, for both packages on all three systems.
+- **Users install two outputs, `freminal` and `terminfo`** (`nix flake show --all-systems`). The rest is not installed: two
+  checks, five dev shells, and the overlay and modules, which only refer to those two packages. `terminfo` is not in
+  freminal's closure, so it needs its own push.
+- **Who gets `terminfo`.** The NixOS module (`programs.freminal.terminfo.enable`) installs it, as `docs/install.md` and
+  `docs/terminfo.md` describe. The Home Manager module and the overlay install `freminal`, which carries its own copy of
+  the same files.
+- **What `terminfo` installs.** `xterm-freminal` and its alias `freminal`, each in both directory layouts:
+  `share/terminfo/x/xterm-freminal`, `78/xterm-freminal`, `f/freminal` and `66/freminal`. Run with an otherwise empty
+  environment, `tput` and `infocmp` find both names through `TERMINFO` and through `TERMINFO_DIRS`, and find neither
+  without them. That tried the letter layout; the hex one is for Apple's ncurses and was compared by bytes only.
+
+**How often the cache hits.** Calculated by replaying the 171 commits on `main` (first-parent) since 2026-11-30 against a
+simulated 06:00 UTC nightly:
+
+| Who                            | Hit rate            | Why                                                     |
+| ------------------------------ | ------------------- | ------------------------------------------------------- |
+| CI's `nix-build` job           | 9 of 142 runs (6%)  | One derivation, so any source change rebuilds all of it |
+| Someone tracking `main`        | 52% of the time     | `main` moves on after the nightly                       |
+| A release tag or a nightly tag | Always, once pushed | The pushed commit is the tagged one                     |
+
+The cache does not speed up CI for code changes. All 9 hits were workflow or action-pin changes. The job takes 10
+minutes on Linux and 21 on macOS (CI, 2026-12-30).
+
+### Task 208 rulings
+
+By the orchestrator, 2026-12-31:
+
+- **`R208.1`** 208.1 lands first, and nothing is pushed without it. `disallowedReferences` makes a regression fail the
+  build.
+- **`R208.2`** `aarch64-linux` is published, and joins the required `nix-build` matrix. If its sandboxed tests fail, that
+  is reported, not worked around.
+- **`R208.3`** CI reads from the cache, although it rarely hits.
+- **`R208.4`** One reusable workflow, `nix-cache.yml`, pushes. The nightly and release workflows call it, and it can be
+  dispatched by hand, which pushes without creating a tag or a release. It fails when the secret is empty, and it
+  fetches every pushed path from the public cache without credentials and fails on a miss. It never runs the nightly
+  version bump, which would change the paths.
+
+By the maintainer, 2026-12-31:
+
+- **`R208.5`** Three release pins per system. Nightlies stay unpinned.
+- **`R208.6`** `CACHIX_DEPLOY` is a push token and Cachix holds the signing key, so there is no `CACHIX_SIGNING_KEY`.
+- **`R208.7`** The maintainer manages the storage quota. The cost of each push is stated below.
+- **`R208.8`** `terminfo` is pushed for all three systems and pinned on releases like `freminal`, so that an old release
+  does not lose its entry.
+- **`R208.9`** One dispatch after the merge. The orchestrator triggers it.
+
+### Task 208: what each push costs
+
+Compressed `FileSize` as the cache reports it after the first push.
+
+| Push                                 | `x86_64-linux` | `aarch64-linux` | `aarch64-darwin` | All three    |
+| ------------------------------------ | -------------- | --------------- | ---------------- | ------------ |
+| `freminal`                           | 36.8 MB        | 36.6 MB         | 34.3 MB          | 107.7 MB     |
+| Three pinned releases (calculated)   | 110 MB         | 110 MB          | 103 MB           | about 323 MB |
+| One release without 208.1, for scale | 495 MB         | not measured    | not measured     | about 1.5 GB |
+
+`terminfo` adds a few KB. The figure without 208.1 is measured for one system and multiplied.
+
+A nightly adds about 108 MB only when a package input changed since the last one; otherwise the paths are already there and
+nothing is uploaded.
+
+### Task 208: who can use the token
+
+**`R208.10`** (maintainer, 2026-12-31): `CACHIX_DEPLOY` is a secret of the `nix-cache` environment, whose deployment policy
+allows the branch `main` and tags `v*`, as `site-sync` does. The token was rotated and the repository secret deleted. As a
+repository secret, anyone who could push a branch here could have read it, because a branch can change the workflows it
+runs.
+
+Two guards look alike, and both stay:
+
+- **The environment's policy** keeps the token from every other ref, whatever the workflow on that ref says. A merge queue run
+  (`gh-readonly-queue/main/...`) matches neither rule, so a queued change cannot push.
+- **The first step of `nix-cache-push.yml`** turns a missing token into a failed run with a reason. If the `environment` line is
+  lost or misspelt, GitHub passes an empty string without an error. Its branch check names the refused ref in the log, but
+  protects nothing by itself, because a branch controls its own copy of the file.
+
+A dispatch on a `v*` tag is allowed by both, so a failed release push is retried on its tag, not from a branch.
+
+**Passing the secret by name is needed; do not tidy it away.**
+
+- **`R208.11`** (orchestrator, 2026-12-31, **withdrawn the same day**) removed the secret from the callers, because the job
+  names the environment and seemed able to read it alone. GitHub's documentation says otherwise: with `environment` on the job
+  of a called workflow, the caller must still pass the secret, and one that is not passed arrives as an empty string without
+  an error. A direct dispatch would have worked while the nightly and the release got no token.
+- **`R208.12`** (orchestrator, 2026-12-31) The job moves unchanged to `nix-cache-push.yml`, which can only be called.
+  `nix-cache.yml` keeps the dispatch and only calls it. The nightly, the release and the dispatch then take the same route to
+  the token, so one dispatch shows how the nightly will get it. The three call sites must stay in step: a change to one is
+  a change to all three. This follows the documentation; the first dispatch is the first test of it.
+
+### Task 208 subtasks
+
+- **208.1 — Keep the toolchain out of the closure.** `flake.nix`: `remove-references-to` on the installed binary, and
+  `disallowedReferences`. _Verify:_ closure size, the build failing with the removal taken out, and a panic that still
+  names its file and line.
+  **Done.** Closure 2,516,429,816 to 145,070,528 bytes, 19 paths, of which only freminal itself is not on
+  `cache.nixos.org`. With the removal taken out, the build fails and names the toolchain. The stripped binary runs and
+  reports a panic. A panic inside generic library code was tried in a small program built with the same toolchain: only
+  the hash changes to `eeee…`, and file, line and column stay. Built on `x86_64-linux` only; the pull request's CI is the
+  first build on the other two.
+- **208.2 — CI reads the cache and builds `aarch64-linux`.** `ci.yml`, job `nix-build` only. **Done;** the arm64 leg first runs on the
+  pull request.
+- **208.3 — `nix-cache.yml`.** Build, push, check, and pin on stable `v*` tags, with `cachix` from the flake's locked nixpkgs, so there is
+  no action to pin.
+  **Done.** It also refuses any branch but `main` and any tag but `v*`. The check is `assets/ci/check-nix-cache.sh`, which
+  downloads what the cache serves and verifies its hash and signature. Tried: it fails on the empty cache, on a forged key
+  of the right name and on an unknown path, and passes for a package on `cache.nixos.org`. Pins are
+  read back, and a retry does not use up a revision; that was tried against a stand-in for `cachix`, not the real one.
+  Pre-release tags (with a hyphen) are pushed but not pinned.
+  Split in two by `R208.12`: the job is in `nix-cache-push.yml`.
+- **208.4 — Call it from the nightly and release workflows.** A failed push shows as a failed run and does not hold back the
+  release. **Done.** The nightly's job is skipped only when there are no new commits or its CI job failed; the release's runs
+  on every `v*` tag. A failed push is retried by dispatching `nix-cache.yml`, on the tag for a release.
+- **208.5 — Users.** `nixConfig`, `docs/install.md`, changelog. **Done.**
+- **208.6 — Final review and full verification.** **Done.** Nothing blocking; five should-fix findings and eight nits. All are
+  fixed here but one: `208.C3`. The larger ones: the check only read the cache's listing, a failed pin lookup counted
+  as "no pin", and the install page was wrong for nix-darwin with the Determinate module and silent about older releases.
+- **208.7 — After the merge.** The dispatch (`R208.9`), then an install into an empty store with building disabled.
+
+### Task 208 verification ladder
+
+1. **On the pull request:** all three systems build. The push itself cannot be shown.
+2. **After the merge:** one dispatch on `main` proves the token, the push and the public download.
+3. **The next nightly** proves that it calls the workflow. It runs by itself, so merging authorises that push.
+4. **The v0.14.0 tag** proves the release call, and is the first time anything is pinned.
+
+An install without compiling can be checked without a clean machine, by using an empty store and `--max-jobs 0`. Tried
+before the first push: `hello` installs, and both freminal packages fail.
+
+### Task 208: the first push (2026-12-31)
+
+**The dispatch came first.** The first push was a dispatch of `nix-cache.yml` on `main` (run 52993927947, commit `48d9fb7c`),
+after the split, through the same call as the nightly. It is the first test of the caller route: the token arrived, two paths
+were uploaded for each system, and the check downloaded and verified both.
+
+**Install without compiling, `x86_64-linux`: passed.** `nix build` of both packages at `48d9fb7c` from GitHub, into an empty
+store with building disabled, took 12 seconds: both came from `freminal.cachix.org` and the 19 other paths from
+`cache.nixos.org`. The closure is 145,070,528 bytes with no toolchain in it, and `freminal --version` runs from that
+store. As a control, the same command without the freminal cache fails. With only the flake's `nixConfig` accepted, and no
+cache named on the command line, it also succeeds.
+
+**"All store paths are served" does not cover the same amount on every system.** The step lists the Nix closure of both
+packages: 20 paths on Linux and 3 on `aarch64-darwin` (freminal, `libiconv` and `terminfo`). That is expected, because on macOS
+freminal links to the system's own frameworks, which are not in the Nix store. The two pushed paths get the same full check
+everywhere: downloaded, hash and signature verified. The rest are only looked up on `cache.nixos.org`. So on macOS the step
+says nothing about the libraries freminal needs from the system, and on no system does it show that freminal starts.
+
+**Still open:** the install and launch on Apple Silicon (maintainer), the nightly's own run of the push, and pinning. The
+dispatch makes no pins, so pinning is untested until the v0.14.0 tag.
+
+### Task 208 cleanup entries
+
+- **`208.C1` — does the committed terminfo entry match its source?** _Checked 2026-12-31, for `R208.8`:_ **no drift.**
+  `tic -x` on `res/freminal.ti` into an empty directory gives the same bytes as all four committed files (ncurses
+  6.6.20251230). `res/terminfo.tar` and both built packages hold those bytes too. As a control, a source with a changed
+  colour count compiles to different bytes. CI already guards this: `source_compiles_from_stdin_to_the_committed_entry` in
+  `freminal-terminal-emulator/tests/terminfo_tree.rs` fails on a stale tree. **Closed,** nothing to fix.
+- **`208.C2` — the release procedure does not mention the cache.** _Found:_ 208.4. The `freminal-release` skill ends by
+  confirming what Deploy published, and does not say to check that the `Nix cache` job passed and that both packages are
+  pinned. _Impact:_ a failed push would show only as a red job. _Fix:_ add that check, and the retry by dispatching
+  `nix-cache.yml` on the tag. _Verify:_ by reading. **Closed** by PR #785, which added both to the `freminal-release` skill's
+  "Confirm the release published correctly" step, before the v0.14.0 tag as required.
+- **`208.C3` — `FUTURE_PLANS.md` C.7 still reads as a stub.** _Found:_ final review. It says "Stub" and lists the secret's name,
+  the systems and the pin count as open. _Fix:_ mark it activated and point here. **Closed:** C.7 now records delivery, and
+  the token's move out of a repository secret into the restricted `nix-cache` environment. Its Cachix retention facts
+  deliberately stay, because this section cites them rather than repeating them; they move to `DESIGN_DECISIONS.md` when this
+  plan is retired. **No design question is open there** — the three verification items above are tracked here, not in C.7, and
+  the Apple Silicon one is the maintainer's to run.
+
+---
+
 ## Task 258 — Remove the Legacy `freminal=1;fid=` OSC 133 Form
 
 From `FUTURE_PLANS.md` B.79 (`R140.5`). Since Task 145 freminal's shell scripts mark their OSC 133
@@ -4996,6 +5194,44 @@ the work is the same work, and it belongs here.
 Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
 
 Open for the lead (`Q262.x`): how far to go on the menu bar.
+
+**262.1 started ahead of the rest** (2026-12-31), because `R261.9` and `R79.4` already rule it. The
+other subtasks wait for the maintainer's taste rulings and are not decomposed yet.
+
+### 262.1 — The Settings window's chrome font
+
+- **What:** the Settings window gets a `ChromeFonts` of its own, built with the window
+  (`register_settings_fonts`) and refreshed on every Settings frame after the font debounce is polled
+  (`finish_settings_frame`).
+- **Found on the way:** a settled font preview repaints only the terminal windows. A refresh alone
+  would leave the Settings window in the old font until the pointer moved, so it also asks for a
+  repaint of its own window.
+- **Checked:** every Settings tab drawn headless at 600x500 in both profiles, old fonts against new:
+  nothing new is cut off, elided or overlapping. A user's own wide font in Retro was not measured.
+- **Damage:** none. The Settings window has no per-window state and always presents in full.
+- **Tests:** both profiles use the chrome faces; the sample is drawn in the drafted family after it
+  settles, with the repaint asked for; drafting back restores; a reopened window gets the configured
+  family; an unreadable font is tried again after a config change or a settled preview, as in the
+  terminal windows, and not on every frame.
+- **Status:** done 2026-12-31, whole-branch review included. The hands-on check is the maintainer's.
+
+**`262.C1` — the shared test fixture scans the host's fonts.** Found by 262.1's review.
+`gui_with_windows` (`test_support.rs`) builds each window's widget with the production constructor,
+which reads the installed fonts, although `DESIGN_DECISIONS.md` says font tests must not.
+
+- **Impact:** tests only: slower, and dependent on the host's fonts. No assertion is known to rely on
+  them.
+- **Fix:** build the fixture's widgets with `FreminalTerminalWidget::new_for_tests`, and let
+  `register_settings_fonts` be tested without the system fonts.
+- **Verified by:** the whole suite, and a run with no system fonts installed.
+- **Scheduled:** the next subtask of this task, before the task closes.
+
+**Open for the maintainer (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
+terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
+does the menus and tabs of the terminal windows. In Modern only the sample and the window's few
+monospace fields change. **As built, the whole window follows.** Recommendation: keep it. The
+alternative is to build the window's fonts from the committed family and give the sample a named family
+of its own for the draft.
 
 ---
 
@@ -7039,6 +7275,609 @@ second makes the change. `flatten.rs` also builds a `Url` for each detected link
 
 ---
 
+---
+
+## Task 269 — Fuzz the Consumers of Stored State
+
+Nightly fuzzing ran the code behind a quadratic stall every night and never reported it. This task
+builds the instruments that would have. It fixes none of the faults it was opened for: those are
+Tasks 268, 270 and 271.
+
+**Disclosure.** The advisories for Tasks 268 and 270 are published and their fixes are on `main`
+(2026-12-30). Task 271 is not an advisory (`R271.1`); its trigger was kept out of this section and the
+seeds until its fix was on `main`, which it has been since 2026-12-30.
+
+**Two rules this task ends with.**
+
+1. **A seed is not evidence until something asserts that the input took effect.** Every token
+   and seed of `consumer_work` is checked against the state the terminal ends up in, and the seeds of the
+   other formats of our own against their decoder; none against the bytes that were sent.
+   Without that, this task found 25 dead seeds and then committed a 26th of its own (269.C2, 269.C3).
+2. **A green replay is not coverage.** A seed the decoder refuses returns early and passes. `fuzz-replay`
+   was green over dead seeds for between 8 and 78 days (269.C2).
+
+### Task 269 audit results
+
+Measured on 2026-12-30 at `37602b23` unless marked read.
+
+- **The code was covered, not stressed.** Over the pulled corpus (19,841 `terminal_state` inputs)
+  `trim_trailing` and `unbalanced` had every line covered, across 417,000 calls. The longest run ever
+  trimmed was 120 bytes; the 10-second report needs about 16,000.
+- **Input shape is the binding constraint.** Six 35-minute runs from the full corpus never passed 120
+  bytes. A working cost assertion in `terminal_state` found nothing in six 8-minute runs of about
+  350,000 executions. libFuzzer's edge counters have no bucket past 128 (read), and inputs were still
+  about 40 bytes long when those runs ended.
+- **Wall clock is not an oracle.** One input took 16.4, 6.1 and 6.2 s for instruction counts equal to
+  0.005%. One corpus file was reported slow in all six runs and takes under 4 s alone.
+- **Repeat-count inputs work.** A target that expands (token, repeat count) pairs and calls the
+  consumer directly found the fault in 16 of 16 runs, in 604 to 5,982 inputs. It was written knowing
+  the fault, so this shows the shape works, not how fast an unknown fault would be found.
+- **Nothing in the GUI crate is fuzzed** (read): no target links it.
+- **Reporting already works.** A planted slow input became a finding and reached the tracking-issue
+  text, and the job stayed green. The entry was a bare file name.
+- **A blocked counter was refused, not read as zero.** The prototype that used the CPU's instruction
+  counter ran one input twice as a transient service. It passed as is, and exited 77 with
+  `perf_event_open` blocked. 77 is the fuzz binary's exit code for any crash (systemd's label for it,
+  `NOPERM`, is a coincidence), so the evidence is the pair of runs and the prototype's assertion on
+  that call, not the code. It says nothing about the compiler counters, whose own refusal 269.2 tests.
+- **One sandbox run never reached the sandbox.** It exited 127: the wrapper script was there, but
+  `bwrap` is not on the service manager's `PATH`. The next run, ten seconds later, did not fail. Read
+  as a refusal, the 127 would have been a false result.
+
+### Task 269 counter comparison
+
+Which counter an assertion should use. The first three columns are for the three faults, each
+scaled at N, 2N and 4N; the two software counters repeated with a difference of 0 to 3 counts.
+
+| Counter                                    | Sees all three | Exact       | Hardware | Production change | Blind to                             |
+| ------------------------------------------ | -------------- | ----------- | -------- | ----------------- | ------------------------------------ |
+| In-code counter (`WorkMeter` style)        | No (read)      | Yes         | No       | Yes, per loop     | Every loop nobody instrumented       |
+| CPU instruction counter                    | Yes            | About 0.01% | Yes      | No                | Nothing in user space                |
+| Compiler counters, `-Cinstrument-coverage` | Yes            | Yes (0)     | No       | No                | Precompiled code: `memcmp`, `memcpy` |
+
+The in-code counter would have missed all three faults: none of those loops had a counter, and
+nobody suspected them. The compiler counters give the same determinism and see every loop built from
+source. Their blind spot is bulk byte operations, where an in-code counter is the right addition.
+
+### Task 269 questions
+
+- **Q269.1 — `unsafe` in the fuzz crate. Ruled `R269.1` (2026-12-30): granted**, for one module that
+  never ships, with these conditions: use a safe way if one is adequate; confirm it cannot ship; real
+  `SAFETY:` comments; an entry in `DESIGN_DECISIONS.md`; no `#[allow]`; and fail loudly rather than
+  return a doubtful number. No crate is adequate, but LLVM's mapped counter file needs no
+  `unsafe` and passed its check on Linux, so the grant was **returned unused**.
+
+- **Q269.2 — May the fuzz crate link the GUI crate? Ruled `R269.3` (maintainer, 2026-12-30): yes**, as an
+  optional dependency that only the targets needing it turn on. The ruling covers the link, not making
+  anything in the GUI crate more visible: that is reported first, never done on the way. Every GUI target
+  names its oracle. An earlier version of this question said shaping, selection, extraction and
+  search all need the crate. Only two things do (read on 2026-12-30):
+
+  | Consumer                   | Where it is                                             | Needs the GUI crate |
+  | -------------------------- | ------------------------------------------------------- | ------------------- |
+  | Shaping                    | `freminal/src/gui/shaping.rs:618`, public               | Yes                 |
+  | Search: matching the text  | `freminal/src/gui/search_engine.rs:434`, `:593`, public | Yes                 |
+  | Search: cutting the text   | `Buffer::search_text_corpus`, fuzzed by `multicell_ops` | No                  |
+  | Extracting a selection     | `TerminalEmulator::extract_selection_text`              | No                  |
+  | Word or line under a click | `Buffer::resolve_word_around`, `resolve_line_around`    | No                  |
+  | The same, in the window    | `freminal/src/gui/selection_unit.rs`, a private module  | Left out            |
+
+  **Nothing was widened, and nothing needs to be.** `freminal` has had a library target since 2024-11-13
+  (`freminal/src/lib.rs`, `pub mod gui` at line 24). Eight of its nine benchmarks depend on it, since a
+  benchmark is a crate of its own and can only reach a library; fuzzing did not add it. The scratch
+  target compiled against it unchanged. The one private module stays out.
+
+  **What would be fuzzed.** Both take text a program prints, so any program reaches them.
+
+  1. _Shaping._ **Oracle, correctness:** the lines from one `ShapingCache` kept across snapshots, with
+     the row keys the GUI passes, equal those from a new cache with no keys. That catches a line drawn
+     stale because a key or hash failed to change. `ShapedLine` has no `PartialEq`, but its fields are
+     public, so the comparison is written in the fuzz crate. **Oracle, cost:** counted work at most a
+     fixed amount plus a multiple of the cells and bytes held. This does not see Task 270's
+     stall (see 269.4's results).
+  2. _Search matching._ **Oracle, correctness:** for a plain, case-sensitive query, the matches equal
+     those of a simple search over the same rows. **Oracle, cost:** as above. The query is typed by the
+     user, not sent by a program; only the text is hostile.
+
+  **What can be had without linking.** The shaping comparison could also be a property test inside
+  `freminal`, which already uses `proptest`. That costs no crates, but it has no coverage guidance and
+  cannot count work. The cost bound is the part that needs the link.
+
+  Cost, measured in a scratch copy, nothing committed:
+
+  | What                                  | Without the GUI crate | With it |
+  | ------------------------------------- | --------------------- | ------- |
+  | Crates in the fuzz lock file          | 173                   | 451     |
+  | Clean counted build of any one target | about 63 s            | 160 s   |
+  | Size of one binary                    | 144 MB                | 401 MB  |
+  | One work measurement                  | 1.4 ms                | 1.4 ms  |
+
+  Counting works there: shaping 25, 50 and 100 lines counted 213,590, 436,078 and 881,102, and a repeat
+  of the last two differed by 6 and 10. Building the font manager takes 0.24 s, once per process.
+  **`cargo fuzz` handles the optional dependency** (tried in a scratch copy, 2026-12-30). With the feature
+  off, a build of every target skips the one that needs it and compiles nothing of the GUI. Asking for
+  that target alone fails and names the missing feature. With `--features gui` it builds. The lock file
+  lists the GUI's dependencies either way. Linting with every feature on checks the GUI crate too.
+
+- **`R269.4` (orchestrator, 2026-12-31) — the two faults 269.3 found get a task of their own**, Task 276,
+  with the two scaling checks held back for it. This task asks whether fuzzing reaches these consumers, and
+  a task that also fixes what it finds can no longer answer that.
+- **`R269.5` (orchestrator, 2026-12-31) — the slow copy is not an advisory.** A program can choose the costly
+  content, but **a user has to make the selection**, so output alone cannot reach it. The faults of Tasks
+  268 and 270 are on the other side of that line: they fire on benign output with no action by the user. It
+  is still more than cosmetic. The copy runs on the pane's PTY thread, so the pane stands still for up to
+  4.2 s: a freeze, not a slow menu. It is documented here and not published.
+- **`R269.6` (orchestrator, 2026-12-31) — the layout document's example is fixed here**, as 269.C5.
+- **`R269.7` (orchestrator, 2026-12-31) — the nightly job runs `fuzz-report` itself**, in Task 276 (269.C8).
+- **`R269.8` (orchestrator, 2026-12-31) — the slow scan for sized text is B.146**, low priority, not an advisory.
+
+### Task 269 subtasks
+
+Order: 269.1 and 269.2 are independent. 269.3 to 269.6 depend on 269.2.
+
+#### 269.1 — A slow-unit report someone can act on
+
+Scope: `xtask/src/fuzz/triage/{mod,outcome,render,select}.rs`, `xtask/src/fuzz/worker.rs`,
+`fuzz/README.md`.
+
+What:
+
+1. `select_for_replay` gives slow units the slots left after every other kind, round-robin with the
+   `first` group first, within the same cap. `Selection::slow` is removed; those past the cap go to
+   `over_cap`.
+2. `triage_one` replays a slow unit like any finding. A clean exit gives the new
+   `Outcome::Timed { millis: u64 }`, read from the last `Executed <path> in <N> ms` line of the
+   replay's output. Without that line it is `ReplayFailed("the replay printed no duration")`.
+3. `Timed` reads "ran in 3.9 s when replayed on its own" (one decimal, integer arithmetic), and in
+   the summary table "ran in 3.9 s". A slow unit that times out or crashes on replay reads
+   "reproduced as timeout (exit code 70; found as slow unit)".
+4. A fork job that ends cleanly keeps no log today, so the duration libFuzzer printed is lost. The
+   worker reads the tail of a clean job's log and, for each `Slowest unit: <N> s:` line followed by a
+   `Test unit written to <path>` line naming a `slow-unit-` artifact, writes those two lines to
+   `worker-logs/<artifact>.log`. An existing file is left alone. At most 64 per run, counted apart
+   from crash logs so that slow units never use a crash's slot. Best effort, like every kept log.
+5. The fragment of a `Timed` finding states the duration when found, or that none was kept; then
+   that wall time depends on the machine's load; then the command that runs the input again, using
+   the target's binary path from `fuzz/README.md`.
+
+Deliverable: the change with tests for each point, including a clean job with two slow units, a
+clean job with none, a slow unit past the cap, and a crash that keeps its slot when slow units fill
+their own. Existing tests that pin "slow units do not fail a replay" change with the behaviour.
+
+Verification: `cargo nextest run -p xtask`, `cargo clippy --workspace --all-targets --all-features
+-- -D warnings`, `cargo xtask lint-markdown`, and one planted slow input through `fuzz` and
+`fuzz-triage`.
+
+Prohibitions: no workflow change; no change to thresholds or finding kinds.
+
+**Done (2026-12-30, `679f32ec`).** A planted input that sleeps for 11.3 s was reported as found at 11 s and
+as running in 11.3 s on its own, with its command, in the finding's report and in the run-summary text.
+
+#### 269.2 — The work counter
+
+Scope: `fuzz/src/work.rs` (new), `fuzz/src/lib.rs`, the `cargo fuzz build` call in
+`xtask/src/fuzz/mod.rs`.
+
+What: `WorkCounter::open` and `measure` over the compiler counters, read from the file LLVM's runtime
+maps them into, and `xtask` building the fuzz crate and starting its binaries accordingly. `open`
+fails unless the layout is the known one and loops in the harness and in the parser count exactly in
+proportion; `measure` fails if a count falls. Neither ever skips.
+
+**Done (2026-12-30).** `xtask` builds the targets that count into `fuzz/target/counted/` with the flags
+and starts them with the variable; every other target is built as before. A test fails if that list and
+the harnesses disagree. `terminal_state` is the first: it counts its last snapshot and allows
+2,000,000 plus 1,000 for each cell, byte of text and row held.
+
+- **The counter catches the fault once the input exists; supplying the input is the job of 269.3 to
+  269.6.** With the emulator crates from before Task 268, a run of 16,000 closing brackets counted
+  256,939,574 against a limit of 54,118,000. The fork-mode run reported it and triage reproduced it
+  with both numbers. With today's code the same input counts 813,645, and an equal run of letters
+  passes on both. **That input was written by hand.** The three URL seeds from Task 268 pass on the old
+  code as well, so replaying the committed seeds would not have caught this fault.
+- **It has room.** Over all 19,841 pulled inputs, the nearest came to 25% of its limit.
+
+What counting costs, in user-space instructions against a plain build (2026-12-30, 18:54 to 19:10). Every
+build ran the same inputs, twice. The machine was shared, with a load of 11 to 52, but the rounds agree
+to within 0.01%, which times taken there did not:
+
+| Build                          | 281 committed seeds | 2,480 pulled inputs |
+| ------------------------------ | ------------------- | ------------------- |
+| Flags only                     | 1.39 times          | 1.41 times          |
+| One snapshot counted per input | 2.12 times          | 1.45 times          |
+| Every snapshot counted         | 6.61 times          | 2.02 times          |
+
+**Correction.** The cost of counting one snapshot was first given as 13% to 37%, as if it came from
+processor time. It came from real fuzzing runs on the same two corpora (16:45 to 17:21), so it is **wall
+clock**, on a loaded machine: 63% to 87% of a plain build's executions per second were left, against 28% to
+36% when counting every snapshot. The table replaces it. The choice below rests on the table and stands.
+
+**So only the last snapshot is counted:** counting them all gave 1.8 to 2.5 times fewer executions than
+counting one. Once the flags are on, the one measurement costs 3% on pulled inputs; the seeds are small,
+so its fixed cost weighs more there. Counting every snapshot of all 2,480 pulled inputs found none over
+the limit.
+
+**What that gives up.** Up to 16 earlier snapshots go uncounted, so a fault is missed when the state
+that triggers it is gone by the end: cleared, reset, resized away, or on the other screen. A snapshot
+also reuses what the one before it built, so the counted one may do less work than an earlier one did.
+Missing such a fault is unlikely, not impossible. An input cut off at the costly moment has its last
+snapshot there, and libFuzzer does shorten inputs, but nothing steers it to that cut, and cutting also
+moves the resize, which comes halfway through. Old-format inputs are not counted at all.
+
+`fuzz-replay` and `fuzz-smoke` build
+`terminal_state` twice, about a minute more from clean.
+
+**Linux check: passed (2026-12-30, 11 minutes).** Under the sanitizer, in the sandbox, and in
+sandboxed fork jobs, 1,000, 2,000 and 4,000 parser steps counted 113,005, 222,197 and 436,197 in
+every process whose counts were read, at a load above 50. Refused with the cause named: the variable
+absent or without `%c`, both build flags missing or only the second, and an `uncounted` binary
+started for counting. With the variable absent in a sandboxed fork run, the message reached the
+finding's report and the run-summary text.
+
+Two false starts. `xtask` refused, loudly, to sandbox a binary under `/tmp`. The first planted crash
+fired in libFuzzer's opening merge, before any fork job, so it said nothing about fork jobs: a check
+that can look passed because it never ran. `xcover`'s frozen copy and the 127 in the audit results
+are the same class.
+
+`cargo fuzz coverage --features uncounted terminal_state` was run in the sandbox and gave a profile.
+Whether a target may link the GUI crate is Q269.2. Not run: `fredhub` and the hosted CI runners.
+
+Each refusal was paired with a run that had to succeed, and accepted on its message, not its exit
+code; later checks do the same. Nothing runs as a system or user service without the maintainer's
+go-ahead.
+
+**A check that cannot run is a failure.** Targets count through `Counting`, which panics on the first
+input if the variable is absent or any check fails. The only way to leave counting out is the
+`uncounted` build feature, for `cargo fuzz coverage`, which sets the same variable for its own use.
+No environment variable turns counting off, `xtask` never enables the feature, and an `uncounted`
+binary panics if it is started for counting, as `xtask` starts every one.
+
+#### 269.3 — Scaling tests
+
+Each consumer at N, 2N and 4N on counted work, in the fuzz crate's tests, so the required
+`fuzz-replay` job runs them. Two checks per consumer, because each misses what the other sees:
+growth per doubling, and work per operation against a fixed multiple of the state it reads. A test
+that fails because of a fault another task owns is committed only once that fix is on `main`. A
+fault nobody owns is reported, not fixed.
+
+**Done (2026-12-30, `cffae873`), with two checks held back.** 16 consumers over 15 shapes of content, outside
+the GUI crate. The tests found two faults in reading compressed scrollback that nobody had reported: copying
+a selection unpacks a whole block for every row, and a resize looks through every row once for each block.
+Both belong to **Task 276** (`R269.4`), and the two checks that fail because of them land with its fix, so
+this suite says nothing yet about copying from, or resizing, compressed scrollback.
+
+#### 269.4 — The direct consumer target
+
+`consumer_work`, in `fuzz/fuzz_targets/` and `fuzz/src/consumer_work/`. The fuzz crate gains an
+optional dependency on `freminal` (`R269.3`). Selection and extraction do not need it: 269.3 covers their
+cost.
+
+- **Input:** a header (grid size, operation mix), then three-byte (token, repeat count) operations.
+  Tokens: every printable ASCII character, URL schemes, line breaks, styles, wide and combining
+  characters, `REP`, margins, regions, and OSC 8 links with a repeated body. Counts are powers of two
+  so that one mutation doubles a size. Expanded input is capped per execution.
+- **Steps:** feed a headless emulator, build a snapshot, shape the visible lines through one
+  `ShapingCache` kept across steps and keyed as the GUI keys it, then scroll, resize, or idle with
+  compaction and compression, and repeat. Search runs on the same state, with the query taken from a
+  fixed list of plain strings, since a program does not send the query.
+- **Fonts:** the bundled ones only, so that a finding does not depend on the host's fonts.
+- **Oracles, after every step.** A program's output reaches all of these.
+  1. _Shaping, correctness:_ the lines from the kept cache with row keys equal those from a new cache
+     without keys, field by field. The GUI crate's own test makes this comparison over fixed steps
+     (`terminal/widget.rs`); the target makes it over any steps.
+  2. _Search, correctness:_ for a plain, case-sensitive query, the matches equal those of a simple
+     search over the same rows.
+  3. _Cost of each:_ counted work at most `A + B * (cells + bytes held)`, the bytes of one large value
+     counted once however many cells share it.
+  4. _Memory:_ serialized scrollback at most a fixed multiple of the bytes that built it.
+- **Gap:** comparing two long links is a `memcmp`, which the compiler counters do not see.
+- **Each oracle must be seen to fail:** a planted stale line, a planted wrong match and a planted
+  excess of work each stop the target, next to a control run that passes.
+- **Seeds, from Task 270:** one link over alternating styles, two nearly identical links interleaved,
+  and one link sent twice.
+- **Speed:** the full pipeline managed about 2 executions per second in the audit on 64 KB inputs,
+  and a direct call thousands. Expanded size is capped so the target stays above 100 per second.
+
+**Done (2026-12-31), with two things it does not do.** Four runs, 35 minutes in all, found nothing.
+Every oracle was seen to fail on a planted fault, next to a control that passed: a stale line, a search
+missing a cell, quadratic work in shaping and in search, and link text counted once per row. The target
+refuses to start when the GUI crate is not counted, which was tried by building only that crate without
+the flags: a known shaping call then counts 35,710 instead of 111,980, so a test for zero would pass.
+
+- **It does not catch Task 270's shaping stall.** Run against the crates from before that task, the link
+  cost in shaping counted 7 times today's and stayed inside what ordinary inputs reach. Hashing and
+  comparing text run in library code the counter does not see. Task 270's own tests are the guard.
+- **It misses its speed.** Ten-minute runs gave 51 and 67 executions a second, and a five-minute run
+  under a load of 29 to 36 gave 28. An empty input costs 4 ms, mostly reading the counters. The two ways to
+  100 were counting only some steps, or a low expansion cap; the checks were kept.
+
+**Two earlier claims about the memory oracle were wrong.** It was said to catch the old copies of link text;
+as first written it did so only for a link of full length with varied text. A repeated letter, or a link of
+half the length, passed. And the figures given for it, 821,583 bytes against 1,115 today, did not show
+shared storage at work: today's was low because the seed's link was refused and **there was no link at all**.
+
+With the limits since lowered, it catches all four shapes tried, the last by only 1.24 times. Bytes held in
+compressed blocks, with
+the code from before Task 270 and today's (which also holds the link once, outside the blocks):
+
+| Link across the blocks        | Old code | Allowed | Today |
+| ----------------------------- | -------- | ------- | ----- |
+| 8,192 bytes, varied text      | 261,345  | 65,557  | 1,870 |
+| 8,192 bytes, one letter       | 130,451  | 65,557  | 1,870 |
+| 4,096 bytes, varied text      | 131,576  | 53,269  | 1,870 |
+| 4,096 bytes, one letter       | 66,185   | 53,269  | 1,870 |
+
+It misses fewer than about eight copies of the longest link, copies that compress to almost nothing, and
+link text in rows that are compacted but not yet in a block, which the buffer's own count leaves out.
+
+**Line feeds between left and right margins (2026-12-31).** Added once Task 271's fix was on `main`. An input
+that sets margins was not enough: that stall was in applying output, which this target did not count. A limit
+for each byte sent could not work either, since one erase may cost as much as many line feeds. So after the
+last step the target sends 64 line feeds of its own, from the bottom margin, and counts only those against the
+cells of the grid. An input that sent sized text has a higher limit, because each scroll then reads every cell
+between the margins of a row that holds or held it.
+
+**It catches Task 271's old fault, and finds it alone.** On a copy with only that fix taken out (`55ebbfa3`, then
+`89360fbb`, reversed), three runs that started from an empty corpus, without the new seed, found it after about
+800, 491 and 301 inputs. All three inputs pass on today's code. The seed, through the built target:
+
+| Grid and margins              | Today   | Without the fix | Limit     |
+| ----------------------------- | ------- | --------------- | --------- |
+| 132x40, half the width        | 210,904 | 3,036,760       | 1,037,920 |
+| 132x40, all but one column    | 321,445 | 5,920,357       | 1,037,920 |
+| 80x24, half the width         | 98,328  | 1,106,712       | 822,880   |
+| 80x24, all but one column     | 194,789 | 2,195,877       | 822,880   |
+
+- **How the limits were set.** Three times or more over the largest legitimate count among 41,308 inputs and two
+  searches for worse ones. The search with sized text tried only 3,972 changes, against 18,432 without.
+- **With sized text it is weak.** The fault is over that limit by 1.22 times at 80x24, and only when most of the
+  screen has held sized text and the margins are nearly the full width. At half the width it is missed.
+- **A small scrolled area hides the fault** (the columns between the margins times the rows of the region).
+  Measured with the fix taken out, it is caught from 672 to 696 cells upwards at 80x24 and from 800 to 840 at
+  132x40; with sized text from 1,584 to 1,632 and from 2,640 to 2,800. So margins 2 to 5 columns wide are missed on
+  every grid, and so are half the width of 40x24 or 80x12, any grid of 4 rows or 10 columns, and a short region.
+  A test holds a missed and a caught count for each.
+- **Not covered:** the screen not in use, and the other scrolls (reverse index, insert and delete line, scroll up
+  and down, wrap).
+- **Cost:** 6.6% more instructions on 600 fixed inputs, about 6 points of it the one extra reading of the counter.
+
+A ten-minute run on today's code (08:16 to 08:26, load about 10) found nothing in 20,044 inputs, 33 a second, with
+at most 979 MB in use of the 2,048 allowed. A run the night before was cut off when the machine froze, and counts
+for nothing.
+
+Nothing in the GUI crate was made more visible or changed. No other target compiles it, but the
+required `fuzz-replay` job now does, three times: for clippy, for the unit tests and for the target.
+
+#### 269.5 — Counted assertion and growth feedback in `terminal_state`
+
+The snapshot assertion landed with 269.2. What remains is one experiment: publish the logarithm of the work done
+as one branch per power of two, which libFuzzer's edge coverage sees, so an input that does more work
+counts as new coverage. That needs no `unsafe`, unlike libFuzzer's extra counters. The audit
+found input shape to be the constraint, and this is the only item that addresses it for existing
+targets. Kept only if, over equal runs, it grows inputs the plain target does not.
+
+**Dropped (2026-12-30): it showed no benefit.** The target ran against the emulator from before Task 268,
+whose quadratic a 20-byte input reaches: a URL ending in `)`, then `ESC [ 9999 b`. That input fails the
+work limit there (100,806,209 against 48,078,000) and passes on today's code. **None of 48 runs found
+it:**
+
+| Runs of each kind | Inputs per run | Kinds compared                                                             |
+| ----------------- | -------------- | -------------------------------------------------------------------------- |
+| 6                 | 40,000         | Plain; growth feedback; `REP` counts in the dictionary; both               |
+| 4                 | 150,000        | Plain; growth; dictionary; `REP` seeds alone, with growth, with dictionary |
+
+The `REP` seeds were one changed byte from the failing input. Growth with those seeds held the two largest
+counts of all (11.8 and 7.6 million; 4.6 million was the most elsewhere), but its other two runs were
+ordinary and none reached the limit, so four runs cannot tell that from chance. What this shows is how
+rarely a run of this length makes one particular change, **so a fault of this kind is caught by an input
+that names it (269.3's shapes, 269.4's tokens and the seed below), not by waiting for the fuzzer.** Nightly
+runs are longer and start from a larger corpus; this says nothing about those.
+
+#### 269.6 — Seeds and dictionary
+
+URL schemes, `REP` and repeated characters for `ansi.dict` and `terminal_state`. Task 268 adds its
+own hostile benchmark and URL seed; nothing here repeats them.
+
+**Done (2026-12-30).** Three seeds: `url_closers_from_rep`, the 20-byte input above, which fails on the code
+from before Task 268, as that task's own seeds do not; and long runs of a letter and of a wide character.
+The dictionary gains `REP` with a count, which it had only without one. The runs above did not show the
+count helping; it is there because 9,999 is hard to reach by mutation and one entry costs nothing.
+
+#### 269.7 — Seeds that no longer decode
+
+A changed encoding leaves a corpus that still replays clean and tests nothing, and nothing in the
+repository reports it. Task 270 showed that care does not replace a check. Its lane tracked the
+effect on the `compact_row` seeds and reported it three times in one day (changed, unchanged,
+changed) as its design moved; each report was right when made, and two were soon wrong. A test that
+reads the seeds and the format together cannot go stale that way.
+
+- **Committed seeds:** a test that every `compact_row` seed decodes and is consumed whole. The other
+  targets that decode a format of our own get the same test where a seed is meant to be valid.
+- **Pulled corpus:** `fuzz-report` compares each target's coverage right after loading with the
+  previous log given to it, and flags a fall of more than a tenth.
+- **Config dictionary, check and fix (`R269.2`, 2026-12-30):** a test that `config_toml.dict` and
+  `config_example.toml` hold the same sections and keys, in both directions, with keybinding actions
+  checked against `KeyAction`; and the dictionary corrected so that it passes. The file's header
+  claims every key and nothing checked it. The concern was renamed keys leaving dead entries. The
+  drift was mostly the reverse: the whole `[selection]` section and at least nine keys had never been
+  added, which a check for dead entries alone would have missed.
+- **What the omission means for security.** `kitty_file_transfer`, `kitty_file_transfer_password`
+  and `kitty_clipboard_read` are among the missing keys, so the fuzzer had no help reaching the code
+  that loads those policies, two of which gate file writes and clipboard reads. It says nothing
+  about the code behind the policies: `config_toml` only loads a configuration, and the
+  file-transfer and clipboard session targets set their policies directly.
+- **Two dead entries, `enable` and `command_finished`.** Both came from comments in
+  `config_example.toml` (a Nix example and a list of defaults). Read on 2026-12-30: no field in
+  `freminal-common` has either name, no `rename` or `alias` produces one, and nothing is flattened.
+  Only the maps that take any name accept them. Before they are deleted, a test gives each key a
+  value of the wrong type in every section: a key that is read fails to load, and an unknown one is
+  ignored. A known key in the same test must fail. If either is read anywhere, it stays, with a
+  note.
+- **Other dictionaries, out of scope by decision:** most hold tokens of outside protocols, which a rename
+  here cannot make stale. `layout_toml.dict` and `frec.dict` describe formats of our own and could go
+  stale; the coverage check above is their only guard, and it would miss a single dead token.
+
+**Done (2026-12-30).** The checks found 25 committed seeds that tested nothing (269.C2). `enable` and
+`command_finished` were deleted after the wrong-type test: no settings table read either name for any of
+five value types, while every known key in the same table refused at least one. The dictionary gained
+`[selection]`, 15 keys and about 50 keybinding actions, all now derived from the config types.
+`fuzz-report` compares the first coverage figure libFuzzer prints, which comes after its first job.
+
+Depends on Task 270 being on `main`: it updates one seed and adds two, one of them for
+`terminal_state`, and a test written against an unfinished corpus would itself go stale.
+
+#### 269.8 — Close-out
+
+`fuzz/README.md`, the nightly plan, a `reviewer` pass over the branch, and this section's results.
+
+**Done (2026-12-31).** Four review passes, listed below. Left for others: the first cold `fuzz-replay` on a hosted
+runner, watched by the orchestrator (269.C4), and three entries for Task 276 (269.C6, 269.C8 and the check
+in 269.C10).
+
+### Task 269 cleanup entries
+
+- **269.C1 — A failed job's log filed under a slow unit's name.** Found in review of 269.1, in
+  `named_after_artifact` (`xtask/src/fuzz/worker.rs`); it predates the task. A failed fork job whose
+  last saved artifact was a slow unit had its whole log named after that unit. **Impact:** the log of a
+  real failure is filed as a slow input, and once slow units have reports of their own, it takes the
+  file that report belongs in. **Approach:** a slow unit never names a log; a crash, timeout,
+  out-of-memory or leak artifact does, in whatever order the lines come. **Verification:** tests for a
+  slow unit alone and for both orders, in the naming rule, the renaming and the worker. **Status:**
+  fixed in 269.1 (`679f32ec`).
+- **269.C2 — 25 committed seeds were refused at the door.** Found by 269.7's tests. The target returned
+  early, so `fuzz-replay` stayed green. **Impact:** the content each seed was written for was not in the
+  starting corpus.
+
+  | Target                 | Dead | Why                                                                   |
+  | ---------------------- | ---- | --------------------------------------------------------------------- |
+  | `compact_row`          | 10   | Nine held a one-byte decoration field; one held two rows, one is read |
+  | `kitty_graphics_parse` | 12   | Five began with a stray ESC; seven held several commands, one is read |
+  | `config_toml`          | 1    | Cut off inside a list                                                 |
+  | `layout_toml`          | 1    | No parent `[[windows]]`                                               |
+  | `rsync_delta`          | 1    | Asked for a block past the end                                        |
+
+  The decoration field has been two bytes since 2026-12-22. `hyperlink_row` was among the
+  nine: Task 270 rewrote it with the old field width, so it was still dead.
+  **Approach:** each `compact_row` original was decoded with the code it was written for and compared with
+  its replacement field by field, because a seed that decodes to something else is still dead. Eight are
+  identical, `hyperlink_row` lost its link id (no longer stored in a row), and the two-row seed is now two
+  seeds. Commands that shared a file have one each. Four `rsync_delta` seeds that ended without a valid
+  hash now end with one, and a missing hash and a wrong one each have a seed.
+  **Verification:** a test for each target runs every seed through the target's own decoder; seeds refused
+  on purpose are listed with the error expected. **Status:** fixed in 269.7.
+
+  **How long they were dead**, from the history of the files. Nobody noticed any of them.
+
+  | Seeds                                                       | Dead since | Days |
+  | ----------------------------------------------------------- | ---------- | ---- |
+  | `config_toml` 1 and `layout_toml` 1, from the first day     | 2026-10-13 | 78   |
+  | `compact_row`, the one that held two rows                   | 2026-11-23 | 37   |
+  | `kitty_graphics_parse`, 3 of 12                             | 2026-12-07 | 23   |
+  | `kitty_graphics_parse`, 9 of 12                             | 2026-12-12 | 18   |
+  | `rsync_delta` 1                                             | 2026-12-19 | 11   |
+  | `compact_row`, 9 with the narrow decoration field           | 2026-12-22 | 8    |
+
+  The last row is certain: a dated change to the format killed them. The others were not edited after the day
+  they were added, so they were dead from that day if the parser of that day refused them as today's does.
+  The old code was not run to check.
+- **269.C3 — A new `consumer_work` seed tested nothing.** Found by the review of the branch, in the seed
+  meant to hold one link across scrollback blocks. It sent 16 KiB, the terminal refuses a link over
+  8,192 bytes, and its test checked only what was sent and an upper bound on memory. One link argument in
+  eight was dead the same way, with 18 region and 64 erase arguments of 256. **Impact:** the memory limit had
+  been justified with a link that cannot exist, and was too loose. **Approach:** arguments the terminal
+  refuses are never made; the bound is split in two and lowered to the figures above. **Verification:** a
+  test for every token and every seed looks at the emulator's state, not at the bytes sent. **Status:**
+  fixed in 269.4's review commit.
+- **269.C4 — `fuzz-replay` could outlast its time limit.** Found by the same review. Without a cache it takes
+  about an hour of processor time, on a job limited to 30 minutes, and only a run that succeeds saves the
+  cache. **Impact:** a changed lock file could fail the required job on every retry. **Approach:** 60 minutes, for
+  `fuzz-smoke` too. **Verification:** the first cold run on a hosted runner, for time and for disk space (the
+  builds left 11 GB here). **Status:** limit raised in 269.8; the orchestrator watches that run when the
+  branch is pushed.
+- **269.C5 — An example in `LAYOUT_FORMAT.md` did not load.** Found through the dead `layout_toml` seed, which
+  was copied from it: the environment example had no parent `[[windows]]` and `[[windows.tabs]]`. **Impact:** a
+  user who copies it gets an error. **Approach:** both parents added. **Verification:** the example is now the
+  text of the seed `documented_env_substitution`, which a test loads. **Status:** fixed in 269.8 (`R269.6`).
+- **269.C6 — The nightly job's build time is an old figure.** Found by the first review. The comment in
+  `fuzz-nightly.yml` says builds take about 5 minutes, measured before two targets had counted builds of their
+  own. **Impact:** none today: 113 minutes of fuzzing and the 50 allowed for other work make 163 of the 290
+  permitted. **Approach:** the comment says the figure is old; replace it with the time from the first nightly
+  run after the merge. **Verification:** that run's log. **Status:** scheduled for Task 276, which the same lead
+  does next.
+- **269.C7 — The nightly run of `consumer_work` could spend all its time loading.** Found when a two-minute run
+  only replayed its corpus. Two rehearsals of the nightly run (2026-12-31, four minutes, eight jobs, a minimised
+  corpus of 3,428 inputs, load 39 to 59) took 224 s and 286 s to load it. The first then ran 1,084 more inputs;
+  the second reported none. Both passed. **Impact:** once the corpus had grown, the target would have stopped
+  fuzzing with nothing to show it: the second rule above again. **Approach:** 20 minutes instead of 4, the 16
+  added and not taken from another target; 50 minutes allowed for the work around the fuzzing instead of 35, since
+  minimising this corpus took 9; and `fuzz-report` names a run that spent more than half its time loading, ended well
+  before its planned time, or printed no stats line. **Verification:** the two rehearsals, put into the format of a nightly log, are
+  flagged. **Limit:** someone has to run `fuzz-report`; the
+  nightly job does not (269.C8). **Status:** fixed in 269.8.
+- **269.C8 — The nightly job does not run `fuzz-report`.** Found while fixing 269.C7. **Impact:** a target that only
+  loads, or a corpus that lost its coverage, is noticed only if someone remembers to run the report. A warning
+  that depends on that is not a warning. **Approach:** the nightly job makes the report itself and **fails or
+  clearly flags** what it names; a line in the log of a passing job is not enough. It also has to compare the log with
+  `fuzz-list`: a single log does not name a target the job never started. Findings still must not turn
+  the job red. Not done here, because it changes the job's fuzzing step late in this branch. **Verification:** a
+  run in which a target only loads is flagged where someone looks. **Status:** scheduled for **Task 276**
+  (`R269.7`), which says which kind of flag it chose and why.
+- **269.C9 — Scrolls between margins are slower on rows that ever held sized text.** Found while setting the
+  line-feed limit, in `raised_block_marks`. **Impact:** up to about four times the counted work, and the reason
+  the margin check is weak on such screens. **Status:** `FUTURE_PLANS.md` **B.146** (`R269.8`).
+- **269.C10 — The fuzz crate's lockfile can drift from the workspace's.** Found when `main` was merged after Task
+  278: regenerating `fuzz/Cargo.lock` chose the newest release of eight packages `main`'s copy did not list (`tokio`
+  and `zbus` among them), and before that merge this branch's own copy was one release ahead for seven others.
+  **Impact:** the fuzz targets test versions freminal does not ship, and nothing says so. **Fixed here:** all are
+  back at the workspace's versions. **Left:** a check that fails when a package in both lockfiles has a version in
+  the fuzz crate's that the workspace's does not have. **Verification:** it fails on the lockfile of `851816bd` and
+  passes on this branch's. **Status:** the check is scheduled for **Task 276**.
+- **269.C11 — One `xtask` test failed on Windows.** Found by the `windows-latest` job. **Impact:** the pull request
+  could not merge; no fuzzing was affected, as the path is only passed to `cargo`. **Cause:** the test expected a
+  literal with `/` in it where the code joins the path piece by piece. Two tests beside it held such a literal too
+  and passed only because the code under them used the same one. **Fix:** one function makes the build directory for
+  all three uses, and the tests build theirs from its parts. **Verification:** the `windows-latest` test job;
+  nothing local runs a Windows test. **Status:** fixed in 269.8.
+
+### Task 269 reviews
+
+Two passes over the whole branch and a short third one, none finding a fault in product code.
+
+**First, at `6a480a72`:** one blocking finding, four that should be fixed and six small ones. The blocking one was
+the dead seed (269.C3). The rest: a memory limit justified by it and three wrong statements here, both
+corrected; the time limit of `fuzz-replay` (269.C4); four scaling limits looser than documented, tightened;
+nothing proving that the GUI crate is counted, now checked at start; a target that loses its coverage figure,
+now named by `fuzz-report`; three stale notes, corrected; and the nightly build time (269.C6).
+
+**Second, at `7f474afc`:** nothing blocking, three that should be fixed and six small ones. The reviewer ran about
+34,000 inputs against the limits, and the nearest came to 32% of a line-feed limit and 71% of the one on link
+text. Each finding and what was done:
+
+- **What the line-feed limit misses was understated:** measured, and stated as an area.
+- **No tracking row in the roadmap:** added.
+- **Conflicts with `main`:** resolved in the merge `270f6476`.
+- **The first of the two rules claimed too much:** corrected.
+- **A new token could be added without a test of its effect:** it no longer compiles.
+- **Nothing showed that the limit on link text can fail:** a test does.
+- **The line feeds assumed that origin mode is off:** it is now turned off first.
+- **The nightly build time:** 269.C6.
+- **Two overlong lines here:** wrapped.
+
+**Third, of the commits made since, at `270f6476`:** nothing blocking, two that should be fixed and seven small ones.
+All were: a run that dies early is now flagged by `fuzz-report`, against its planned time; Task 276 names the
+nightly build time; loading is described as it is (one process loads the whole corpus, so more jobs do not
+shorten it); the effect of a late start is in the nightly plan; target names in a log are checked; and three
+stale or unclear statements and the largest manual setting of minutes were corrected.
+
+**The seed check caught its first case on that merge.** Task 80 had added a `config_toml` seed that is meant to be
+refused. `fuzz-replay` failed until it was listed with its expected error.
+
+**Fourth, of the third review's fixes (`5ac22597`) alone:** nothing blocking and nothing that should be fixed first;
+five small ones. All were: half of the "mostly loading" rule had no test, and the README, the report's documentation
+and the nightly plan had loose wording. A target the job never started is not named from a single log, which is now
+documented and part of 269.C8.
+
+---
+
 ## Task 270 — Long OSC 8 Links Stall the Terminal and Exhaust Memory
 
 **In progress.** Branch `task-270/osc8-link-hashing`. **Task 272, the scrollback memory fault, lands in this
@@ -8031,6 +8870,354 @@ changed each pass.
   suite. _Approach:_ take a failed send as the end of the pane and read the reported end. _Verification:_ repeated runs of the
   plain-lines workload. _Status:_ recorded, and left as it ran, because the diffs are the evidence for the figures above. To be
   fixed by whoever next uses the probe, before the first run.
+
+---
+
+## Task 276 — Copying From and Resizing Compressed Scrollback
+
+**In v0.14.0 (`R276.1`, maintainer, 2026-12-31).** From 269.3 (`R269.4`). Stub: not decomposed. Not a security
+advisory (`R269.5`).
+
+**The faults.** Scrollback is compressed in blocks of up to 256 rows once a terminal is idle.
+
+1. **Copying a selection.** `extract_text` and `extract_block_text` (`freminal-buffer/src/buffer/flatten.rs`) read
+   each row through `row_cells_for_read` (`compression.rs`), which unpacks the row's whole block and throws it away
+   again. A block of 256 rows is unpacked 256 times. The copy runs on the pane's PTY thread, so the pane does not
+   update until it is done.
+2. **Resizing (minor).** `ensure_decompressed` (`compression.rs`) unpacks each block once, but goes through every
+   row of the buffer for each block to find the rows that belong to it.
+
+**How long.** Each cause was confirmed by changing it in a scratch copy and timing both.
+
+| What                                                  | Today  | Changed |
+| ----------------------------------------------------- | ------ | ------- |
+| Select and copy 10,000 lines, a colour on every cell  | 2.8 s  | 26 ms   |
+| Select and copy 10,000 lines of plain text            | 420 ms | 15 ms   |
+| Select and copy 100,000 lines of plain text           | 4.2 s  | 148 ms  |
+| Resize with 100,000 short lines                       | 76 ms  | 48 ms   |
+
+**These are single timings on a loaded machine** (2026-12-30, load average 30 to 50 on 32 threads). The large
+differences are real; a small one, such as the resize, is within what the noise could produce. For the resize the
+evidence is the code and the scaling check that fails on it, not the timing.
+
+**Approach, not ruled.** One reader for each walk that keeps the block it last unpacked, and the rows of a resize
+grouped by block once.
+
+**Verification.** The two scaling checks 269.3 held back, "selection text of packed scrollback" and "resize of
+packed scrollback", added to `fuzz/tests/scaling/consumers.rs` beside the fix: they fail without it. The copied
+text is the same before and after, for linear and block selections. The timings are taken again on a quiet machine,
+several runs each.
+
+**Also in this task**, from Task 269: the nightly job runs `fuzz-report` and fails or clearly flags what it names
+(269.C8), the measured build time replaces the old one in `fuzz-nightly.yml` (269.C6), and a check keeps the fuzz
+crate's lockfile at the workspace's versions (269.C10).
+
+**Dependencies:** Task 269 (its scaling tests). **Scope:** Small. **Owner:** Task 269's lead, once 269 is merged.
+
+---
+
+## Task 277 — Skip the Pre-Commit Test Run for Documentation
+
+**In v0.14.0** (2026-12-31), from a read-only audit of the pre-commit hooks. A commit of three documentation files ran the
+whole test suite: `xtask-check` has no file filter, so it runs `cargo xtask pc` for every commit. It was the only one of
+30 hooks at fault.
+
+### Task 277 rulings
+
+- **`R277.1`** (orchestrator) A list of files to skip, not of files to run on. An unlisted file still runs the hook, alone or beside
+  listed ones. The hook's own `files` is empty, so everything else keeps triggering it, `flake.lock` and
+  `rust-toolchain.toml` included; a list of files to run on would have to name every such trigger in advance.
+- **`R277.2`** (orchestrator) Not "skip Markdown". Tests read `docs/*.md`, `CHANGELOG.md`, the `ESCAPE_SEQUENCE_*.md` files and
+  `docs/vt/`, and `shell-integration/README.md` is compiled into the binary. All of these still run the hook.
+- **`R277.3`** (maintainer, replacing the orchestrator's first ruling) The shared repository, `pre-commit-checks`, is in scope,
+  but not inside this task. freminal takes a local override now and adopts the upstream mechanism when it exists.
+- **`R277.4`** (orchestrator) The list in `flake.nix` and the one in `ci.yml` name each other in comments. A test that starts to read a
+  listed file would be missed in both places, and freminal has less behind it than the other repositories with this hook:
+  six of the seven run it in CI over all files, while freminal's CI skips it (`SKIP=xtask-check`) and filters its Rust jobs by
+  the same list. The merge queue does not filter by path, but it skips every job when the pull request is up to date and
+  first in the queue. The first run certain to catch a wrong entry is the nightly's `cargo test --all`.
+
+- **`R277.5`** (orchestrator) A commit that deletes a source file and otherwise touches only listed files skips the hook. That is
+  accepted and documented, not fixed: see `277.C2`.
+
+So the list narrows the net for deletions, and the runs that do not depend on a commit's file names are load-bearing, not
+belt and braces: CI's test jobs, a local `pre-commit run --all-files`, and the nightly's `cargo test --all`.
+
+### Task 277 subtasks
+
+- **277.1 — The override.** `flake.nix`: the bundle's own `xtask-check` with `excludes`, through `extraHooks`. The bundle defines
+  the hook in `checks/rust.nix`, and `mkCheck` merges `extraHooks` over it last, so the override is what runs. The skipped
+  files are `Documents/**/*.md` except `ESCAPE_SEQUENCE_*`, `README.md`, `agents.md`, `ATTRIBUTIONS.md`, `LICENSE` and
+  `.opencode/`. `ci.yml`: a comment only. **Done.** In the generated configuration, that hook's `exclude` is the only
+  difference among all 31 hooks.
+- **277.2 — Proof by real commits.** Not by dry run, and not by a skip alone: a partial `extraHooks` entry, without the `//`
+  merge, deletes the hook without an error, and a deleted hook is skipped too.
+  **Done.** `git commit` with the installed hooks, the documentation-only case also on this branch and the rest in a scratch
+  clone:
+
+  | Commit                                      | `xtask-check` | Time  |
+  | ------------------------------------------- | ------------- | ----- |
+  | One `.rs` file                              | ran, passed   | 468 s |
+  | A listed document and a `.rs` file          | ran, passed   | 206 s |
+  | `docs/install.md`, which a test reads       | ran, passed   | 220 s |
+  | `Documents/FUTURE_PLANS.md` and `README.md` | skipped       | 2 s   |
+  | A skill under `.opencode/`                  | skipped       | 1 s   |
+
+  The first time includes building the clone from nothing.
+
+### Task 277: nothing the hook runs reads a skipped file
+
+All 57 files were deleted from a scratch copy, and `cargo xtask pc` was run there: it passed, with 22,691 tests run and none
+failed. A search of the sources agrees: the names appear only in text and in test data. The deletion would not show a
+reader that ignores a missing file; the search would.
+
+### Task 277 cleanup entries
+
+- **`277.C1` — replace the override with the upstream mechanism.** _Found:_ 277.1. The override is deliberately temporary: it
+  builds the bundle's Rust hooks a second time only to add a filter, and repeats the xtask arguments. _Impact:_ none today;
+  a change to those arguments has to be made twice. _Fix:_ once `pre-commit-checks` can express a filter for this hook (such as an
+  optional `xtaskExcludes`, empty by default), pass the list there and delete `extraHooks.xtask-check`. _Verify:_ the
+  generated configuration does not change. **Scheduled:** with the `flake.lock` bump that brings the upstream change, which
+  the orchestrator is having audited (`R277.3`).
+- **`277.C2` — a deletion does not run the hook.** _Found:_ the audit of `pre-commit-checks`, in prek's source; confirmed here
+  with prek 0.6.1. prek passes no name for a deleted file. _Tried in a scratch clone:_ deleting a crate's `lib.rs` together
+  with an edit of `README.md` is committed with `xtask-check`, `cargo fmt` and `cargo clippy` all skipped; without the list,
+  the same change runs `xtask-check` and fails. A commit that only deletes was skipped before the list too. _Impact:_ low:
+  the commit is accepted and the fault shows later. _Caught by:_ CI's test jobs, whose path filter does see deletions (`git diff
+  --no-renames --name-only`), a local `--all-files` run, and the nightly's tests. CI's own `--all-files` run leaves this
+  hook out (`SKIP=xtask-check`). **Closed,** accepted by `R277.5`: no filter on file names can fire on a deletion, and the
+  old protection was an accident of an unrelated file being in the commit.
+
+---
+
+## Task 278 — Build Script Churn and `vergen` Necessity
+
+**In v0.14.0** (2026-12-31). A warning in a Nix build (`Unable to set VERGEN_SYSINFO_NAME`) raised the question whether
+`vergen` is needed at all. It is not, and it is removed. `FUTURE_PLANS.md` **B.145 landed here**: a commit or a fetch in one
+worktree no longer rebuilds `freminal-terminal-emulator` and `freminal` in the others.
+
+Nothing a user sees changes, so there is no changelog entry (the pull request needs the `no-changelog` label if the check
+asks for one).
+
+### Task 278 findings
+
+1. **No `vergen` value is read.** Searched: every `env!` and `option_env!`, macros, `xtask` and its site-data export, the
+   workflows, Nix, TOML and scripts. The only `VERGEN_*` value read is `VERGEN_GIT_DESCRIBE`, in `lib.rs` (`GIT_DESCRIBE`,
+   shown by the About dialog) and `io/pty.rs` (`TERM_PROGRAM_VERSION`). The build script gets it from its own `git describe`
+   or from the environment, never from `vergen`. The rest was passed to the compiler as environment variables that no code
+   reads; the old release binary holds none of the CPU strings.
+2. **A varying value was not the cause; the re-run is.** In a two-crate test workspace (cargo 1.101.0):
+
+   | Case                                  | Script's crate | Crate above it |
+   | ------------------------------------- | -------------- | -------------- |
+   | Value would differ, script not re-run | fresh          | fresh          |
+   | Script re-run, value differs          | rebuilt        | rebuilt        |
+   | Script re-run, value identical        | rebuilt        | rebuilt        |
+
+   What matters is therefore what the script watches, not what it prints.
+
+   - **A stamp file cannot work. Do not propose it again.** B.145 suggested that the script keep the last value in a file and
+     have an effect only when the value changes. The last row of the table is the test of that idea: the value is the same, and
+     both crates are rebuilt all the same. By the time the script can compare anything, Cargo has decided. A script that watched
+     only its own stamp would never run again, and the version would go stale.
+   - **Removing `vergen` is not the performance fix.** Its CPU frequency, which differs between runs, was the first suspect and
+     is innocent: removing `vergen` alone would not have saved one rebuild. It goes because nothing read it, it warned in the Nix
+     sandbox, and it looked up the build user's name for no purpose.
+3. **The script watched `HEAD`, `packed-refs` and all of `refs/`.** The last two are shared by every worktree.
+
+### Task 278 design
+
+`paths_to_watch` (`freminal-terminal-emulator/build_support/git_watch.rs`) returns only what can move `git describe` for this
+checkout: `HEAD`; `logs/HEAD`, which is per worktree and grows with every move of `HEAD`; the checked-out branch's ref file; and
+`refs/tags`. If the first two or `refs/tags` do not exist, for example with the reflog switched off, it returns the old wide set.
+
+**Why dropping `packed-refs` and the rest of `refs/` is safe.** They were there to notice commits and tags. A commit here
+always writes `logs/HEAD`, whether the branch is loose or packed. Creating or deleting a tag always touches `refs/tags`, even
+for a tag that is only in `packed-refs`, because git takes its lock there. The reasoning of the old comments is kept in the
+new module: why the directives exist, why the paths go through `--git-path`, and why a missing path is skipped.
+
+With `VERGEN_GIT_DESCRIBE` set, no git file is watched, because the value does not depend on git then. The variable keeps its
+name: `flake.nix` sets it, and other packagers may.
+
+### Task 278 measurements
+
+`cargo build -p freminal`, debug, in scratch clones. A fetch or a commit on another branch writes the same shared files
+whichever worktree it is run in. "Both" is `freminal-terminal-emulator` and `freminal`.
+
+| Event                                     | Rebuilt before | Rebuilt after  | Version after  |
+| ----------------------------------------- | -------------- | -------------- | -------------- |
+| Nothing                                   | nothing, 0.1 s | nothing        | correct        |
+| **Fetch that moves a remote branch**      | both, 14.3 s   | nothing, 0.1 s | correct        |
+| **Commit on another branch**              | both, 4.3 s    | nothing, 0.1 s | correct        |
+| Deletion of a packed remote branch        | both, 4.5 s    | nothing, 0.1 s | correct        |
+| Commit here, loose or packed branch       | both           | both           | correct        |
+| New tag; deletion of a packed tag         | both           | both           | correct        |
+| Plain `git stash` after `-dirty`          | both           | both           | correct        |
+| `git pack-refs`; reflog expiry (`git gc`) | both           | both, once     | correct        |
+| Edit of a file no crate reads, no commit  | nothing        | nothing        | lacks `-dirty` |
+
+The times vary with how much incremental state is reused, so only "both" against "nothing" is the result.
+
+- **Linked worktree:** built in this one. It watches its own `HEAD` and `logs/HEAD` under `.git/worktrees/`, the shared
+  `refs/tags` and its own branch, and its version followed the commit of 278.1.
+- **Submodule:** a real one was built. The rows above that were repeated there gave the same results.
+- **Branch switch, detached `HEAD`:** covered by the tests, not repeated in a full build after the change.
+- **Nix package:** built in the sandbox, with its test run. It embeds `v0.14.0-beta.1`, as `flake.nix` sets it.
+- **Release build:** at the same commit, before and after, the binary holds the same `TERM_PROGRAM_VERSION`,
+  `0.14.0-beta.1 (nightly-20261231-90-g48d9fb7c)`, and the same two copies of the describe string. The About dialog was not
+  opened: its string is one of those two, and `freminal/src/` is unchanged.
+
+### Task 278 rulings
+
+All confirmed by the orchestrator (2026-12-31).
+
+- **`R278.1`** `vergen` is removed, not gated: nothing reads it.
+- **`R278.2`** A new tag rebuilds every worktree once, and so does a fetch that brings one, such as the nightly tag. **This is
+  deliberate; do not optimise it away.** A tag can change the version, and Cargo cannot ask git whether this one does, so
+  rebuilding is the only answer that keeps the version honest. Not watching `refs/tags` would bring back a stale version. The
+  price is one rebuild per worktree per nightly tag.
+- **`R278.3`** `git gc` and `git pack-refs` may still cost one rebuild. Avoiding the `pack-refs` one means not watching the
+  branch's ref file, and so missing a branch moved from outside its worktree.
+- **`R278.4`** `-dirty` is worked out only when the script runs, as before, but it is refreshed less often. `git stash pop` and
+  `git stash push -- <path>` used to re-run the script through `refs/stash` and no longer do. **Observed** in a test that runs
+  the real script under the real Cargo and reads the version out of the built program:
+
+  | Step                                         | In the program       | `git describe`       |
+  | -------------------------------------------- | -------------------- | -------------------- |
+  | Edit, plain `git stash`, build               | `v1`                 | `v1`                 |
+  | `git stash pop`, build                       | `v1`                 | `v1-dirty`           |
+  | Commit another file, edit still there, build | `v1-1-g<hash>-dirty` | `v1-1-g<hash>-dirty` |
+  | `git stash push -- file`, build              | `v1-1-g<hash>-dirty` | `v1-1-g<hash>`       |
+  | Another commit, build                        | `v1-2-g<hash>`       | `v1-2-g<hash>`       |
+
+  So the flag can be wrong either way until the next commit, tag, switch or plain `git stash`. `refs/stash` is shared, so
+  watching it would bring back the rebuilds in other worktrees.
+- **`R278.5`** Two rare cases are missed that the old script noticed: `git replace`, which can change the history that `git
+  describe` walks; and `git update-ref` run in another worktree on this one's branch while that branch exists only in
+  `packed-refs`. Git refuses the ordinary commands that would do the second.
+- **`R278.6`** A test may run `git worktree add` inside its own temporary repository, which is removed with the test's
+  temporary directory.
+
+### Task 278 subtasks
+
+- **278.1 — Remove `vergen`, watch the precise set.** `build.rs`, the new module, 19 tests against real git that apply Cargo's
+  staleness rule, and `gitMinimal` for the Nix test run. **Done** (`64fb7df0`). Dropping any one member of the set, or returning
+  the wide set, fails at least one test.
+- **278.2 — This section, and B.145 out of `FUTURE_PLANS.md`.** **Done.**
+
+### Task 278 cleanup entries
+
+- **`278.C1` — no test used a real linked worktree.** _Found:_ the final review (R2). **Fixed** in this task (`R278.6`): seven
+  tests run `git worktree add` in their temporary repository. A commit and a fetch in the main worktree leave the linked one
+  alone; a commit in the linked one, a tag, and a move of its branch from the main worktree do not. _Checked by breaking it:_
+  the first two fail with the wide set, and reading `HEAD` and its log from the shared directory fails four tests, among them
+  a commit on a packed branch, which only the worktree's own log can show.
+
+### Task 278 final review
+
+Nothing blocking. **R1** (two stash forms) and **R5** (`git replace`): accepted and written into `R278.4` and `R278.5`. **R2**:
+`278.C1`. **R3** (reftable, which the old script missed too) and **R4** (the tests now ask for the files format): fixed.
+**R6** (a duplicate summary row) and **R7** (a claim about the user name without evidence): corrected here.
+
+`Cargo.lock` loses 11 packages and `fuzz/Cargo.lock` 40; no version changes. **Renovate's pending `vergen` 10.2.1 goes with it:**
+the dependency bump task has nothing to do for `vergen`.
+
+---
+
+## Task 279 — The Right Checks for the Change
+
+**In v0.14.0** (2026-12-31). CI's `build-and-check` job runs for every pull request, and has to: it is the only job that checks
+links, Markdown, spelling, typos, the changelog and the escape-sequence data. But one of its hooks, clippy, compiles the
+whole workspace even when only documentation changed. Every other job that compiles the whole workspace already skips such a
+pull request.
+
+### Task 279 rulings
+
+- **`R279.1`** (maintainer) How the checks are chosen is open. What matters is that the appropriate checks run at the appropriate
+  times for the appropriate changes.
+- **`R279.2`** (maintainer) "If we get in to having edge cases on edge cases then we just leave it how it is since it is the safe
+  default."
+- **`R279.3`** (task lead) Clippy is the only thing skipped, by adding its name to the hooks' `SKIP`. The condition is the
+  existing `rust_needed`, so there is no new classification.
+- **`R279.4`** (task lead) A step after the hooks checks that the skip was right, and does not take `rust_needed` alone for it.
+
+**Where the `R279.2` line is.** The change is one hook behind one existing answer. These would each have been the next step,
+and were not taken:
+
+- _Skipping `cargo fmt`, `test-decoder` and `cargo-machete` too._ No documentation change can affect them, but they take seconds, and
+  each would need its own proof of having run.
+- _Skipping clippy for `docs/`, `CHANGELOG.md` or `changelog.d/`._ Clippy reads none of them, but tests do. It would need a second list
+  that differs from the first, so these pull requests still run everything.
+- _Checking the skip for files other than `.rs`._ That is the list written a third time, inverted.
+
+### Task 279 subtasks
+
+- **279.1 — Skip the clippy hook when no Rust-relevant file changed.** `ci.yml` only. `SKIP` gains `cargo-clippy` when `rust_needed`
+  is exactly `false`; an empty or unexpected value runs everything, and so does `merge_group`, where it is always `true`. The
+  classification now prints its reason in both cases, and the hooks step prints `rust_needed` and `SKIP`. The job's one step is
+  now three: the hooks, the check below, and the other checks, which always run (`lint-typos` among them). **Done.**
+- **279.2 — Fail when clippy did not run and should have.** The new step reads the hooks' output. Unless clippy passed, it fails
+  except when all of this holds: the event is `pull_request`, `rust_needed` is `false`, the output says that clippy was skipped, and
+  no `.rs` file changed. **Done.**
+- **279.3 — Do not save the job's cargo cache when clippy is skipped.** rust-cache does not replace a cache it restored in full,
+  so a pull request whose first push is documentation would leave later Rust pushes a cache without clippy's output. **Done,**
+  from how the cache works; not observed in a run.
+
+### Task 279: what clippy reads
+
+rustc lists every file it reads in its dep-info. A clippy run of the workspace read 2,880 files outside the crate registry and
+the Nix store. **None is on the skip list.** `shell-integration/README.md`, which is built into the binary and is not on the list,
+does appear, so the search can find a document. The one build script in the workspace reads git's state and no document.
+
+### Task 279: break-checks
+
+The step scripts were taken out of `ci.yml` and run in a scratch clone, against real commits and real hook output:
+
+| Case                                                        | `rust_needed` | Check  |
+| ----------------------------------------------------------- | ------------- | ------ |
+| `f7771f3c`, a plan document only                            | `false`       | passes |
+| `90a2e80e`, `.rs` files and a skill                         | `true`        | passes |
+| `95c9ed89`, `docs/install.md`, workflows and others         | `true`        | passes |
+| `f7771f3c` as `merge_group`, clippy run                     | `true`        | passes |
+| Broken: every path called safe, `90a2e80e`                  | `false`       | fails  |
+| Broken: `SKIP` the wrong way round, `90a2e80e`              | `true`        | fails  |
+| Broken: clippy skipped on `merge_group`                     | `true`        | fails  |
+| Broken: the hook missing from the configuration, `90a2e80e` | `true`        | fails  |
+| Broken: clippy skipped for a `flake.lock` change            | `true`        | fails  |
+| Broken: the hook missing, `f7771f3c`                        | `false`       | fails  |
+
+`build-and-check` is required and always runs, so the first break is now also caught for the other jobs behind `rust_needed`.
+Before, `CI Success` accepted their being skipped on the word of the same wrong answer.
+
+**Not caught:** a wrong answer for a file that is not `.rs`, such as `Cargo.toml` or a file that a test starts to read. That
+risk is as it was (`R277.4`). GitHub's evaluation of the `SKIP` expression was not run locally; the first pull requests
+show it.
+
+### Task 279 measurements
+
+Local, on 4 CPUs of a machine that was busy with other work, with third-party crates already built, as with a warm cache. A pull
+request's first run may well start cold. Hooks and the other checks together, two runs each. CPU time is the figure to trust here; wall time varied widely.
+
+| `build-and-check`'s checks                | CPU time      | Wall time     |
+| ----------------------------------------- | ------------- | ------------- |
+| Before, for any change                    | 224 and 240 s | 111 and 166 s |
+| After, for documentation on the skip list | 106 and 81 s  | 93 and 36 s   |
+
+About 60% less CPU time. A change to a `.rs` file runs what it ran before, plus a check that takes no measurable time.
+**CI minutes were not measured:** the lane could not read the run history. The job also spends time that this does not touch,
+on installing Nix and fetching the dev shell, so its share of the saving is smaller than 60%.
+
+### Task 279 final review
+
+Nothing blocking. Each finding and what was done:
+
+- **R1, R2** — a skip was accepted for a change to `Cargo.lock` or `flake.lock` with `rust_needed` true, and a missing hook passed as a
+  skipped one: both fixed in 279.2, with the last two break-checks.
+- **R3** — no `MASTER_PLAN.md` rows: the orchestrator adds them.
+- **R4, R5, R8** — two loose claims about what compiles, and a comment's line breaks: fixed.
+- **R6** — the cache premise, and a cache saved without clippy's output: reworded, and fixed in 279.3.
+- **R7** — a `.rs` file under `.opencode/` would be called safe and then fail the check. No change: there is none, and failing is
+  the right result, because the classification would then be wrong.
 
 ---
 

@@ -7,11 +7,16 @@
 //!
 //! A fragment is later concatenated into an issue body, so it is small (an
 //! excerpt is capped) and self-contained: a level-4 heading, the outcome, and
-//! at most one fenced excerpt. Text from a log only ever appears inside the
-//! fence, which is built so the text cannot end it.
+//! at most one fenced block, which is an excerpt or, for a timed slow unit,
+//! the command that runs the input again. Text from a log only ever appears
+//! inside an excerpt's fence, which is built so the text cannot end it; the one
+//! other thing taken from a log is a duration, as a number.
 
 use super::{
-    super::worker::LOG_DIR_NAME,
+    super::{
+        counted::BuildKind,
+        worker::{slow_unit_reports, LOG_DIR_NAME},
+    },
     excerpt::{extract, fenced, Excerpt, ExcerptKind},
     list::Finding,
     outcome::Outcome,
@@ -94,6 +99,39 @@ fn reproduced_blocks(input: &FragmentInput<'_>) -> Vec<String> {
     blocks
 }
 
+/// The blocks for a slow unit that ran cleanly: the duration the fuzz run saw,
+/// why the two may differ, and how to run the input again.
+///
+/// The command holds only the validated target and artifact names, never text
+/// from a log.
+fn timed_blocks(input: &FragmentInput<'_>) -> Vec<String> {
+    let finding = input.finding;
+    let build = BuildKind::of(&finding.target);
+    let found = input.worker_log.and_then(|log| {
+        slow_unit_reports(log)
+            .into_iter()
+            .find(|report| report.name == finding.name)
+    });
+    vec![
+        found.map_or_else(
+            || "The duration in the fuzz run was not kept.".to_owned(),
+            |report| format!("Found at {} s in the fuzz run.", report.secs),
+        ),
+        "Wall time depends on the load of the machine, so the two can differ.".to_owned(),
+        format!(
+            "Run the input again, with the finding in `fuzz/artifacts/` and `<host-triple>` \
+             replaced by the output of `rustc -vV | sed -n 's/^host: //p'`:\n\n\
+             ```bash\n\
+             {prefix}{target_dir}/<host-triple>/release/{target} fuzz/artifacts/{target}/{name}\n\
+             ```",
+            prefix = build.command_prefix(),
+            target_dir = build.target_dir(),
+            target = finding.target,
+            name = finding.name,
+        ),
+    ]
+}
+
 /// The markdown fragment for one finding.
 pub(super) fn render_fragment(input: &FragmentInput<'_>) -> String {
     let finding = input.finding;
@@ -106,6 +144,7 @@ pub(super) fn render_fragment(input: &FragmentInput<'_>) -> String {
     ];
     match input.outcome {
         Outcome::Reproduced { .. } => blocks.extend(reproduced_blocks(input)),
+        Outcome::Timed { .. } => blocks.extend(timed_blocks(input)),
         Outcome::NotReproduced => blocks.push(input.worker_log.map_or_else(
             || "No fork-job log was kept for this finding.".to_owned(),
             |log| {
@@ -323,6 +362,81 @@ mod tests {
                 "{with}"
             );
             assert!(!with.contains("replay text"), "{with}");
+        }
+    }
+
+    fn timed_fragment(worker_log: Option<&str>) -> String {
+        let f = finding(FindingKind::SlowUnit, "slow-unit-aa");
+        render_fragment(&FragmentInput {
+            finding: &f,
+            outcome: &Outcome::Timed { millis: 3901 },
+            replay_log: Some("Executed x in 3901 ms\n"),
+            worker_log,
+            paths: &PathRedaction::none(),
+        })
+    }
+
+    #[test]
+    fn a_timed_slow_unit_states_both_durations_and_the_command() {
+        // Another unit's report is in the same log and is not this one's.
+        let log = "Slowest unit: 40 s:\n\
+                   Test unit written to /a/slow-unit-bb\n\
+                   Slowest unit: 12 s:\n\
+                   artifact_prefix='/a/'; Test unit written to /a/slow-unit-aa\n";
+        assert_eq!(
+            timed_fragment(Some(log)),
+            "#### `terminal_state/slow-unit-aa`\n\n\
+             **Replay:** ran in 3.9 s when replayed on its own.\n\n\
+             Found at 12 s in the fuzz run.\n\n\
+             Wall time depends on the load of the machine, so the two can differ.\n\n\
+             Run the input again, with the finding in `fuzz/artifacts/` and `<host-triple>` \
+             replaced by the output of `rustc -vV | sed -n 's/^host: //p'`:\n\n\
+             ```bash\n\
+             LLVM_PROFILE_FILE='/tmp/freminal-work-%p%c.profraw' \
+             fuzz/target/counted/<host-triple>/release/terminal_state \
+             fuzz/artifacts/terminal_state/slow-unit-aa\n\
+             ```\n"
+        );
+    }
+
+    #[test]
+    fn a_target_that_counts_nothing_is_run_without_the_variable() {
+        let f = Finding {
+            target: "ansi_parser".to_owned(),
+            name: "slow-unit-aa".to_owned(),
+            kind: FindingKind::SlowUnit,
+        };
+        let out = render_fragment(&FragmentInput {
+            finding: &f,
+            outcome: &Outcome::Timed { millis: 3901 },
+            replay_log: None,
+            worker_log: None,
+            paths: &PathRedaction::none(),
+        });
+        assert!(
+            out.contains(
+                "```bash\nfuzz/target/<host-triple>/release/ansi_parser \
+                 fuzz/artifacts/ansi_parser/slow-unit-aa\n```"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("LLVM_PROFILE_FILE"), "{out}");
+    }
+
+    #[test]
+    fn a_timed_slow_unit_without_a_kept_duration_says_so() {
+        for log in [
+            None,
+            Some(""),
+            Some("Slowest unit: 12 s:\nTest unit written to /a/slow-unit-bb\n"),
+            Some("Slowest unit: `rm` s:\nTest unit written to /a/slow-unit-aa\n"),
+        ] {
+            let out = timed_fragment(log);
+            assert!(
+                out.contains("The duration in the fuzz run was not kept."),
+                "{out}"
+            );
+            assert!(!out.contains("`rm`"), "{out}");
         }
     }
 

@@ -88,6 +88,8 @@ cd freminal
 direnv allow   # or: nix develop
 ```
 
+Nix may ask whether to use the `freminal.cachix.org` binary cache, or warn that it ignores it. The dev shell does not need it, so either answer works.
+
 Every PR must pass the full verification suite:
 
 ```bash

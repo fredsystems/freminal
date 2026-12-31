@@ -1,0 +1,381 @@
+//! The things that read terminal state, each run once over a fresh terminal
+//! holding one shape, with only the run itself counted.
+
+use std::hint::black_box;
+
+use freminal_buffer::buffer::Buffer;
+use freminal_buffer::row::Row;
+use freminal_common::buffer_states::row_number::RowNumber;
+use freminal_fuzz::work::WorkCounter;
+use freminal_terminal_emulator::interface::TerminalEmulator;
+use freminal_terminal_emulator::io::SelectionShape;
+
+use crate::limits::{Limit, Sample};
+use crate::shapes::{COLUMNS, Layout, ROWS, Shape};
+
+/// Scrollback that holds every shape whole, so that nothing is evicted.
+const SCROLLBACK: usize = 100_000;
+
+/// The width a resize goes to.
+const RESIZED_COLUMNS: usize = 120;
+
+/// Which state a consumer reads, and so what its work is measured against.
+#[derive(Clone, Copy, Debug)]
+pub enum Reads {
+    /// The bytes it is given.
+    Input,
+    /// Everything held.
+    All,
+    /// The window's rows, and nothing of a line that runs past them.
+    Window,
+    /// What is shown or clicked, with the whole logical line it is part of.
+    Line,
+}
+
+/// How the terminal is prepared before the counted part.
+#[derive(Clone, Copy, Debug)]
+pub enum Prepared {
+    /// Nothing has been sent.
+    Empty,
+    /// The shape has been sent.
+    Fed,
+    /// Sent, then scrollback compacted and compressed as the idle tick does.
+    Packed,
+    /// Sent and drawn once, then one more character written.
+    Redrawn,
+    /// Sent to a window tall enough to show every row at once.
+    OnScreen,
+    /// [`Self::OnScreen`], drawn once, then one more character written.
+    OnScreenRedrawn,
+}
+
+/// The counted operation.
+#[derive(Clone, Copy, Debug)]
+pub enum Operation {
+    Parse,
+    Snapshot,
+    SnapshotAtTop,
+    Extract(SelectionShape, Extent),
+    Word,
+    Line,
+    Search,
+    Compact,
+    Compress,
+    Resize,
+}
+
+/// The rows a selection covers.
+#[derive(Clone, Copy, Debug)]
+pub enum Extent {
+    /// The rows on screen.
+    Window,
+    /// Every row, scrollback included.
+    Everything,
+}
+
+pub struct Consumer {
+    pub name: &'static str,
+    pub prepared: Prepared,
+    pub operation: Operation,
+    pub reads: Reads,
+    pub limit: Limit,
+}
+
+impl Consumer {
+    /// Why this consumer is not run over `shape`, if it is not.
+    pub fn skips(&self, shape: &Shape) -> Option<&'static str> {
+        (matches!(
+            self.prepared,
+            Prepared::OnScreen | Prepared::OnScreenRedrawn
+        ) && shape.layout == Layout::ManyLines)
+            .then_some("no window is as tall as thousands of lines, and no line there grows")
+    }
+}
+
+const fn limit(fixed: u64, per_item: u64) -> Limit {
+    Limit { fixed, per_item }
+}
+
+/// Every consumer and what it may cost.
+///
+/// Each limit is about twice to three times the most that the consumer was
+/// measured to run over every shape: `fixed` covers what it does however little
+/// it reads, and `per_item` what it does for one item. So these catch work
+/// repeated for each item, not a consumer that merely became somewhat slower.
+pub const CONSUMERS: &[Consumer] = &[
+    Consumer {
+        name: "parse and handle",
+        prepared: Prepared::Empty,
+        operation: Operation::Parse,
+        reads: Reads::Input,
+        limit: limit(200_000, 150),
+    },
+    Consumer {
+        name: "build_snapshot",
+        prepared: Prepared::Fed,
+        operation: Operation::Snapshot,
+        reads: Reads::Line,
+        limit: limit(200_000, 40),
+    },
+    Consumer {
+        name: "build_snapshot after one more character",
+        prepared: Prepared::Redrawn,
+        operation: Operation::Snapshot,
+        reads: Reads::Line,
+        limit: limit(150_000, 18),
+    },
+    // A window searches only the rows it shows, so a wrapped line is read whole
+    // only when all of it is on screen.
+    Consumer {
+        name: "build_snapshot of a window holding the line",
+        prepared: Prepared::OnScreen,
+        operation: Operation::Snapshot,
+        reads: Reads::All,
+        limit: limit(500_000, 300),
+    },
+    Consumer {
+        name: "build_snapshot of that window after one more character",
+        prepared: Prepared::OnScreenRedrawn,
+        operation: Operation::Snapshot,
+        reads: Reads::All,
+        limit: limit(300_000, 150),
+    },
+    Consumer {
+        name: "build_snapshot of packed scrollback",
+        prepared: Prepared::Packed,
+        operation: Operation::SnapshotAtTop,
+        reads: Reads::Line,
+        limit: limit(500_000, 100),
+    },
+    Consumer {
+        name: "linear selection text on screen",
+        prepared: Prepared::Fed,
+        operation: Operation::Extract(SelectionShape::Linear, Extent::Window),
+        reads: Reads::Window,
+        limit: limit(20_000, 10),
+    },
+    Consumer {
+        name: "block selection text on screen",
+        prepared: Prepared::Fed,
+        operation: Operation::Extract(SelectionShape::Block, Extent::Window),
+        reads: Reads::Window,
+        limit: limit(20_000, 10),
+    },
+    Consumer {
+        name: "linear selection text of everything",
+        prepared: Prepared::Fed,
+        operation: Operation::Extract(SelectionShape::Linear, Extent::Everything),
+        reads: Reads::All,
+        limit: limit(100_000, 30),
+    },
+    Consumer {
+        name: "block selection text of everything",
+        prepared: Prepared::Fed,
+        operation: Operation::Extract(SelectionShape::Block, Extent::Everything),
+        reads: Reads::All,
+        limit: limit(100_000, 30),
+    },
+    Consumer {
+        name: "resolve_word_around",
+        prepared: Prepared::Fed,
+        operation: Operation::Word,
+        reads: Reads::Line,
+        limit: limit(100_000, 40),
+    },
+    Consumer {
+        name: "resolve_line_around",
+        prepared: Prepared::Fed,
+        operation: Operation::Line,
+        reads: Reads::Line,
+        limit: limit(100_000, 30),
+    },
+    Consumer {
+        name: "search_text_corpus",
+        prepared: Prepared::Fed,
+        operation: Operation::Search,
+        reads: Reads::All,
+        limit: limit(100_000, 30),
+    },
+    Consumer {
+        name: "idle compaction",
+        prepared: Prepared::Fed,
+        operation: Operation::Compact,
+        reads: Reads::All,
+        limit: limit(100_000, 35),
+    },
+    Consumer {
+        name: "compaction and compression",
+        prepared: Prepared::Fed,
+        operation: Operation::Compress,
+        reads: Reads::All,
+        limit: limit(200_000, 160),
+    },
+    Consumer {
+        name: "resize to another width",
+        prepared: Prepared::Fed,
+        operation: Operation::Resize,
+        reads: Reads::All,
+        limit: limit(100_000, 60),
+    },
+];
+
+/// The items each kind of reading covers, taken from a freshly fed terminal.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    input: usize,
+    all: usize,
+    window: usize,
+}
+
+/// A cell counts once, and once more for each byte past its first.
+fn content(buffer: &Buffer, skip: usize) -> usize {
+    let clusters = buffer.clusters();
+    buffer
+        .rows()
+        .iter()
+        .skip(skip)
+        .flat_map(Row::cells)
+        .map(|cell| cell.tchar().as_bytes_with(clusters).len().max(1))
+        .sum()
+}
+
+fn held(shape: &Shape, size: usize, input: usize, buffer: &Buffer) -> Held {
+    let rows = buffer.rows().len();
+    let extra = rows + (shape.link_bytes)(size);
+    Held {
+        input,
+        all: content(buffer, 0) + extra,
+        window: content(buffer, rows.saturating_sub(ROWS)) + extra,
+    }
+}
+
+impl Held {
+    const fn read_by(self, reads: Reads, layout: Layout) -> usize {
+        match (reads, layout) {
+            (Reads::Input, _) => self.input,
+            (Reads::All, _) | (Reads::Line, Layout::OneLine) => self.all,
+            (Reads::Window, _) | (Reads::Line, Layout::ManyLines) => self.window,
+        }
+    }
+}
+
+fn row_number(index: usize) -> RowNumber {
+    let Ok(raw) = u64::try_from(index) else {
+        panic!("row {index} does not fit a row number");
+    };
+    RowNumber::new(raw)
+}
+
+fn new_terminal(height: usize) -> TerminalEmulator {
+    let (mut emulator, replies) = TerminalEmulator::new_headless(Some(SCROLLBACK));
+    // Replies are not read; dropping the receiver only makes sends fail.
+    drop(replies);
+    if emulator.set_win_size(COLUMNS, height, 8, 16).is_err() {
+        // Only the notice to the closed channel fails; the size is set.
+        assert_eq!(
+            emulator.win_size(),
+            (COLUMNS, height),
+            "the size was not set"
+        );
+    }
+    emulator
+}
+
+fn pack(emulator: &mut TerminalEmulator) {
+    let buffer = emulator.internal.handler.buffer_mut();
+    black_box(buffer.compact_idle_scrollback(usize::MAX));
+    black_box(buffer.compress_idle_scrollback(usize::MAX));
+}
+
+fn draw_then_write(emulator: &mut TerminalEmulator) {
+    black_box(emulator.build_snapshot());
+    emulator.handle_incoming_data(b"z");
+}
+
+/// Run the operation once; only it is inside the counter.
+fn count(
+    counter: &mut WorkCounter,
+    operation: Operation,
+    input: &[u8],
+    emulator: &mut TerminalEmulator,
+) -> u64 {
+    let rows = emulator.internal.handler.buffer().rows().len();
+    let last = row_number(rows.saturating_sub(1));
+    let middle = row_number(rows / 2);
+    let measured = match operation {
+        Operation::Parse => counter.measure(|| emulator.handle_incoming_data(input)),
+        Operation::Snapshot => counter.measure(|| {
+            black_box(emulator.build_snapshot());
+        }),
+        Operation::SnapshotAtTop => {
+            emulator.set_requested_scroll_offset(usize::MAX);
+            counter.measure(|| {
+                black_box(emulator.build_snapshot());
+            })
+        }
+        Operation::Extract(shape, extent) => {
+            let first = row_number(match extent {
+                Extent::Window => rows.saturating_sub(ROWS),
+                Extent::Everything => 0,
+            });
+            counter.measure(|| {
+                black_box(emulator.extract_selection_text(first, 0, last, COLUMNS - 1, shape));
+            })
+        }
+        Operation::Word => counter.measure(|| {
+            let buffer = emulator.internal.handler.buffer();
+            black_box(buffer.resolve_word_around(middle, COLUMNS / 2));
+        }),
+        Operation::Line => counter.measure(|| {
+            let buffer = emulator.internal.handler.buffer();
+            black_box(buffer.resolve_line_around(middle));
+        }),
+        Operation::Search => counter.measure(|| {
+            black_box(emulator.internal.handler.buffer().search_text_corpus());
+        }),
+        Operation::Compact => counter.measure(|| {
+            let buffer = emulator.internal.handler.buffer_mut();
+            black_box(buffer.compact_idle_scrollback(usize::MAX));
+        }),
+        Operation::Compress => counter.measure(|| pack(emulator)),
+        Operation::Resize => {
+            counter.measure(|| emulator.handle_resize_event(RESIZED_COLUMNS, ROWS, 8, 16))
+        }
+    };
+    match measured {
+        Ok(((), work)) => work,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// Build a terminal for `shape` at `size`, and count `consumer` on it.
+pub fn sample(
+    counter: &mut WorkCounter,
+    consumer: &Consumer,
+    shape: &Shape,
+    size: usize,
+) -> Sample {
+    let input = (shape.bytes)(size);
+    let mut emulator = new_terminal(ROWS);
+    emulator.handle_incoming_data(&input);
+    let held = held(shape, size, input.len(), emulator.internal.handler.buffer());
+    match consumer.prepared {
+        Prepared::Empty => emulator = new_terminal(ROWS),
+        Prepared::Fed => {}
+        Prepared::Packed => pack(&mut emulator),
+        Prepared::Redrawn => draw_then_write(&mut emulator),
+        Prepared::OnScreen | Prepared::OnScreenRedrawn => {
+            let rows = emulator.internal.handler.buffer().rows().len();
+            emulator = new_terminal(rows.max(ROWS));
+            emulator.handle_incoming_data(&input);
+            if matches!(consumer.prepared, Prepared::OnScreenRedrawn) {
+                draw_then_write(&mut emulator);
+            }
+        }
+    }
+    let work = count(counter, consumer.operation, &input, &mut emulator);
+    let Ok(items) = u64::try_from(held.read_by(consumer.reads, shape.layout)) else {
+        panic!("the items held do not fit a count");
+    };
+    Sample { size, work, items }
+}

@@ -61,7 +61,8 @@ const LEFT_OUT_TAIL: &str = " finding(s) have no details here (not replayed, or 
 /// The closing sentence of the issue body.
 const ARTIFACT_NOTE: &str = "The finding inputs are attached to the run as the \
      `fuzz-nightly-findings` artifact; per target, `worker-logs/` holds the output of fork jobs \
-     that failed and `replay/` the output of the replay of each finding.";
+     that failed and the report of each slow unit, and `replay/` the output of the replay of each \
+     finding.";
 
 /// Which text to print.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -645,8 +646,8 @@ mod tests {
              `replay/` and `worker-logs/` directories in the `fuzz-nightly-findings` artifact.\n\
              \n\
              The finding inputs are attached to the run as the `fuzz-nightly-findings` artifact; \
-             per target, `worker-logs/` holds the output of fork jobs that failed and `replay/` \
-             the output of the replay of each finding.\n"
+             per target, `worker-logs/` holds the output of fork jobs that failed and the report \
+             of each slow unit, and `replay/` the output of the replay of each finding.\n"
         );
     }
 

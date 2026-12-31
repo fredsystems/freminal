@@ -111,6 +111,18 @@ jobs:
             cargo-machete
           '
 
+  # ── Binary cache ────────────────────────────────────────────────────
+  # Nothing needs this job, so a failed push shows in the run and does not
+  # hold back the nightly.
+  nix-cache:
+    name: Nix cache
+    needs: [ci, check-changes]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/nix-cache-push.yml
+    secrets:
+      CACHIX_DEPLOY: ${{ secrets.CACHIX_DEPLOY }}
+
   # ── Build matrix (same as deploy.yaml) ──────────────────────────────
   build-linux-amd64:
     name: Build Linux AMD64

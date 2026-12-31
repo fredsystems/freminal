@@ -27,6 +27,7 @@ use color_eyre::{
 use duct::cmd;
 
 use super::{
+    counted::{CounterFile, FuzzBinary},
     sandbox::{sandboxed_argv, Sandbox},
     worker::WorkerSetup,
     CrashPolicy,
@@ -331,23 +332,26 @@ pub(super) struct CapturedRun {
 /// the pipe; there is at most one per timed-out run.
 pub(super) fn run_captured(
     sandbox: Sandbox,
-    binary: &Path,
+    binary: &FuzzBinary,
     args: &[OsString],
     keep: usize,
     limit: Duration,
 ) -> Result<CapturedRun> {
     ensure!(
-        binary.is_file(),
+        binary.path.is_file(),
         "fuzz binary not found: {} (did `cargo fuzz build` succeed?)",
-        binary.display()
+        binary.path.display()
     );
-    let cmdline = sandboxed_argv(sandbox, binary, args, &[], None)?;
+    // Held until the process has ended: dropping it removes its directory.
+    let counter = CounterFile::prepare(binary.build, sandbox)?;
+    let extra_env: Vec<_> = counter.env().into_iter().collect();
+    let cmdline = sandboxed_argv(sandbox, &binary.path, args, &[], None)?;
     let (program, rest) = cmdline
         .split_first()
         .ok_or_else(|| eyre!("empty fuzz command line"))?;
     tracing::info!("running command: {cmdline:?}");
     let reader = Arc::new(
-        fuzz_expression(program, rest, None, &[])
+        fuzz_expression(program, rest, None, &extra_env)
             .stderr_to_stdout()
             .unchecked()
             .reader()
@@ -506,6 +510,9 @@ fn fuzz_expression(
 /// [`SCRUBBED_ENV`] are removed; bubblewrap inherits the environment
 /// (`bwrap_argv` never passes `--clearenv`).
 ///
+/// A counted binary also gets its counter file's variable (see the `counted`
+/// module).
+///
 /// With a `worker` the process is started with the worker's executable as its
 /// `argv[0]` (see the `worker` module), so libFuzzer's fork-mode jobs run
 /// through the worker; the worker's environment is added to the process. The
@@ -522,19 +529,21 @@ fn fuzz_expression(
 pub(super) fn run_fuzz_binary(
     sandbox: Sandbox,
     policy: CrashPolicy,
-    binary: &Path,
+    binary: &FuzzBinary,
     args: &[OsString],
     writable: &[PathBuf],
     findings: FindingsLocation<'_>,
     worker: Option<&WorkerSetup>,
 ) -> Result<()> {
     ensure!(
-        binary.is_file(),
+        binary.path.is_file(),
         "fuzz binary not found: {} (did `cargo fuzz build` succeed?)",
-        binary.display()
+        binary.path.display()
     );
+    // Held until the process has ended: dropping it removes its directory.
+    let counter = CounterFile::prepare(binary.build, sandbox)?;
     let worker_exe = worker.map(|setup| setup.exe.as_path());
-    let cmdline = sandboxed_argv(sandbox, binary, args, writable, worker_exe)?;
+    let cmdline = sandboxed_argv(sandbox, &binary.path, args, writable, worker_exe)?;
     let (program, rest) = cmdline
         .split_first()
         .ok_or_else(|| eyre!("empty fuzz command line"))?;
@@ -544,8 +553,12 @@ pub(super) fn run_fuzz_binary(
         Sandbox::None => worker_exe,
         Sandbox::Bwrap => None,
     };
-    let worker_env = worker.map(|setup| setup.env(binary)).unwrap_or_default();
-    let end = run_streaming(program, rest, spawn_arg0, &worker_env)?;
+    // Fork-mode jobs, and the worker they run through, inherit all of it.
+    let mut extra_env = worker
+        .map(|setup| setup.env(&binary.path))
+        .unwrap_or_default();
+    extra_env.extend(counter.env());
+    let end = run_streaming(program, rest, spawn_arg0, &extra_env)?;
     let while_running = end
         .last_input
         .as_deref()
@@ -577,6 +590,8 @@ pub(super) fn run_fuzz_binary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::fuzz::counted::{BuildKind, PROFILE_ENV};
     #[cfg(unix)]
     use std::fs;
 
@@ -705,13 +720,22 @@ mod tests {
         path
     }
 
+    /// `path` as a binary that counts no work.
+    #[cfg(unix)]
+    fn plain(path: &Path) -> FuzzBinary {
+        FuzzBinary {
+            path: path.to_owned(),
+            build: BuildKind::Plain,
+        }
+    }
+
     /// Run a stub under `Sandbox::None` with the given policy.
     #[cfg(unix)]
     fn run_stub(binary: &Path, policy: CrashPolicy) -> Result<()> {
         run_fuzz_binary(
             Sandbox::None,
             policy,
-            binary,
+            &plain(binary),
             &[],
             &[],
             FindingsLocation::ReplayedInput,
@@ -789,7 +813,7 @@ mod tests {
         assert!(run_fuzz_binary(
             Sandbox::None,
             Stop,
-            &args,
+            &plain(&args),
             &os(&["-runs=1"]),
             &[],
             FindingsLocation::ReplayedInput,
@@ -822,7 +846,7 @@ mod tests {
         run_fuzz_binary(
             Sandbox::None,
             Stop,
-            shell,
+            &plain(shell),
             &os(&["-c", &script]),
             &[],
             FindingsLocation::ReplayedInput,
@@ -839,17 +863,99 @@ mod tests {
         assert!(err.contains("not found"), "{err}");
     }
 
+    /// Only a counted binary is given a counter file; a plain one keeps
+    /// whatever the caller had. The directory holding it is gone after the run,
+    /// whether that passed or failed, with what was left in it. `/bin/sh` itself
+    /// is the binary, so no freshly written script is executed.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_counted_binary_is_given_a_counter_file() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let seen = dir.path().join("profile-env");
+        let run = |build: BuildKind, exit: u8| {
+            let shell = FuzzBinary {
+                path: PathBuf::from("/bin/sh"),
+                build,
+            };
+            // A counted process leaves a file beside its counters.
+            let leave = match build {
+                BuildKind::Plain => "",
+                // Without the variable this names `/left`, which fails to be
+                // written rather than landing in the source tree.
+                BuildKind::Counted => ": > \"${LLVM_PROFILE_FILE%/*}/left\"; ",
+            };
+            let script = format!(
+                "printf '%s' \"$LLVM_PROFILE_FILE\" > '{}'; {leave}exit {exit}",
+                seen.display()
+            );
+            let result = run_fuzz_binary(
+                Sandbox::None,
+                CrashPolicy::Stop,
+                &shell,
+                &os(&["-c", &script]),
+                &[],
+                FindingsLocation::ReplayedInput,
+                None,
+            );
+            (result, fs::read_to_string(&seen).unwrap())
+        };
+
+        let (result, value) = run(BuildKind::Plain, 0);
+        result.unwrap();
+        assert_eq!(value, std::env::var(PROFILE_ENV).unwrap_or_default());
+
+        for exit in [0, 77] {
+            let (result, value) = run(BuildKind::Counted, exit);
+            assert_eq!(result.is_ok(), exit == 0, "{result:?}");
+            let pattern = PathBuf::from(value);
+            assert!(
+                pattern.ends_with("freminal-work-%p%c.profraw"),
+                "{}",
+                pattern.display()
+            );
+            assert!(!pattern.parent().unwrap().exists(), "{}", pattern.display());
+        }
+    }
+
+    /// A counted binary that overruns its limit is killed, and its counter
+    /// directory removed all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_counted_replay_leaves_no_counter_directory() {
+        let shell = FuzzBinary {
+            path: PathBuf::from("/bin/sh"),
+            build: BuildKind::Counted,
+        };
+        let run = run_captured(
+            Sandbox::None,
+            &shell,
+            &os(&[
+                "-c",
+                ": > \"${LLVM_PROFILE_FILE%/*}/left\"; \
+                 echo \"$LLVM_PROFILE_FILE\"; exec sleep 30",
+            ]),
+            1024,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(run.killed_after.is_some());
+        let output = String::from_utf8(run.output).unwrap();
+        let pattern = PathBuf::from(output.trim_end());
+        assert!(pattern.ends_with("freminal-work-%p%c.profraw"), "{output}");
+        assert!(!pattern.parent().unwrap().exists(), "{output}");
+    }
+
     /// A captured run reports the status whatever it is, keeps both output
     /// streams and, over the limit, only the tail. It runs `/bin/sh` itself, so
     /// no freshly written script is executed.
     #[cfg(unix)]
     #[test]
     fn run_captured_keeps_the_tail_and_the_status() {
-        let shell = Path::new("/bin/sh");
+        let shell = plain(Path::new("/bin/sh"));
         let sh = |script: &str, keep: usize| {
             run_captured(
                 Sandbox::None,
-                shell,
+                &shell,
                 &os(&["-c", script]),
                 keep,
                 Duration::from_secs(60),
@@ -888,7 +994,7 @@ mod tests {
         let started = std::time::Instant::now();
         let run = run_captured(
             Sandbox::None,
-            Path::new("/bin/sh"),
+            &plain(Path::new("/bin/sh")),
             &os(&["-c", "echo started; sleep 30 & exec sleep 30"]),
             1024,
             Duration::from_secs(1),
@@ -913,7 +1019,7 @@ mod tests {
         let script = "echo started; exec >&- 2>&-; sleep 2; exit 3";
         let waited = run_captured(
             Sandbox::None,
-            Path::new("/bin/sh"),
+            &plain(Path::new("/bin/sh")),
             &os(&["-c", script]),
             1024,
             Duration::from_secs(10),
@@ -926,7 +1032,7 @@ mod tests {
         let started = std::time::Instant::now();
         let cut = run_captured(
             Sandbox::None,
-            Path::new("/bin/sh"),
+            &plain(Path::new("/bin/sh")),
             &os(&["-c", script]),
             1024,
             Duration::from_secs(1),
@@ -946,7 +1052,7 @@ mod tests {
         let started = std::time::Instant::now();
         let run = run_captured(
             Sandbox::None,
-            Path::new("/bin/sh"),
+            &plain(Path::new("/bin/sh")),
             &os(&["-c", "echo started; exec sleep 30"]),
             1024,
             Duration::from_millis(500),
@@ -961,7 +1067,7 @@ mod tests {
         // outlive it.
         let done = run_captured(
             Sandbox::None,
-            Path::new("/bin/sh"),
+            &plain(Path::new("/bin/sh")),
             &os(&["-c", "exit 0"]),
             1024,
             Duration::from_secs(60),

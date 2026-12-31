@@ -39,10 +39,7 @@
 
 #![no_main]
 
-use std::sync::Arc;
-
 use freminal_common::buffer_states::consent::{ConsentAnswer, ConsentDecision};
-use freminal_common::buffer_states::kitty_clipboard::{ClipboardLocation, RequestTag};
 use freminal_common::buffer_states::modes::s8c1t::S8c1t;
 use freminal_common::buffer_states::osc_terminator::OscTerminator;
 use freminal_common::buffer_states::window_manipulation::WindowManipulation;
@@ -51,132 +48,11 @@ use freminal_common::host_capabilities::{
     ClipboardMimeSupport, HostCapabilities, KittyClipboardSupport, PrimarySelection,
 };
 use freminal_common::pty_write::PtyWrite;
+use freminal_fuzz::gui_reply::{Decoded, VARIANT_COUNT, decode, variant_index};
 use freminal_fuzz::{check_osc_reply_terminator, check_reply_text};
 use freminal_terminal_emulator::interface::TerminalEmulator;
-use freminal_terminal_emulator::io::{
-    GuiReply, KittyClipboardReadOutcome, KittyClipboardStatus, KittyMimeListing,
-    Osc99CloseTracking, WindowStateReport,
-};
+use freminal_terminal_emulator::io::GuiReply;
 use libfuzzer_sys::fuzz_target;
-
-/// How many `GuiReply` variants the first input byte chooses between: the
-/// number of arms of [`variant_index`].
-const VARIANT_COUNT: u8 = 13;
-
-/// The index `build_reply` gives each variant. The match has no wildcard, so a
-/// new `GuiReply` variant stops this target compiling until it is given an
-/// index here and an arm in `build_reply`, and `VARIANT_COUNT` is raised.
-const fn variant_index(reply: &GuiReply) -> u8 {
-    match reply {
-        GuiReply::WindowState(_) => 0,
-        GuiReply::WindowPosition { .. } => 1,
-        GuiReply::WindowSizePixels { .. } => 2,
-        GuiReply::ScreenSizePixels { .. } => 3,
-        GuiReply::IconLabel(_) => 4,
-        GuiReply::WindowTitle(_) => 5,
-        GuiReply::Clipboard { .. } => 6,
-        GuiReply::Osc99Activation { .. } => 7,
-        GuiReply::Osc99Closed { .. } => 8,
-        GuiReply::Osc99Alive { .. } => 9,
-        GuiReply::KittyClipboardWrite { .. } => 10,
-        GuiReply::KittyClipboardData { .. } => 11,
-        GuiReply::KittyPasteEvent { .. } => 12,
-    }
-}
-
-/// The byte that separates string pieces; never valid in UTF-8.
-const PIECE_SEPARATOR: u8 = 0xFF;
-
-/// A little-endian `u32` as a `usize`.
-fn number(bytes: [u8; 4]) -> usize {
-    usize::try_from(u32::from_le_bytes(bytes)).unwrap_or(usize::MAX)
-}
-
-/// Build the reply the input describes.
-fn build_reply(variant: u8, x: usize, y: usize, pieces: &[&[u8]]) -> GuiReply {
-    let text = |index: usize| -> String {
-        String::from_utf8_lossy(pieces.get(index).copied().unwrap_or_default()).into_owned()
-    };
-    let optional = |index: usize| pieces.get(index).map(|_| text(index));
-    match variant % VARIANT_COUNT {
-        0 => GuiReply::WindowState(if x % 2 == 0 {
-            WindowStateReport::Normal
-        } else {
-            WindowStateReport::Iconified
-        }),
-        1 => GuiReply::WindowPosition { x, y },
-        2 => GuiReply::WindowSizePixels {
-            height: x,
-            width: y,
-        },
-        3 => GuiReply::ScreenSizePixels {
-            height: x,
-            width: y,
-        },
-        4 => GuiReply::IconLabel(text(0)),
-        5 => GuiReply::WindowTitle(text(0)),
-        6 => GuiReply::Clipboard {
-            selection: text(0).into(),
-            base64_payload: text(1),
-            terminator: if x % 2 == 0 {
-                OscTerminator::Bel
-            } else {
-                OscTerminator::St
-            },
-        },
-        7 => GuiReply::Osc99Activation {
-            id: optional(0),
-            button: optional(1),
-        },
-        8 => GuiReply::Osc99Closed {
-            id: optional(0),
-            tracking: if x % 2 == 0 {
-                Osc99CloseTracking::Tracked
-            } else {
-                Osc99CloseTracking::Untracked
-            },
-        },
-        9 => GuiReply::Osc99Alive {
-            request_id: optional(0),
-            live_ids: (1..pieces.len()).map(text).collect(),
-        },
-        10 => GuiReply::KittyClipboardWrite {
-            tag: pieces.first().and_then(|piece| RequestTag::sanitise(piece)),
-            status: [
-                KittyClipboardStatus::Done,
-                KittyClipboardStatus::Einval,
-                KittyClipboardStatus::Enosys,
-                KittyClipboardStatus::Eperm,
-                KittyClipboardStatus::Eio,
-                KittyClipboardStatus::Efbig,
-                KittyClipboardStatus::Ebusy,
-            ][x % 7],
-        },
-        11 => GuiReply::KittyClipboardData {
-            tag: pieces.first().and_then(|piece| RequestTag::sanitise(piece)),
-            outcome: match x % 3 {
-                0 => KittyClipboardReadOutcome::Types(
-                    (1..pieces.len())
-                        .map(|index| {
-                            let bytes: &[u8] = pieces.get(index).copied().unwrap_or_default();
-                            (text(index), Arc::from(bytes))
-                        })
-                        .collect(),
-                ),
-                1 => KittyClipboardReadOutcome::List((1..pieces.len()).map(text).collect()),
-                _ => KittyClipboardReadOutcome::Error(KittyClipboardStatus::Enosys),
-            },
-        },
-        _ => GuiReply::KittyPasteEvent {
-            location: if x % 2 == 0 {
-                ClipboardLocation::Clipboard
-            } else {
-                ClipboardLocation::Primary
-            },
-            listing: KittyMimeListing::new((0..pieces.len()).map(text).collect()),
-        },
-    }
-}
 
 /// The terminator `reply`'s OSC sequence must end with: the one an OSC 52
 /// answer carries from its query, and ST for the reports that answer no query.
@@ -232,16 +108,12 @@ fn arm_read(emulator: &mut TerminalEmulator) {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let [variant, x0, x1, x2, x3, y0, y1, y2, y3, strings @ ..] = data else {
+    let Some(Decoded { variant, reply }) = decode(data) else {
         return;
     };
-    let x = number([*x0, *x1, *x2, *x3]);
-    let y = number([*y0, *y1, *y2, *y3]);
-    let pieces: Vec<&[u8]> = strings.split(|&b| b == PIECE_SEPARATOR).collect();
-    let reply = build_reply(*variant, x, y, &pieces);
     assert_eq!(
         variant_index(&reply),
-        *variant % VARIANT_COUNT,
+        variant % VARIANT_COUNT,
         "build_reply built a different variant than the input selected"
     );
 

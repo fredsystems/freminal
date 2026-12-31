@@ -408,6 +408,27 @@ pub fn run_commands(
     Some(replies)
 }
 
+/// An input of the layout that holds commands and fixture contents.
+struct LegacyInput<'a> {
+    /// The commands, as many as the first byte asks for.
+    commands: Vec<Command>,
+    /// Everything after them: the fixture's contents, before the cap.
+    rest: &'a [u8],
+}
+
+/// Split an input of the command layout into its parts.
+fn decode_legacy(input: &[u8]) -> LegacyInput<'_> {
+    let mut reader = Reader::new(input);
+    let [count] = reader.take::<1>();
+    let commands = (0..=usize::from(count) % MAX_COMMANDS)
+        .map(|_| Command::read(&mut reader))
+        .collect();
+    LegacyInput {
+        commands,
+        rest: reader.remainder(),
+    }
+}
+
 /// Decode `input` (see the module documentation) and run it against a private
 /// fixture: with host media allowed, or, for the session layout, under the
 /// policy it picks.
@@ -426,13 +447,8 @@ pub fn run_input(input: &[u8]) {
         assert_eq!(consent_session::run(input), Ok(()));
         return;
     }
-    let mut reader = Reader::new(input);
-    let [count] = reader.take::<1>();
-    let commands: Vec<Command> = (0..=usize::from(count) % MAX_COMMANDS)
-        .map(|_| Command::read(&mut reader))
-        .collect();
-    let remainder = reader.remainder();
-    let contents = remainder.get(..MAX_FIXTURE_BYTES).unwrap_or(remainder);
+    let LegacyInput { commands, rest } = decode_legacy(input);
+    let contents = rest.get(..MAX_FIXTURE_BYTES).unwrap_or(rest);
 
     let Some(fixture) = Fixture::create(contents) else {
         return;
@@ -450,6 +466,32 @@ mod tests {
 
     const ALL_MEDIA: [Medium; 3] = [Medium::File, Medium::TempFile, Medium::SharedMemory];
     const ALL_SLOTS: [Slot; 4] = [Slot::Existing, Slot::Marked, Slot::Missing, Slot::OverLong];
+
+    /// Every seed of the command layout holds each command it asks for in full,
+    /// none of them made up from the zeros a short input reads as, and no more
+    /// contents than the fixture takes.
+    #[test]
+    fn every_command_layout_seed_is_read_whole() {
+        let mut seen = 0;
+        for (name, bytes) in crate::corpus_files::seeds("terminal_state_host_media") {
+            if bytes
+                .first()
+                .is_some_and(|byte| consent_session::selects_session(*byte))
+            {
+                continue;
+            }
+            let LegacyInput { commands, rest } = decode_legacy(&bytes);
+            let needed = 1 + commands.len() * COMMAND_BYTES;
+            assert!(
+                bytes.len() >= needed,
+                "{name}: {} bytes, {needed} needed",
+                bytes.len()
+            );
+            assert!(rest.len() <= MAX_FIXTURE_BYTES, "{name}: contents cut");
+            seen += 1;
+        }
+        assert!(seen > 0, "no seed of the command layout");
+    }
 
     /// A one-pixel RGBA transmission of `size` bytes from `offset`.
     const fn command(medium: Medium, slot: Slot, size: u32, offset: u32) -> Command {

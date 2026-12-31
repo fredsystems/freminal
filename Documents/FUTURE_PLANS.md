@@ -290,7 +290,7 @@ interactive-only, and remain `Full`.
 **Severity: Low** | **Reference: Task 112 (v0.10.0), subtasks 112.3b and 112.15, never delivered**
 
 **Status: closed by Task 261 (v0.14.0, 2026-12-27).** The chrome font is delivered: IBM Plex Sans in
-Modern and the terminal's own font in Retro (the Settings window follows in Task 262). The menu-bar
+Modern and the terminal's own font in Retro (the Settings window followed in Task 262). The menu-bar
 half needed no code: on the current egui, hovering a sibling while a menu is open switches to it, and
 hovering with none open opens nothing. A headless test over the real menu bar pins both
 (`hovering_a_menu_opens_it_only_while_another_menu_is_open`). The original findings, for history:
@@ -412,6 +412,9 @@ guaranteed (raised in the PR #622 review).
 ### B.21 — Settings Font Preview Ignores the Drafted Family
 
 **Severity: Low** | **Reference: Task 167.C4 correction (PR #622 review, 2026-12-13)**
+
+**Status: closed by Task 262 (262.1, v0.14.0).** The Settings window has its own chrome fonts, and they
+follow the drafted family while the window is open. The original finding, for history:
 
 The Settings window runs in its own egui context, which never receives the chrome fonts, so the
 font tab's sample is drawn in the window's default monospace face, not in the family being
@@ -2206,6 +2209,105 @@ snapshot benchmark, three shell scripts, bar, docs, changelog, fuzz seeds).
 
 ---
 
+### B.142 — Rearrange Panes by Dragging Them With the Mouse
+
+**Severity: Low** | **Reference: issue #750 (second idea), `R265.2`, Task 96. From reading the code, not run**
+
+Issue #750 asked for two ways to rearrange a tab's panes: more keyboard shortcuts, and dragging a pane with the
+mouse. Task 265 built the keyboard half and `R265.2` deferred the mouse half to "a separate entry, triggered by
+Task 96" — this is that entry, written after Task 96 shipped the pane title bar.
+
+**It adds convenience, not reach.** A model of the split tree searched every arrangement of two, three and four
+named panes: the four moves plus Stack Pane with Neighbor reach all 4, all 36 and all 528 of them (Task 265
+recon). So nothing is unreachable from the keyboard, and a drag would be a faster way to do what can already be
+done — which is why it is Low and why the keyboard half shipped alone.
+
+**What it would need, and the hazards already known:**
+
+- **A grab handle.** The pane title bar is the obvious one, and it is deliberately read-only today except that a
+  click focuses its pane (`R96.4`). A bar that is both a click target and a drag source needs the press
+  disambiguated, and `never` is a supported value of the title-bar option (`R96.1`), so a tab with no bars needs
+  either another handle or no drag at all.
+- **Drop targets and their feedback.** A drag has to say where the pane will land — swap with the pane under the
+  pointer, or take a side of it and make a split. The keyboard moves answer this with geometry one level deep
+  (`R265.6`); a pointer can name a half or a quarter of a pane instead, which is a different model, not the same
+  one with a mouse.
+- **Two live defects in the drag machinery.** B.123 (a divider drag can stop when a program exits, because drag
+  sensors are numbered by position) and B.138 (one press both resizes a pane and acts on the command gutter) are
+  both in the code a pane drag would build on. Fixing or accounting for them comes first.
+- **Sizes.** `R265.7` keeps sizes with the slot so a move back is an exact undo, and `R265.8` makes a new split
+  even. A drag should follow both, so that dragging a pane out and back leaves the tab as it was.
+
+**Decide:** whether a drag swaps or splits, and whether a pane can be dragged to another tab or window, which is
+a larger question that meets B.63 (move tabs and tab groups between windows).
+**Trigger:** a request for it, or the maintainer's validation of Tasks 96 and 265. **Scope:** Medium (hit
+testing, drag state, drop feedback, damage, tests from synthetic pointer events, docs, changelog).
+
+---
+
+### B.143 — Clippy Does Not Run for a `Cargo.toml` or Toolchain-Only Commit
+
+**Severity: Low** | **Reference: the pre-commit audit, 2026-12-31. Measured from the evaluated hook config**
+
+The `cargo-clippy` hook is gated to `\.rs$`, so a commit that changes only `Cargo.toml`,
+`clippy.toml` or `rust-toolchain.toml` runs no clippy at all — although lint levels live in exactly
+those files, and the workspace lints in the root `Cargo.toml` are what every crate inherits. A commit
+raising a lint to `deny` therefore passes its own hooks and fails later.
+
+**Why it is low:** CI runs clippy over everything, so nothing reaches `main` unlinted; the cost is a
+surprise after the commit rather than a defect in the product.
+
+**Approach:** extend the hook's `files` to include those three paths — the merge form is
+`cargo-clippy // { files = "(\\.rs|^Cargo\\.toml$|^clippy\\.toml$|^rust-toolchain\\.toml$)$"; }`.
+Note this widens rather than narrows, so nothing can slip past that does not already.
+**Trigger:** the next time a lint-level change surprises someone. **Scope:** Small.
+
+---
+
+### B.144 — No Hook Lints the Fuzz Crate
+
+**Severity: Low** | **Reference: the pre-commit audit, 2026-12-31. Measured**
+
+`fuzz/` holds 62 Rust files, and editing one triggers `cargo-fmt`, `cargo-clippy` and `xtask-check`
+— **none of which lint it**, because `fuzz/` is a separate workspace. So the hooks pay full price for
+a fuzz-only change and check none of it. CI's `fuzz-replay` builds the targets, which is the only
+reason this is not worse.
+
+**Approach:** either lint `fuzz/` explicitly (a hook that runs clippy with its own manifest) or
+exclude `fuzz/` from the three cargo hooks so the cost matches the coverage. **Do not simply
+exclude it** without deciding where its linting then happens — the first option is the better one if
+fuzz code is worth linting at all, and it is: `freminal-fuzz-coverage` treats the targets as real
+code.
+**Trigger:** the next change to a fuzz target. **Scope:** Small.
+
+---
+
+### B.146 — A Row That Ever Held Sized Text Makes Margin Scrolls Slower
+
+**Severity: Low** | **Reference: Task 269, 2026-12-31. Counted work, not time**
+
+`raised_block_marks` (`freminal-buffer/src/buffer/scroll.rs`) reads every cell between the left and
+right margins, at every scroll, on any row that holds sized text (OSC 66) or ever has: the mark on
+such a row is not taken away when the text is. A batch of 64 line feeds on a 132x40 screen then
+counts about 1,196,000 units of work instead of about 325,000, close to four times.
+
+**It is also why a fuzzing check is weak.** The `consumer_work` target holds line feeds to a limit so
+that copying the cells between margins one by one cannot come back unnoticed. Because of this scan,
+an input that sent sized text needs a much higher limit, and with margins at half the width of the
+screen that copying would be missed. Once the scan is gone, the two limits can be one.
+
+**Why it is low, and not an advisory.** It costs a fixed number of reads for each scroll, in the pane
+that sent the output, and Task 274's limit on a batch of output already bounds how long that pane
+can stand still.
+
+**Approach, not ruled:** take the mark away once no cell of the row belongs to a block, or keep the
+columns the blocks cover beside it. Every path that writes cells has to keep it right.
+**Verification:** measure `consumer_work`'s limits again and merge the two; the margin benchmarks in
+`buffer_row_bench` with a block on each row.
+**Trigger:** the next change to sized text or to scrolling between margins. **Scope:** Small to Medium.
+
+---
+
 ### B.136 — The Framebuffer Height Is Worked Out in Two Places
 
 **Severity: Low** | **Reference: Task 96, `96.C4`, `R96.19`. From reading the code, not run**
@@ -3043,9 +3145,25 @@ Changes to protocols that already have a task are recorded on that task's stub, 
 
 ### C.7 — Task 208: Nix Binary Cache (Cachix)
 
-**Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer); it does not gate a release.
-It needs the maintainer to create the cache and add its token as a repository secret; the rest
-is a small CI change. The stub follows.
+**Status:** **Delivered** in v0.14.0 as Task 208 (merged 2026-12-31, PRs #784 and #786). The
+cache is live at `https://freminal.cachix.org`, the first push succeeded on all three systems,
+and installing both packages from an empty store takes 12 s with no compilation.
+
+**No design question here is open.** Three verification items remain, and they are tracked in
+Task 208's plan section rather than here: the install and launch on Apple Silicon, which is the
+**maintainer's** to run; the nightly's own run of the push; and pinning, which a dispatch does
+not exercise and which is settled at the v0.14.0 tag.
+
+The one design point that changed in execution: the token is **not** a repository secret. A
+repository secret is readable by anyone who can push a branch, because a branch controls the
+workflows it runs, so it lives in a restricted `nix-cache` environment whose deployment branch
+policy admits only `main` and `v*`. That also shuts out merge-queue runs, whose ref matches
+neither.
+
+**The retention facts below are still the reference** — Task 208's plan section cites them
+rather than repeating them. They move to `DESIGN_DECISIONS.md` when v0.14.0's plan is retired;
+until then this entry stays for that reason alone, not as outstanding work. The goal and
+rulings that follow are recorded as delivered, not as decisions still to take.
 
 **Goal.** Users who install freminal from the flake download prebuilt binaries instead of
 building it. Added on 2026-12-21 (maintainer) from issue #677.
@@ -3055,7 +3173,7 @@ building it. Added on 2026-12-21 (maintainer) from issue #677.
 - A dedicated `freminal` Cachix cache, separate from the `fredsystems` cache the repositories
   use today (`ci-workflow-setup`).
 - The task runs in a dedicated session with the maintainer, who creates the cache and adds
-  the `CACHIX_AUTH_TOKEN` repository secret. An agent does neither.
+  the `CACHIX_DEPLOY` repository secret. An agent does neither.
 
 **Facts to design against (Cachix retention).**
 
