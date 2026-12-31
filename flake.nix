@@ -369,6 +369,34 @@
             require_serial = true;
             verbose = true;
           };
+          # The bundle's own xtask-check hook, plus a filter: it runs the whole
+          # test suite, which is wasted on a commit that touches only the
+          # documentation listed here. It is a list of files to skip, so that
+          # an unlisted file, alone or beside these, still runs the hook.
+          #
+          # Nothing the hook runs may read a file listed here. Other Markdown
+          # is read by tests or built into the binary (docs/, CHANGELOG.md, the
+          # ESCAPE_SEQUENCE_ documents, shell-integration/README.md), so this
+          # must not become "skip Markdown".
+          #
+          # Keep it the same as `is_safe_path` in .github/workflows/ci.yml,
+          # which skips the Rust jobs for the same files: a test that starts to
+          # read one of them would otherwise be missed in both places.
+          extraHooks.xtask-check =
+            (precommit.lib.mkRustCheck {
+              inherit system;
+              rustToolchain = rustToolchainFor system;
+              enableXtask = true;
+              xtaskType = "pc";
+            }).hooks.xtask-check
+            // {
+              excludes = [
+                "^Documents/(?!.*ESCAPE_SEQUENCE_).*\\.md$"
+                "^(README|agents|ATTRIBUTIONS)\\.md$"
+                "^LICENSE$"
+                "^\\.opencode/"
+              ];
+            };
           extraExcludes = [
             "^speed_tests/"
             "^res/"

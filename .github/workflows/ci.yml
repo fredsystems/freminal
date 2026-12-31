@@ -65,6 +65,10 @@ jobs:
       # config_example.toml and nix/** (`include_str!`), res/**, assets/**
       # and shaders/** (embedded in the binary or the Nix fileset), fuzz/**
       # (`fuzz-replay`), and .github/** (self-referential).
+      #
+      # Keep `is_safe_path` the same as the `xtask-check` excludes in flake.nix,
+      # which skip the pre-commit test run for the same files: a test that
+      # starts to read one of them would otherwise be missed in both places.
       - name: Determine whether Rust-relevant files changed
         id: rust-needed
         run: |
