@@ -95,13 +95,14 @@ what the `apply_preview_*` helper actually does.
    immediate repaint plus a ~50ms follow-up on every window, rather than a
    single `request_repaint`.
 2. **GUI-thread-owned** (background opacity, hide menu bar, tab bar
-   position, cursor trail, ligatures): write the field directly (usually
+   position, cursor trail): write the field directly (usually
    straight into `self.config` or a per-window `terminal_widget` toggle) and
    call `self.request_repaint_all_windows(handle)` -- effective next frame,
-   no PTY round trip needed. Ligatures write no field: each pane reads
-   `self.applied_preview.ligatures` when it is drawn
+   no PTY round trip needed. Ligatures are in this lane too but write no
+   field: each pane reads `self.applied_preview.ligatures` when it is drawn
    (`FreminalGui::pane_ligatures`), so only the repaint is needed. Anything
-   needing a live GL context (background image texture upload, shader compile) instead stashes into a
+   needing a live GL context (background image texture upload, shader
+   compile) instead stashes into a
    `pending_*` field (`RenderState::set_pending_bg_image`,
    `WindowPostRenderer::pending_shader`) that is only consumed inside the
    render thread's `PaintCallback`.

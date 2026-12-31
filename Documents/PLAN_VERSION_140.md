@@ -2400,9 +2400,10 @@ job on the pull request runs that code there.
   same in v0.13.4. The toggle only put it one key away. The function now keeps that text, which only the
   auto-clear reads, so one fix covers every caller: toggle, Switch Preset, Apply, reload and preview, and
   font, zoom and DPI changes.
-  **Still possible, and correct:** a font size, zoom or DPI change that alters the pane's columns or rows
-  can change the visible text, and changed text clears a selection as any resize does. The changelog
-  claims only the case where the grid stays as it is.
+  **When the grid also changes:** a font size, zoom or DPI change can alter the pane's columns or rows. On
+  the primary screen a new column count reflows the text and the selection follows it. A change that
+  alters the visible text without a reflow can still clear the selection, such as one of rows only, or any
+  resize on the alternate screen. The changelog claims only the case where the grid stays as it is.
   **Tests:** two failed before the fix, and two controls check that text rewritten in the same frame still
   clears the selection.
   **Cost:** instructions per `show()` frame. Against the first baseline (29,982 and 188,799): idle 29,996,
