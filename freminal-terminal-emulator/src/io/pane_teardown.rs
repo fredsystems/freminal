@@ -687,7 +687,8 @@ mod pane_close_tests {
             Self(Some(nix::unistd::Pid::from_raw(pid)))
         }
 
-        /// The job has ended on its own; its pid must not be signalled.
+        /// The job has ended on its own, or has reported and has nothing left
+        /// to do but exit. Its pid may be reused, so it must not be signalled.
         const fn disarm(&mut self) {
             self.0 = None;
         }
@@ -940,7 +941,7 @@ mod pane_close_tests {
         // finally fails stays in that subshell's stdio buffer (macOS keeps
         // unwritten bytes there) instead of reaching the report.
         let script = format!(
-            "( trap '' HUP; printf 'arm''ed\\n'; printf x > '{armed}'; \
+            "( trap '' HUP; printf 'arm''ed\\n'; printf 'x\\n' > '{armed}'; \
                IFS= read -r _ < '{go}'; \
                while ( printf bg ) 2>/dev/null; do :; done; \
                printf 'ended\\n' > '{report}' ) & \

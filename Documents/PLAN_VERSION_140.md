@@ -6416,9 +6416,10 @@ orchestrator will propose the control there.
 
 ## Task 273 — A Held-Writer Recording Test Can Hang on macOS
 
-**In progress.** Branch `task-273/recording-stop-hang`. Found on 2026-12-30: CI on #773, which changed one line of
-`Cargo.toml`, stopped `stopping_with_a_full_queue_writes_the_last_layout_of_every_window` after 120 s on
-`macos-latest` (run `52854694622`, job `163620977349`). It passed in #770's macOS run on the same code.
+**In progress.** Branch `task-273/recording-stop-hang`. Found on 2026-12-30: CI on #773, which changed one
+dependency line of `Cargo.toml`, stopped `stopping_with_a_full_queue_writes_the_last_layout_of_every_window` after 120 s on
+`macos-latest` (run `52854694622`, job `163620977349`). It passed in #770's macOS run, whose
+recording code is the same.
 
 **Placed in v0.14.0 by the orchestrator, not the maintainer.** The test merged with Task 259 the same day and has not
 shipped. The maintainer may move it.
@@ -6444,7 +6445,7 @@ a stuck disk, stopping a recording freezes the GUI with no limit. It is still op
 
 - **The fault is in the test harness, not in the stop.** The six `endings` tests hold the writer back with a named
   pipe, and a reader thread collects the file with `read_to_end`, which returns only when the pipe reports its end.
-  `HeldWriter::ending` then joins that thread with no limit.
+  The test then joins that thread with no limit.
 - **macOS can lose that end.** This is read from Apple's published XNU source, not run on a Mac:
   - a named pipe there is a pair of Unix sockets (`fifo_open`);
   - a read that finds nothing checks for the end, then calls `uipc_rcvd`, which can release the socket's lock to take
@@ -6452,8 +6453,8 @@ a stuck disk, stopping a recording freezes the GUI with no limit. It is still op
   - after that it checks again for data but not for the end (`so_should_wait`), and sleeps;
   - if the last writer closes while the lock is free, the wakeup finds nobody asleep, and no other one comes.
   - PX4-Autopilot #30419 reports the same loss on Unix sockets: 16 hangs in 5 million calls on macOS, none on Linux.
-- **The tests meet that moment more often than chance would.** The writer writes the footer and closes the file at
-  once, while the footer has just woken the reader to read again.
+- **The tests probably meet that moment more often than chance would.** This is reasoning, not a measurement: the
+  writer writes the footer and closes the file at once, while the footer has just woken the reader to read again.
 - **Reproduced on Linux by forcing that one outcome.** A preloaded `read` never returns when `held.fifo` ends. The test
   binary is unchanged. Ten runs of each of the six tests:
 
@@ -6472,7 +6473,8 @@ The suspicion was that the writer could be let go too late, leaving the stop wai
 
 - `stop_recording` takes the handle out of the swap before it waits for anything, so the order the sibling test
   describes is fixed by one thread and no scheduling can reverse it.
-- The wait for room is `send_deadline`, with 500 ms for all windows together. Tests set an hour.
+- The wait for room is `send_deadline`, with 500 ms for all windows together. In tests it is an
+  hour, unless a test sets less.
 - The writer never waits for the GUI. It waits only for its file and its channels, and it empties the queue whenever
   its file accepts data.
 - The join needs every handle to be gone. The panes' threads hold one for a single `emit`, which never blocks. The GUI
@@ -6503,7 +6505,8 @@ _What:_
   system's file out of these six tests; see the coverage below.
 
 _Deliverable:_ the six tests with the same assertions; a test that a held writer takes nothing from its queue until let
-go and then writes a whole file; a test that the gate waits, on one thread; a test that records to `/dev/null`.
+go and then writes a whole file; a test that the gate waits, on one thread; a test that records to `/dev/null`;
+a round trip with a large header.
 
 _Verification:_ the suite below; the shim with the end lost, which must no longer hang any of the six; reversing the order
 in `stop_recording` and removing its last layout, which must each still fail a test; 200 runs of the six under load.
@@ -6522,11 +6525,12 @@ these changes fails a test: the gate removed (20 of 20 runs), the last layout no
 | Lost with the pipe                              | Covered by                                                 |
 | ----------------------------------------------- | ---------------------------------------------------------- |
 | Opening a path that is not a regular file       | Nothing else did; the new `/dev/null` test                 |
+| A header larger than `BufWriter`'s 8 KiB        | Nothing else did; the new large-header test                |
 | A write that blocks inside the operating system | Nothing. The writer waits on a channel just above the file |
 
-The second is accepted. The thread is stuck in the same call from the writer's side, and the code under test, the queue
-and the stop, cannot tell the two apart. In return the six now read back a `.frec` written straight to disk, where
-before the reader thread copied the pipe into one.
+The last is accepted. The thread is stuck in the same call from the writer's side, and the code under test, the queue
+and the stop, cannot tell the two apart. In return five of the six now read back a `.frec` written straight to
+disk, where before the reader thread copied the pipe into one. The sixth, about the order in a stop, never read it.
 
 **The real path from start to file is covered elsewhere too,** and was before this task. `writer_round_trip_events`,
 `integration_mixed_event_types` and `layout_events_written_by_the_writer_parse_back` write a real `.frec` with
@@ -6541,16 +6545,20 @@ No changelog entry is owed, because no user can meet this; the pull request need
 _Deliverable:_ every finding fixed or scheduled. _Prohibitions:_ no push and no merge. _Stop:_ report. Only CI can run
 the result on macOS, and one green run there proves little about a fault this rare.
 
+**Done.** The review found nothing blocking, three faults worth fixing and six small ones. All are fixed: a pipe that
+`273.C1` had missed, two gaps in what this section said was no longer covered, a test name, and wording here.
+
 ### Task 273 cleanup entries
 
 - **`273.C1` — three pane-teardown tests wait for the end of a named pipe too.** _Surface:_ 273.1, by reading
   `freminal-terminal-emulator/src/io/pane_teardown.rs`: the tests for a job that ignores `SIGHUP`, for the foreground
   job, and for the job that keeps writing. _Impact:_ the same loss on macOS would fail them at their own deadline;
   they cannot hang the run. _Fix:_ end each report with a newline and read one line, so that a passing test never needs
-  the end. Data that arrives is checked for again after the lock is retaken. _Verification:_ the shim, pointed at their
-  pipes. _Status:_ fixed here (`R273.3`). With the end forced to be lost, the three tests failed 30 of 30 runs before
-  and passed 30 of 30 after. The foreground job's test no longer sees whether the job reports twice; that checked the
-  test's own script, not Freminal.
+  the end. The same goes for `armed`, which a shell reads in the third test; the final review found that one. Data that arrives is checked for again after the lock is retaken. _Verification:_ the shim, pointed at their
+  pipes. _Status:_ fixed here (`R273.3`). With the end of the report and `armed` pipes forced to be lost, the three tests
+  failed 30 of 30 runs before and passed 30 of 30 after. The foreground job's test no longer sees that the job reports
+  only once, nor that it ends after its report. Both depend on the test's own script; the hangup is still proved by the
+  trap having run.
 
 ---
 

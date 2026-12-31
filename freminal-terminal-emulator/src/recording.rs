@@ -3230,6 +3230,27 @@ mod tests {
     }
 
     #[test]
+    fn a_header_larger_than_the_write_buffer_round_trips() {
+        let _serial = serial();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("large-header.frec");
+        // `BufWriter` holds 8 KiB and passes anything larger straight to the file.
+        let metadata = RecordingMetadata {
+            freminal_version: "x".repeat(256 * 1024),
+            ..test_metadata()
+        };
+
+        let (handle, mut join) = start_recording(&path, metadata.clone(), 64).unwrap();
+        handle.send(short_event(1));
+        drop(handle);
+        join.join();
+
+        let parsed = read_frec_file(&path);
+        assert_eq!(parsed.metadata, metadata);
+        assert_eq!(parsed.events, [short_event(1)]);
+    }
+
+    #[test]
     fn footer_sizes_match_their_field_layout() {
         // seek_index_offset + total_duration + total_events (+ dropped_events) + magic
         assert_eq!(FOOTER_SIZE_V2, 3 * 8 + FREC_MAGIC.len());
@@ -5241,7 +5262,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_file_consumes_a_release_before_it_writes() {
+    fn a_held_file_takes_a_release_to_write() {
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let path = dir.path().join("held.bin");
         let (release, released) = crossbeam_channel::bounded(1);
