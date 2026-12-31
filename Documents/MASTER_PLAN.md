@@ -1120,7 +1120,7 @@ Update this section as tasks complete:
 | 83   | 2026-12-29 | 2026-12-29 | 83.1-83.6, R83.1-R83.29; B.126/B.127, Tasks 266/267; merged via PR #759 (`53977fac`)                      |
 | 79   | 2026-12-28 | 2026-12-30 | 79.1-79.9, C1-C23, R79.1-R79.20; four flash routes, save refusal; PR #764 (`3a7da37e`)                    |
 | 259  | 2026-12-30 | 2026-12-30 | 259.1-259.8, C1-C13, R259.1-R259.8; layout events, FREC stays v3; PR #765 (`37602b23`)                    |
-| 96   | 2026-12-30 |            | 96.1-96.7, C1-C10 (C4 B.136), R96.1-R96.38; B.131, B.136, B.138; PR pending                               |
+| 96   | 2026-12-30 |            | 96.1-96.7, C1-C10 (C4 B.136), R96.1-R96.39; B.131, B.136, B.138; PR pending                               |
 | 266  | 2026-12-30 |            | 266.1-266.6, C1-C5 (C2 B.133), R266.1-R266.13; B.132, B.134; closes B.127; PR pending                     |
 | 267  | 2026-12-30 |            | 267.1-267.3, C1-C4 (C3 B.135), R267.1-R267.4; two review passes; PR pending                               |
 | 268  | 2026-12-30 |            | linear URL detection, limits; C1-C6 (C2 with Task 270, C3/C4 own items), R268.1-R268.6                    |

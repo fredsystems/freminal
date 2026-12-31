@@ -4069,9 +4069,15 @@ All by the orchestrator, 2026-12-30.
 - **`R96.36`** — the two edge cases of `R96.35`: a title longer than its bar reads with nothing visible in what was
   read, which showed as `…` alone, falls back to the folder, and so does a title of only spaces.
 - **`R96.37`** — the counts after `R96.35` are accepted. That the counts drift with no change to the code is recorded as
-  proof that they do, not as the cause of the rises in `R96.33`, which stay untraced.
+  proof that they do, not as the cause of the rises in `R96.33`, which stay untraced. **Amended:** the rise of about 70
+  a quiet pane, first accepted here as untraced, is **withdrawn**. It came from comparing single pairs of runs, and
+  runs of one build differ by more, so it was never shown to exist. The `R96.33` rises are another matter: about 400
+  and 50,000, where repeat runs of one build differ by a few instructions and by under 300. They are real differences
+  between builds, with no known cause.
 - **`R96.38`** — the folder's name is cached and searched for by bytes, in this task (`96.C10`). The comparison stays
   bounded, and what the change leaves is stated as measured.
+- **`R96.39`** — what `96.C10` leaves is accepted: about 17,000 a pane for a new long path, 56,000 for the dearest found.
+  The work is bounded for each path reported, so a program that reports one a frame gets one bounded unit a frame.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -4214,7 +4220,7 @@ scratch copy of `main`.
 - **The attribution given before was wrong.** The blank-title row, about 9,200 before `96.C10`, was put down to the
   snapshot load and the folder lookup. More than half of its extra was the comparison of four 4,096-byte titles with
   the last frame's, which has nothing to do with folders and which that row still shows.
-- **The rise of about 70 a quiet pane reported with `R96.35` was not shown to be one.** It is smaller than the spread
+- **The rise of about 70 a quiet pane reported with `R96.35` is withdrawn** (`R96.37`). It is smaller than the spread
   of ten runs of one binary, and ten runs of the build it was reported for give a median of 3,552.
 - **How far these counts drift by themselves.** Adding only that benchmark to the copy of `main`, and changing nothing
   it measures, moved hidden panes from 17,261 to 17,491 and the drag from about 6,093,000 to 6,133,000. That shows
