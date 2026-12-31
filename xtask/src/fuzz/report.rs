@@ -21,7 +21,7 @@
 //! job starts, and each job then takes a small sample of it, so more jobs do
 //! not shorten loading. A target's loading time is the time to its "starting to
 //! fuzz in" line, or to its first stats line when the log has no such line, and
-//! the report says which. A target is named, on one line, when:
+//! the report says which. A target is named, once for each log, when:
 //!
 //! * it has no stats line: it finished no job, and nothing shows that it fuzzed;
 //! * its last stats line is before three quarters of the planned time (the
@@ -30,15 +30,17 @@
 //! * otherwise, it loaded for more than half of the run, taken as the longer of
 //!   the planned time and the last stats line's time.
 //!
-//! The flags are text in the report and do not change the exit code.
+//! A target the job never started has no group in the log, so a single log does
+//! not name it.
 //!
 //! Given several logs, each target's coverage right after loading (the `cov`
 //! of its first stats line, printed when the first fork job ends) is compared
 //! with that of the log given before, and a fall of more than a tenth is
 //! flagged: a pulled corpus that no longer reaches the code it did. A target
 //! that had the figure and now prints none, or is not in the newer log at all,
-//! is named too. The flags are text in the report and do not change the exit
-//! code.
+//! is named too.
+//!
+//! All of these are text in the report and do not change the exit code.
 //!
 //! All arithmetic is integer: durations are whole seconds, shares are whole
 //! percents and exec/s is total executions over the last reported time.
@@ -129,8 +131,9 @@ pub fn fuzz_report(args: &FuzzReportArgs) -> Result<()> {
     Ok(())
 }
 
-/// Every run's markdown, each followed by its targets that ended early or
-/// mostly loaded and the falls in coverage since the run before it.
+/// Every run's markdown, each followed by its targets that finished no job,
+/// ended early or mostly loaded, and the falls in coverage since the run
+/// before it.
 fn render_report(runs: &[Run]) -> String {
     let mut out = String::new();
     let mut previous: Option<&Run> = None;
@@ -945,6 +948,9 @@ mod tests {
         );
         // A late first stats line after a short load is not loading.
         let run = one_target(4, Some(10), &[(80, 224), (1164, 241)]);
+        assert_eq!(time_flags(&run), "");
+        // Less than half of the plan, though more than half of the last time.
+        let run = one_target(4, Some(100), &[(9, 190)]);
         assert_eq!(time_flags(&run), "");
     }
 

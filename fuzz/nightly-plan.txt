@@ -14,12 +14,12 @@
 #
 # The total is 109 minutes. A new target takes its minutes from a plateaued or
 # low-risk one so the total stays put. The 99-minute plan before the kitty
-# clipboard session target was over the 93 minutes of that time, and that target had no entry
-# (so it ran the 10-minute default). The parser target's three extra minutes
-# when it started running two parsers per input were added rather than taken:
-# no other entry was plateaued with minutes to spare. So were 16 of the 20 for
-# the target that links the GUI. The total plus the job's overhead allowance
-# stays far inside its time limit.
+# clipboard session target was over the 93 minutes of that time, and that
+# target had no entry (so it ran the 10-minute default). The parser target's
+# three extra minutes when it started running two parsers per input were added
+# rather than taken: no other entry was plateaued with minutes to spare. So were
+# 16 of the 20 for the target that links the GUI. The total plus the job's
+# overhead allowance stays far inside its time limit.
 #
 # TEMPORARY: the total is 113 while multicell_ops has four extra minutes (see
 # its entry). Nothing here expires on its own; put it back by hand.
@@ -33,9 +33,9 @@ terminal_state 28
 # shaped twice and searched at every step, so it is far slower than the parser
 # targets, and it is new. Its minutes must cover loading its corpus first: a
 # rehearsal with eight jobs took 224 and 286 seconds to load 3,400 inputs, so
-# four minutes left no time to fuzz, and the run still passed. If the first
-# stats line of a run comes after half its time, give it more or shrink the
-# corpus. More jobs do not help: one process loads the whole corpus before any
+# four minutes left no time to fuzz, and the run still passed. If
+# `cargo xtask fuzz-report` says that it mostly loaded, give it more or shrink
+# the corpus. More jobs do not help: one process loads the whole corpus before any
 # job starts. A run that starts late is scaled down with the others while
 # loading takes as long as ever, so below about half its minutes (a start after
 # about 06:00 UTC) this target mostly loads.

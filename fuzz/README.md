@@ -679,7 +679,7 @@ before and after the push's minimisation, and the finding count. A line under
 the table gives the time outside fuzzing: pull, per-target builds, corpus load
 and push. A target whose log has no fork-mode stats lines gets dashes.
 A target that finished no job, ended well before its planned time, or spent more
-than half its run loading its corpus is named under the table: it hardly fuzzed.
+than half its run loading its corpus is named under the table.
 
 **Temporary files.** The fuzz and push steps point `TMPDIR` at `$RUNNER_TEMP/tmp`,
 which is on the runner unit's tmpfs. Otherwise libFuzzer's fork and merge
