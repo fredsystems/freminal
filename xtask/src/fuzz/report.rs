@@ -17,6 +17,16 @@
 //! time: <T>s` line per finished job. The pull and push steps run from their
 //! `##[group]Run ...` line to the next group line.
 //!
+//! libFuzzer prints its first stats line only once a worker has finished a job,
+//! and every worker first loads the corpus. A target whose first line comes
+//! after more than half of its run (the first line's `time` against the last
+//! one's) spent the run loading, however it ended, and is named with the
+//! seconds before that line, the total, and the executions done after it. A
+//! run with a single stats line is one of these. A run whose last line is
+//! before 60 seconds is left alone: in a smoke run the first jobs are most of
+//! it anyway. A target with no stats line at all never finished a job, and is
+//! named too. The flag is text in the report and does not change the exit code.
+//!
 //! Given several logs, each target's coverage right after loading (the `cov`
 //! of its first stats line, printed when the first fork job ends) is compared
 //! with that of the log given before, and a fall of more than a tenth is
@@ -32,6 +42,10 @@ use std::{fmt::Write as _, fs, path::PathBuf};
 
 use clap::Args;
 use color_eyre::{eyre::Context, Result};
+
+/// Runs whose last stats line is before this many seconds are not asked
+/// whether they spent most of the time loading.
+const SHORTEST_RUN_JUDGED_SECS: u64 = 60;
 
 /// Arguments of `cargo xtask fuzz-report`.
 #[derive(Clone, Debug, Args)]
@@ -114,18 +128,51 @@ pub fn fuzz_report(args: &FuzzReportArgs) -> Result<()> {
     Ok(())
 }
 
-/// Every run's markdown, each followed by the falls in coverage since the run
-/// before it.
+/// Every run's markdown, each followed by its targets that mostly loaded and
+/// the falls in coverage since the run before it.
 fn render_report(runs: &[Run]) -> String {
     let mut out = String::new();
     let mut previous: Option<&Run> = None;
     for run in runs {
         out.push_str(&render_run(run));
+        out.push_str(&mostly_loading(run));
         if let Some(previous) = previous {
             out.push_str(&coverage_falls(previous, run));
         }
         out.push('\n');
         previous = Some(run);
+    }
+    out
+}
+
+/// A line for every target of `run` whose first stats line came after more
+/// than half of its run, or never.
+fn mostly_loading(run: &Run) -> String {
+    let mut out = String::new();
+    for target in &run.targets {
+        let Some((first, last)) = target.stats.first().zip(target.stats.last()) else {
+            let _ = writeln!(
+                out,
+                "\n**No stats line:** `{}` in {} ({}) finished no job, so nothing shows that it \
+                 fuzzed.",
+                target.name, run.name, run.date,
+            );
+            continue;
+        };
+        if last.time < SHORTEST_RUN_JUDGED_SECS || first.time.saturating_mul(2) <= last.time {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "\n**Mostly loading:** `{}` in {} ({}) printed its first stats line after {} s of \
+             {} s, with {} executions after it.",
+            target.name,
+            run.name,
+            run.date,
+            first.time,
+            last.time,
+            last.execs.saturating_sub(first.execs),
+        );
     }
     out
 }
@@ -773,5 +820,73 @@ mod tests {
         assert_eq!(last_quarter(&flat, |s| s.cov), None);
         assert_eq!(last_quarter(&[], |s| s.cov), None);
         assert_eq!(span(&[], |s| s.cov), "-");
+    }
+
+    /// One target's group whose stats lines have the given execution counts
+    /// and times.
+    fn run_with_stats(stats: &[(u64, u64)]) -> Run {
+        let mut log = log_line("01:00:00.0", "##[group]fuzz consumer_work (4 min)");
+        for (execs, time) in stats {
+            log.push_str(&log_line(
+                "01:05:00.0",
+                &format!(
+                    "#{execs}: cov: 25723 ft: 102552 corp: 3323 exec/s: 13 \
+                     oom/timeout/crash: 0/0/0 time: {time}s job: 2 dft_time: 0"
+                ),
+            ));
+        }
+        log.push_str(&log_line("01:05:01.0", "##[endgroup]"));
+        parse_run("night.log", &log)
+    }
+
+    fn flagged(figures: &str) -> String {
+        format!(
+            "\n**Mostly loading:** `consumer_work` in night.log (2026-12-13) printed its first \
+             stats line after {figures} executions after it.\n"
+        )
+    }
+
+    #[test]
+    fn a_run_that_loaded_for_most_of_its_time_is_named() {
+        let run = run_with_stats(&[(80, 224), (423, 227), (1164, 241)]);
+        assert_eq!(mostly_loading(&run), flagged("224 s of 241 s, with 1084"));
+        // Named in the report of one log, with nothing to compare it with.
+        assert!(render_report(&[run]).contains("**Mostly loading:**"));
+    }
+
+    #[test]
+    fn a_run_with_a_single_stats_line_is_named() {
+        let run = run_with_stats(&[(75, 286)]);
+        assert_eq!(mostly_loading(&run), flagged("286 s of 286 s, with 0"));
+    }
+
+    #[test]
+    fn a_run_whose_first_jobs_ended_early_is_not_named() {
+        let run = run_with_stats(&[(20_671, 2), (54_351, 3), (36_442_919, 307)]);
+        assert_eq!(mostly_loading(&run), "");
+        assert_eq!(mostly_loading(&parse_run("fixture.log", FIXTURE)), "");
+    }
+
+    #[test]
+    fn half_of_the_run_is_not_more_than_half() {
+        assert_eq!(mostly_loading(&run_with_stats(&[(1, 120), (9, 240)])), "");
+        assert_ne!(mostly_loading(&run_with_stats(&[(1, 121), (9, 240)])), "");
+    }
+
+    #[test]
+    fn a_run_under_a_minute_is_not_judged() {
+        assert_eq!(mostly_loading(&run_with_stats(&[(9, 59)])), "");
+        assert_ne!(mostly_loading(&run_with_stats(&[(9, 60)])), "");
+    }
+
+    #[test]
+    fn a_run_with_no_stats_line_is_named() {
+        let run = run_with_stats(&[]);
+        assert_eq!(run.targets.len(), 1);
+        assert_eq!(
+            mostly_loading(&run),
+            "\n**No stats line:** `consumer_work` in night.log (2026-12-13) finished no job, so \
+             nothing shows that it fuzzed.\n"
+        );
     }
 }

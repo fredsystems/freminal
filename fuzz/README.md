@@ -663,7 +663,7 @@ and the job runs on a self-hosted machine, so only maintainer-controlled code ma
 reach it.
 
 **Time plan.** Each target's minutes come from [`nightly-plan.txt`](nightly-plan.txt)
-(93 minutes in total, 97 while a temporary increase noted there lasts). Targets whose coverage was still growing get more time,
+(109 minutes in total, 113 while a temporary increase noted there lasts). Targets whose coverage was still growing get more time,
 and plateaued ones get a short top-up run. Retune it after long runs: compare
 `cov` / `ft` growth over the last quarter of each target's run. A manual
 dispatch with `minutes_per_target` set gives every target that many minutes
@@ -678,6 +678,8 @@ run, exec/s (total executions over the last reported time), the corpus size
 before and after the push's minimisation, and the finding count. A line under
 the table gives the time outside fuzzing: pull, per-target builds, corpus load
 and push. A target whose log has no fork-mode stats lines gets dashes.
+A target that finished no job, or spent more than half its run before its first
+stats line, is named under the table: it loaded its corpus and hardly fuzzed.
 
 **Temporary files.** The fuzz and push steps point `TMPDIR` at `$RUNNER_TEMP/tmp`,
 which is on the runner unit's tmpfs. Otherwise libFuzzer's fork and merge

@@ -6974,10 +6974,20 @@ Depends on Task 270 being on `main`: it updates one seed and adds two, one of th
   text of the seed `documented_env_substitution`, which a test loads. **Status:** fixed in 269.8 (`R269.6`).
 - **269.C6 — The nightly job's build time is an old figure.** Found by the first review. The comment in
   `fuzz-nightly.yml` says builds take about 5 minutes, measured before two targets had counted builds of their
-  own. **Impact:** none today: 97 minutes of fuzzing and the 35 allowed for other work make 132 of the 290
+  own. **Impact:** none today: 113 minutes of fuzzing and the 50 allowed for other work make 163 of the 290
   permitted. **Approach:** the comment says the figure is old; replace it with the time from the first nightly
   run after the merge. **Verification:** that run's log. **Status:** scheduled for Task 276, which the same lead
   does next.
+- **269.C7 — The nightly run of `consumer_work` could spend all its time loading.** Found when a two-minute run
+  only replayed its corpus. Two rehearsals of the nightly run (2026-12-31, four minutes, eight jobs, a minimised
+  corpus of 3,428 inputs, load 39 to 59) took 224 s and 286 s to load it. The first then ran 1,084 more inputs;
+  the second reported none. Both passed. **Impact:** once the corpus had grown, the target would have stopped
+  fuzzing with nothing to show it: the second rule above again. **Approach:** 20 minutes instead of 4, the 16
+  added and not taken from another target; 50 minutes allowed for the work around the fuzzing instead of 35, since
+  minimising this corpus took 9; and `fuzz-report` names a run that spent more than half its time before its first
+  stats line, or printed none. **Verification:** the two rehearsals, put into the format of a nightly log, are
+  flagged. **Limit:** someone has to run `fuzz-report`; the
+  nightly job does not. **Status:** fixed in 269.8.
 
 ### Task 269 reviews
 

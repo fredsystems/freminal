@@ -161,9 +161,9 @@ jobs:
           WINDOW: ${{ inputs.window }}
           OVERRIDE: ${{ inputs.minutes_per_target }}
           WINDOW_END_UTC: "08:00"
-          # Pull + builds + push + replay (35) plus a 10 min reporting margin;
+          # Pull + builds + push + replay (50) plus a 10 min reporting margin;
           # the same allowance as the time budget check in the fuzz step.
-          OVERHEAD_MIN: "45"
+          OVERHEAD_MIN: "60"
           # Below a quarter of the plan a run is not worth the overlap risk.
           MIN_SCALE: "25"
         run: |
@@ -255,8 +255,8 @@ jobs:
       # other, all inside `timeout-minutes: 300`. A job killed by that timeout
       # never reaches the steps that write findings or push the corpus, so the
       # budget is checked BEFORE fuzzing starts and the job fails fast if it
-      # cannot fit: total minutes + 35 must be <= 290. The 290 is the 300 minute
-      # timeout less a 10 minute margin for the reporting steps; the 35 is the
+      # cannot fit: total minutes + 50 must be <= 290. The 290 is the 300 minute
+      # timeout less a 10 minute margin for the reporting steps; the 50 is the
       # allowance for the work around the fuzzing that also runs inside the
       # timeout: the pull (a small clone), the fuzz builds, the push
       # step (`fuzz-corpus push` minimises every corpus, then commits and
@@ -266,9 +266,10 @@ jobs:
       # replay step's 300 s budget starts only after its own per-target builds
       # (mostly no-ops, a few minutes at most), and the last replay started
       # inside the budget may run to its 60 s wall limit, so its worst case is
-      # about 11 min, inside the step's 15 min timeout. The 35 leaves headroom
+      # about 11 min, inside the step's 15 min timeout. The 50 leaves headroom
       # over that for a cold build. The build figure is from before the counted
-      # targets, one of which links the GUI crate, had builds of their own.
+      # targets, one of which links the GUI crate, had builds of their own,
+      # and minimising that one's corpus alone took 9 min on a busy desktop.
       # Findings are additionally written after each target, so even a
       # run that is cut short leaves partial results.
       #
@@ -370,7 +371,7 @@ jobs:
             done
 
             limit=290
-            overhead=35
+            overhead=50
             needed=$((total + overhead))
             if [ "${needed}" -gt "${limit}" ]; then
               echo "::error::${total} min of fuzzing + ${overhead} min overhead = ${needed} min exceeds the ${limit} min budget; lower the plan or the override"
