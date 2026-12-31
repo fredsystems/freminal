@@ -2477,10 +2477,14 @@ impl PaneRenderCache {
         self.previous_window_fill = None;
     }
 
-    /// Force a full vertex rebuild on the next frame by clearing the cached
-    /// `visible_chars` pointer and the recorded row epochs.
+    /// Force a full vertex rebuild on the next frame by clearing the recorded
+    /// row epochs, and with them everything shaped or uploaded from them.
+    ///
+    /// The text last drawn (`last_rendered_visible`) and its reflow
+    /// generation are kept: how the text is drawn changes, not what it says,
+    /// and the selection auto-clear compares against them. Forgetting them
+    /// would discard the selection over text nobody rewrote.
     pub fn invalidate_content(&mut self) {
-        self.last_rendered_visible = None;
         self.last_rendered_row_epochs = None;
         self.atlas_shortfall = AtlasShortfall::None;
         self.shaping_cache.clear();
@@ -3534,11 +3538,11 @@ pub struct FreminalTerminalWidget {
 /// Each `bool` field is independently a TOML config toggle -- one of the
 /// three cases `freminal-state-representation` names as still correctly a
 /// `bool` rather than an enum -- so grouping them here is purely to keep
-/// [`FreminalTerminalWidget`]'s own field count
-/// under clippy's `struct_excessive_bools` limit; it carries no combined
-/// meaning of its own (unlike, say, `PaneRenderCache`'s bools, which are
-/// genuinely per-pane dirty-tracking flags and are grouped under an
-/// explicit `#[allow(clippy::struct_excessive_bools)]` instead).
+/// [`FreminalTerminalWidget`]'s own field count under clippy's
+/// `struct_excessive_bools` limit; it carries no combined meaning of its own
+/// (unlike, say, `PaneRenderCache`'s bools, which are genuinely per-pane
+/// dirty-tracking flags and are grouped under an explicit
+/// `#[allow(clippy::struct_excessive_bools)]` instead).
 #[derive(Debug, Clone, Copy)]
 struct WidgetDisplayToggles {
     /// Whether cursor trail animation is enabled (cursor glides to new position).
@@ -12154,6 +12158,9 @@ mod pane_cursor_focus_geometry_tests {
 #[cfg(test)]
 mod show_frame_tests {
     use super::*;
+    use crate::gui::ligature_shaping::LigatureShaping;
+    use crate::gui::live_window::Live;
+    use crate::gui::panes::PaneId;
     use crate::gui::renderer::{PaneDamageRect, PaneFrameDamage};
     use crate::gui::terminal::key_identity::KeyIdentityTable;
     use crate::gui::test_support::ShowHarness;
@@ -12581,6 +12588,115 @@ mod show_frame_tests {
             !harness.view_state.selection.has_selection(),
             "a rewrite after the reflow frame still clears the selection"
         );
+    }
+
+    /// What [`select_the_arrow`] puts on screen, and the same row rewritten.
+    const ARROW: &[u8] = b"->\r\n";
+    const REWRITTEN_ARROW: &[u8] = b"\x1b[H=>\r\n";
+
+    /// A committed selection over the two cells of the top row of `snap`.
+    fn select_the_arrow(view_state: &mut ViewState, snap: &TerminalSnapshot) {
+        let row = snap.row_number_at(0);
+        view_state.selection = SelectionState {
+            anchor: Some(LogicalCell { row, col: 0 }),
+            end: Some(LogicalCell { row, col: 1 }),
+            ..SelectionState::default()
+        };
+    }
+
+    /// The focused pane of a window, drawn showing [`ARROW`] with it selected,
+    /// and the emulator that printed it.
+    fn window_with_selected_arrow() -> (Live, PaneId, ShowHarness) {
+        let mut live = Live::new(1);
+        let id = live.focused();
+        let mut program = ShowHarness::new();
+        let snap = Arc::new(program.feed(ARROW));
+        live.pane_mut(id).arc_swap.store(Arc::clone(&snap));
+        live.settle();
+        select_the_arrow(&mut live.pane_mut(id).view_state, &snap);
+        live.frame(Vec::new());
+        assert!(
+            live.pane(id).view_state.selection.has_selection(),
+            "fixture: a selection survives a frame with nothing changed"
+        );
+        (live, id, program)
+    }
+
+    /// Changing the ligature mode draws the same text with other glyphs.
+    #[test]
+    fn a_ligature_change_keeps_the_selection_and_draws_the_new_mode() {
+        let mut harness = ShowHarness::new();
+        harness.ligatures = LigatureShaping::Enabled;
+        let snap = harness.feed(ARROW);
+        harness.show_frame(&snap, Vec::new());
+        select_the_arrow(&mut harness.view_state, &snap);
+        harness.show_frame(&snap, Vec::new());
+        let ligated = harness.render_state.lock().unwrap().glyph_quads();
+
+        harness.ligatures = LigatureShaping::Disabled;
+        harness.show_frame(&snap, Vec::new());
+
+        assert!(harness.view_state.selection.has_selection());
+        assert_ne!(
+            harness.render_state.lock().unwrap().glyph_quads(),
+            ligated,
+            "the row is shaped again in the new mode"
+        );
+    }
+
+    #[test]
+    fn a_ligature_change_with_rewritten_text_clears_the_selection() {
+        let mut harness = ShowHarness::new();
+        harness.ligatures = LigatureShaping::Enabled;
+        let snap = harness.feed(ARROW);
+        harness.show_frame(&snap, Vec::new());
+        select_the_arrow(&mut harness.view_state, &snap);
+        harness.show_frame(&snap, Vec::new());
+        assert!(harness.view_state.selection.has_selection(), "setup");
+
+        harness.ligatures = LigatureShaping::Disabled;
+        let rewritten = harness.feed(REWRITTEN_ARROW);
+        harness.show_frame(&rewritten, Vec::new());
+
+        assert!(!harness.view_state.selection.has_selection());
+    }
+
+    /// A font change clears every pane's atlas and cached content.
+    #[test]
+    fn invalidating_every_atlas_keeps_the_selection_and_rebuilds() {
+        let (mut live, id, _program) = window_with_selected_arrow();
+        let drawn = live.glyph_quads(id);
+
+        live.win.invalidate_all_pane_atlases();
+        live.frame(Vec::new());
+
+        let pane = live.pane(id);
+        assert!(pane.view_state.selection.has_selection());
+        assert!(
+            matches!(
+                pane.render_cache.last_frame_cursor_damage,
+                PaneFrameDamage::Region(_) | PaneFrameDamage::Full
+            ),
+            "{:?}",
+            pane.render_cache.last_frame_cursor_damage
+        );
+        assert_eq!(
+            pane.render_cache.last_frame_rebuild_branch,
+            RebuildBranch::Other
+        );
+        assert_eq!(live.glyph_quads(id), drawn);
+    }
+
+    #[test]
+    fn invalidating_every_atlas_with_rewritten_text_clears_the_selection() {
+        let (mut live, id, mut program) = window_with_selected_arrow();
+
+        live.win.invalidate_all_pane_atlases();
+        let rewritten = Arc::new(program.feed(REWRITTEN_ARROW));
+        live.pane_mut(id).arc_swap.store(rewritten);
+        live.frame(Vec::new());
+
+        assert!(!live.pane(id).view_state.selection.has_selection());
     }
 
     /// The context menu's Copy tags its request with the pane's applied
