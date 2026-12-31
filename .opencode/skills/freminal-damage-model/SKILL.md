@@ -161,6 +161,47 @@ than shipping a partial bound. **Under-reporting is silent corruption;
 over-reporting is only wasted work.** The safe direction when in doubt is
 always to report more, never less.
 
+### Never take a damage rect from an egui `Area`'s response
+
+**A bounded egui `Area`'s reported rect is not where it drew.** egui places
+the content from *last* frame's size and reports a rect made from the *new*
+size. When the content changes size, the two differ by the pivot's share of
+the change, and egui asks for no follow-up frame. Damage built from that rect
+strands a strip of the old surface or cuts off the new one. This is assumption
+A18 in `Documents/EGUI_UPGRADE_ASSUMPTIONS.md`.
+
+A bounded surface must:
+
+- take its rect from what it drew inside the `Area`: the inner `Frame`'s
+  response rect, as `show_search_bar` does;
+- include everything painted outside that rect. Use the **union** of the frame
+  and its shadow rect: `Shadow::margin()` is negative on the sides the shadow
+  is offset away from, so adding it alone cuts off the surface's own border;
+- ask for one more frame when it was drawn in the wrong place, with a
+  threshold of one physical pixel so that rounding cannot ask forever;
+- have a test that the painted shapes' bounds lie inside the rect, both
+  settled and on the frame that resizes it. That needs no GPU.
+
+**The check.** For a `LEFT_TOP` pivot, the default, the old size cancels out, so
+only another pivot is affected:
+
+```bash
+rg -n '\.pivot\(' freminal/src freminal-windowing/src
+```
+
+Two hits are expected: the search bar (`search.rs`), which is bounded and
+follows the rules above, and the command history (`command_history.rs`), which
+is presented in `Full` while it is visible. Classify any new hit.
+
+**The check has a blind spot.** egui's own `Popup` sets a pivot internally
+(`egui/src/containers/popup.rs`), so menus, combo boxes, context menus and
+tooltips never show up in that search. They are safe **today only because they
+are presented in `Full` while visible**, like the command history. That is a
+property of the current damage code, not of egui. Before bounding any surface,
+check how it is placed; a clean search is not proof. `.anchor(` is not
+affected: it leaves the pivot at `LEFT_TOP`, so the rect is where the surface
+drew, though the surface can be off its anchor for a frame.
+
 ## 7. Coordinate and representation constraints
 
 - Damage rects (`DamageRect`, `PaneDamageRect`) are **physical framebuffer
@@ -203,6 +244,8 @@ Before landing a damage-model change, confirm:
       BOUNDABLE-NOW / BOUNDABLE-WITH-WORK) and, if GLOBAL, says why no
       smaller complete extent exists.
 - [ ] Bounded extents include both old and new pixels.
+- [ ] No bounded extent comes from an egui `Area` response, and a test
+      compares it with the painted shapes (section 6).
 - [ ] Every coordinate space involved has been identified and no space is
       assumed without checking.
 - [ ] Multi-pane behaviour is correct: a boundable pane-local change does

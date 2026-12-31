@@ -596,6 +596,42 @@ target, and neither is a documented contract:
   lands in a different field or the terminal; a middle-click paste does
   nothing over a field.
 
+### A18 — an `Area` is drawn from last frame's size and reports a rect made from the new one
+
+The search bar is presented as a bounded region, so its damage rect must cover
+what it painted. egui lays an `Area`'s content out from the size stored last
+frame, then stores the new size and reports a rect built from it with the same
+pivot position. For any pivot but `LEFT_TOP`, the reported rect is not where
+the content was drawn on a frame that changes its size. egui asks for another
+frame only after a sizing pass, so the misplaced frame stays up.
+
+freminal therefore ignores the `Area`'s rect for damage. It relies on two things:
+
+- the inner `Frame`'s response rect **is** where the frame was drawn;
+- the `Area`'s reported rect is where the _next_ frame will draw it, so a
+  difference between the two means that one more frame is needed.
+
+- **Our code:** `freminal/src/gui/search.rs` (`show_search_bar`,
+  `expand_by_shadow_margin`).
+- **Upstream (egui 0.38.1):** `egui/src/containers/area.rs` —
+  `AreaState::left_top_pos` (`pivot_pos - factor * size`), `Area::begin`,
+  `Prepared::content_ui` (`max_rect` from the old size) and `Prepared::end`
+  (the new size, the reported rect, and `request_repaint` only after a sizing
+  pass); `egui/src/containers/frame.rs` — `Prepared::end`, for the `Frame`
+  response; `epaint/src/shadow.rs` — `Shadow::margin`, negative on the sides
+  the shadow is offset away from.
+- **Regression tests:** the tests in `freminal/src/gui/search.rs` that compare
+  the painted shapes' bounds with `paint_rect`, settled and on a resize, and
+  the ones on the follow-up frame. They drive egui itself, so they do detect a
+  change here.
+- **What to check on a bump:** run those tests, and read `Prepared::end`. If
+  egui starts to report the drawn rect, the comparison no longer asks for the
+  follow-up frame, and the resize test fails. If it starts to ask for that
+  frame itself, ours is redundant and can go.
+- **Symptom if broken:** a strip of the search bar's old border stays on screen
+  after its counter changes width, or its right end is cut off, until the
+  terminal scrolls.
+
 ## What is NOT covered here
 
 Behaviours that _are_ part of a stable public API (e.g. `Context::run_ui`,
