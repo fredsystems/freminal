@@ -9794,19 +9794,20 @@ verification.
 
 ### Task 276 cleanup entries
 
-- **276.C1 — GUI tests that take most of the time limit.**
-  - **Found:** 2026-12-31, when the commit hook's run stopped
-    `live_window::tests::covered_dialogs::a_prompt_over_a_focused_menu_entry_leaves_it_alone` at the 120 s limit, at a
-    load of about 100 to 130 on 32 threads.
-  - **Cause:** not a hang. One test goes through every combination of entry, prompt, moment and key, and builds a window
-    for each: 15 to 21 s of processor time on one thread, 22 to 33 s alone. At four times the load it does not fit.
-    Seven more tests of the `freminal` crate took 57 to 98 s in that run.
-  - **Impact:** a commit or a CI run can fail for no fault of its own on a busy machine.
-  - **Fix:** split such a test by its outer cases, so that they run side by side, or build the window once for a group.
-    Not a longer limit and not a retry.
-  - **Verification:** the same combinations are still covered, and no test of the crate uses more than 5 s of processor
-    time.
-  - **Scheduled:** v0.14.0, after Task 262, which works in the same files. Not part of this task's branch.
+- **276.C1 — GUI tests close enough to the time limit to fail on a busy machine.** Open; Task 262 has it.
+  - **Found:** 2026-12-31, when a commit of this task was refused because
+    `live_window::tests::covered_dialogs::a_prompt_over_a_focused_menu_entry_leaves_it_alone` reached the 120 s limit, at
+    a load of about 100 to 130 on 32 threads. It does not hang: it needs 15 to 21 s of processor time on one thread.
+  - **That test is fixed by `262.C2`**, which splits it into six.
+  - **What is left:** seven more tests of the `freminal` crate took 57 to 98 s in the same run, and `262.C2` does not
+    touch them. The slowest were `fonts::tests::no_icon_is_drawn_over_the_space_after_it` (98 s),
+    `atlas_gpu_texture_tests::instances_sample_their_own_glyph_from_a_small_gpu_atlas` (93 s) and
+    `menu::tests::the_overflow_button_appears_exactly_when_tabs_overflow` (87 s).
+  - **Impact:** a limit that passes on a quiet machine and fails on a busy one is a coin toss, and it fails whoever is
+    committing, not whoever wrote the slow test.
+  - **Fix:** less work for each test, by splitting its cases or sharing what it builds. Not a longer limit, not a retry.
+  - **Verification:** the same cases are covered, and each test's processor time is measured, not its time on the clock.
+  - **Scheduled:** Task 262, which has the measurements and works in the GUI.
 
 **Fuzzing decision.** The two scaling checks cover both faults, and `fuzz-replay` runs them on every pull request.
 
