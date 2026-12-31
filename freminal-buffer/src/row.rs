@@ -562,8 +562,7 @@ impl Row {
 
     /// Internal seam: ensure storage is `Live` and return a mutable reference
     /// to the backing `Vec<Cell>`. Every cell-mutating method in this file
-    /// funnels through this (directly, or via [`Row::ensure_live`] /
-    /// [`Row::put_cell`]).
+    /// funnels through this, directly or via [`Row::ensure_live`].
     ///
     /// This is the accessor the text insert path runs for every cell it
     /// writes, so it stays tiny and `#[inline]`: the decompaction is a call to
@@ -1009,7 +1008,8 @@ impl Row {
     /// `cell` needs, and no further: a row that only ever receives plain cells
     /// stays `Absent` and keeps off the block paths. Returns `false`, changing
     /// nothing, when no cell is stored at `col`.
-    pub fn put_cell(&mut self, col: usize, cell: Cell) -> bool {
+    #[cfg(test)]
+    pub(crate) fn put_cell(&mut self, col: usize, cell: Cell) -> bool {
         let needed = RowBlocks::of_cells(std::slice::from_ref(&cell));
         let Some(slot) = self.cells_vec_mut().get_mut(col) else {
             return false;
@@ -1025,8 +1025,9 @@ impl Row {
         self.width
     }
 
-    /// Push a single cell onto the backing store (used internally by column-
-    /// selective scroll helpers which need to extend a row without a full clear).
+    /// Append a cell after the last stored one, raising the row's block mark to
+    /// what it needs. Restoring saved rows uses this to refill a cleared row
+    /// cell by cell.
     pub fn cells_mut_push(&mut self, cell: Cell) {
         self.blocks = self
             .blocks
@@ -2005,6 +2006,67 @@ impl Row {
         trim_trailing_blanks(cells, blocks, |t| *t == FormatTag::default());
     }
 
+    /// The row's live cells, padded with default blanks to hold at least `len`.
+    fn cells_padded_to(&mut self, len: usize) -> &mut Vec<Cell> {
+        let cells = self.cells_vec_mut();
+        if cells.len() < len {
+            cells.resize(len, Cell::blank_with_tag(FormatTag::default()));
+        }
+        cells
+    }
+
+    /// Exchange the stored cells of columns `cols` (cut at the row width) with
+    /// those of `other`. Each row keeps its own cells outside `cols`, and is
+    /// first padded with default blanks to the end of `cols`. No cell is
+    /// cloned.
+    ///
+    /// Both rows must have the same width. Nothing else of either row changes
+    /// apart from both being marked dirty.
+    /// In particular the block marks stay where they are: the caller must
+    /// raise them for any block cell it moves onto another row.
+    pub(crate) fn swap_columns(&mut self, other: &mut Self, cols: Range<usize>) {
+        debug_assert_eq!(self.width, other.width, "rows of one screen are one width");
+        let end = cols.end.min(self.width).min(other.width);
+        let start = cols.start.min(end);
+        let own = self.cells_padded_to(end);
+        let theirs = other.cells_padded_to(end);
+        // Exchange whichever is fewer: the cells inside `cols`, or the two
+        // vectors and then the cells outside `cols` back again. Margins nearly
+        // as wide as the screen leave very few cells outside them.
+        let inside = end - start;
+        let outside = start + own.len().max(theirs.len()) - end;
+        if inside <= outside {
+            own[start..end].swap_with_slice(&mut theirs[start..end]);
+        } else {
+            std::mem::swap(own, theirs);
+            own[..start].swap_with_slice(&mut theirs[..start]);
+            // Rows are sparse, so one may store more cells past `cols` than
+            // the other. Swap what both have and move the rest back.
+            let common = own.len().min(theirs.len());
+            own[end..common].swap_with_slice(&mut theirs[end..common]);
+            if own.len() > common {
+                theirs.extend(own.drain(common..));
+            } else {
+                own.extend(theirs.drain(common..));
+            }
+        }
+        self.dirty = true;
+        other.dirty = true;
+    }
+
+    /// Store blanks with `tag` in columns `cols` (cut at the row width),
+    /// padding the row with default blanks to the end of `cols` first. The
+    /// blanks stay stored even when `tag` is the default, and no wide glyph
+    /// outside `cols` is looked at.
+    pub(crate) fn blank_columns(&mut self, cols: Range<usize>, tag: &FormatTag) {
+        let end = cols.end.min(self.width);
+        let start = cols.start.min(end);
+        for cell in &mut self.cells_padded_to(end)[start..end] {
+            *cell = Cell::blank_with_tag(tag.clone());
+        }
+        self.dirty = true;
+    }
+
     /// Like `insert_spaces_at`, but shifts only within `[col, right_limit)`.
     /// Cells at or beyond `right_limit` are not affected; cells shifted beyond
     /// the limit are discarded.  `right_limit` must be ≤ `self.width`.
@@ -2319,10 +2381,14 @@ impl Row {
 
 #[cfg(test)]
 mod tests {
-    use freminal_common::buffer_states::{
-        cell_width::{CellWidth, WidthSource},
-        format_tag::FormatTag,
-        tchar::TChar,
+    use freminal_common::{
+        buffer_states::{
+            cell_width::{CellWidth, WidthSource},
+            cursor::StateColors,
+            format_tag::FormatTag,
+            tchar::TChar,
+        },
+        colors::TerminalColor,
     };
 
     use freminal_common::buffer_states::unicode_cells::Cluster;
@@ -2332,7 +2398,7 @@ mod tests {
         response::InsertResponse,
     };
 
-    use super::{LineWidth, Row, RowJoin, RowOrigin, RowStorage, WrapRecord};
+    use super::{LineWidth, Row, RowBlocks, RowJoin, RowOrigin, RowStorage, WrapRecord};
 
     // -----------------------------------------------------------------------
     // LineWidth::is_double_width
@@ -4519,6 +4585,146 @@ mod tests {
         ));
         assert_eq!(row.cells(), &[] as &[Cell]);
         assert!(!row.dirty);
+    }
+
+    // -----------------------------------------------------------------------
+    // Exchanging and blanking a range of columns
+    // -----------------------------------------------------------------------
+
+    fn row_of(width: usize, text: &str) -> Row {
+        let mut row = Row::new(width);
+        let chars: Vec<TChar> = text.chars().map(TChar::from).collect();
+        row.insert_text(0, &chars, &FormatTag::default());
+        row.mark_clean();
+        row
+    }
+
+    fn stored_text(row: &Row) -> String {
+        row.cells()
+            .iter()
+            .map(|cell| match cell.tchar() {
+                TChar::Ascii(byte) => char::from(*byte),
+                TChar::Space => ' ',
+                _ => '?',
+            })
+            .collect()
+    }
+
+    /// Swap `cols` of rows holding `a` and `b` in a row 12 wide, and check
+    /// that each row holds `want_a` and `want_b`. Then swap back.
+    #[track_caller]
+    fn check_swap(a: &str, b: &str, cols: std::ops::Range<usize>, want_a: &str, want_b: &str) {
+        let mut first = row_of(12, a);
+        let mut second = row_of(12, b);
+        first.swap_columns(&mut second, cols.clone());
+        assert_eq!(stored_text(&first), want_a);
+        assert_eq!(stored_text(&second), want_b);
+        assert!(first.dirty && second.dirty);
+
+        second.swap_columns(&mut first, cols);
+        assert_eq!(stored_text(&first).trim_end(), a);
+        assert_eq!(stored_text(&second).trim_end(), b);
+    }
+
+    #[test]
+    fn swapping_few_columns_exchanges_only_those() {
+        check_swap("abcdefgh", "ABCDEFGH", 2..4, "abCDefgh", "ABcdEFGH");
+    }
+
+    #[test]
+    fn swapping_most_columns_keeps_each_rows_own_cells_outside_them() {
+        check_swap("abcdefgh", "ABCDEFGH", 1..7, "aBCDEFGh", "AbcdefgH");
+    }
+
+    #[test]
+    fn a_wide_swap_keeps_the_longer_tail_on_the_row_that_had_it() {
+        check_swap("abcdefghij", "ABCDEFG", 1..6, "aBCDEFghij", "AbcdefG");
+        check_swap("abcdefg", "ABCDEFGHIJ", 1..6, "aBCDEFg", "AbcdefGHIJ");
+    }
+
+    #[test]
+    fn a_narrow_swap_keeps_unequal_tails() {
+        check_swap("abcdefghij", "ABCD", 1..3, "aBCdefghij", "AbcD");
+    }
+
+    #[test]
+    fn swapping_pads_short_rows_to_the_end_of_the_columns() {
+        check_swap("a", "ABCDEFGH", 2..4, "a CD", "AB  EFGH");
+        check_swap("", "AB", 1..8, " B      ", "A       ");
+    }
+
+    #[test]
+    fn swapping_stops_at_the_row_width() {
+        check_swap(
+            "abc",
+            "ABCDEFGHIJKL",
+            10..40,
+            "abc       KL",
+            "ABCDEFGHIJ  ",
+        );
+        check_swap("abc", "ABC", 30..40, "abc         ", "ABC         ");
+    }
+
+    #[test]
+    fn swapping_leaves_everything_but_the_cells_and_dirtiness_alone() {
+        let mut first = row_of(8, "abc");
+        first.set_join(RowJoin::ContinueLogicalLine);
+        first.line_width = LineWidth::DoubleWidth;
+        first.set_wrap_column(3);
+        first.raise_blocks(RowBlocks::Tall);
+        let mut second = row_of(8, "ABC");
+
+        first.swap_columns(&mut second, 0..8);
+
+        assert_eq!(first.join, RowJoin::ContinueLogicalLine);
+        assert_eq!(first.origin, RowOrigin::SoftWrap);
+        assert_eq!(first.line_width, LineWidth::DoubleWidth);
+        assert_eq!(first.wrap_column(), Some(3));
+        assert_eq!(first.blocks(), RowBlocks::Tall);
+        assert_eq!(second.join, RowJoin::NewLogicalLine);
+        assert_eq!(second.origin, RowOrigin::ScrollFill);
+        assert_eq!(second.line_width, LineWidth::Normal);
+        assert_eq!(second.wrap_column(), None);
+        assert_eq!(second.blocks(), RowBlocks::Absent);
+    }
+
+    #[test]
+    fn swapping_unpacks_a_compacted_row() {
+        let mut first = row_of(8, "abcd");
+        assert!(first.compact());
+        let mut second = row_of(8, "ABCD");
+
+        first.swap_columns(&mut second, 1..3);
+
+        assert!(!first.is_compact());
+        assert_eq!(stored_text(&first), "aBCd");
+        assert_eq!(stored_text(&second), "AbcD");
+    }
+
+    #[test]
+    fn blanking_columns_pads_the_row_and_stores_the_tag() {
+        let tag = FormatTag {
+            colors: StateColors::default().with_background_color(TerminalColor::Red),
+            ..FormatTag::default()
+        };
+        let mut row = row_of(8, "abcdefgh");
+        row.blank_columns(2..5, &tag);
+        assert_eq!(stored_text(&row), "ab   fgh");
+        assert!(row.dirty);
+        for (col, cell) in row.cells().iter().enumerate() {
+            let want = if (2..5).contains(&col) {
+                &tag
+            } else {
+                &FormatTag::default()
+            };
+            assert_eq!(cell.tag(), want, "column {col}");
+        }
+
+        // Past the width the range is cut; default blanks stay stored.
+        let mut row = row_of(6, "a");
+        row.blank_columns(3..20, &FormatTag::default());
+        assert_eq!(stored_text(&row), "a     ");
+        assert!(row.dirty);
     }
 }
 

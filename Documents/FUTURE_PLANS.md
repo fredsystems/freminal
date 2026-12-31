@@ -2062,6 +2062,28 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.141 — Queued Output Keeps Drawing After Ctrl-C
+
+**Severity: Low** | **Reference: Task 274, `274.C1`**
+
+Ctrl-C reaches a program quickly during a flood of output (Task 274), but output that had already arrived is still
+drawn. Up to 256 reads of 4,096 bytes can be queued (`PTY_READ_QUEUE_CAPACITY`,
+`freminal-terminal-emulator/src/io/mod.rs`). For line feeds between margins 1 and 150 of a 300x120 screen that is about
+23 s of scrolling after the program has stopped, and about 35 s with a text sizing block on each row. **Both are
+calculated, not measured:** 256 reads at the measured 90 and 137 ms. By the same arithmetic ordinary output clears in
+about 30 ms.
+
+**Why it is low:** the pane keeps updating and keeps taking keys meanwhile, the program did produce that output, and only
+output that is very slow to apply shows it.
+
+**Approach:** try a shorter queue and measure what it costs. This is a trade, not a plain fix: the queue is what lets the
+reader run ahead of the parser, so a shorter one may lower throughput. First time the real delay from Ctrl-C to the last
+change on screen. Then run the gates `flood_seq` and `flood_zeros`, which use a real program and the real reader, at
+several queue lengths. Making the line feed itself cheaper would also shorten it.
+**Trigger:** a report of output running on after Ctrl-C, or the next change to the read queue. **Scope:** Small.
+
+---
+
 ### B.137 — Writing a Link's `id` or `url` Would Make Link Equality Wrong
 
 **Severity: Low (latent)** | **Reference: Task 270 (`270.C2`, `R270.7`)**
@@ -2132,17 +2154,117 @@ colours or cursor, or the next change to the recording format. **Scope:** Small.
 
 ---
 
-### B.127 — A Tab Left With a List Open Loses the First Letter Typed on Return
+### B.139 — The Keypad Does Nothing in Lists and Text Fields
 
-**Severity: Low** | **Reference: Task 83, `R83.25`; also on `main`, with the layout list**
+**Severity: Medium** | **Reference: Task 267, `R267.7`; from reading, not tested**
 
-Open a list, click another tab, close the list there, go back to the first tab and type `abc`: the shell gets `bc`.
-Reproduced by test. A pane that is not drawn keeps the last value of `previous_live_suppression`
-(`terminal/widget.rs`), so its first frame back is held as if the list had just closed. The field's own comment says so.
+Keypad keys appear to do nothing in the search bar, a tab's name and the Save Layout prompt. If so, a user with a keypad
+cannot type a digit with it into any text field freminal has, and keypad Enter neither confirms a dialog nor chooses a list
+entry. That is a fault of daily use, not an edge case.
 
-**Approach:** clear that value for a pane that was not drawn in the previous frame. A menu that closes, or a border drag
-that ends, while the pane is on screen must still hold the frame after it. Test: the steps above, expecting `abc`.
-**Trigger:** the next change to how long a terminal is held back; Task 266 works in the same place. **Scope:** Small.
+**Why, by reading:** the windowing layer takes every keypad digit, operator and Enter before egui sees it (`is_blocked_key`,
+`freminal-windowing/src/event_loop.rs`), because egui cannot tell them from the main-row keys and a program in the terminal
+must be able to. They wait in a queue that only the terminal reads, and while something else has the keyboard the queue is
+emptied and dropped.
+
+**First: reproduce it** in those three places. **Approach, not ruled:** while something other than the terminal has the
+keyboard, give its keypad text and Enter to egui. The rules of Task 266 must hold: nothing of it reaches the shell, and a
+key held as the surface closes stays quiet.
+**Trigger:** none needed; schedule it. **Scope:** Small to Medium.
+
+---
+
+### B.135 — A Held Key Can Confirm Two Prompts in a Row
+
+**Severity: Medium, ruled (`R267.2`), not started** | **Reference: Task 267, `267.C3`; also on `main`, by reading**
+
+Hold Ctrl+Enter on a close prompt with a paste prompt queued behind it: the first press confirms the close, and a repeat a
+few frames later confirms the paste, which the user may not have read. Reproduced by probe. The close and paste prompts
+count repeats on purpose. The permission prompts wait a moment before they can be confirmed.
+
+**Ruled: every prompt needs a press of its own.** Clearing a queue by holding the key is a convenience; confirming a paste
+the user has not read is the hazard the paste guard exists to prevent. A prompt then ignores a key that was already down
+when it appeared, as the lists and the dialogs of Task 267 do.
+**Approach:** in `freminal/src/gui/consent/`, count only first presses. Test: a held key confirms the first of two queued
+prompts and not the second; a new press confirms that one.
+**With it, a smaller case of a prompt's key acting twice:** with the Close button of About focused, one Ctrl+Enter confirms a
+close prompt and also closes About. Reproduced by probe; nothing is lost. Draw About and Welcome disabled under a prompt,
+as the dialogs of Task 267 are.
+**Trigger:** the next change to the prompts. **Scope:** Small.
+
+---
+
+### B.134 — A Long Glyph Test Has Thin Headroom Under Its Time Limit
+
+**Severity: Low** | **Reference: Task 267. Not a flaky test and not a fault in the test**
+
+`instances_sample_their_own_glyph_from_a_small_gpu_atlas` (`freminal/src/gui/terminal/widget/atlas_gpu_texture_tests.rs`)
+was killed once at nextest's 120-second limit. **The cause was load from other lanes:** five were building on one machine,
+with a load average of 129 on 32 cores, and every long test in that run took about four times its usual time.
+
+**Measured:** 38 seconds run by itself, with other lanes still building (load average 67 afterwards), and 29 seconds
+inside a full suite run earlier that day. Later runs under lighter load took 20 to 22 seconds. The headroom is three times or more, enough on a machine that is not
+overloaded.
+
+**What to keep from it:** this is the first test to be killed when a machine is overloaded, so look at the load before
+looking at the test. If it is killed at low load, that is a new finding, and is root-caused then.
+
+**Approach, only if the time is wanted back:** it runs 24 cases, eight seeds in three atlas sizes. **Not** a longer limit
+and not a retry. `.config/nextest.toml` says the slowest test takes about 2 seconds; several take 10 to 30, so correct
+that comment.
+**Trigger:** the next change to these tests or the nextest settings. **Scope:** Small.
+
+---
+
+### B.133 — A Held Paste Key Can Paste Into the Terminal After a Surface Closes
+
+**Severity: Low** | **Reference: Task 266, `266.C2`; read, not run**
+
+Hold the keyboard's Paste key in a text field of a list or dialog, and close that surface with a click while the key is
+still down: each further repeat pastes into the terminal. macOS Cmd+V and Windows Shift+Insert take the same path.
+
+**Why Task 266 does not cover it, though the symptom is the same.** Task 266 drops the repeats of a key that went down
+while the terminal was held back, by recognising the key in its **key record**. A Paste key has none by the time the
+terminal sees it: the windowing layer takes the key whole (`paste_action`, `freminal-windowing/src/paste.rs`), reads the
+clipboard asynchronously, and injects the text as an `Event::Paste`. That event does not say which key made it, whether
+it was a repeat, or where the press went. So the terminal cannot tell it from a paste the user has just asked for, and
+the decision has to be made where the key is still a key.
+
+**Why it is low:** something other than the keyboard has to close the surface, because pressing another key ends the
+repeat. The paste guard still applies to what is pasted.
+
+**Approach:** in the windowing layer, remember which widget the first press of a paste key went to, and start no paste
+for a repeat once the focus is elsewhere. Task 266's rule holds here too: a repeat whose press was never seen, because
+the key was down when the window gained focus, still pastes. First reproduce it. Test: a held Paste key across a surface
+closed by a click pastes nothing more; released and pressed again, it pastes.
+**Trigger:** the next change to paste shortcuts in `freminal-windowing`. **Scope:** Small.
+
+---
+
+### B.132 — A Program Never Sees a Key Released Under a Surface
+
+**Severity: Low** | **Reference: Task 266, `R266.4`; also on `main`**
+
+A program can ask for key releases (the kitty keyboard protocol's event types). Press a key into it, open a surface
+(a list, a dialog, the search bar) while the key is down, and let the key go: the program saw the press and never gets
+the release, so for it the key is still down. Reproduced by test with Enter and the command palette.
+
+**The same happens when the chord that switches tabs is let go,** with a second half. Hold Ctrl and Shift, press the key for
+Next Tab, and let go a moment later: the old tab's program never gets the releases, and the new tab's program gets both for
+keys it never saw pressed. Reproduced by probe; on `main` too, by reading. Task 266 covers a release that falls in the
+shortcut's own frame, not one that comes later.
+
+**The tension, which is the reason this is its own entry.** Sending the release means sending input while the terminal
+is held back, and stopping exactly that is what Task 266 and the hold itself are for. Any fix has to be narrow enough
+that it cannot become a way past the hold: a release only, only for a key whose press that same program was sent, and
+never a press, a repeat or text. Task 266 remembers the opposite set, the keys whose press the program did **not** see.
+
+**Approach, not ruled:** remember which keys each program was sent a press for. Either send the release when the key
+goes up, or send it as the hold begins, as `release_forgotten_presses` already does for mouse buttons. The second keeps
+the held frames silent, but tells the program a key is up that the user still holds, and its repeats would then follow
+the release if the surface closes first. A program that did not ask for releases must see no difference.
+**Trigger:** a report of a stuck key in a program using event types, or the next change to what is held back.
+**Scope:** Small to Medium.
 
 ---
 
@@ -2150,7 +2272,7 @@ that ends, while the pane is on screen must still hold the frame after it. Test:
 
 **Severity: Medium** | **Reference: Task 83, whole-branch review; the test harness is new in Task 83**
 
-The test harness in `command_palette.rs` (`Live`) draws a window frame by frame, terminals included, but it **copies the
+The test harness in `live_window.rs` (`Live`) draws a window frame by frame, terminals included, but it **copies the
 order of `App::update` by hand** instead of running it. Every test there inherits that. They exercise the real
 functions, joined up by the harness and not by the app.
 
@@ -2163,8 +2285,7 @@ those tests:
 - a wrong or stale value passed to `keyboard_owner`, `hold_terminals` or the terminal widget;
 - a queued or deferred action applied at another point in the frame, or never.
 
-It also has no pane-border sensors and no keypad or media keys, and drops the answers of the Save Layout and consent
-prompts. The order had already drifted once: the harness drew command history before the terminal, the reverse of the
+It also has no pane-border sensors, and drops the answers of the consent prompts. The order had already drifted once: the harness drew command history before the terminal, the reverse of the
 app. It was found by reading; no test noticed.
 
 The harness in `window_overlay.rs` sees less still: it draws no terminal, so a green run there says who has the

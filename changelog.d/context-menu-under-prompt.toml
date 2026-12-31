@@ -1,0 +1,6 @@
+kind = "fixed"
+area = "terminal"
+summary = "Answering a prompt no longer also runs an entry of the terminal's right-click menu, such as Paste, behind it."
+details = """
+The menu is greyed out while a prompt, a list or another menu is open over the terminal.
+"""
