@@ -2062,6 +2062,30 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
+### B.140 — URL Detection Splits a Shaped Run, So Ligatures Stop at a Link
+
+**Severity: Low** | **Reference: found while answering `R140.7`, by reading the code, not seen**
+
+Shaping treats two cells as part of the same run only if their formatting matches, and
+`a.url == b.url` is part of that comparison (`freminal/src/gui/shaping.rs:1133`, the run split at
+`:1203` and `:1206`, the link hashed at `:1031`). A detected or declared link therefore ends a
+shaped run at each of its edges, so an OpenType ligature can never form across the boundary
+between linked and unlinked text. Where a link begins or ends mid-word — ordinary for a bare
+`example.com/a` followed by punctuation — a font's ligatures are silently suppressed at that join.
+
+The comparison exists for a reason: cells carrying different links must not be shaped as one run,
+because the run is also what a click and a hover resolve against. The fix is not to drop it but to
+split on a link's identity only where that identity changes, which needs the identity to be cheap
+to compare — Task 270 made it so.
+
+**Approach:** first decide whether ligature continuity across a link edge is wanted at all; a link
+that visually merges with the text around it may be worse than one that does not. If it is, compare
+link identity rather than splitting at every edge, and add a shaping test with a font whose
+ligature spans the join. **Trigger:** a report of a missing ligature beside a link, or the next
+change to run splitting. **Scope:** Small to Medium.
+
+---
+
 ### B.141 — Queued Output Keeps Drawing After Ctrl-C
 
 **Severity: Low** | **Reference: Task 274, `274.C1`**
