@@ -9234,6 +9234,28 @@ Nothing blocking. Each finding and what was done:
 
 ---
 
+---
+
+## Task 280 — Dependency Bump Round
+
+Stub. The dependencies held back during v0.14.0, each with its own gate rather than one
+sweeping bump, so a failure names the crate that caused it.
+
+- **`lz4_flex` v1** — scrollback compression (Task 119) depends on it, so the gate is the
+  compression benchmarks and the ratio figures, not only that it builds.
+- **`x11rb` 0.14** — reached through the clipboard's X11 backend; the gate is
+  `cargo xtask test-x11`, which runs the live X11 clipboard test under `xvfb-run`.
+- **`tauri-winrt-notification` 0.9** — the Windows notification backend; `check-windows` is
+  a compile gate only, so say plainly what is unverified until someone runs Windows.
+- **`zbus` 6.11.1** — the Linux and BSD notification service (Tasks 149, 150).
+- **Rust 1.101.0** — a toolchain bump lands with the lints it introduces fixed, never with
+  them allowed. Task 244's `244.C1` is the precedent.
+
+`vergen` is **not** on this list: Task 278 removed it.
+
+The version pins and the "one gate per crate" rule are the point of this task. A single
+commit bumping everything would pass or fail as a unit and tell nobody which crate did it.
+
 ## Settings tab consolidation — ideas, not a plan
 
 The maintainer raised that the Settings window has a lot of tabs. Recon confirms **14**
