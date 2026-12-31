@@ -49,6 +49,8 @@ mod watching {
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            // The tests name loose ref files, which the reftable format lacks.
+            .env("GIT_DEFAULT_REF_FORMAT", "files")
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
             .env("GIT_COMMITTER_NAME", "Test")

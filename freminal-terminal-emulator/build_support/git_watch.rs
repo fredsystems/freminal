@@ -16,7 +16,10 @@
 //! that change when `git describe` can change for this checkout.
 //!
 //! `-dirty` is evaluated only when the script runs: editing a tracked file does
-//! not re-run it.
+//! not re-run it. Nor do `git stash pop` and `git stash push -- <path>`, which
+//! leave `HEAD` and its log alone; a plain `git stash` resets to `HEAD` and is
+//! noticed through the log. The one file all of them change, `refs/stash`, is
+//! shared by every worktree.
 
 use std::path::{Path, PathBuf};
 
@@ -48,7 +51,9 @@ use std::path::{Path, PathBuf};
 ///
 /// Otherwise (the reflog switched off with `core.logAllRefUpdates`, or an
 /// unusual layout) the wide set `HEAD`, `packed-refs`, `refs` is used. It is
-/// noisier but does not miss a commit.
+/// noisier but does not miss a commit, except in a repository that uses the
+/// reftable format: refs are not files under `refs/` there, so commits can go
+/// unnoticed.
 ///
 /// Locations are resolved through `git rev-parse --git-path`, which gives the
 /// correct paths in a linked worktree (where `HEAD` lives in the worktree but
