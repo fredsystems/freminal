@@ -95,7 +95,8 @@ name of its folder, if the shell reports it, as it does with
 [shell integration](shell-integration.md), and otherwise `Terminal`. A program that sets no title,
 such as `htop`, does not appear by name: the bar keeps showing what the shell last set, or the folder.
 
-The focused pane's bar is in the theme's accent colour. Click a bar to focus its pane.
+The focused pane's bar is in the theme's accent colour. While you type into several panes at once
+with broadcast input, every bar is yellow. Click a bar to focus its pane.
 
 A title bar takes one row from its pane, which is why you can turn it off. If you would rather have
 the row, set `pane_title_bar` in `config.toml`, or change **Pane title bar** in the Settings window:
@@ -105,7 +106,8 @@ the row, set `pane_title_bar` in `config.toml`, or change **Pane title bar** in 
 pane_title_bar = "never"
 ```
 
-- `"split"`, the default, gives every pane of a split tab a bar.
+- `"split"`, the default, gives every pane of a split tab a bar, except a pane less than two
+  rows high, which has no room for one.
 - `"never"` gives no pane a bar.
 
 See [the configuration reference](/docs/config/) for the other options.

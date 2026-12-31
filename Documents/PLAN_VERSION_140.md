@@ -70,7 +70,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
 | 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
-| 96  | Per-Pane Title Bar                   | Medium | Planned       | Tasks 58, 261, 265    |
+| 96  | Per-Pane Title Bar                   | Medium | In progress   | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Medium | In progress   | Task 210 (was B.36)   |
 | 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
@@ -4003,7 +4003,8 @@ All by the orchestrator, 2026-12-30.
   built with new file times and must pass; whether cargo recompiled is recorded; a compile error is not a
   caught break.
 - **`R96.14`** — the instruction cost of the damage check is accepted: about 870 a frame for four panes, which
-  grows with the panes shown and not with a program's output. **The bar rectangles are not cached** to lower
+  grows with the panes shown. It said "and not with a program's output", which was wrong (`R96.31`). **The bar
+  rectangles are not cached** to lower
   it: a stale cache leaves old pixels on screen.
 - **`R96.15`** — `96.C3` may add its line before the menu bar is drawn, as its own commit; `96.C4` is
   scheduled as written below.
@@ -4103,7 +4104,7 @@ Each new test is shown to fail with the code it covers broken.
    arithmetic back there, no test would fail. This is `FUTURE_PLANS.md` B.126: `App::update` has 1,396
    measured lines and no test runs any of them. The hands-on step "the resize overlay against `stty size`"
    is what checks it.
-5. **96.5 — Damage (gate).** `PaneBarSample`. An inactive title change gives `Partial` with that bar's
+5. **96.5 — Damage (gate).** `PaneTitleBars`. An inactive title change gives `Partial` with that bar's
    rectangle and nothing else; an unchanged frame gives `None`. Includes `96.C2`. **Done.**
    What a later reader will doubt, each pinned by a test:
    - A changed bar presents its rectangle before and after the change, with one pixel of padding, and no
@@ -4315,6 +4316,12 @@ Nobody has seen any of this on screen. Completed in 96.7.
     same with the pointer on it. The instruction counts of 96.5 cannot show this: they are of frames in which
     nothing changed. Holding a button on a bar makes egui report the pointer as in use, which nothing in
     freminal acts on.
+- **`96.C9` — Turning the bars on or off presents too little for a frame** (`PaneTitleBars`,
+  `pane_title_bar.rs`). **A fault of 96.5**, found by the whole-branch review with a probe. When a bar appears or
+  goes, its pane's content moves by a row, but only the bar's rectangle was reported, and the pane's own layout
+  rectangle does not change. _Impact:_ after the option changes in an idle split tab, a row is covered or shown
+  twice until the resized screen arrives. _Scope:_ present the whole pane whose bar appears or goes. _Verify:_ change
+  the option with the screens unchanged. **Home: 96.7.**
 
 ---
 
