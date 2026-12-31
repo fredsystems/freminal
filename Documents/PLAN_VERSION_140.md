@@ -110,6 +110,7 @@ in this version is withheld pending the maintainer's approval.
 | 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
 | 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
 | 208 | Nix Binary Cache (Cachix)            | Medium | In progress   | None                  |
+| 277 | Docs Filter for `xtask-check`        | Small  | In progress   | None                  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79 and Task 259 absorbs B.36.
