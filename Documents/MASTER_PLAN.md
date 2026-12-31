@@ -210,9 +210,9 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 77  | Smart Paste Guard                           | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0                        |
 | 78  | Profiles + Quick Profile Switching          | `PLAN_VERSION_140.md` (Task 78)               | Complete    | Task 260                      |
 | 79  | Theme Preview + Color Picker                | `PLAN_VERSION_140.md` (Task 79)               | Complete    | Tasks 260, 261                |
-| 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | In progress | Task 78                       |
+| 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Complete    | Task 78                       |
 | 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Complete    | None (re-scoped, R140.1)      |
-| 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Planned     | Tasks 260, 261                |
+| 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | In progress | Tasks 260, 261                |
 | 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | Complete    | Task 260                      |
 | 83a | Expanded Auto-Detection                     | (dropped)                                     | Dropped     | —                             |
 | 84  | Event Hook API (Lua)                        | `PLAN_VERSION_200.md` (Task 84)               | Stub        | v0.19.0 (all features)        |
@@ -392,7 +392,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | Complete    | Lands in Task 270 (R270.5)    |
 | 273 | Held-Writer Recording Test Hang (macOS)     | `PLAN_VERSION_140.md` (Task 273)              | Complete    | Task 259 (its tests)          |
 | 274 | A Time Limit for a Batch of Output          | `PLAN_VERSION_140.md` (Task 274)              | Complete    | None (from Task 271)          |
-| 275 | Pane Freeze When a Program Ends in a Flood  | `PLAN_VERSION_140.md` (Task 275)              | Stub        | Task 274                      |
+| 275 | Pane Freeze When a Program Ends in a Flood  | `PLAN_VERSION_140.md` (Task 275)              | In progress | Task 274                      |
 
 ---
 
@@ -1144,7 +1144,9 @@ Update this section as tasks complete:
 | 273  | 2026-12-30 | 2026-12-30 | macOS can lose a named pipe's end; test harness, not the stop; C1; R273.1-R273.3; PR #775 (`cd5981b7`)    |
 | 274  | 2026-12-30 | 2026-12-30 | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1 B.141, C2 Task 275; PR #776     |
 | 208  | 2026-12-31 |            | Nix binary cache; maintainer created `freminal.cachix.org` and the token; from C.7                        |
-| 80   | 2026-12-30 |            | 80.1-80.5, C1-C2, R80.1-R80.15; a mode per pane, by preset or toggle; clig follows it; PR pending         |
+| 80   | 2026-12-30 | 2026-12-31 | 80.1-80.5, C1-C2, R80.1-R80.15; a mode per pane, by preset or toggle; PR #779 (`91ddb587`)                |
+| 82   | 2026-12-31 |            | hints mode; R82.1-R82.10 ruled at recon; detectors first, fuzz target after Task 269                      |
+| 275  | 2026-12-31 |            | freeze measured at 22.3-33.6 s before any fix; R275.2-R275.5; absorbs 274.C1                              |
 
 ---
 

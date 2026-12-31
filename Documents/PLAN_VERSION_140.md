@@ -89,9 +89,9 @@ in this version is withheld pending the maintainer's approval.
 | 261 | Chrome Painter Idiom and Chrome Font | Medium | Complete      | None                  |
 | 78  | Profiles + Quick Profile Switching   | Large  | Complete      | Task 260              |
 | 79  | Theme Preview + Colour Picker        | Medium | Complete      | Tasks 260, 261        |
-| 80  | Font Ligatures Per-Profile Toggle    | Small  | In progress   | Task 78               |
+| 80  | Font Ligatures Per-Profile Toggle    | Small  | Complete      | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
-| 82  | Quick-Select / Hints Mode            | Medium | Planned       | Tasks 260, 261        |
+| 82  | Quick-Select / Hints Mode            | Medium | In progress   | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Complete      | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
@@ -108,7 +108,7 @@ in this version is withheld pending the maintainer's approval.
 | 271 | Line Feed With Left/Right Margins    | Small  | Complete      | 142, 195, 207, 213    |
 | 273 | Held-Writer Recording Test Hang      | Small  | Complete      | Task 259 (its tests)  |
 | 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
-| 275 | Pane Freeze When a Program Ends      | Medium | Stub          | Task 274              |
+| 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
 | 208 | Nix Binary Cache (Cachix)            | Medium | In progress   | None                  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.

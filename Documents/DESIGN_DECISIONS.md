@@ -8958,3 +8958,27 @@ snapshot still holds the local directory, so a relative path would resolve on th
 `ls --hyperlink` emits `file://<hostname>/...` and `classify_link` refuses it as a remote file host,
 although OSC 7 already accepts the local hostname. Exact, program-declared file links work by
 construction where detection guesses.
+
+## Supported Platforms, and Why Intel macOS Is Not One (2026-12-31)
+
+freminal is built for **`x86_64-linux`**, **`aarch64-linux`** and **`aarch64-darwin`** through the
+flake, plus a **Windows x86_64** release binary that Nix does not build. **Intel macOS
+(`x86_64-darwin`) is deliberately not supported** — maintainer decision, taken when Task 208 asked
+which systems the binary cache should publish.
+
+Three facts decided it:
+
+- The flake's system list is not freminal's to set alone: `systems` is
+  `precommit.lib.supportedSystems`, from the shared `fredsystems/precommit-base` flake, so adding a
+  system is a cross-repository change.
+- GitHub's Intel macOS runner images are believed retired; `macos-latest` is Apple Silicon. The
+  remaining route is a Rosetta cross-build on an Apple Silicon runner, which would run the package's
+  tests under emulation — a weaker gate than every other platform gets.
+- Releases have never carried an Intel macOS artefact either, so supporting it in the flake alone
+  would mean a platform users could obtain only through Nix.
+
+`docs/install.md` already states this to users ("Releases are built for Apple Silicon Macs only.
+There is no Intel macOS download") and names the three flake systems. This entry exists so that the
+omission is known to be a decision rather than an oversight, and so the question is not reopened
+every time a platform list is written down. The binary cache therefore publishes those same three
+systems and no others; Windows stays outside it by construction.
