@@ -103,18 +103,20 @@ in this version is withheld pending the maintainer's approval.
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Complete      | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | Complete      | Task 83 (found it)    |
 | 268 | URL Detection Cost and Caps          | Medium | Complete      | None (security fix)   |
-| 269 | Fuzz the Consumers of Stored State   | Medium | In progress   | None                  |
+| 269 | Fuzz the Consumers of Stored State   | Medium | Complete      | None                  |
 | 270 | OSC 8 Link Hashing and Comparison    | Medium | Complete      | None (from Task 269)  |
 | 272 | OSC 8 Link Memory in Scrollback      | Small  | Complete      | Lands in Task 270     |
 | 271 | Line Feed With Left/Right Margins    | Small  | Complete      | 142, 195, 207, 213    |
 | 273 | Held-Writer Recording Test Hang      | Small  | Complete      | Task 259 (its tests)  |
 | 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
-| 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
+| 275 | Pane Freeze When a Program Ends      | Medium | Complete      | Task 274              |
 | 276 | Copy and Resize Packed Scrollback    | Small  | Stub          | Task 269 (its tests)  |
 | 208 | Nix Binary Cache (Cachix)            | Medium | Complete      | None                  |
 | 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
-| 278 | Build Script Churn and `vergen`      | Medium | In progress   | None                  |
-| 279 | The Right Checks for the Change      | Small  | In progress   | None (from Task 277)  |
+| 278 | Build Script Churn and `vergen`      | Medium | Complete      | None                  |
+| 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
+| 280 | Dependency Bump Round                | Medium | Planned       | None                  |
+| 281 | A Shortcut Replaces the Default      | Small  | In progress   | None (was B.147)      |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
