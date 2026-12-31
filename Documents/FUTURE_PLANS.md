@@ -3137,9 +3137,21 @@ Changes to protocols that already have a task are recorded on that task's stub, 
 
 ### C.7 — Task 208: Nix Binary Cache (Cachix)
 
-**Status:** Stub, taken out of v0.13.4 on 2026-12-25 (maintainer); it does not gate a release.
-It needs the maintainer to create the cache and add its token as a repository secret; the rest
-is a small CI change. The stub follows.
+**Status:** **Delivered** in v0.14.0 as Task 208 (merged 2026-12-31, PRs #784 and #786). The
+cache is live at `https://freminal.cachix.org`, the first push succeeded on all three systems,
+and installing both packages from an empty store takes 12 s with no compilation. Nothing here
+is open.
+
+The one design point that changed in execution: the token is **not** a repository secret. A
+repository secret is readable by anyone who can push a branch, because a branch controls the
+workflows it runs, so it lives in a restricted `nix-cache` environment whose deployment branch
+policy admits only `main` and `v*`. That also shuts out merge-queue runs, whose ref matches
+neither.
+
+**The retention facts below are still the reference** — Task 208's plan section cites them
+rather than repeating them. They move to `DESIGN_DECISIONS.md` when v0.14.0's plan is retired;
+until then this entry stays for that reason alone, not as outstanding work. The goal and
+rulings that follow are recorded as delivered, not as decisions still to take.
 
 **Goal.** Users who install freminal from the flake download prebuilt binaries instead of
 building it. Added on 2026-12-21 (maintainer) from issue #677.

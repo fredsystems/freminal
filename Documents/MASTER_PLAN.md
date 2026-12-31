@@ -29,7 +29,7 @@ and plan document maintenance rules.
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–275, 277                                                                  | In progress |
+| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–275, 277, 278                                                             | In progress |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                                                            | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
@@ -323,7 +323,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 202 | Kitty File Transmission Consent             | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | See `DESIGN_DECISIONS.md`                     | Complete    | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 104, 195                |
-| 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_140.md` (Task 208)              | In progress | None                          |
+| 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_140.md` (Task 208)              | Complete    | None                          |
 | 209 | Website Config Reference (freminal side)    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 19                       |
 | 210 | FREC Compression                            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 59                       |
 | 211 | Click to Move the Cursor at a Prompt        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 145                      |
@@ -393,7 +393,8 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 273 | Held-Writer Recording Test Hang (macOS)     | `PLAN_VERSION_140.md` (Task 273)              | Complete    | Task 259 (its tests)          |
 | 274 | A Time Limit for a Batch of Output          | `PLAN_VERSION_140.md` (Task 274)              | Complete    | None (from Task 271)          |
 | 275 | Pane Freeze When a Program Ends in a Flood  | `PLAN_VERSION_140.md` (Task 275)              | In progress | Task 274                      |
-| 277 | Documentation Filter for `xtask-check`      | `PLAN_VERSION_140.md` (Task 277)              | In progress | None (from the PCC audit)     |
+| 277 | Documentation Filter for `xtask-check`      | `PLAN_VERSION_140.md` (Task 277)              | Complete    | None (from the PCC audit)     |
+| 278 | Build Script Churn and `vergen`             | `PLAN_VERSION_140.md` (Task 278)              | In progress | None (absorbs B.145)          |
 
 ---
 
@@ -1144,11 +1145,12 @@ Update this section as tasks complete:
 | 272  | 2026-12-30 | 2026-12-30 | landed inside Task 270 (R270.5); caps alone were not enough for scrollback memory; PR #772 (`a9989c77`)   |
 | 273  | 2026-12-30 | 2026-12-30 | macOS can lose a named pipe's end; test harness, not the stop; C1; R273.1-R273.3; PR #775 (`cd5981b7`)    |
 | 274  | 2026-12-30 | 2026-12-30 | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1 B.141, C2 Task 275; PR #776     |
-| 208  | 2026-12-31 |            | Nix binary cache; maintainer created `freminal.cachix.org` and the token; from C.7                        |
+| 208  | 2026-12-31 | 2026-12-31 | cache live; closure 2,516 -> 145 MB; first push + 12 s install check; PRs #784, #786                      |
 | 80   | 2026-12-30 | 2026-12-31 | 80.1-80.5, C1-C2, R80.1-R80.15; a mode per pane, by preset or toggle; PR #779 (`91ddb587`)                |
 | 82   | 2026-12-31 |            | hints mode; R82.1-R82.10 ruled at recon; detectors first, fuzz target after Task 269                      |
 | 275  | 2026-12-31 |            | freeze measured at 22.3-33.6 s before any fix; R275.2-R275.5; absorbs 274.C1                              |
-| 277  | 2026-12-31 |            | docs excluded from the whole-workspace hook; R277.1-R277.4; proven with real commits                      |
+| 277  | 2026-12-31 | 2026-12-31 | docs excluded from the whole-workspace hook; R277.1-R277.5; 277.C2 accepted; PR #784                      |
+| 278  | 2026-12-31 |            | vergen emits four groups, only GIT_DESCRIBE is read; CPU_FREQUENCY varies; absorbs B.145                  |
 
 ---
 
