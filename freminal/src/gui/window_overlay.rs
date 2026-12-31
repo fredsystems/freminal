@@ -222,6 +222,26 @@ pub(super) enum KeyboardOwner {
     Terminal(PaneId),
 }
 
+/// Forget hints mode in every pane of `win` but the focused one of the active
+/// tab, where it has not been drawn yet. Kept, it would open whenever the pane
+/// came back and take the keys typed then. A tab switch and then the shortcut,
+/// in one frame, asks for it in the pane that is now focused, so that one is
+/// left alone.
+fn drop_unseen_hint_requests(win: &mut PerWindowState) {
+    let active_tab = win.tabs.active_index();
+    for (index, tab) in win.tabs.iter_mut().enumerate() {
+        let focused = (index == active_tab).then_some(tab.active_pane);
+        let Ok(panes) = tab.pane_tree.iter_panes_mut() else {
+            continue;
+        };
+        for pane in panes {
+            if Some(pane.id) != focused {
+                pane.view_state.hints.drop_request();
+            }
+        }
+    }
+}
+
 impl KeyboardOwner {
     /// What `surface` of `pane` may do with the keyboard.
     pub(super) fn input_of(self, pane: PaneId, surface: PaneSurface) -> ListInput {
@@ -683,6 +703,20 @@ impl FreminalGui {
     /// [`Self::hold_terminals`]. Sample it before any of them draws.
     pub(super) fn overlays_as_frame_begins(&self, win: &PerWindowState) -> OverlayState {
         OverlayState::from_open(self.modal_open(win))
+    }
+
+    /// Make ready for the panes of `win` to be drawn, once everything drawn
+    /// before them has acted: forget hints mode where it was asked for in a
+    /// pane that has left the screen since, and say how every terminal is held
+    /// back ([`Self::hold_terminals`]).
+    pub(super) fn ready_terminals(
+        &self,
+        win: &mut PerWindowState,
+        keyboard: KeyboardOwner,
+        at_start: OverlayState,
+    ) -> TerminalHold {
+        drop_unseen_hint_requests(win);
+        self.hold_terminals(win, keyboard, at_start)
     }
 
     /// How every terminal of `win` is held back in this frame, asked once

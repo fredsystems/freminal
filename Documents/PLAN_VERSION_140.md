@@ -3819,6 +3819,8 @@ cargo xtask check-docs
 | 82.4  | The surface: labels, footer, keyboard                  | Done        |
 | 82.5  | The action, its shortcut, copy and open                | Done        |
 | 82.C2 | A mode that output cannot close, and a truthful footer | Done        |
+| 82.C3 | The other findings of the first branch review          | Done        |
+| 82.C4 | Links whose text only seems to be the address          | Planned     |
 | 82.6  | Fuzz target (after Task 269, `R82.8`)                  | Planned     |
 | 82.7  | Docs, changelog, branch review                         | Planned     |
 
@@ -3870,7 +3872,7 @@ cargo xtask check-docs
 
 #### 82.2 — Targets from a snapshot, and what they cost
 
-- **Files:** new `freminal-terminal-emulator/src/hints.rs`; its `mod` line; `benches/buffer_benches.rs` there.
+- **Files:** new `freminal-terminal-emulator/src/hints/`; its `mod` line; `benches/buffer_benches.rs` there.
 - **Types:** `HintTarget { kind, content, shown, cells }`. `HintTargetKind` is `Link(LinkText)` or
   `Detected(HintKind)`; `LinkText` is `SameAsAddress` or `DiffersFromAddress`, by exact comparison.
   `HintContent` is `Address(Arc<Url>)` or `Text(String)`: an address is never copied per target, because
@@ -3950,7 +3952,7 @@ cargo xtask check-docs
 
 #### 82.3 — Tags, typed keys and following the text
 
-- **Files:** new `freminal/src/gui/hints.rs`; the `mod` line in `gui/mod.rs`. `ViewState` gets its field in 82.4.
+- **Files:** new `freminal/src/gui/hints/`; the `mod` line in `gui/mod.rs`. `ViewState` gets its field in 82.4.
 - **Tags:** `HintTag`, two letters. `TAG_LETTERS` is the 26 letters, home row first. Tags go to the targets from
   the last one up. Of `n` targets, tags use only the first `ceil(sqrt(n))` letters, so up to 81 targets need
   the home row alone. `MAX_HINT_TAGS` is 676. The rest are counted.
@@ -3959,8 +3961,7 @@ cargo xtask check-docs
   tagged targets, the count without a tag, `HintSearch`, the first letter typed, the stage, the reason of the
   last refusal, and the screen and reflow generation it opened on.
 - **Stages:** `Choosing`, or `Confirming`, which holds the address itself. Confirming is about that address and no
-  longer about the screen, so nothing on the screen ends it: if a spinner erased the link and the mode closed,
-  the Enter meant to confirm would run whatever is typed at the prompt. Escape in either stage closes the mode.
+  longer about the screen, so nothing on the screen ends it. Escape in either stage closes the mode.
 - **Keys:** `HintInput` is a key, which is a letter with its Shift state, `Backspace`, `Enter` or `Escape`, and
   whether it is a first press or a repeat. A repeat does nothing, so that holding `a` does not pick `aa`.
   `HintEffect` is `Stay`, `Close`, `Copy(String)` or `Open(String)`; the last two close the mode. A letter that
@@ -3968,10 +3969,10 @@ cargo xtask check-docs
   next one must not be taken for a first letter. Backspace takes the first letter back. One function maps Shift
   to copy or open (`R82.4`). Shift on something that is not a link copies it. Shift on a link that
   `classify_link` refuses keeps the mode open, clears the typed letter and holds the reason until the next key.
-- **Following:** `follow(&TerminalSnapshot) -> HintEffect` applies `R82.3` while `Choosing`. It does no work while
+- **Following:** `follow(&TerminalSnapshot)` applies `R82.3`, as amended by `R82.15`, while `Choosing`. It does no work while
   the text, the tags and the place of the window are the ones it last looked at; the text alone is not enough,
   because a link can change under the same text and the window can scroll over rows that read the same. Any newer
-  reflow generation closes the mode, although some only move rows.
+  reflow generation takes every tag, although some only move rows.
 - **Tests:** all without drawing, and every rule above from both sides.
 - The dead-code lint rejects this file until 82.4 and 82.5 use it, so it is committed with them.
 
@@ -4055,6 +4056,30 @@ cargo xtask check-docs
   no program, nothing is copied, and Escape still leaves. In every state of the question, whether the footer offers
   Enter and whether Enter opens agree.
 
+#### 82.C3 — The other findings of the first branch review
+
+- **Found:** the review of `91ddb587..97d2e9fd`, R2 to R10. **Scheduled:** before 82.7 is committed.
+- **R2.** A link typed before any tag was drawn opened. Until a frame has drawn the tags, Shift copies.
+- **R3.** A `file:` link that is refused only by the check of the file itself closed the mode and said nothing. The
+  user is told, without that check moving to the GUI thread.
+- **R4.** No test covered the line of `app_impl.rs` that opens a link. `App` and `Live` handle what a pane asks for in
+  one shared function, and tests replace the opener.
+- **R5.** The count of targets without a tag went stale. It goes with the first change on the screen.
+- **R6.** A mode asked for in a pane that then left the screen opened when the pane came back. It is dropped.
+- **R7, R8.** The documentation names the main Enter key, the limits on a search, the hashes and addresses that are not
+  found, and the longest address that can be confirmed. **R9, R10.** Out-of-date text here, and a badly wrapped comment.
+- **What tests still do not reach:** no test runs `App::update`, so removing its call of the shared function
+  (`handle_pane_requests`) fails none. The same is true of every other call made there. Hands-on steps 2 to 4 cover it.
+
+#### 82.C4 — Links whose text only seems to be the address
+
+- **Found:** the same review, R1, **blocking.** `R82.5` lets a link open at once when its text is its address, and the
+  code compares the bytes in the cells. What the user sees can differ: text that is concealed, or in the colour of its
+  background; a look-alike letter; a row that is folded away or under the footer. Each then opened
+  `https://bank.example@evil.example/` or the like with no question. Plain text is enough, since detected URLs are
+  treated the same.
+- **Awaits the orchestrator** (`Q82.17`), because the fix proposed changes `R82.5`: always ask.
+
 #### 82.6 — Fuzz target
 
 - **After Task 269 merges (`R82.8`).** **Files:** `fuzz/`, and `xtask/src/fuzz/` if a dictionary is added.
@@ -4078,6 +4103,18 @@ cargo xtask check-docs
   mode is closed.
 - **Two reviews, by plan** (orchestrator): 82.7 starts before Task 269 merges. The first covers the whole branch
   without 82.6. The second covers the fuzz target alone, and says so.
+- **Callgrind, with hints mode closed.** Instructions per headless frame of the terminal widget, release build, an
+  uncommitted probe on both sides, two runs each that agree within 0.1%. `91ddb587` against `97d2e9fd`. The machine was
+  busy with other lanes, which does not move these counts.
+
+  | Frame                 | Before  | After   | Change |
+  | --------------------- | ------- | ------- | ------ |
+  | Nothing changed       | 29,985  | 30,428  | +1.5%  |
+  | One line rewritten    | 208,121 | 208,966 | +0.4%  |
+  | A new line scrolls in | 102,316 | 102,682 | +0.4%  |
+  | Snapshot only         | 22,238  | 22,233  | 0.0%   |
+
+  All are under the 2% that needs an explanation. `Cell` and `Row` did not change.
 
 ### Task 82 hands-on steps
 

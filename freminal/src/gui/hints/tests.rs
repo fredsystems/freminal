@@ -24,8 +24,11 @@ fn feed(emu: &mut TerminalEmulator, output: &str) -> TerminalSnapshot {
     emu.build_snapshot()
 }
 
+/// The mode, with its tags drawn.
 fn open(snapshot: &TerminalSnapshot) -> HintsState {
-    HintsState::open(find_hints(snapshot), snapshot, |_| true)
+    let mut state = HintsState::open(find_hints(snapshot), snapshot, |_| true);
+    state.tags_drawn();
+    state
 }
 
 /// An emulator showing `output`, and the mode opened on it.

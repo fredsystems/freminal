@@ -224,6 +224,7 @@ pub(in crate::gui) fn draw(
     };
     draw_footer(ui, state, snapshot, layout, geometry);
     draw_labels(ui, state, snapshot, layout, geometry);
+    state.tags_drawn();
 }
 
 /// An opaque fill and a text colour that contrasts it on every theme.

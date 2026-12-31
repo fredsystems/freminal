@@ -231,6 +231,24 @@ enum OpenedOn {
     Nothing,
 }
 
+/// Whether the user has had the tags in front of them.
+///
+/// Until then Shift copies: letters typed ahead of the tags pick by chance,
+/// and must not open anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagsSeen {
+    NotYet,
+    Seen,
+}
+
+/// Whether what was said, as the mode opened, to have no tag is still true.
+/// Those targets are not followed, so it is not said of a changed screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftOutNote {
+    Current,
+    Stale,
+}
+
 /// The parts of a snapshot that decide whether a target is still shown.
 ///
 /// The text and the tags are held, not only their addresses, so that a new
@@ -278,6 +296,8 @@ pub struct HintsState {
     footer_side: Option<FooterSide>,
     refusal: Option<HintRefusal>,
     opened_on: OpenedOn,
+    tags_seen: TagsSeen,
+    left_out: LeftOutNote,
     screen: BufferType,
     reflow: ReflowGeneration,
     seen: Seen,
@@ -319,6 +339,8 @@ impl HintsState {
             },
             tagged,
             search: found.search,
+            tags_seen: TagsSeen::NotYet,
+            left_out: LeftOutNote::Current,
             typed: None,
             stage: HintStage::Choosing,
             footer_side: None,
@@ -367,6 +389,11 @@ impl HintsState {
     #[must_use]
     pub const fn refusal(&self) -> Option<HintRefusal> {
         self.refusal
+    }
+
+    /// Record that a frame has drawn the tags.
+    pub(super) const fn tags_drawn(&mut self) {
+        self.tags_seen = TagsSeen::Seen;
     }
 
     /// Record what a frame has drawn of the question, if one is being asked.
@@ -424,6 +451,7 @@ impl HintsState {
             return;
         }
         if snapshot.active_screen != self.screen || snapshot.reflow_latest > self.reflow {
+            // With no tags, the footer says nothing of what was left out.
             self.tagged.clear();
             return;
         }
@@ -432,6 +460,7 @@ impl HintsState {
             return;
         }
         self.seen = seen;
+        self.left_out = LeftOutNote::Stale;
         #[cfg(test)]
         {
             self.looks += 1;
@@ -463,6 +492,10 @@ impl HintsState {
             HintContent::Address(address) => address,
             // Not a link, so there is nothing to open: Shift copies too.
             HintContent::Text(text) => return HintEffect::Copy(text.clone()),
+        };
+        let shift = match self.tags_seen {
+            TagsSeen::Seen => shift,
+            TagsSeen::NotYet => HintShift::Up,
         };
         match pick_for(shift) {
             Pick::Copy => HintEffect::Copy(address.url.clone()),

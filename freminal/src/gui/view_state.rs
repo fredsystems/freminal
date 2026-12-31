@@ -2380,9 +2380,9 @@ pub struct ViewState {
     /// Hints mode: picking something on the screen with two letters.
     pub(super) hints: HintsMode,
 
-    /// Which of the pane's surfaces was opened
-    /// last, or clicked since while the pane was unfocused. When several are
-    /// open, that one has the keyboard.
+    /// Which of the pane's surfaces was opened last, or clicked since while
+    /// the pane was unfocused. When several are open, that one has the
+    /// keyboard.
     pub(super) last_opened_surface: PaneSurface,
 
     // ── Kitty animated image playback ──────────────────

@@ -3479,6 +3479,8 @@ fn build_bounded_damage(
 /// 5. Processes keyboard, mouse, scroll, and focus input and forwards them
 ///    to the PTY thread via `input_tx`.
 pub struct FreminalTerminalWidget {
+    /// How an address that a pane asks to have opened is opened.
+    pub(in crate::gui) links: crate::gui::link_open::LinkRoute,
     /// Shared font manager — metrics, rasterisation, fallback chain.
     pub(super) font_manager: FontManager,
     /// Hot-reloadable single-bool feature toggles cached from config,
@@ -3671,6 +3673,7 @@ impl FreminalTerminalWidget {
         font_manager.set_fallback_index(fallback_index);
 
         Self {
+            links: crate::gui::link_open::LinkRoute::default(),
             font_manager,
             toggles: WidgetDisplayToggles {
                 cursor_trail: config.cursor.trail,
@@ -3920,7 +3923,9 @@ impl FreminalTerminalWidget {
         // ends, so that the drag-release-click does not leak through.
         let absence = cache.note_drawn_in(ui.ctx().cumulative_frame_nr());
         // A pane that is not the focused one, or was off screen, has left
-        // hints mode. A mode still opening was asked for since it was drawn.
+        // hints mode. A mode still opening was asked for since it was drawn:
+        // one asked for before the pane left is dropped before the panes are
+        // drawn.
         if !is_active_pane
             || absence == PaneAbsence::Returned && matches!(view_state.hints, HintsMode::Open(_))
         {

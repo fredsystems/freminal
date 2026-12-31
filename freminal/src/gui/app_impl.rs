@@ -39,6 +39,7 @@ use super::hover_focus::{
     record_active_pane_at_frame_end, shown_pane, title_bar_press,
 };
 use super::layout_ops::{PendingLayoutWindow, SourcedLayout};
+use super::link_open::LinkRoute;
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::osc99::WindowMinimized;
 use super::pane_grid;
@@ -3269,7 +3270,7 @@ impl FreminalGui {
             // knowable but not wired into chrome damage, so they are boundable
             // with work and fall back to a full present through
             // `ChromeSignals::any_overlay_open`.
-            let terminal_hold = self.hold_terminals(&win, keyboard, overlays_at_start);
+            let terminal_hold = self.ready_terminals(&mut win, keyboard, overlays_at_start);
             let ui_overlay_open = terminal_hold != TerminalHold::Free;
 
             // ── Pane border drag-to-resize ───────────────────────────
@@ -3884,18 +3885,21 @@ impl FreminalGui {
                 {
                     phase_panes_this_frame += pane_show_start.elapsed();
                 }
+                let mut outcome = show_result.inner;
+                self.handle_pane_requests(
+                    window_id,
+                    pane_id,
+                    &mut outcome,
+                    &win.terminal_widget.links,
+                    &win.repaint_handle,
+                    &mut all_deferred_actions,
+                );
                 let PaneShowOutcome {
                     left_clicked,
                     middle_click_paste,
-                    copy_notice,
-                    deferred_actions,
                     reset_refused,
-                    open_address,
-                } = show_result.inner;
-                if let Some(address) = open_address {
-                    super::link_open::open_link(address);
-                }
-                all_deferred_actions.extend(deferred_actions);
+                    ..
+                } = outcome;
                 if reset_refused == ResetRefusal::PaneHeld {
                     win.refused_resets.push(pane_id);
                 }
@@ -3946,8 +3950,6 @@ impl FreminalGui {
                 // gate.
                 win.published
                     .publish_pane_hover_targets(pane_id, &pane.render_cache.hover_targets);
-
-                self.raise_copy_toast(copy_notice, window_id, pane_id);
 
                 // Drain any egui-blocked raw key events queued
                 // this frame (keypad operators/directional, media,
@@ -5446,6 +5448,35 @@ impl FreminalGui {
                 crate::recording_exit::exit_fatally(1);
             },
         )
+    }
+
+    /// Do what a pane's frame asks of the window: open the address hints mode
+    /// gave, queue its actions on `deferred`, raise its copy toast, and say
+    /// which links asked for in this window have failed to open.
+    pub(super) fn handle_pane_requests(
+        &self,
+        window_id: WindowId,
+        pane_id: panes::PaneId,
+        outcome: &mut PaneShowOutcome,
+        links: &LinkRoute,
+        repaint: &Arc<OnceLock<(freminal_windowing::RepaintProxy, WindowId)>>,
+        deferred: &mut Vec<freminal_common::keybindings::KeyAction>,
+    ) {
+        if let Some(address) = outcome.open_address.take() {
+            links.open(
+                address,
+                super::shell_history::repaint_wake(Arc::clone(repaint)),
+            );
+        }
+        deferred.append(&mut outcome.deferred_actions);
+        self.raise_copy_toast(outcome.copy_notice, window_id, pane_id);
+        for failure in links.take_failures() {
+            // The address is a program's text, so it is not repeated.
+            self.toasts.borrow_mut().error(
+                "Link not opened",
+                Some(format!("Not opened: {}.", failure.words())),
+            );
+        }
     }
 
     /// Raise the toast a copy outcome calls for, centered on the copy's pane

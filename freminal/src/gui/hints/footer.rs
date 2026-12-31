@@ -6,10 +6,9 @@
 //! What the footer of hints mode says, in words.
 
 use super::{
-    HintRefusal, HintStage, HintsState, OpenedOn, Question, QuestionView,
+    HintRefusal, HintStage, HintsState, LeftOutNote, OpenedOn, Question, QuestionView,
     address::MAX_CONFIRM_TARGET_BYTES,
 };
-use crate::gui::link_open::LinkRefusal;
 use freminal_terminal_emulator::hints::HintSearch;
 
 const HOW_TO: &str = "Type a tag to copy it. Shift on its second letter opens a link. Esc leaves.";
@@ -86,34 +85,25 @@ fn choosing(state: &HintsState) -> String {
         lines.push(format!("First letter: {letter}. Backspace takes it back."));
     }
     lines.extend(refused);
-    match state.search() {
-        HintSearch::Complete if state.untagged() > 0 => {
-            lines.push(format!("{} more have no tag.", state.untagged()));
+    if state.left_out == LeftOutNote::Current {
+        match state.search() {
+            HintSearch::Complete if state.untagged() > 0 => {
+                lines.push(format!("{} more have no tag.", state.untagged()));
+            }
+            HintSearch::Complete => {}
+            HintSearch::Incomplete => lines.push(PARTLY_SEARCHED.to_owned()),
         }
-        HintSearch::Complete => {}
-        HintSearch::Incomplete => lines.push(PARTLY_SEARCHED.to_owned()),
     }
     lines.join("\n")
 }
 
 fn reason(refusal: HintRefusal) -> String {
-    let link = match refusal {
+    match refusal {
         HintRefusal::TooLongToShow => {
-            return format!(
-                "where it goes is over {MAX_CONFIRM_TARGET_BYTES} bytes, too long to show"
-            );
+            format!("where it goes is over {MAX_CONFIRM_TARGET_BYTES} bytes, too long to show")
         }
-        HintRefusal::Link(link) => link,
-    };
-    match link {
-        LinkRefusal::NotAUrl => "it is not a well-formed address",
-        LinkRefusal::SchemeNotAllowed => "links of this kind are never opened",
-        LinkRefusal::RemoteFileHost => "it names a file on another machine",
-        LinkRefusal::UncPath => "it names a network share",
-        LinkRefusal::ExecutableTarget => "opening it could run a program",
-        LinkRefusal::MailtoAttachment => "it asks the mail program to attach a file",
+        HintRefusal::Link(link) => link.words().to_owned(),
     }
-    .to_owned()
 }
 
 #[cfg(test)]
@@ -128,7 +118,9 @@ mod tests {
         let _ = emu.set_win_size(width, height, 8, 16);
         emu.handle_incoming_data(output.as_bytes());
         let snapshot = emu.build_snapshot();
-        HintsState::open(find_hints(&snapshot), &snapshot, |_| true)
+        let mut state = HintsState::open(find_hints(&snapshot), &snapshot, |_| true);
+        state.tags_drawn();
+        state
     }
 
     fn typed(state: &mut HintsState, key: HintKey) {
@@ -219,6 +211,43 @@ mod tests {
         state.search = HintSearch::Incomplete;
         state.untagged = 7;
         assert_eq!(footer_text(&state), format!("{HOW_TO}\n{PARTLY_SEARCHED}"));
+    }
+
+    #[test]
+    fn what_was_left_out_is_not_said_of_a_screen_that_has_changed() {
+        let numbers: Vec<String> = (1000..1680).map(|n| n.to_string()).collect();
+        for search in [HintSearch::Complete, HintSearch::Incomplete] {
+            for change in ["\x1b[1;1Hgone", "\x1b[?1049h", "reflow"] {
+                let context = format!("{search:?}, {change:?}");
+                let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+                let _ = emu.set_win_size(160, 30, 8, 16);
+                emu.handle_incoming_data(numbers.join(" ").as_bytes());
+                let snapshot = emu.build_snapshot();
+                let mut found = find_hints(&snapshot);
+                found.search = search;
+                let mut state = HintsState::open(found, &snapshot, |_| true);
+                let note = match search {
+                    HintSearch::Complete => "4 more have no tag.",
+                    HintSearch::Incomplete => PARTLY_SEARCHED,
+                };
+                state.follow(&snapshot);
+                assert_eq!(
+                    footer_text(&state),
+                    format!("{HOW_TO}\n{note}"),
+                    "{context}"
+                );
+
+                if change == "reflow" {
+                    let _ = emu.set_win_size(100, 30, 8, 16);
+                } else {
+                    emu.handle_incoming_data(change.as_bytes());
+                }
+                state.follow(&emu.build_snapshot());
+                let said = footer_text(&state);
+                assert!(!said.contains(note), "{context}: {said}");
+                assert_ne!(said, format!("{HOW_TO}\n{note}"), "{context}");
+            }
+        }
     }
 
     #[test]

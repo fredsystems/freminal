@@ -33,6 +33,13 @@ impl HintsMode {
         *self = Self::Closed;
     }
 
+    /// Forget a mode that was asked for and has not been drawn yet.
+    pub(in crate::gui) fn drop_request(&mut self) {
+        if matches!(self, Self::Opening) {
+            self.close();
+        }
+    }
+
     /// Whether the mode has the keyboard: it does as soon as it is asked for.
     pub(in crate::gui) const fn is_open(&self) -> bool {
         !matches!(self, Self::Closed)
