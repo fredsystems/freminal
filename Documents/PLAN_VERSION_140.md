@@ -111,6 +111,7 @@ in this version is withheld pending the maintainer's approval.
 | 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
 | 208 | Nix Binary Cache (Cachix)            | Medium | In progress   | None                  |
 | 277 | Docs Filter for `xtask-check`        | Small  | In progress   | None                  |
+| 279 | The Right Checks for the Change      | Small  | In progress   | None (from Task 277)  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79 and Task 259 absorbs B.36.
@@ -8053,6 +8054,84 @@ reader that ignores a missing file; the search would.
   --no-renames --name-only`), a local `--all-files` run, and the nightly's tests. CI's own `--all-files` run leaves this
   hook out (`SKIP=xtask-check`). **Closed,** accepted by `R277.5`: no filter on file names can fire on a deletion, and the
   old protection was an accident of an unrelated file being in the commit.
+
+---
+
+## Task 279 — The Right Checks for the Change
+
+**In v0.14.0** (2026-12-31). CI's `build-and-check` job runs for every pull request, and has to: it is the only job that checks
+links, Markdown, spelling, typos, the changelog and the escape-sequence data. But one of its hooks, clippy, compiles the
+whole workspace even when only documentation changed. Every other job that compiles already skips such a pull request.
+
+### Task 279 rulings
+
+- **`R279.1`** (maintainer) How the checks are chosen is open. What matters is that the appropriate checks run at the appropriate
+  times for the appropriate changes.
+- **`R279.2`** (maintainer) "If we get in to having edge cases on edge cases then we just leave it how it is since it is the safe
+  default."
+- **`R279.3`** (task lead) Clippy is the only thing skipped, by adding its name to the hooks' `SKIP`. The condition is the
+  existing `rust_needed`, so there is no new classification.
+- **`R279.4`** (task lead) A step after the hooks checks that the skip was right, without using `rust_needed`.
+
+**Where the `R279.2` line is.** The change is one hook behind one existing answer. These would each have been the next step,
+and were not taken:
+
+- _Skipping `cargo fmt`, `test-decoder` and `cargo-machete` too._ No documentation change can affect them, but they take seconds, and
+  each would need its own proof of having run.
+- _Skipping clippy for `docs/`, `CHANGELOG.md` or `changelog.d/`._ Clippy reads none of them, but tests do. It would need a second list
+  that differs from the first, so these pull requests still run everything.
+- _Checking the skip for files other than `.rs`._ That is the list written a third time, inverted.
+
+### Task 279 subtasks
+
+- **279.1 — Skip the clippy hook when no Rust-relevant file changed.** `ci.yml` only. `SKIP` gains `cargo-clippy` when `rust_needed`
+  is exactly `false`; an empty or unexpected value runs everything, and so does `merge_group`, where it is always `true`. The
+  classification now prints its reason in both cases, and the hooks step prints `rust_needed` and `SKIP`. The job's one step is
+  now three: the hooks, the check below, and the other checks, which always run (`lint-typos` among them). **Done.**
+- **279.2 — Fail when clippy did not run and should have.** The new step reads the hooks' output. Without a line saying that
+  clippy passed, it fails on any event but `pull_request`, and on a pull request where a `.rs` file changed. **Done.**
+
+### Task 279: what clippy reads
+
+rustc lists every file it reads in its dep-info. A clippy run of the workspace read 2,880 files outside the crate registry and
+the Nix store. **None is on the skip list.** `shell-integration/README.md`, which is built into the binary and is not on the list,
+does appear, so the search can find a document. The one build script in the workspace reads git's state and no document.
+
+### Task 279: break-checks
+
+The step scripts were taken out of `ci.yml` and run in a scratch clone, against real commits and real hook output:
+
+| Case                                                        | `rust_needed` | Check  |
+| ----------------------------------------------------------- | ------------- | ------ |
+| `f7771f3c`, a plan document only                            | `false`       | passes |
+| `90a2e80e`, `.rs` files and a skill                         | `true`        | passes |
+| `95c9ed89`, `docs/install.md`, workflows and others         | `true`        | passes |
+| `f7771f3c` as `merge_group`, clippy run                     | `true`        | passes |
+| Broken: every path called safe, `90a2e80e`                  | `false`       | fails  |
+| Broken: `SKIP` the wrong way round, `90a2e80e`              | `true`        | fails  |
+| Broken: clippy skipped on `merge_group`                     | not used      | fails  |
+| Broken: the hook missing from the configuration, `90a2e80e` | not used      | fails  |
+
+`build-and-check` is required and always runs, so the first break is now also caught for the other jobs behind `rust_needed`.
+Before, `CI Success` accepted their being skipped on the word of the same wrong answer.
+
+**Not caught:** a wrong answer for a file that is not `.rs`, such as `Cargo.toml` or a file that a test starts to read. That
+risk is as it was (`R277.4`). GitHub's evaluation of the `SKIP` expression was not run locally; the first pull requests
+show it.
+
+### Task 279 measurements
+
+Local, on 4 CPUs of a machine that was busy with other work, with third-party crates already built, as CI's cache leaves
+them. Hooks and the other checks together, two runs each. CPU time is the figure to trust here; wall time varied widely.
+
+| `build-and-check`'s checks                | CPU time      | Wall time     |
+| ----------------------------------------- | ------------- | ------------- |
+| Before, for any change                    | 224 and 240 s | 111 and 166 s |
+| After, for documentation on the skip list | 106 and 81 s  | 93 and 36 s   |
+
+About 60% less CPU time. A change to a `.rs` file runs what it ran before, plus a check that takes no measurable time.
+**CI minutes were not measured:** the lane could not read the run history. The job also spends time that this does not touch,
+on installing Nix and fetching the dev shell, so its share of the saving is smaller than 60%.
 
 ---
 
