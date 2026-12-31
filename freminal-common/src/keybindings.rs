@@ -33,7 +33,7 @@
 //!
 //! See [`BindingMap::default()`] for the complete list.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::str::FromStr;
 
@@ -1484,32 +1484,80 @@ impl BindingMap {
 
     /// Apply user-specified overrides on top of the current bindings.
     ///
-    /// Each entry in `overrides` maps an action name (`snake_case`) to a key
-    /// combo string. A combo string of `"none"` or `""` removes all bindings
-    /// for that action.
+    /// Each entry in `overrides` maps an action name (`snake_case`, any case)
+    /// to a key combo string, or to `"none"` or `""` for no combo. The result
+    /// depends only on the entries, never on the order they are read in:
+    ///
+    /// - A listed action has the combo listed for it and no others. All of
+    ///   its previous bindings are dropped.
+    /// - An unlisted action loses a combo listed for another action, and keeps
+    ///   the rest of its bindings.
+    /// - If two listed actions name one combo, the action whose name comes
+    ///   first in the alphabet gets it. The other does not fall back to its
+    ///   previous bindings.
+    /// - If one action is listed under two spellings, the one spelled as
+    ///   [`KeyAction::name`] counts, and otherwise the first in byte order.
     ///
     /// # Errors
     ///
-    /// Returns the first parse error encountered. Bindings applied before
-    /// the error are retained (partial application).
+    /// Returns the parse error of the first bad entry in byte order of the
+    /// action names as written. The map is then unchanged.
     pub fn apply_overrides(
         &mut self,
         overrides: &HashMap<String, String>,
     ) -> Result<(), KeyBindingError> {
-        for (action_str, combo_str) in overrides {
-            let action = KeyAction::from_str(action_str)?;
+        let listed = listed_overrides(overrides)?;
 
-            let combo_str = combo_str.trim();
-            if combo_str.is_empty() || combo_str.eq_ignore_ascii_case("none") {
-                // Unbind this action entirely.
-                self.unbind_action(action);
-            } else {
-                let combo = KeyCombo::from_str(combo_str)?;
-                self.bind(combo, action);
+        // Every default goes before any binding is made, so that an action
+        // cannot drop a combo another listed action has just been given.
+        for (action, _) in listed.values() {
+            self.unbind_action(*action);
+        }
+        // Backwards, so that the alphabetically first action binds last and
+        // keeps a contended combo.
+        for (action, combo) in listed.values().rev() {
+            if let Some(combo) = combo {
+                self.bind(*combo, *action);
             }
         }
         Ok(())
     }
+}
+
+/// The combo each action named in `overrides` asks for, `None` for no combo,
+/// keyed by canonical action name so that iteration is alphabetical.
+///
+/// An action written under two spellings has one entry, chosen as
+/// [`BindingMap::apply_overrides`] describes.
+///
+/// # Errors
+///
+/// Returns the parse error of the first bad entry in byte order of the action
+/// names as written.
+pub(crate) fn listed_overrides(
+    overrides: &HashMap<String, String>,
+) -> Result<BTreeMap<&'static str, (KeyAction, Option<KeyCombo>)>, KeyBindingError> {
+    let written: BTreeMap<&str, &str> = overrides
+        .iter()
+        .map(|(name, combo)| (name.as_str(), combo.as_str()))
+        .collect();
+
+    let mut listed: BTreeMap<&'static str, (KeyAction, Option<KeyCombo>)> = BTreeMap::new();
+    for (spelling, value) in written {
+        let action = KeyAction::from_str(spelling)?;
+        let value = value.trim();
+        let combo = if value.is_empty() || value.eq_ignore_ascii_case("none") {
+            None
+        } else {
+            Some(KeyCombo::from_str(value)?)
+        };
+        if spelling == action.name() {
+            listed.insert(action.name(), (action, combo));
+        } else {
+            listed.entry(action.name()).or_insert((action, combo));
+        }
+    }
+    Ok(listed)
 }
 
 /// Register the standard tab-management bindings (new, close, next, prev, switch 1–9).
@@ -2326,6 +2374,134 @@ mod tests {
         map.apply_overrides(&overrides).unwrap();
         let combo = KeyCombo::new(BindingKey::C, BindingModifiers::CTRL_SHIFT);
         assert_eq!(map.lookup(&combo), Some(KeyAction::Copy));
+    }
+
+    fn overrides(entries: &[(&str, &str)]) -> HashMap<String, String> {
+        entries
+            .iter()
+            .map(|(name, combo)| ((*name).to_string(), (*combo).to_string()))
+            .collect()
+    }
+
+    fn applied(entries: &[(&str, &str)]) -> BindingMap {
+        let mut map = BindingMap::default();
+        map.apply_overrides(&overrides(entries)).unwrap();
+        map
+    }
+
+    fn combo(text: &str) -> KeyCombo {
+        text.parse().unwrap()
+    }
+
+    /// Every binding, in a stable order.
+    fn bindings(map: &BindingMap) -> Vec<(KeyCombo, &'static str)> {
+        let mut all: Vec<_> = map.iter().map(|(c, a)| (*c, a.name())).collect();
+        all.sort_unstable();
+        all
+    }
+
+    /// Apply `entries` through many separately built `HashMap`s, each with its
+    /// own random iteration order and each filled in both directions, and
+    /// return the bindings, which must not differ between them.
+    fn applied_in_any_order(entries: &[(&str, &str)]) -> BindingMap {
+        let reversed: Vec<_> = entries.iter().rev().copied().collect();
+        let first = applied(entries);
+        for _ in 0..64 {
+            assert_eq!(bindings(&applied(entries)), bindings(&first));
+            assert_eq!(bindings(&applied(&reversed)), bindings(&first));
+        }
+        first
+    }
+
+    #[test]
+    fn a_configured_combo_replaces_the_default_of_every_action() {
+        let unused = combo("Ctrl+Alt+F12");
+        assert_eq!(BindingMap::default().lookup(&unused), None);
+        for &action in KeyAction::ALL {
+            let map = applied(&[(action.name(), "Ctrl+Alt+F12")]);
+            assert_eq!(map.all_combos_for(action), [unused], "{}", action.name());
+        }
+    }
+
+    #[test]
+    fn a_configured_combo_drops_both_zoom_in_defaults() {
+        assert_eq!(
+            BindingMap::default()
+                .all_combos_for(KeyAction::ZoomIn)
+                .len(),
+            2
+        );
+        let map = applied(&[("zoom_in", "Ctrl+Alt+F12")]);
+        assert_eq!(map.lookup(&combo("Ctrl+Equals")), None);
+        assert_eq!(map.lookup(&combo("Ctrl+Plus")), None);
+    }
+
+    #[test]
+    fn a_moved_default_can_be_given_to_another_listed_action() {
+        let map = applied_in_any_order(&[("copy", "Ctrl+Alt+F12"), ("paste", "Ctrl+Shift+C")]);
+        assert_eq!(map.all_combos_for(KeyAction::Copy), [combo("Ctrl+Alt+F12")]);
+        assert_eq!(
+            map.all_combos_for(KeyAction::Paste),
+            [combo("Ctrl+Shift+C")]
+        );
+    }
+
+    #[test]
+    fn an_unlisted_action_loses_only_the_combo_taken_from_it() {
+        let map = applied(&[("copy", "Ctrl+Plus")]);
+        assert_eq!(map.all_combos_for(KeyAction::Copy), [combo("Ctrl+Plus")]);
+        assert_eq!(
+            map.all_combos_for(KeyAction::ZoomIn),
+            [combo("Ctrl+Equals")]
+        );
+    }
+
+    #[test]
+    fn a_contended_combo_goes_to_the_alphabetically_first_action() {
+        let map = applied_in_any_order(&[
+            ("paste", "Ctrl+Alt+F12"),
+            ("new_tab", "Ctrl+Alt+F12"),
+            ("close_tab", "Ctrl+Alt+F12"),
+        ]);
+        assert_eq!(
+            map.lookup(&combo("Ctrl+Alt+F12")),
+            Some(KeyAction::CloseTab)
+        );
+        // The losers do not fall back to their defaults.
+        assert_eq!(map.all_combos_for(KeyAction::NewTab), []);
+        assert_eq!(map.all_combos_for(KeyAction::Paste), []);
+    }
+
+    #[test]
+    fn the_canonical_spelling_of_an_action_counts_over_another() {
+        let map = applied_in_any_order(&[("Copy", "Ctrl+Alt+F11"), ("copy", "Ctrl+Alt+F12")]);
+        assert_eq!(map.all_combos_for(KeyAction::Copy), [combo("Ctrl+Alt+F12")]);
+    }
+
+    #[test]
+    fn with_no_canonical_spelling_the_first_in_byte_order_counts() {
+        let map = applied_in_any_order(&[("Copy", "Ctrl+Alt+F11"), ("COPY", "Ctrl+Alt+F12")]);
+        assert_eq!(map.all_combos_for(KeyAction::Copy), [combo("Ctrl+Alt+F12")]);
+    }
+
+    #[test]
+    fn a_bad_entry_leaves_the_map_unchanged_and_the_error_does_not_vary() {
+        let entries = overrides(&[
+            ("close_tab", "Ctrl+Alt+F12"),
+            ("copy", "Ctrl+???"),
+            ("launch_rockets", "Ctrl+R"),
+        ]);
+        for _ in 0..64 {
+            // Collecting anew gives this copy its own iteration order.
+            let fresh: HashMap<String, String> = entries
+                .iter()
+                .map(|(name, combo)| (name.clone(), combo.clone()))
+                .collect();
+            let mut map = BindingMap::default();
+            let err = map.apply_overrides(&fresh).unwrap_err();
+            assert!(matches!(err, KeyBindingError::UnknownKey(_)), "{err}");
+            assert_eq!(bindings(&map), bindings(&BindingMap::default()));
+        }
     }
 
     #[test]

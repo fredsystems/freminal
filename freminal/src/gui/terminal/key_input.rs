@@ -1091,6 +1091,87 @@ mod tests {
         assert_eq!(sent, Vec::<Vec<u8>>::new());
     }
 
+    /// The bindings of a config file with `text` in it, built as the app
+    /// builds them.
+    fn configured(text: &str) -> BindingMap {
+        freminal_common::config::Config::from_toml_str(text)
+            .expect("config loads")
+            .build_binding_map()
+            .expect("binding map")
+    }
+
+    fn ctrl_shift_sides() -> SideModifiers {
+        SideModifiers {
+            control: ModifierSide::Left,
+            shift: ModifierSide::Left,
+            ..SideModifiers::default()
+        }
+    }
+
+    const CTRL_SHIFT: Modifiers = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::NONE
+    };
+
+    #[test]
+    fn a_moved_shortcut_gives_its_default_back_to_the_program() {
+        let map = configured("[keybindings]\nnew_tab = \"Ctrl+Alt+F12\"\n");
+
+        let t = record(
+            KeyCode::KeyT,
+            "t",
+            None,
+            ctrl_shift_sides(),
+            EmittedEvents {
+                key: Some(index(0)),
+                ..EmittedEvents::default()
+            },
+        );
+        let mut harness = Harness::new(vec![key_event(egui::Key::T, true, CTRL_SHIFT)], vec![t])
+            .bound(map.clone());
+        let (outcomes, sent) = harness.run();
+        assert_eq!(outcomes, vec![KeyOutcome::Sent]);
+        // The legacy form of a Ctrl+Shift letter.
+        assert_eq!(sent, vec![b"\x1b[116;6u".to_vec()]);
+
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::NONE
+        };
+        let mut harness =
+            Harness::new(vec![key_event(egui::Key::F12, true, ctrl_alt)], vec![]).bound(map);
+        assert_eq!(harness.run().0, vec![KeyOutcome::Bound(KeyAction::NewTab)]);
+    }
+
+    /// egui makes `Event::Copy` of Ctrl+Shift+C, which takes its own path to
+    /// the binding map.
+    #[test]
+    fn a_moved_copy_shortcut_lets_ctrl_shift_c_reach_the_program() {
+        let map = configured("[keybindings]\ncopy = \"Ctrl+Alt+F12\"\n");
+        // With no kitty flags, and with "disambiguate escape codes".
+        for flags in [0, 1] {
+            let c = record(
+                KeyCode::KeyC,
+                "c",
+                None,
+                ctrl_shift_sides(),
+                EmittedEvents {
+                    clipboard: Some((ClipboardEvent::Copy, index(0))),
+                    ..EmittedEvents::default()
+                },
+            );
+            let mut harness = Harness::new(vec![Event::Copy], vec![c])
+                .flags(flags)
+                .bound(map.clone());
+            harness.frame_modifiers = CTRL_SHIFT;
+            let (outcomes, sent) = harness.run();
+            assert_eq!(outcomes, vec![KeyOutcome::Sent], "flags {flags}");
+            assert_eq!(sent, vec![b"\x1b[99;6u".to_vec()], "flags {flags}");
+        }
+    }
+
     #[test]
     fn an_unbound_copy_and_cut_are_ctrl_c_and_ctrl_x() {
         let ctrl = SideModifiers {
