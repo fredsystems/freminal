@@ -2915,11 +2915,12 @@ impl FreminalGui {
             #[cfg(feature = "frame-profiling")]
             let central_body_start = std::time::Instant::now();
 
-            // Synchronise font metrics with the current display scale *before*
-            // reading `cell_size()`.  Without this, the first frame after a DPI
-            // change would use stale pixel metrics for the resize calculation.
+            // Synchronise the font with the display scale and the tab's zoom
+            // *before* anything reads `cell_size()`.
             let ppp = ctx.pixels_per_point();
-            let ppp_changed = win.terminal_widget.sync_pixels_per_point(ppp);
+            let font_sync = win.sync_tab_font(self.config.font.size, ppp);
+            let ppp_changed = font_sync.ppp_changed;
+            let effective = font_sync.effective_size;
 
             // The panes' kitty clipboard capability follows the same answers,
             // so a change reaches them (this window's panes included, which
@@ -2934,26 +2935,6 @@ impl FreminalGui {
                 .set_primary_support(PrimarySupport::from(
                     handle.clipboard_supports(freminal_windowing::SelectionKind::Primary),
                 ));
-
-            // Synchronise font zoom for the active tab.  Each tab has its own
-            // zoom_delta and the font manager only knows one size at a time.
-            // This check fires on every frame but is a single float comparison
-            // when no change is needed.
-            let effective = win
-                .tabs
-                .active_tab()
-                .active_pane()
-                .map_or(self.config.font.size, |p| {
-                    p.view_state.effective_font_size(self.config.font.size)
-                });
-            let zoom_changed = win.terminal_widget.apply_font_zoom(effective);
-
-            // When pixels-per-point or font zoom changes, every pane's GL
-            // atlas and cached content must be invalidated so glyphs are
-            // re-rasterised at the new size.
-            if ppp_changed || zoom_changed {
-                win.invalidate_all_pane_atlases();
-            }
 
             // Compute char size once — shared across all panes since all panes
             // use the same font at the same size.
