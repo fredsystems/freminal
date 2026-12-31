@@ -4659,11 +4659,22 @@ Two guards look alike, and both stay:
 
 - **The environment's policy** keeps the token from every other ref, whatever the workflow on that ref says. A merge queue run
   (`gh-readonly-queue/main/...`) matches neither rule, so a queued change cannot push.
-- **The first step of `nix-cache.yml`** turns a missing token into a failed run with a reason. If the `environment` line is
+- **The first step of `nix-cache-push.yml`** turns a missing token into a failed run with a reason. If the `environment` line is
   lost or misspelt, GitHub passes an empty string without an error. Its branch check names the refused ref in the log, but
   protects nothing by itself, because a branch controls its own copy of the file.
 
 A dispatch on a `v*` tag is allowed by both, so a failed release push is retried on its tag, not from a branch.
+
+**Passing the secret by name is needed; do not tidy it away.**
+
+- **`R208.11`** (orchestrator, 2026-12-31, **withdrawn the same day**) removed the secret from the callers, because the job
+  names the environment and seemed able to read it alone. GitHub's documentation says otherwise: with `environment` on the job
+  of a called workflow, the caller must still pass the secret, and one that is not passed arrives as an empty string without
+  an error. A direct dispatch would have worked while the nightly and the release got no token.
+- **`R208.12`** (orchestrator, 2026-12-31) The job moves unchanged to `nix-cache-push.yml`, which can only be called.
+  `nix-cache.yml` keeps the dispatch and only calls it. The nightly, the release and the dispatch then take the same route to
+  the token, so one dispatch shows how the nightly will get it. The three call sites must stay in step: a change to one is
+  a change to all three. This follows the documentation; the first dispatch is the first test of it.
 
 ### Task 208 subtasks
 
@@ -4684,6 +4695,7 @@ A dispatch on a `v*` tag is allowed by both, so a failed release push is retried
   of the right name and on an unknown path, and passes for a package on `cache.nixos.org`. Pins are
   read back, and a retry does not use up a revision; that was tried against a stand-in for `cachix`, not the real one.
   Pre-release tags (with a hyphen) are pushed but not pinned.
+  Split in two by `R208.12`: the job is in `nix-cache-push.yml`.
 - **208.4 — Call it from the nightly and release workflows.** A failed push shows as a failed run and does not hold back the
   release. **Done.** The nightly's job is skipped only when there are no new commits or its CI job failed; the release's runs
   on every `v*` tag. A failed push is retried by dispatching `nix-cache.yml`, on the tag for a release.
