@@ -2206,6 +2206,42 @@ snapshot benchmark, three shell scripts, bar, docs, changelog, fuzz seeds).
 
 ---
 
+### B.142 — Rearrange Panes by Dragging Them With the Mouse
+
+**Severity: Low** | **Reference: issue #750 (second idea), `R265.2`, Task 96. From reading the code, not run**
+
+Issue #750 asked for two ways to rearrange a tab's panes: more keyboard shortcuts, and dragging a pane with the
+mouse. Task 265 built the keyboard half and `R265.2` deferred the mouse half to "a separate entry, triggered by
+Task 96" — this is that entry, written after Task 96 shipped the pane title bar.
+
+**It adds convenience, not reach.** A model of the split tree searched every arrangement of two, three and four
+named panes: the four moves plus Stack Pane with Neighbor reach all 4, all 36 and all 528 of them (Task 265
+recon). So nothing is unreachable from the keyboard, and a drag would be a faster way to do what can already be
+done — which is why it is Low and why the keyboard half shipped alone.
+
+**What it would need, and the hazards already known:**
+
+- **A grab handle.** The pane title bar is the obvious one, and it is deliberately read-only today except that a
+  click focuses its pane (`R96.4`). A bar that is both a click target and a drag source needs the press
+  disambiguated, and `never` is a supported value of the title-bar option (`R96.1`), so a tab with no bars needs
+  either another handle or no drag at all.
+- **Drop targets and their feedback.** A drag has to say where the pane will land — swap with the pane under the
+  pointer, or take a side of it and make a split. The keyboard moves answer this with geometry one level deep
+  (`R265.6`); a pointer can name a half or a quarter of a pane instead, which is a different model, not the same
+  one with a mouse.
+- **Two live defects in the drag machinery.** B.123 (a divider drag can stop when a program exits, because drag
+  sensors are numbered by position) and B.138 (one press both resizes a pane and acts on the command gutter) are
+  both in the code a pane drag would build on. Fixing or accounting for them comes first.
+- **Sizes.** `R265.7` keeps sizes with the slot so a move back is an exact undo, and `R265.8` makes a new split
+  even. A drag should follow both, so that dragging a pane out and back leaves the tab as it was.
+
+**Decide:** whether a drag swaps or splits, and whether a pane can be dragged to another tab or window, which is
+a larger question that meets B.63 (move tabs and tab groups between windows).
+**Trigger:** a request for it, or the maintainer's validation of Tasks 96 and 265. **Scope:** Medium (hit
+testing, drag state, drop feedback, damage, tests from synthetic pointer events, docs, changelog).
+
+---
+
 ### B.136 — The Framebuffer Height Is Worked Out in Two Places
 
 **Severity: Low** | **Reference: Task 96, `96.C4`, `R96.19`. From reading the code, not run**
