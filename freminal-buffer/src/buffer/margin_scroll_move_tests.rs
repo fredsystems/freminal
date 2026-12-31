@@ -313,6 +313,21 @@ fn placements(buf: &Buffer) -> Vec<Placement> {
     all
 }
 
+/// Give every linked cell an address of its own, naming where it starts out.
+/// Cells that shared one would hide a link that ends up on another's cell.
+fn tell_links_apart(buf: &mut Buffer) {
+    for row in 0..buf.rows.len() {
+        for col in 0..buf.rows[row].stored_cell_count() {
+            let mut cell = buf.rows[row].resolve_cell(col);
+            if cell.tag().url.is_some() {
+                let address = format!("https://example.com/{row}/{col}");
+                cell.tag_mut().url = Some(Arc::new(Url::new(None, address)));
+                assert!(buf.rows[row].put_cell(col, cell));
+            }
+        }
+    }
+}
+
 /// Build the buffer and the scroll of `seed`. The same seed always builds
 /// the same thing.
 fn build(seed: u64) -> (Buffer, Scroll) {
@@ -351,6 +366,7 @@ fn build(seed: u64) -> (Buffer, Scroll) {
         buf.settle_wrap();
         buf.insert_multicells(sizing, &[block], Irm::Replace);
     }
+    tell_links_apart(&mut buf);
 
     let (left, right) = random_margins(&mut rng, width);
     for row in 0..buf.rows.len() {
@@ -465,6 +481,9 @@ struct Reach {
     vectors_swapped: usize,
     placement_present: usize,
     placement_deleted: usize,
+    /// Columns between the margins that hold a link both on a row and on the
+    /// row it exchanges cells with.
+    links_exchanged: usize,
     upper_tail_longer: usize,
     lower_tail_longer: usize,
     straddler: usize,
@@ -527,6 +546,13 @@ impl Reach {
         let n = scroll.n.min(height);
         for upper in first..last + 1 - n {
             let end = right + 1;
+            self.links_exchanged += (left..end)
+                .filter(|&col| {
+                    [upper, upper + n]
+                        .iter()
+                        .all(|&row| probe.rows[row].resolve_cell(col).tag().url.is_some())
+                })
+                .count();
             let above = probe.rows[upper].stored_cell_count().max(end);
             let below = probe.rows[upper + n].stored_cell_count().max(end);
             let (inside, outside) = (end - left, left + above.max(below) - end);
@@ -580,6 +606,7 @@ fn run(way: Way) {
         reach.vectors_swapped,
         reach.placement_present,
         reach.placement_deleted,
+        reach.links_exchanged,
         reach.upper_tail_longer,
         reach.lower_tail_longer,
         reach.straddler,

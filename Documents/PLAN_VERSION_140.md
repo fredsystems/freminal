@@ -6862,6 +6862,30 @@ difference. Each finding and what was done:
 - **R7** — Task 142 was missing from the dependencies: added.
 - **R8** — two helpers used a different spelling of the same visibility: made the same.
 
+### Task 271 comparison test: what it shows about links
+
+Every link the test generated had the same address, so a link moved to the wrong cell looked right. Each linked cell now
+has its own address, naming the row and column it starts on, and the test counts the columns where two rows exchange one
+link for another. It still passes in both directions, on the code merged with Task 270.
+
+**Shown by breaking it.** `Row::swap_columns` was broken on purpose, only between cells that both held a link, and put
+back afterwards:
+
+| Break                                               | Test before         | Test now           |
+| --------------------------------------------------- | ------------------- | ------------------ |
+| The link stays on its row while the character moves | Passed, up and down | Fails, up and down |
+| The link moves one column along, on both rows       | Passed, up and down | Fails, up and down |
+
+The first try at the second break changed only the upper row. The test caught it scrolling up but not down, where the
+upper row's exchanged cells are written over or blanked, so nothing wrong was left to find.
+
+**Limits, recorded and not fixed:**
+
+- The test compares **stored rows** and placements, not flattened output or compressed scrollback. It does not exercise
+  Task 270's `flatten.rs` or `compressed_block.rs`.
+- **The fuzz run on the merged code is not evidence about links.** `multicell_ops` checks flattening and compression
+  after margin scrolls and found nothing in 27,343 inputs, but no operation that creates a link was found in it.
+
 ---
 
 ## Settings tab consolidation — ideas, not a plan
