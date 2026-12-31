@@ -267,7 +267,9 @@ jobs:
       # (mostly no-ops, a few minutes at most), and the last replay started
       # inside the budget may run to its 60 s wall limit, so its worst case is
       # about 11 min, inside the step's 15 min timeout. The 35 leaves headroom
-      # over that for a cold build. Findings are additionally written after each target, so even a
+      # over that for a cold build. The build figure is from before the counted
+      # targets, one of which links the GUI crate, had builds of their own.
+      # Findings are additionally written after each target, so even a
       # run that is cut short leaves partial results.
       #
       # WORKER LOGS. Under keep-going `xtask fuzz` runs fork jobs through
