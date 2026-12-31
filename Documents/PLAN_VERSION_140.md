@@ -7969,6 +7969,49 @@ the queue drains, the existing exit tests unchanged, and a test that a held pane
 
 ---
 
+## Task 277 — Skip the Pre-Commit Test Run for Documentation
+
+**In v0.14.0** (2026-12-31), from a read-only audit of the pre-commit hooks. A commit of three documentation files ran the
+whole test suite: `xtask-check` has no file filter, so it runs `cargo xtask pc` for every commit. It was the only one of
+30 hooks at fault.
+
+### Task 277 rulings
+
+- **`R277.1`** (orchestrator) A list of files to skip, not of files to run on. An unlisted file still runs the hook, alone or beside
+  listed ones.
+- **`R277.2`** (orchestrator) Not "skip Markdown". Tests read `docs/*.md`, `CHANGELOG.md`, the `ESCAPE_SEQUENCE_*.md` files and
+  `docs/vt/`, and `shell-integration/README.md` is compiled into the binary. All of these still run the hook.
+- **`R277.3`** (maintainer, replacing the orchestrator's first ruling) The shared repository, `pre-commit-checks`, is in scope,
+  but not inside this task. freminal takes a local override now and adopts the upstream mechanism when it exists.
+- **`R277.4`** (orchestrator) The list in `flake.nix` and the one in `ci.yml` name each other in comments. A test that starts to read a
+  listed file would be missed in both places.
+
+### Task 277 subtasks
+
+- **277.1 — The override.** `flake.nix`: the bundle's own `xtask-check` with `excludes`, through `extraHooks`. The bundle defines
+  the hook in `checks/rust.nix`, and `mkCheck` merges `extraHooks` over it last, so the override is what runs. The skipped
+  files are `Documents/**/*.md` except `ESCAPE_SEQUENCE_*`, `README.md`, `agents.md`, `ATTRIBUTIONS.md`, `LICENSE` and
+  `.opencode/`. `ci.yml`: a comment only. **Done.** In the generated configuration, that hook's `exclude` is the only
+  difference among all 31 hooks.
+- **277.2 — Proof by real commits.** Not by dry run, because a filter that skips always looks the same as one that works.
+
+### Task 277: nothing the hook runs reads a skipped file
+
+All 57 files were deleted from a scratch copy, and `cargo xtask pc` was run there: it passed, with 22,691 tests run and none
+failed. A search of the sources agrees: the names appear only in text and in test data. The deletion would not show a
+reader that ignores a missing file; the search would.
+
+### Task 277 cleanup entries
+
+- **`277.C1` — replace the override with the upstream mechanism.** _Found:_ 277.1. The override is deliberately temporary: it
+  builds the bundle's Rust hooks a second time only to add a filter, and repeats the xtask arguments. _Impact:_ none today;
+  a change to those arguments has to be made twice. _Fix:_ once `pre-commit-checks` can express a filter for this hook (such as an
+  optional `xtaskExcludes`, empty by default), pass the list there and delete `extraHooks.xtask-check`. _Verify:_ the
+  generated configuration does not change. **Scheduled:** with the `flake.lock` bump that brings the upstream change, which
+  the orchestrator is having audited (`R277.3`).
+
+---
+
 ## Settings tab consolidation — ideas, not a plan
 
 The maintainer raised that the Settings window has a lot of tabs. Recon confirms **14**
