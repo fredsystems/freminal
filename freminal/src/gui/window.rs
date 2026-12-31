@@ -1029,7 +1029,17 @@ impl PerWindowState {
     /// queue is emptied and `key_side_modifiers` advanced regardless. A later
     /// pass of the same frame finds an empty queue and no events, and so
     /// installs an empty table.
+    ///
+    /// Text typed after a shortcut handed the keyboard on in the last frame
+    /// is put in front of this pass's events first, so that whatever has the
+    /// keyboard now reads it before anything typed since.
     pub(super) fn resolve_key_pass(&mut self, ctx: &egui::Context) {
+        super::terminal::keyboard_handoff::prepend_text(
+            ctx,
+            self.terminal_widget.take_carried_text(),
+            &mut self.pending_key_records,
+            &mut self.pending_raw_keys,
+        );
         let key_identities = ctx.input(|input| {
             KeyIdentityTable::resolve_pass(
                 &input.raw.events,

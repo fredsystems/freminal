@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 use freminal_buffer::buffer::HistoryEpoch;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
+use freminal_common::buffer_states::url_detection::UrlDetection;
 use freminal_common::buffer_states::{
     row_number::RowNumber, tchar::TChar, word_characters::WordCharacters,
 };
@@ -248,9 +249,9 @@ pub enum InputEvent {
     ///
     /// Sent by the Settings Modal when the user toggles `auto_detect_urls`
     /// in the UI tab.  The PTY thread forwards this to the buffer via
-    /// `Buffer::set_auto_detect_urls`, which invalidates the row flatten
+    /// `Buffer::set_url_detection`, which invalidates the row flatten
     /// cache so subsequent snapshots carry the updated detection state.
-    AutoDetectUrls(bool),
+    AutoDetectUrls(UrlDetection),
     /// Replace the rule a double-click uses to decide which characters belong
     /// to a word.
     ///

@@ -681,13 +681,13 @@ impl ShowHarness {
     /// back or sent according to the harness pane's suppression as the last
     /// frame decided it.
     pub(super) fn deliver_raw_keys(
-        &self,
+        &mut self,
         snap: &TerminalSnapshot,
         pending: &mut Vec<freminal_windowing::RawKeyEvent>,
     ) {
         let suppression = self.cache.raw_key_suppression(&self.view_state);
         let _ = super::terminal::input::deliver_pending_raw_keys(
-            pending,
+            self.widget.raw_key_queue(pending),
             suppression,
             &self.input_tx,
             snap,

@@ -444,10 +444,10 @@ mod tests {
             start: 3,
             end: 9,
             url: Some(std::sync::Arc::new(
-                freminal_common::buffer_states::url::Url {
-                    id: None,
-                    url: "https://example.com".to_string(),
-                },
+                freminal_common::buffer_states::url::Url::new(
+                    None,
+                    "https://example.com".to_string(),
+                ),
             )),
             ..FormatTag::default()
         };

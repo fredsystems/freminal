@@ -43,16 +43,17 @@ use freminal_terminal_emulator::{
 };
 use freminal_windowing::{KeyOrigin, KeyTransition, SideModifiers};
 use std::time::Instant;
-use winit::keyboard::PhysicalKey;
 
 use super::alt_text::HostPlatform;
 use super::coords::{
     cursor_buffer_row, encode_egui_mouse_pos, visible_window_start, visible_window_start_for,
 };
+use super::held_keys::{HeldKeys, RawKeyQueue};
 use super::key_event_builder::build_key_event;
 use super::key_identity::KeyIdentityTable;
 pub use super::key_input::{BroadcastTarget, broadcast_targets};
 use super::key_input::{KeyInput, KeyOutcome, KeySender, encode_modes_for_pane};
+use super::keyboard_handoff::{KeyboardAfter, keyboard_after};
 use super::middle_click::{MiddleClickPasteRequest, MiddleClickPolicy};
 use super::primary_selection::{PrimarySelectionPolicy, publish_settled_selection};
 use super::prompt_click::{PromptClickPolicy, PromptClickRelease};
@@ -203,15 +204,24 @@ pub(super) fn resend_scroll_window(
 ///
 /// `suppression` is the pane's decision for this frame
 /// (`PaneRenderCache::raw_key_suppression`), which includes the one-frame tail
-/// after an overlay closes or a border drag ends. A held-back key is
+/// after an overlay closes or a border drag ends, and a search bar, command
+/// history or right-click menu that closed in this frame. A held-back key is
 /// discarded, not kept for later: it was pressed while something else owned
 /// the keyboard, and replaying it afterwards would type it into the terminal
-/// out of context.
+/// out of context. A key that went down while held back is remembered in the
+/// window's record ([`RawKeyQueue`]), so its repeats and its release are not
+/// sent once the terminal is free either.
 ///
-/// Returns whether any key reached the pane ([`RawKeyDrain`]); held-back keys
+/// In a frame a shortcut handed the keyboard on, the keys queued before it
+/// and the releases of keys the program saw go down are still the pane's,
+/// whatever `suppression` says of what it brought up, and the presses after
+/// it are held back with their text kept (see
+/// [`RawKeyQueue::admit_before_handoff`]).
+///
+/// Returns whether any key reached the pane ([`RawKeyDrain`]); dropped keys
 /// never do.
 pub(in crate::gui) fn deliver_pending_raw_keys(
-    pending: &mut Vec<freminal_windowing::RawKeyEvent>,
+    queue: RawKeyQueue<'_>,
     suppression: super::widget::InputSuppression,
     input_tx: &Sender<InputEvent>,
     snap: &TerminalSnapshot,
@@ -219,20 +229,24 @@ pub(in crate::gui) fn deliver_pending_raw_keys(
     option_policy: MacosOptionAsAlt,
     pane_life: &mut PaneLife,
 ) -> RawKeyDrain {
-    match suppression {
-        super::widget::InputSuppression::Suppressed => {
-            pending.clear();
-            RawKeyDrain::NothingSent
-        }
-        super::widget::InputSuppression::Accepting => drain_pending_raw_keys(
-            pending,
-            input_tx,
-            snap,
-            key_broadcast_targets,
-            option_policy,
-            pane_life,
-        ),
-    }
+    let admitted = match queue.admit_before_handoff() {
+        Ok(earlier) => earlier,
+        Err(queue) => match suppression {
+            super::widget::InputSuppression::Suppressed => {
+                queue.withhold();
+                return RawKeyDrain::NothingSent;
+            }
+            super::widget::InputSuppression::Accepting => queue.admit(),
+        },
+    };
+    drain_pending_raw_keys(
+        admitted,
+        input_tx,
+        snap,
+        key_broadcast_targets,
+        option_policy,
+        pane_life,
+    )
 }
 
 /// Drain queued raw key events for the active pane, describing each as a
@@ -280,7 +294,9 @@ pub(in crate::gui) fn deliver_pending_raw_keys(
 /// (`PaneRenderCache::raw_key_suppression`), which carries the decision `show()`
 /// made this frame, so the one-frame tail after an overlay closes or a
 /// border drag ends holds raw keys back exactly as it holds back the pane's
-/// other input.
+/// other input. It also carries whether a search bar, command history or
+/// context menu was open as `show()` took the frame's input, so one that
+/// `show()` then closed still holds them back.
 ///
 /// ## Focus-synthesized keys
 ///
@@ -1241,7 +1257,7 @@ pub enum PaneFocus {
 /// |--------------------------|---------------------------------------------------|
 /// | `last_reported_mouse_pos` | `PaneRenderCache::previous_mouse_state`          |
 /// | `scroll_amount`           | `PaneRenderCache::previous_scroll_amount`         |
-/// | `bound_keys`              | `FreminalTerminalWidget::bound_keys` (the window) |
+/// | `held_keys`               | `FreminalTerminalWidget::held_keys` (the window)  |
 ///
 /// Grouping them into one struct — appearing in both the params and result
 /// types under the same name — states that invariant in the type rather
@@ -1255,10 +1271,10 @@ pub(super) struct InputCarryState {
     /// Accumulated fractional scroll pixels not yet converted to full line
     /// units.
     pub(super) scroll_amount: f32,
-    /// The physical keys whose press the binding map consumed and whose
-    /// release has not arrived yet. The release of such a key is not sent to
-    /// the application, which never saw the press.
-    pub(super) bound_keys: Vec<PhysicalKey>,
+    /// The keys that are down whose press the application never saw, so
+    /// their release (and, for a key that went down while the terminal was
+    /// held back, their repeats) is not sent to it.
+    pub(super) held_keys: HeldKeys,
 }
 
 /// Parameters for [`write_input_to_terminal`].
@@ -1740,7 +1756,7 @@ pub(super) fn acknowledge_typing(view_state: &mut ViewState, snap: &TerminalSnap
 /// Returns a [`WriteInputResult`]:
 /// - `carry.last_reported_mouse_pos` — updated mouse tracking state for the next call.
 /// - `carry.scroll_amount` — accumulated fractional scroll pixels not yet converted to full line units.
-/// - `carry.bound_keys` — the keys whose press was a binding and whose release has not arrived.
+/// - `carry.held_keys` — the keys that are down whose press the application never saw.
 /// - `left_mouse_button_pressed` — true if a primary left-click was pressed inside this pane's rect this frame (used for click-to-focus by the caller).
 /// - `middle_click_paste` — [`MiddleClickPasteRequest::Requested`] if a middle press inside this pane's rect asked for the PRIMARY selection to be pasted (the caller focuses the pane and starts the read).
 /// - `deferred_actions` — [`KeyAction`]s dispatched by the binding map this frame that the caller must still apply (e.g. actions that need state outside this function's scope).
@@ -1798,7 +1814,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             InputCarryState {
                 last_reported_mouse_pos,
                 scroll_amount,
-                bound_keys,
+                held_keys,
             },
     } = params;
 
@@ -1819,7 +1835,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
             carry: InputCarryState {
                 last_reported_mouse_pos,
                 scroll_amount,
-                bound_keys,
+                held_keys,
             },
             left_mouse_button_pressed: false,
             middle_click_paste: MiddleClickPasteRequest::NotRequested,
@@ -1853,7 +1869,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         platform: host_platform,
         option_policy: macos_option_as_alt,
         pane_life,
-        bound_keys,
+        held_keys,
     };
 
     // Derive the terminal origin from the rect.  Pointer events whose
@@ -1978,6 +1994,9 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 {
                     reset_refused = ResetRefusal::PaneHeld;
                 }
+                if keyboard_after(action) == KeyboardAfter::MayMove {
+                    keys.hand_on(event_index);
+                }
                 state_changed = true;
                 continue;
             }
@@ -2037,7 +2056,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 if !*focused {
                     view_state.mouse_position = None;
                     last_reported_mouse_pos = None;
-                    keys.forget_bound_keys();
+                    keys.forget_held_keys();
                     // A release that lands while unfocused may not be
                     // delivered, so the presses the override holds are
                     // forgotten with the rest of the gesture.
@@ -2811,7 +2830,7 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
         carry: InputCarryState {
             last_reported_mouse_pos,
             scroll_amount,
-            bound_keys: keys.into_bound_keys(),
+            held_keys: keys.into_held_keys(),
         },
         left_mouse_button_pressed,
         middle_click_paste,
@@ -3441,7 +3460,7 @@ mod mouse_report_scope_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
 
@@ -4605,7 +4624,7 @@ mod primary_on_release_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
         input_rx.try_iter().collect()
@@ -5108,7 +5127,7 @@ mod multi_click_selection_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
         input_rx.try_iter().collect()
@@ -7478,7 +7497,7 @@ mod pointer_moved_frame_path_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
 
@@ -7552,7 +7571,7 @@ mod pointer_moved_frame_path_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
 
@@ -7617,7 +7636,7 @@ mod pointer_moved_frame_path_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
 
@@ -7680,6 +7699,7 @@ mod alt_text_tests {
     use freminal_windowing::{
         EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition, ModifierSide,
     };
+    use winit::keyboard::PhysicalKey;
     use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, NativeKeyCode, SmolStr};
 
     const ALT: Modifiers = Modifiers {
@@ -7873,7 +7893,7 @@ mod alt_text_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys,
+                held_keys: HeldKeys::with_bound(bound_keys),
             },
         });
         let sent = input_rx
@@ -7883,7 +7903,7 @@ mod alt_text_tests {
                 _ => None,
             })
             .collect();
-        (sent, result.carry.bound_keys)
+        (sent, result.carry.held_keys.bound_keys().to_vec())
     }
 
     /// The default rules for the host the tests run on.
@@ -8263,6 +8283,19 @@ mod alt_text_tests {
     #[test]
     fn a_bound_alt_letter_suppresses_only_its_own_text() {
         // The bound press's text is dropped; the next keystroke is typed as usual.
+        // Zooming leaves the keyboard with the pane.
+        let mut alt_b_bound_to_zoom_in = BindingMap::default();
+        let _ = alt_b_bound_to_zoom_in.bind(
+            KeyCombo::new(
+                BindingKey::B,
+                BindingModifiers {
+                    ctrl: false,
+                    shift: false,
+                    alt: true,
+                },
+            ),
+            KeyAction::ZoomIn,
+        );
         let events = vec![
             key_press(Key::B, ALT),
             text("b"),
@@ -8287,7 +8320,7 @@ mod alt_text_tests {
         ];
         assert_eq!(
             drive(
-                &alt_b_bound_to_next_tab(),
+                &alt_b_bound_to_zoom_in,
                 &snapshot_after(b""),
                 HOST,
                 events,
@@ -8673,7 +8706,7 @@ mod mouse_report_raw_path_tests {
         InputCarryState {
             last_reported_mouse_pos: None,
             scroll_amount: 0.0,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         }
     }
 
@@ -8939,7 +8972,7 @@ mod logical_row_seam_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
         input_rx.try_iter().collect()
@@ -9554,7 +9587,7 @@ mod super_hold_state_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
         input_rx
@@ -9968,7 +10001,7 @@ mod zoom_wheel_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: Some(tracked_mouse()),
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
         Outcome {
@@ -10396,7 +10429,7 @@ mod held_pane_input_tests {
     use super::*;
     use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
     use freminal_windowing::{EmittedEvents, EventIndex, KeyRecord, KeyRepeat, ModifierSide};
-    use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, NamedKey, SmolStr};
+    use winit::keyboard::{Key as WinitKey, KeyCode, KeyLocation, NamedKey, PhysicalKey, SmolStr};
 
     fn snapshot(tracking: MouseTrack) -> TerminalSnapshot {
         let mut snap = TerminalSnapshot::empty();
@@ -10463,7 +10496,7 @@ mod held_pane_input_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
 
@@ -11114,7 +11147,7 @@ mod held_pane_input_tests {
             let (tx, rx) = crossbeam_channel::unbounded();
             let mut pending = vec![numlock_on_key(KeyCode::Numpad1, "1")];
             let drain = deliver_pending_raw_keys(
-                &mut pending,
+                RawKeyQueue::new(&mut pending, &mut HeldKeys::default()),
                 suppression,
                 &tx,
                 &snap,
@@ -11316,7 +11349,7 @@ mod shift_override_input_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
         (
@@ -12004,7 +12037,7 @@ mod middle_click_paste_input_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
         Frame {
@@ -12336,7 +12369,7 @@ mod program_status_ack_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
         (
@@ -12467,7 +12500,7 @@ mod event_log_tests {
                 carry: InputCarryState {
                     last_reported_mouse_pos: None,
                     scroll_amount: 0.0,
-                    bound_keys: Vec::new(),
+                    held_keys: HeldKeys::default(),
                 },
             });
         })
@@ -12698,7 +12731,7 @@ mod prompt_click_input_tests {
                 carry: InputCarryState {
                     last_reported_mouse_pos: None,
                     scroll_amount: 0.0,
-                    bound_keys: Vec::new(),
+                    held_keys: HeldKeys::default(),
                 },
             });
 
@@ -13150,7 +13183,7 @@ mod reported_press_input_tests {
             carry: InputCarryState {
                 last_reported_mouse_pos: None,
                 scroll_amount: 0.0,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             },
         });
         input_rx

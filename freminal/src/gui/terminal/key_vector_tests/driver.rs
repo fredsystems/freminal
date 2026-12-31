@@ -47,6 +47,7 @@ use freminal_windowing::{KeyRecord, RawKeyEvent, SideModifiers};
 use super::emission::{Delivery, deliver};
 use crate::gui::panes::PaneLife;
 use crate::gui::terminal::alt_text::HostPlatform;
+use crate::gui::terminal::held_keys::HeldKeys;
 use crate::gui::terminal::input::{
     InputCarryState, PaneFocus, WriteInputParams, drain_pending_raw_keys, write_input_to_terminal,
 };
@@ -161,7 +162,7 @@ fn frame(
         carry: InputCarryState {
             last_reported_mouse_pos: None,
             scroll_amount: 0.0,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         },
     });
     (sent_bytes(&input_rx), view_state)

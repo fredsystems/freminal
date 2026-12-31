@@ -1571,6 +1571,7 @@ dependencies = [
  "lz4_flex",
  "proptest",
  "regex",
+ "rustc-hash",
  "test-log",
 ]
 

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use conv2::{ApproxFrom as _, ConvUtil as _};
 use freminal_common::buffer_states::modes::theme::ColorScheme;
+use freminal_common::buffer_states::url_detection::UrlDetection;
 use freminal_common::config::PaneTitleBar;
 use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_common::term_name::{TermName, TermPlatform};
@@ -159,7 +160,7 @@ impl FreminalGui {
     pub(super) fn pane_initial_state(&self, theme: EffectiveTheme) -> pty::PtyTabInitialState {
         pty::PtyTabInitialState {
             theme: theme.palette,
-            auto_detect_urls: self.config.ui.auto_detect_urls,
+            url_detection: UrlDetection::from_config(&self.config.ui),
             cursor_style: freminal_common::cursor::CursorVisualStyle::from_config(
                 &self.config.cursor.shape,
                 self.config.cursor.blink,
@@ -635,6 +636,7 @@ mod tests {
     use crate::gui::host_capabilities::host_capabilities;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::buffer_states::modes::theme::ColorScheme;
+    use freminal_common::buffer_states::url_detection::UrlDetection;
     use freminal_common::buffer_states::word_characters::WordCharacterSet;
     use freminal_common::config::{
         Config, CursorShapeConfig, FileTransferPassword, KittyFileTransferPolicy, ThemeMode,
@@ -665,7 +667,7 @@ mod tests {
 
         assert_eq!(seed.theme.name, "Solarized Light");
         assert_eq!(seed.color_scheme, ColorScheme::Light);
-        assert_eq!(seed.auto_detect_urls, config.ui.auto_detect_urls);
+        assert_eq!(seed.url_detection, UrlDetection::from_config(&config.ui));
         assert_eq!(
             seed.cursor_style,
             CursorVisualStyle::VerticalLineCursorSteady

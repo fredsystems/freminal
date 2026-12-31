@@ -38,7 +38,14 @@
 //! fixtures do) takes the same steps through [`build_key_event_from_egui`].
 //! Every other kind of event is left to the caller.
 //!
+//! Before any of that, the record of a key the program never saw pressed is
+//! dropped: see [`HeldKeys`].
+//!
 //! A repeat is dropped while DECARM is not set, whatever key it is.
+//!
+//! Once a shortcut has handed the keyboard on ([`KeyInput::hand_on`]), the
+//! rest of the frame's keys run no action, and only the release of a key the
+//! program saw go down is still sent: see [`super::keyboard_handoff`].
 //!
 //! A pane whose child has ended (a held pane) has nobody to read a key. Every
 //! key that would be sent to it, from any of the paths above, goes through
@@ -73,9 +80,11 @@ use crate::gui::panes::{PaneId, PaneInputGate, PaneLife};
 use crate::gui::tabs::Tab;
 
 use super::alt_text::HostPlatform;
+use super::held_keys::{HandedOnPress, HeldKeys, KeyAdmission};
 use super::input::{egui_key_to_binding_key, egui_mods_to_binding_mods, payload_bytes};
 use super::key_event_builder::{build_key_event, build_key_event_from_egui, build_pure_text_event};
 use super::key_identity::KeyIdentityTable;
+use super::keyboard_handoff::{HandedOn, KeyReading};
 
 /// What the keyboard path did with one event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,12 +101,12 @@ pub(super) enum KeyOutcome {
     /// close.
     ClosesHeldPane,
     /// The event produced no bytes: it was consumed with its record's first
-    /// event, a bound key's release, a dropped repeat, or a key the encoder
-    /// has nothing to say about.
+    /// event, the repeat or release of a key the program never saw pressed, a
+    /// dropped repeat, or a key the encoder has nothing to say about.
     Dropped,
 }
 
-/// What the keyboard path reads for one frame, and the bound keys it carries
+/// What the keyboard path reads for one frame, and the held keys it carries
 /// from frame to frame.
 pub(super) struct KeyInput<'a> {
     /// The frame's egui events.
@@ -122,8 +131,8 @@ pub(super) struct KeyInput<'a> {
     /// The pane's life: a key meant for a held pane's ended child closes the
     /// pane instead of being sent.
     pub(super) pane_life: &'a mut PaneLife,
-    /// The keys whose press was a binding and whose release has not arrived.
-    pub(super) bound_keys: Vec<PhysicalKey>,
+    /// The keys that are down whose press the program never saw.
+    pub(super) held_keys: HeldKeys,
 }
 
 impl KeyInput<'_> {
@@ -132,6 +141,20 @@ impl KeyInput<'_> {
         let Some(event) = self.events.get(index) else {
             return KeyOutcome::NotKeyboard;
         };
+        if self.held_keys.has_handed_on() {
+            // A paste and an input method's event are keyboard input too,
+            // though neither is a key.
+            return match event {
+                Event::Key { .. }
+                | Event::Text(_)
+                | Event::Copy
+                | Event::Cut
+                | Event::Paste(_)
+                | Event::PasteImage(_)
+                | Event::Ime(_) => self.handle_handed_on(index, event),
+                _ => KeyOutcome::NotKeyboard,
+            };
+        }
         let keyboard = match event {
             Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut => true,
             // A paste is never part of a keystroke: the windowing layer
@@ -147,15 +170,78 @@ impl KeyInput<'_> {
         }
     }
 
-    /// Forget the keys whose press was bound: the release of a key held while
-    /// the window lost focus goes to another window.
-    pub(super) fn forget_bound_keys(&mut self) {
-        self.bound_keys.clear();
+    /// Forget the held keys: the release of a key held while the window lost
+    /// focus goes to another window.
+    pub(super) fn forget_held_keys(&mut self) {
+        self.held_keys.forget_all();
     }
 
-    /// The bound keys still awaiting their release.
-    pub(super) fn into_bound_keys(self) -> Vec<PhysicalKey> {
-        self.bound_keys
+    /// The shortcut read at `events[index]` handed the keyboard on: see
+    /// [`super::keyboard_handoff`] for what becomes of the rest of the frame.
+    pub(super) fn hand_on(&mut self, index: usize) {
+        let shortcut_key = self
+            .identities
+            .identity_at(index)
+            .map(|identity| identity.record().physical_key);
+        self.held_keys.hand_on(HandedOn::new(
+            index,
+            shortcut_key,
+            KeyReading {
+                platform: self.platform,
+                option_policy: self.option_policy,
+            },
+        ));
+    }
+
+    /// The held keys still awaiting their release.
+    pub(super) fn into_held_keys(self) -> HeldKeys {
+        self.held_keys
+    }
+
+    /// A keyboard event after the keyboard was handed on. The release of a
+    /// key the program saw go down is sent; a press is kept from the program
+    /// and the binding map, and noted for its text.
+    fn handle_handed_on(&mut self, index: usize, event: &Event) -> KeyOutcome {
+        let identities = self.identities;
+        let Some(record_index) = identities.record_index_at(index) else {
+            if let Some(handed_on) = self.held_keys.handed_on_mut() {
+                handed_on.note_unrecorded(index, event);
+            }
+            return KeyOutcome::Dropped;
+        };
+        if identities.events_of_record(record_index).next() != Some(index) {
+            return KeyOutcome::Dropped;
+        }
+        let Some(identity) = identities.identity_at(index) else {
+            return KeyOutcome::Dropped;
+        };
+        let record = identity.record();
+        let sides = identities.sides_at(index);
+        if record.transition == KeyTransition::Release {
+            return match self.held_keys.admit(record) {
+                KeyAdmission::Admitted => {
+                    self.encode_and_send(record, sides, KeyName::Event(event))
+                }
+                KeyAdmission::Dropped => KeyOutcome::Dropped,
+            };
+        }
+        let events = self.events;
+        let own = || {
+            identities
+                .events_of_record(record_index)
+                .filter_map(|i| events.get(i))
+        };
+        let bound = own().find_map(|event| self.bound_action(event));
+        let text = own().find_map(|event| match event {
+            Event::Text(text) => Some(text.as_str()),
+            _ => None,
+        });
+        if self.held_keys.withhold_handed_on(record, None) == HandedOnPress::Noted
+            && let Some(handed_on) = self.held_keys.handed_on_mut()
+        {
+            handed_on.note_press(index, record, sides, bound, text);
+        }
+        KeyOutcome::Dropped
     }
 
     /// An event that belongs to a record: acted on at the record's first
@@ -169,22 +255,16 @@ impl KeyInput<'_> {
             return KeyOutcome::Dropped;
         };
         let record = identity.record();
-        match record.transition {
-            KeyTransition::Release => {
-                if self.forget_bound_key(record) {
-                    return KeyOutcome::Dropped;
-                }
-            }
-            KeyTransition::Press => {
-                let bound = identities
-                    .events_of_record(record_index)
-                    .find_map(|i| self.events.get(i).and_then(|e| self.bound_action(e)));
-                if let Some(action) = bound {
-                    if !self.bound_keys.contains(&record.physical_key) {
-                        self.bound_keys.push(record.physical_key);
-                    }
-                    return KeyOutcome::Bound(action);
-                }
+        if self.held_keys.admit(record) == KeyAdmission::Dropped {
+            return KeyOutcome::Dropped;
+        }
+        if record.transition == KeyTransition::Press {
+            let bound = identities
+                .events_of_record(record_index)
+                .find_map(|i| self.events.get(i).and_then(|e| self.bound_action(e)));
+            if let Some(action) = bound {
+                self.held_keys.bind(record.physical_key);
+                return KeyOutcome::Bound(action);
             }
         }
         self.encode_and_send(record, identities.sides_at(index), KeyName::Event(event))
@@ -201,6 +281,15 @@ impl KeyInput<'_> {
         let identities = self.identities;
         let mut outcome = KeyOutcome::Dropped;
         for record in identities.unemitted_at(position) {
+            // After a handoff a press is only noted; a release goes on.
+            if record.transition == KeyTransition::Press && self.held_keys.has_handed_on() {
+                if self.held_keys.withhold_handed_on(record, None) == HandedOnPress::Noted
+                    && let Some(handed_on) = self.held_keys.handed_on_mut()
+                {
+                    handed_on.note_eventless(record, position);
+                }
+                continue;
+            }
             match self.handle_unemitted_record(record) {
                 KeyOutcome::Sent => outcome = KeyOutcome::Sent,
                 KeyOutcome::ClosesHeldPane if outcome == KeyOutcome::Dropped => {
@@ -223,24 +312,10 @@ impl KeyInput<'_> {
         {
             return KeyOutcome::Dropped;
         }
-        if record.transition == KeyTransition::Release && self.forget_bound_key(record) {
+        if self.held_keys.admit(record) == KeyAdmission::Dropped {
             return KeyOutcome::Dropped;
         }
         self.encode_and_send(record, record.sides, KeyName::Record(record))
-    }
-
-    /// Forget the bound press of `record`'s key, and say whether there was one:
-    /// the release of a bound key is not forwarded.
-    fn forget_bound_key(&mut self, record: &KeyRecord) -> bool {
-        let Some(held) = self
-            .bound_keys
-            .iter()
-            .position(|key| *key == record.physical_key)
-        else {
-            return false;
-        };
-        self.bound_keys.swap_remove(held);
-        true
     }
 
     /// Describe `record` as a key event under `sides`, falling back to its text
@@ -372,7 +447,7 @@ pub(super) const fn encode_modes_for_pane(snap: &TerminalSnapshot, life: PaneLif
 /// Lock keys count with the modifiers because they change state rather than
 /// type: pressing one produces no text for the program, as kitty also treats
 /// them.
-const fn is_modifier_or_lock_key(key: &KeyId) -> bool {
+pub(super) const fn is_modifier_or_lock_key(key: &KeyId) -> bool {
     matches!(
         key,
         KeyId::Functional(
@@ -772,7 +847,7 @@ mod tests {
         modes: EncodeModes,
         repeat_characters: Decarm,
         frame_modifiers: Modifiers,
-        bound_keys: Vec<PhysicalKey>,
+        held_keys: HeldKeys,
         life: PaneLife,
     }
 
@@ -786,7 +861,7 @@ mod tests {
                 modes: EncodeModes::from_snapshot(&TerminalSnapshot::empty()),
                 repeat_characters: Decarm::RepeatKey,
                 frame_modifiers: Modifiers::NONE,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
                 life: PaneLife::Running,
             }
         }
@@ -829,10 +904,10 @@ mod tests {
                 platform: HostPlatform::Other,
                 option_policy: MacosOptionAsAlt::None,
                 pane_life: &mut life,
-                bound_keys: std::mem::take(&mut self.bound_keys),
+                held_keys: std::mem::take(&mut self.held_keys),
             };
             let outcomes = run_frame(&mut input, self.events.len());
-            self.bound_keys = input.into_bound_keys();
+            self.held_keys = input.into_held_keys();
             self.life = life;
             let sent = rx
                 .try_iter()
@@ -1125,7 +1200,7 @@ mod tests {
         assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::Paste)]);
         assert_eq!(sent, Vec::<Vec<u8>>::new());
         assert_eq!(
-            harness.bound_keys,
+            harness.held_keys.bound_keys(),
             vec![PhysicalKey::Code(KeyCode::KeyV)],
             "the key is remembered so its release is not forwarded"
         );
@@ -1168,7 +1243,7 @@ mod tests {
             vec![KeyOutcome::Bound(KeyAction::Paste), KeyOutcome::Dropped]
         );
         assert_eq!(sent, Vec::<Vec<u8>>::new());
-        assert_eq!(harness.bound_keys, Vec::<PhysicalKey>::new());
+        assert_eq!(harness.held_keys, HeldKeys::default());
     }
 
     #[test]
@@ -1290,7 +1365,7 @@ mod tests {
         );
         assert_eq!(sent, Vec::<Vec<u8>>::new());
         assert_eq!(
-            harness.bound_keys,
+            harness.held_keys.bound_keys(),
             Vec::<PhysicalKey>::new(),
             "the release forgets the key"
         );
@@ -1309,10 +1384,16 @@ mod tests {
         let mut harness = Harness::new(events, vec![a_record(ALT_SIDES, 0, 1)])
             .bound(bind(alt_a(), KeyAction::NextTab));
         let _ = harness.run();
-        assert_eq!(harness.bound_keys, vec![PhysicalKey::Code(KeyCode::KeyA)]);
+        assert_eq!(
+            harness.held_keys.bound_keys(),
+            [PhysicalKey::Code(KeyCode::KeyA)]
+        );
         // The same key pressed again (a repeat) is not remembered twice.
         let _ = harness.run();
-        assert_eq!(harness.bound_keys, vec![PhysicalKey::Code(KeyCode::KeyA)]);
+        assert_eq!(
+            harness.held_keys.bound_keys(),
+            [PhysicalKey::Code(KeyCode::KeyA)]
+        );
     }
 
     #[test]
@@ -1320,7 +1401,7 @@ mod tests {
         let mut harness = press_then_release(ALT)
             .flags(2 | 8)
             .bound(bind(alt_a(), KeyAction::NextTab));
-        harness.bound_keys = vec![PhysicalKey::Code(KeyCode::KeyA)];
+        harness.held_keys = HeldKeys::with_bound(vec![PhysicalKey::Code(KeyCode::KeyA)]);
         let tx = crossbeam_channel::unbounded().0;
         let mut input = KeyInput {
             events: &harness.events,
@@ -1335,10 +1416,34 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut PaneLife::Running,
-            bound_keys: std::mem::take(&mut harness.bound_keys),
+            held_keys: std::mem::take(&mut harness.held_keys),
         };
-        input.forget_bound_keys();
-        assert_eq!(input.into_bound_keys(), Vec::<PhysicalKey>::new());
+        input.forget_held_keys();
+        assert_eq!(input.into_held_keys(), HeldKeys::default());
+    }
+
+    #[test]
+    fn a_withheld_key_with_no_event_is_not_sent_repeating_or_released() {
+        let hyper = |transition, repeat| {
+            let mut hyper = hyper_press(0);
+            hyper.transition = transition;
+            hyper.repeat = repeat;
+            hyper
+        };
+        let records = vec![
+            hyper(KeyTransition::Press, KeyRepeat::Repeat),
+            hyper(KeyTransition::Release, KeyRepeat::First),
+        ];
+        // All keys as escape codes, with event types: both would be sent.
+        let mut sent_normally = Harness::new(Vec::new(), records.clone()).flags(2 | 8);
+        assert_eq!(sent_normally.run().1.len(), 2, "setup");
+
+        let mut harness = Harness::new(Vec::new(), records).flags(2 | 8);
+        harness
+            .held_keys
+            .withhold(&hyper(KeyTransition::Press, KeyRepeat::First));
+        assert_eq!(harness.run().1, Vec::<Vec<u8>>::new());
+        assert_eq!(harness.held_keys, HeldKeys::default());
     }
 
     /// A press of `a` that is a repeat, as the windowing layer records it.
@@ -1445,7 +1550,7 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut PaneLife::Running,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         };
         let _ = input.handle(0);
         let _ = input.handle(1);
@@ -1553,7 +1658,7 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut PaneLife::Running,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         };
         let _ = input.handle(0);
         let _ = input.handle(1);
@@ -1663,7 +1768,7 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut PaneLife::Running,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         };
         let _ = run_frame(&mut input, harness.events.len());
         drop(input);
@@ -1931,7 +2036,7 @@ mod tests {
         harness = harness.flags(8);
         let (_, sent) = harness.run();
         assert_eq!(sent, vec![b"\x1b[97;3u".to_vec()]);
-        assert_eq!(harness.bound_keys, Vec::<PhysicalKey>::new());
+        assert_eq!(harness.held_keys, HeldKeys::default());
     }
 
     #[test]
@@ -2006,7 +2111,7 @@ mod tests {
                 platform: HostPlatform::Other,
                 option_policy: MacosOptionAsAlt::None,
                 pane_life: &mut PaneLife::Running,
-                bound_keys: Vec::new(),
+                held_keys: HeldKeys::default(),
             };
             assert_eq!(
                 input.handle_unemitted(position),
@@ -2036,7 +2141,7 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut PaneLife::Running,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         };
         let _ = input.handle_unemitted(0);
         let received: Vec<_> = other_rx.try_iter().collect();
@@ -2456,7 +2561,7 @@ mod tests {
             platform: HostPlatform::Other,
             option_policy: MacosOptionAsAlt::None,
             pane_life: &mut life,
-            bound_keys: Vec::new(),
+            held_keys: HeldKeys::default(),
         };
         assert_eq!(input.handle_unemitted(0), KeyOutcome::ClosesHeldPane);
         drop(input);

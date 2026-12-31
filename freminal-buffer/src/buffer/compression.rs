@@ -264,10 +264,10 @@ impl Buffer {
             return false;
         }
 
-        // Validate every row up front and collect its `CompactRow` (cloned,
+        // Validate every row up front and collect its `CompactRow` (borrowed,
         // not decompacted) before mutating anything, so a precondition
         // failure partway through never leaves the buffer half-compressed.
-        let mut compact_rows: Vec<CompactRow> = Vec::with_capacity(count);
+        let mut compact_rows: Vec<&CompactRow> = Vec::with_capacity(count);
         for row in &self.rows[start..end] {
             if row.is_evicted() {
                 return false;
@@ -275,10 +275,10 @@ impl Buffer {
             let Some(compact) = row.as_compact() else {
                 return false;
             };
-            compact_rows.push(compact.clone());
+            compact_rows.push(compact);
         }
 
-        let block = CompressedBlock::from_rows(&compact_rows);
+        let mut block = CompressedBlock::from_rows(&compact_rows);
         let block_id = BlockId::new(self.next_block_id);
         // Practically unreachable (would require ~4 billion compressions in
         // one buffer's lifetime); saturate rather than wrap so an id is
@@ -300,6 +300,8 @@ impl Buffer {
             live_rows = live_rows.saturating_add(1);
         }
 
+        // The rows' own storage is gone, so a link still held elsewhere is not theirs.
+        block.pack_links();
         self.blocks.insert(block_id, BlockSlot { block, live_rows });
 
         // The references and the slot were created together, `count` of each.

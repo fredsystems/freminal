@@ -3978,7 +3978,7 @@ impl FreminalGui {
                     // intercepted keys cannot bypass the overlay or leak
                     // during a resize.
                     let drained = crate::gui::terminal::input::deliver_pending_raw_keys(
-                        &mut win.pending_raw_keys,
+                        win.terminal_widget.raw_key_queue(&mut win.pending_raw_keys),
                         pane.render_cache.raw_key_suppression(&pane.view_state),
                         &pane.input_tx,
                         &pane_snap,
