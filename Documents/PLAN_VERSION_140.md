@@ -8832,6 +8832,11 @@ Deliverable: the workflow; a run of the changed shell on made-up logs for each o
 
 Verification: the four cases here, then the first nightly run after the merge.
 
+**Done (2026-12-31), except for the first nightly run.** The committed scripts were run on twenty made-up nights, with
+stand-ins for `gh` and `nix` and the real `fuzz-report`; the way Actions itself treats a failed step was imitated. The
+fetch and the judging come after the corpus push, so that a slow download cannot cost the corpus. Only runs of `main`
+are compared with.
+
 Prohibitions: the pull and push steps keep the only token for the corpus; the trigger stays `workflow_dispatch` alone.
 
 #### 276.6 — The nightly build time (269.C6)

@@ -39,6 +39,23 @@
 #     the fragments in the run summary and the tracking issue, under a size
 #     cap; the artifact has all of them.
 #
+# JUDGING THE RUN. A target that crashes is reported; a target that was never
+# fuzzed looks like one that found nothing. So the fuzz step's output is also
+# kept in a file, and after the corpus push `cargo xtask fuzz-report` judges it
+# against the fuzz targets and the previous run's log (`Fetch the previous run's
+# log`, `Judge the run`):
+#   * NOT FUZZED (never started, or finished no job): an error annotation, and
+#     the job fails in its last step, after the corpus is pushed and the
+#     findings are reported. Nothing was tested, so it must not pass.
+#   * DOUBTFUL (mostly loading its corpus, ended early, or coverage lower than
+#     the previous run's): a warning annotation, a line in the run summary and
+#     one in the tracking issue, once for each new line. The job passes. A
+#     corpus that has grown or a late start can cause this, and red nights that
+#     are normal stop being read.
+#   * The run cannot be judged: the job fails, or the check could stop running
+#     with nobody told.
+# Findings change none of this.
+#
 # SECURITY: this workflow must NEVER be triggered by `pull_request` or
 # `pull_request_target`. The repository is public and the job runs on a
 # self-hosted runner, so any trigger that can execute fork-controlled code
@@ -133,6 +150,8 @@ jobs:
     runs-on: [self-hosted, Linux, freminal-fuzz]
     timeout-minutes: 300
     permissions:
+      # `actions: read` is for reading the previous run's log.
+      actions: read
       contents: read
       issues: write
     steps:
@@ -322,8 +341,11 @@ jobs:
           : > "${RUNNER_TEMP}/infra-failures.txt"
           : > "${RUNNER_TEMP}/worker-detector.txt"
           rm -f "${RUNNER_TEMP}/findings.md" "${RUNNER_TEMP}/findings-names.txt" \
-            "${RUNNER_TEMP}/findings-new.txt"
+            "${RUNNER_TEMP}/findings-new.txt" "${RUNNER_TEMP}/fuzz-step.log"
 
+          # Both streams are also kept for `Judge the run`: libFuzzer writes its
+          # stats lines to standard error. `pipefail` keeps the status of the
+          # fuzzing, not that of `tee`.
           # shellcheck disable=SC2016 # single quotes are intentional: the script expands in the inner bash
           nix develop .#fuzz --command bash -e -c '
             set -euo pipefail
@@ -430,7 +452,7 @@ jobs:
               fi
               echo "| ${t} | ${n} |" >> "${RUNNER_TEMP}/findings.md"
             done
-          '
+          ' 2>&1 | tee "${RUNNER_TEMP}/fuzz-step.log"
 
       # Lists the findings the tracking issue has not been told about (the same
       # test as the sync step below), so the replay can spend its limited slots
@@ -558,6 +580,80 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/tmp"
           export TMPDIR="${RUNNER_TEMP}/tmp"
           nix develop .#fuzz --command cargo xtask fuzz-corpus push --sandbox none
+
+      # The log of the last run that fuzzed, to compare coverage with (see
+      # JUDGING THE RUN). The newest five completed runs of `main` are tried,
+      # because a night the window step skipped holds no fuzz group. Best effort: with no
+      # file, the report says that coverage was not compared. It runs after the
+      # push so that a slow download cannot cost the corpus.
+      #
+      # The token is for `gh` only: no nix, cargo or xtask runs here.
+      - name: Fetch the previous run's log
+        if: ${{ !cancelled() && steps.window.outputs.skip != 'true' && steps.pull.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          previous="${RUNNER_TEMP}/previous-run.log"
+          partial="${previous}.partial"
+          rm -f "${previous}" "${partial}"
+
+          # One more than is tried, in case this run is listed.
+          ids="$(gh run list --workflow fuzz-nightly.yml --branch main --status completed \
+            --limit 6 --json databaseId --jq '.[].databaseId')"
+          tried=0
+          while IFS= read -r id; do
+            case "${id}" in
+              '' | *[!0-9]*) continue ;;
+            esac
+            if [ "${id}" = "${RUN_ID}" ] || [ "${tried}" -ge 5 ]; then
+              continue
+            fi
+            tried=$((tried + 1))
+            # Written whole: a failed download leaves no file to compare with.
+            if gh run view "${id}" --log > "${partial}" \
+              && grep -qE '##\[group\]fuzz [a-z0-9_]+ \([0-9]+ min\)' "${partial}"; then
+              mv "${partial}" "${previous}"
+              echo "comparing with run ${id}"
+              exit 0
+            fi
+          done <<< "${ids}"
+          rm -f "${partial}"
+          echo "::notice::no earlier run with a fuzz log among the last ${tried}; coverage is not compared"
+
+      # See JUDGING THE RUN. No secrets: this runs cargo and xtask.
+      - name: Judge the run
+        if: ${{ !cancelled() && steps.window.outputs.skip != 'true' && steps.pull.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+
+          not_fuzzed="${RUNNER_TEMP}/not-fuzzed.txt"
+          doubtful="${RUNNER_TEMP}/doubtful.txt"
+          report="${RUNNER_TEMP}/judgement.md"
+          rm -f "${not_fuzzed}" "${doubtful}" "${report}"
+
+          if ! nix develop .#fuzz --command cargo xtask fuzz-report \
+            --step-log "${RUNNER_TEMP}/fuzz-step.log" \
+            --previous "${RUNNER_TEMP}/previous-run.log" \
+            --not-fuzzed "${not_fuzzed}" \
+            --doubtful "${doubtful}" > "${report}" \
+            || [ ! -f "${not_fuzzed}" ] || [ ! -f "${doubtful}" ]; then
+            echo "::error::the run could not be judged, so it is not known what was fuzzed"
+            exit 1
+          fi
+          cat "${report}" >> "${GITHUB_STEP_SUMMARY}"
+
+          while IFS= read -r line; do
+            echo "::error::${line}"
+          done < "${not_fuzzed}"
+          while IFS= read -r line; do
+            echo "::warning::${line}"
+          done < "${doubtful}"
 
       # The summary lists the targets whose fork jobs did not go through the
       # worker (see CRASH DETAILS) and quotes the replay fragment of every
@@ -776,9 +872,82 @@ jobs:
             gh issue comment "${number}" --body-file "${RUNNER_TEMP}/body.md"
           fi
 
-      - name: Fail on infrastructure failures
+      # The doubtful targets (see JUDGING THE RUN), each posted once: a line the
+      # open issue already has as a line of its own is left out. It runs after
+      # the sync step so that an issue created tonight is used; the list is
+      # therefore not filtered with `--search`, whose index lags behind a new
+      # issue.
+      - name: Report doubtful targets
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ISSUE_TITLE: "Fuzzing: findings from nightly run"
         run: |
+          set -euo pipefail
+
+          doubtful="${RUNNER_TEMP}/doubtful.txt"
+          if [ ! -s "${doubtful}" ]; then
+            echo "No doubtful targets."
+            exit 0
+          fi
+
+          number="$(
+            gh issue list --state open --limit 500 --json number,title \
+              | jq -r --arg title "${ISSUE_TITLE}" \
+                '[.[] | select(.title == $title)] | first | .number // empty'
+          )"
+          known="${RUNNER_TEMP}/known-issue-text-doubtful.txt"
+          : > "${known}"
+          if [ -n "${number}" ]; then
+            gh issue view "${number}" --json body,comments \
+              --jq '.body, (.comments[].body)' | tr -d '\r' > "${known}"
+          fi
+
+          # Only lines of the shape `fuzz-report` writes are posted.
+          line_re='^[a-z0-9_]{1,64} [a-z ]{1,100}$'
+          new="${RUNNER_TEMP}/doubtful-new.txt"
+          : > "${new}"
+          while IFS= read -r line; do
+            if ! grep -qxF -e "${line}" "${known}"; then
+              echo "${line}" >> "${new}"
+            fi
+          done < <(LC_ALL=C grep -E "${line_re}" "${doubtful}" || true)
+          if [ ! -s "${new}" ]; then
+            echo "Nothing new about doubtful targets."
+            exit 0
+          fi
+
+          body="${RUNNER_TEMP}/doubtful-body.md"
+          {
+            echo "The nightly fuzz run is in doubt for:"
+            echo
+            cat "${new}"
+            echo
+            echo "Run: ${RUN_URL}"
+          } > "${body}"
+          if [ -z "${number}" ]; then
+            gh issue create --title "${ISSUE_TITLE}" --body-file "${body}"
+          else
+            gh issue comment "${number}" --body-file "${body}"
+          fi
+
+      # The job's result. It runs whatever failed before it, so that every
+      # reason is printed; a night the window step skipped has none. Findings and
+      # doubtful targets do not change it.
+      - name: Fail on infrastructure failures
+        if: ${{ !cancelled() && steps.window.outputs.skip != 'true' }}
+        run: |
+          set -euo pipefail
+
+          result=0
           if [ -s "${RUNNER_TEMP}/infra-failures.txt" ]; then
             echo "::error::infrastructure failures recorded for: $(tr '\n' ' ' < "${RUNNER_TEMP}/infra-failures.txt")"
-            exit 1
+            result=1
           fi
+          if [ -s "${RUNNER_TEMP}/not-fuzzed.txt" ]; then
+            echo "::error::not fuzzed: $(cut -d ' ' -f 1 "${RUNNER_TEMP}/not-fuzzed.txt" | tr '\n' ' ')"
+            result=1
+          fi
+          exit "${result}"

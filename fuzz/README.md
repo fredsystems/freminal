@@ -703,6 +703,7 @@ line without figures, each starting with the target's name:
 Both files are written even when empty. The exit code says only whether the
 report could be made: it is not zero when the step log cannot be read or holds
 no target, or a list cannot be written, and nothing the report says changes it.
+The nightly run does this itself (see below), so nobody has to remember to.
 
 **Temporary files.** The fuzz and push steps point `TMPDIR` at `$RUNNER_TEMP/tmp`,
 which is on the runner unit's tmpfs. Otherwise libFuzzer's fork and merge
@@ -758,6 +759,23 @@ through the `xtask` worker is
 named in a warning in the run summary and the issue.
 Infrastructure failures (build errors, missing tools, interrupted runs) fail the
 job without aborting the remaining targets.
+
+After the corpus push, the run judges itself: `fuzz-report --step-log` reads the
+fuzz step's output, with the log of the newest completed run of `main` that fuzzed
+as `--previous` (fetched with `gh`, which is what `actions: read` is for; a skipped
+night is passed over), and its report goes into the run summary.
+
+| What it finds | The job | Where it is said |
+| --- | --- | --- |
+| A target not fuzzed: never started, or no job finished | fails, at the end | error annotation, summary |
+| A target in doubt: mostly loading, ended early, coverage lower | passes | warning annotation, summary, tracking issue |
+| The run cannot be judged | fails | error annotation |
+| Findings | unchanged by them | summary, artifact, tracking issue |
+
+A grown corpus or a late start can put a target in doubt, so doubt does not fail
+the job: red nights that are normal stop being read. The issue is told once for
+each new line, not every night. Not fuzzed means nothing was tested, which a
+passing job would hide.
 
 ## Adding a new target
 
