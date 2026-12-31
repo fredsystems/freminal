@@ -4066,6 +4066,12 @@ All by the orchestrator, 2026-12-30.
   because each reads only as far as `R96.32` allows (126 characters at 150 points). **Do not "fix" this by reading
   on:** that is the unbounded work a program could drive, which the bound exists to prevent. The same holds for
   spaces, which fill the bar: at 150 points the 64th character is the last that can decide.
+- **`R96.36`** — the two edge cases of `R96.35`: a title longer than its bar reads with nothing visible in what was
+  read, which showed as `…` alone, falls back to the folder, and so does a title of only spaces.
+- **`R96.37`** — the counts after `R96.35` are accepted. That the counts drift with no change to the code is recorded as
+  proof that they do, not as the cause of the rises in `R96.33`, which stay untraced.
+- **`R96.38`** — the folder's name is cached and searched for by bytes, in this task (`96.C10`). The comparison stays
+  bounded, and what the change leaves is stated as measured.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -4146,7 +4152,7 @@ Each new test is shown to fail with the code it covers broken.
    **Not covered by a test:** the lines of `update()` that paint the bars, choose the focused one, place the
    label and act on the press, for the reason given under 96.4. The hands-on steps check them.
 7. **96.7 — Close-out.** Callgrind comparison, `docs/`, changelog, hands-on steps, whole-branch review.
-   **Done.** It also fixed `96.C5` to `96.C9` and bounded the cleaning of a title (`R96.32`). The whole-branch review
+   **Done.** It also fixed `96.C5` to `96.C10` and bounded the cleaning of a title (`R96.32`). The whole-branch review
    made twelve findings. One named an assertion that is not there; the rest are fixed, a title with nothing
    visible in it as `R96.35` rules. **One would have failed
    CI: `cargo xtask check-docs` was missing from every verification run of this task until then**, so runs reported
@@ -4159,29 +4165,37 @@ benchmarks cover pane geometry and redraw decisions only, and no whole-frame ins
 nothing here says what share of a frame it is (`R96.30`). A percentage below is of a small benchmark, not of a
 frame. The 181-frame comparison under `96.C8` is about how many redraws are asked for, not what one costs.
 
-Callgrind instructions for one pass, `main` at `3fd3ae8f` against the finished branch. Two figures are two runs.
+Callgrind instructions for one pass, `main` at `3fd3ae8f` against the finished branch. Two figures are two runs. The
+`pane_frame` figures of the branch are the median of ten runs with their range, because single runs differ by more
+than what they were used to compare.
 `main` has no four-pane benchmark: its `pane_frame` column comes from this branch's benchmark added to a
 scratch copy of `main`.
 
-| Benchmark                                  | `main`                | `split` (default)     | Change                     |
-| ------------------------------------------ | --------------------- | --------------------- | -------------------------- |
-| `pane_frame`, four panes, nothing changed  | 2,319                 | 3,869 / 3,954         | about +1,590 (+69%)        |
-| `pane_frame`, an inactive title changed    | 2,319                 | 5,215 / 4,817         | about +2,700 (+116%)       |
-| `pane_frame`, four blank titles, steady    | 2,875 / 2,845         | 9,735 / 8,776         | about +6,400 (+224%)       |
-| `steady/16x4`, 60 hidden panes             | 17,261                | 20,777                | +3,516 (+20%)              |
-| `active_grid/4`                            | 1,187                 | 1,400                 | +213 (+18%)                |
-| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,539,038 / 6,538,785 | about +446,000 (+7%)       |
-| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,593                 | +61 to +69 (+4% to +5%)    |
+| Benchmark                                    | `main`                | `split` (default)            | Change                  |
+| -------------------------------------------- | --------------------- | ---------------------------- | ----------------------- |
+| `pane_frame`, four panes, nothing changed    | 2,319                 | 3,846 (3,545 to 4,568)       | +1,527 (+66%)           |
+| `pane_frame`, an inactive title changed      | 2,319                 | 5,038 (4,631 to 5,509)       | +2,719 (+117%)          |
+| `pane_frame`, four ordinary folders, steady  | 2,336                 | 5,048 (4,461 to 5,801)       | +2,712 (+116%)          |
+| `pane_frame`, four long folders, steady      | 2,319                 | 6,432 (5,794 to 6,983)       | +4,113 (+177%)          |
+| `pane_frame`, four blank long titles, steady | 2,899                 | 7,857 (6,856 to 9,231)       | +4,958 (+171%)          |
+| `pane_frame`, four long folders changing     | 2,310                 | 71,426 (70,794 to 71,816)    | about +69,100           |
+| `pane_frame`, the dearest four changing      | 2,319                 | 229,656 (228,583 to 230,199) | about +227,300          |
+| `steady/16x4`, 60 hidden panes               | 17,261                | 20,776                       | +3,515 (+20%)           |
+| `active_grid/4`                              | 1,187                 | 1,400                        | +213 (+18%)             |
+| `drag`, over 120 frames                      | 6,092,983 / 6,093,014 | 6,538,865 / 6,538,965        | about +446,000 (+7%)    |
+| `stage_chrome_steady_frame`                  | 1,524 / 1,532         | 1,617 / 1,601                | +69 to +93 (+5% to +6%) |
 
-| Benchmark                                  | `main`                | `never`               | Change                     |
-| ------------------------------------------ | --------------------- | --------------------- | -------------------------- |
-| `pane_frame`, four panes, nothing changed  | 2,319                 | 2,704 / 2,734         | +385 / +415 (+17% / +18%)  |
-| `pane_frame`, an inactive title changed    | 2,319                 | 2,658 / 2,655         | +339 / +336 (+15% / +14%)  |
-| `pane_frame`, four blank titles, steady    | 2,875 / 2,845         | 3,296 / 3,339         | +421 / +494 (+15% / +17%)  |
-| `steady/16x4`, 60 hidden panes             | 17,261                | 19,156                | +1,895 (+11%)              |
-| `active_grid/4`                            | 1,187                 | 1,315                 | +128 (+11%)                |
-| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,323,536 / 6,323,554 | about +231,000 (+4%)       |
-| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,609 / 1,601         | +69 to +85 (+5% to +6%)    |
+| Benchmark                                    | `main`                | `never`                | Change               |
+| -------------------------------------------- | --------------------- | ---------------------- | -------------------- |
+| `pane_frame`, four panes, nothing changed    | 2,319                 | 2,874 (2,834 to 2,968) | +555 (+24%)          |
+| `pane_frame`, an inactive title changed      | 2,319                 | 2,871 (2,604 to 2,998) | +552 (+24%)          |
+| `pane_frame`, four ordinary folders, steady  | 2,336                 | 2,894 (2,866 to 2,938) | +558 (+24%)          |
+| `pane_frame`, four long folders, steady      | 2,319                 | 2,712 (2,576 to 2,780) | +393 (+17%)          |
+| `pane_frame`, four blank long titles, steady | 2,899                 | 3,438 (3,416 to 3,506) | +539 (+19%)          |
+| `steady/16x4`, 60 hidden panes               | 17,261                | 19,155                 | +1,894 (+11%)        |
+| `active_grid/4`                              | 1,187                 | 1,315                  | +128 (+11%)          |
+| `drag`, over 120 frames                      | 6,092,983 / 6,093,014 | 6,323,629 / 6,323,622  | about +231,000 (+4%) |
+| `stage_chrome_steady_frame`                  | 1,524 / 1,532         | 1,601                  | +69 to +77 (+5%)     |
 
 `damage_decision`, measured just before the title bound, which it does not run: `unchanged_frame` (231) and
 `cursor_only_*` (297) are the same on both. The other two vary between runs of one binary: `aggregate_mixed_panes`
@@ -4193,13 +4207,15 @@ scratch copy of `main`.
   and 20,776 and about 19,155 after it. The same count has moved by a similar amount before with no change to the
   code that runs there (`R96.17`), which may be code layout again. The drag rose by about 50,000 between the same
   two builds, with no known cause.
-- **What `R96.35` moved.** Four quiet panes rose from 3,626 / 3,647 to 3,869 / 3,954 with `split`, about 70 a pane,
-  although such a pane does no folder work; not traced further. The title figures below rose by about 4,000 and 2,800:
-  each character read is also tested for being visible, and an invisible title now has its folder looked up. The
-  other rows moved no more than two runs of them differ.
-- **A blank title has its own row**, because its pane loads its snapshot and finds its folder on every frame, as a
-  pane with no title at all always has. That is about 1,200 to 1,500 a pane more than a pane with a title. The row's
-  `main` figure is new; every other `main` figure is the one measured before.
+- **A pane that shows its folder costs more than one with a title: read the folder row, not only the first.** `main`
+  has no bars, so this task adds all of it. With an ordinary folder it is about 300 more a pane on every drawn frame
+  than with a title, and about 650 with the longest path compared. It is not nothing, and does not go away on a quiet
+  frame: the snapshot has to be loaded to see whether the path changed, and the path compared.
+- **The attribution given before was wrong.** The blank-title row, about 9,200 before `96.C10`, was put down to the
+  snapshot load and the folder lookup. More than half of its extra was the comparison of four 4,096-byte titles with
+  the last frame's, which has nothing to do with folders and which that row still shows.
+- **The rise of about 70 a quiet pane reported with `R96.35` was not shown to be one.** It is smaller than the spread
+  of ten runs of one binary, and ten runs of the build it was reported for give a median of 3,552.
 - **How far these counts drift by themselves.** Adding only that benchmark to the copy of `main`, and changing nothing
   it measures, moved hidden panes from 17,261 to 17,491 and the drag from about 6,093,000 to 6,133,000. That shows
   drift of this kind happens. It does not show that it is what moved the two counts above.
@@ -4228,8 +4244,15 @@ titles of 4,096 bytes, all four panes changing in one frame, in a window 1,200 p
 - The bound grows with the width of the bar: 63 characters kept at 150 points, 264 at 600. **A bar wider than about
   2,300 points can still read the whole of a title of invisible characters**, by arithmetic.
 - Comparing and copying still take the whole title, so that a change past the visible part is not missed.
-- The folder shown when a pane has no title comes from a program too, and was searched on every frame however long
-  it was. Its last 4,096 bytes are searched now.
+- **The folder comes from a program too, and was worse** (`96.C10`). Its name was searched for a character at a time
+  on every drawn frame, changed or not: 744,495 / 744,163 for four panes with names of 4,095 characters, about
+  185,000 a pane. The limit of 4,096 bytes was no useful bound on a search that dear. Now the name is found again
+  only when the path changes, and the search is of bytes.
+- **What is left of that:** a program that changes a long path for every frame still makes each search run, about
+  17,000 a pane, or 56,000 with the dearest path found (a drive path of invisible characters and then separators).
+- **Only the first byte of a path and its last 4,096 are compared, and must stay all that is.** A reported path can be
+  close to 1 MiB, so comparing the whole of it would be work a program controls, on every frame. Nothing is missed:
+  the name is found from those parts alone.
 - A screen reader is given what the bar is given: for a long title, the characters kept and an ellipsis.
 
 ### Task 96 hands-on steps
@@ -4361,6 +4384,11 @@ Nobody has seen any of this on screen. Completed in 96.7.
   twice until the resized screen arrives. _Scope:_ present the whole pane whose bar appears or goes. _Verify:_ change
   the option with the screens unchanged. **Fixed in 96.7.** The
   test presented only the two bars before the fix, and both whole panes after it, never the whole window.
+- **`96.C10` — A long folder path is searched on every frame** (`folder_name`, `pane_title_bar.rs`). **A fault of 96.5**,
+  found while answering whether the folder is cached. _Impact:_ a path a program reports once cost about 185,000
+  instructions a pane on every drawn frame. _Scope:_ find the name again only when the path's ends change, and search
+  bytes. _Verify:_ a stale name fails a test, moving from `/a/src` to `/b/src` redraws nothing, and the benchmarks under
+  "Task 96 cost". **Fixed in 96.7.**
 
 ---
 
