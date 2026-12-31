@@ -109,8 +109,9 @@ in this version is withheld pending the maintainer's approval.
 | 273 | Held-Writer Recording Test Hang      | Small  | Complete      | Task 259 (its tests)  |
 | 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
 | 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
-| 208 | Nix Binary Cache (Cachix)            | Medium | In progress   | None                  |
-| 277 | Docs Filter for `xtask-check`        | Small  | In progress   | None                  |
+| 208 | Nix Binary Cache (Cachix)            | Medium | Complete      | None                  |
+| 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
+| 278 | Build Script Churn and `vergen`      | Medium | In progress   | None                  |
 | 279 | The Right Checks for the Change      | Small  | In progress   | None (from Task 277)  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -4636,17 +4637,17 @@ By the maintainer, 2026-12-31:
 
 ### Task 208: what each push costs
 
-Compressed, at Cachix's default (zstd level 2). Measured for `x86_64-linux`; the totals assume that the other two systems
-are the same size.
+Compressed `FileSize` as the cache reports it after the first push.
 
-| Push                                 | Per system | All three    |
-| ------------------------------------ | ---------- | ------------ |
-| `freminal`                           | 36.8 MB    | about 111 MB |
-| `terminfo`                           | 2.3 KB     | about 7 KB   |
-| Three pinned releases                | 111 MB     | about 332 MB |
-| One release without 208.1, for scale | 495 MB     | about 1.5 GB |
+| Push                                 | `x86_64-linux` | `aarch64-linux` | `aarch64-darwin` | All three    |
+| ------------------------------------ | -------------- | --------------- | ---------------- | ------------ |
+| `freminal`                           | 36.8 MB        | 36.6 MB         | 34.3 MB          | 107.7 MB     |
+| Three pinned releases (calculated)   | 110 MB         | 110 MB          | 103 MB           | about 323 MB |
+| One release without 208.1, for scale | 495 MB         | not measured    | not measured     | about 1.5 GB |
 
-A nightly adds about 111 MB only when a package input changed since the last one; otherwise the paths are already there and
+`terminfo` adds a few KB. The figure without 208.1 is measured for one system and multiplied.
+
+A nightly adds about 108 MB only when a package input changed since the last one; otherwise the paths are already there and
 nothing is uploaded.
 
 ### Task 208: who can use the token
@@ -4716,6 +4717,27 @@ A dispatch on a `v*` tag is allowed by both, so a failed release push is retried
 An install without compiling can be checked without a clean machine, by using an empty store and `--max-jobs 0`. Tried
 before the first push: `hello` installs, and both freminal packages fail.
 
+### Task 208: the first push (2026-12-31)
+
+**The dispatch came first.** The first push was a dispatch of `nix-cache.yml` on `main` (run 52993927947, commit `48d9fb7c`),
+after the split, through the same call as the nightly. It is the first test of the caller route: the token arrived, two paths
+were uploaded for each system, and the check downloaded and verified both.
+
+**Install without compiling, `x86_64-linux`: passed.** `nix build` of both packages at `48d9fb7c` from GitHub, into an empty
+store with building disabled, took 12 seconds: both came from `freminal.cachix.org` and the 19 other paths from
+`cache.nixos.org`. The closure is 145,070,528 bytes with no toolchain in it, and `freminal --version` runs from that
+store. As a control, the same command without the freminal cache fails. With only the flake's `nixConfig` accepted, and no
+cache named on the command line, it also succeeds.
+
+**"All store paths are served" does not cover the same amount on every system.** The step lists the Nix closure of both
+packages: 20 paths on Linux and 3 on `aarch64-darwin` (freminal, `libiconv` and `terminfo`). That is expected, because on macOS
+freminal links to the system's own frameworks, which are not in the Nix store. The two pushed paths get the same full check
+everywhere: downloaded, hash and signature verified. The rest are only looked up on `cache.nixos.org`. So on macOS the step
+says nothing about the libraries freminal needs from the system, and on no system does it show that freminal starts.
+
+**Still open:** the install and launch on Apple Silicon (maintainer), the nightly's own run of the push, and pinning. The
+dispatch makes no pins, so pinning is untested until the v0.14.0 tag.
+
 ### Task 208 cleanup entries
 
 - **`208.C1` — does the committed terminfo entry match its source?** _Checked 2026-12-31, for `R208.8`:_ **no drift.**
@@ -4726,11 +4748,14 @@ before the first push: `hello` installs, and both freminal packages fail.
 - **`208.C2` — the release procedure does not mention the cache.** _Found:_ 208.4. The `freminal-release` skill ends by
   confirming what Deploy published, and does not say to check that the `Nix cache` job passed and that both packages are
   pinned. _Impact:_ a failed push would show only as a red job. _Fix:_ add that check, and the retry by dispatching
-  `nix-cache.yml` on the tag. _Verify:_ by reading. **Scheduled:** the orchestrator's next skills change, before the v0.14.0
-  tag, because skills are not this task's to edit.
+  `nix-cache.yml` on the tag. _Verify:_ by reading. **Closed** by PR #785, which added both to the `freminal-release` skill's
+  "Confirm the release published correctly" step, before the v0.14.0 tag as required.
 - **`208.C3` — `FUTURE_PLANS.md` C.7 still reads as a stub.** _Found:_ final review. It says "Stub" and lists the secret's name,
-  the systems and the pin count as open. _Fix:_ mark it activated and point here. **Scheduled:** the orchestrator's next
-  bookkeeping change, because this task may edit only the secret's name in that file.
+  the systems and the pin count as open. _Fix:_ mark it activated and point here. **Closed:** C.7 now records delivery, and
+  the token's move out of a repository secret into the restricted `nix-cache` environment. Its Cachix retention facts
+  deliberately stay, because this section cites them rather than repeating them; they move to `DESIGN_DECISIONS.md` when this
+  plan is retired. **No design question is open there** — the three verification items above are tracked here, not in C.7, and
+  the Apple Silicon one is the maintainer's to run.
 
 ---
 
