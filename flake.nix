@@ -382,6 +382,11 @@
           # Keep it the same as `is_safe_path` in .github/workflows/ci.yml,
           # which skips the Rust jobs for the same files: a test that starts to
           # read one of them would otherwise be missed in both places.
+          #
+          # A deletion is the exception to "an unlisted file runs the hook":
+          # prek passes no name for a deleted file, so a commit that deletes a
+          # source file and otherwise touches only files listed here skips it.
+          # No file filter can fire on a deletion; CI's test jobs catch it.
           extraHooks.xtask-check =
             (precommit.lib.mkRustCheck {
               inherit system;

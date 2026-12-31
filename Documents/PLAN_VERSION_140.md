@@ -4659,11 +4659,22 @@ Two guards look alike, and both stay:
 
 - **The environment's policy** keeps the token from every other ref, whatever the workflow on that ref says. A merge queue run
   (`gh-readonly-queue/main/...`) matches neither rule, so a queued change cannot push.
-- **The first step of `nix-cache.yml`** turns a missing token into a failed run with a reason. If the `environment` line is
+- **The first step of `nix-cache-push.yml`** turns a missing token into a failed run with a reason. If the `environment` line is
   lost or misspelt, GitHub passes an empty string without an error. Its branch check names the refused ref in the log, but
   protects nothing by itself, because a branch controls its own copy of the file.
 
 A dispatch on a `v*` tag is allowed by both, so a failed release push is retried on its tag, not from a branch.
+
+**Passing the secret by name is needed; do not tidy it away.**
+
+- **`R208.11`** (orchestrator, 2026-12-31, **withdrawn the same day**) removed the secret from the callers, because the job
+  names the environment and seemed able to read it alone. GitHub's documentation says otherwise: with `environment` on the job
+  of a called workflow, the caller must still pass the secret, and one that is not passed arrives as an empty string without
+  an error. A direct dispatch would have worked while the nightly and the release got no token.
+- **`R208.12`** (orchestrator, 2026-12-31) The job moves unchanged to `nix-cache-push.yml`, which can only be called.
+  `nix-cache.yml` keeps the dispatch and only calls it. The nightly, the release and the dispatch then take the same route to
+  the token, so one dispatch shows how the nightly will get it. The three call sites must stay in step: a change to one is
+  a change to all three. This follows the documentation; the first dispatch is the first test of it.
 
 ### Task 208 subtasks
 
@@ -4684,6 +4695,7 @@ A dispatch on a `v*` tag is allowed by both, so a failed release push is retried
   of the right name and on an unknown path, and passes for a package on `cache.nixos.org`. Pins are
   read back, and a retry does not use up a revision; that was tried against a stand-in for `cachix`, not the real one.
   Pre-release tags (with a hyphen) are pushed but not pinned.
+  Split in two by `R208.12`: the job is in `nix-cache-push.yml`.
 - **208.4 — Call it from the nightly and release workflows.** A failed push shows as a failed run and does not hold back the
   release. **Done.** The nightly's job is skipped only when there are no new commits or its CI job failed; the release's runs
   on every `v*` tag. A failed push is retried by dispatching `nix-cache.yml`, on the tag for a release.
@@ -7991,6 +8003,12 @@ whole test suite: `xtask-check` has no file filter, so it runs `cargo xtask pc` 
   the same list. The merge queue does not filter by path, but it skips every job when the pull request is up to date and
   first in the queue. The first run certain to catch a wrong entry is the nightly's `cargo test --all`.
 
+- **`R277.5`** (orchestrator) A commit that deletes a source file and otherwise touches only listed files skips the hook. That is
+  accepted and documented, not fixed: see `277.C2`.
+
+So the list narrows the net for deletions, and the runs that do not depend on a commit's file names are load-bearing, not
+belt and braces: CI's test jobs, a local `pre-commit run --all-files`, and the nightly's `cargo test --all`.
+
 ### Task 277 subtasks
 
 - **277.1 — The override.** `flake.nix`: the bundle's own `xtask-check` with `excludes`, through `extraHooks`. The bundle defines
@@ -8027,6 +8045,14 @@ reader that ignores a missing file; the search would.
   optional `xtaskExcludes`, empty by default), pass the list there and delete `extraHooks.xtask-check`. _Verify:_ the
   generated configuration does not change. **Scheduled:** with the `flake.lock` bump that brings the upstream change, which
   the orchestrator is having audited (`R277.3`).
+- **`277.C2` — a deletion does not run the hook.** _Found:_ the audit of `pre-commit-checks`, in prek's source; confirmed here
+  with prek 0.6.1. prek passes no name for a deleted file. _Tried in a scratch clone:_ deleting a crate's `lib.rs` together
+  with an edit of `README.md` is committed with `xtask-check`, `cargo fmt` and `cargo clippy` all skipped; without the list,
+  the same change runs `xtask-check` and fails. A commit that only deletes was skipped before the list too. _Impact:_ low:
+  the commit is accepted and the fault shows later. _Caught by:_ CI's test jobs, whose path filter does see deletions (`git diff
+  --no-renames --name-only`), a local `--all-files` run, and the nightly's tests. CI's own `--all-files` run leaves this
+  hook out (`SKIP=xtask-check`). **Closed,** accepted by `R277.5`: no filter on file names can fire on a deletion, and the
+  old protection was an accident of an unrelated file being in the commit.
 
 ---
 

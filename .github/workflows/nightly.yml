@@ -119,7 +119,7 @@ jobs:
     needs: [ci, check-changes]
     permissions:
       contents: read
-    uses: ./.github/workflows/nix-cache.yml
+    uses: ./.github/workflows/nix-cache-push.yml
     secrets:
       CACHIX_DEPLOY: ${{ secrets.CACHIX_DEPLOY }}
 
