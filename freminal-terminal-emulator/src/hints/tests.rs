@@ -13,7 +13,6 @@ use crate::interface::TerminalEmulator;
 use HintKind::{Ipv4, Ipv6, Number};
 use HintPresence::{Gone, Shown};
 use HintSearch::{Complete, Incomplete};
-use LinkText::{DiffersFromAddress, SameAsAddress};
 
 fn emulator(width: usize, height: usize, output: &str) -> TerminalEmulator {
     let (mut emu, _rx) = TerminalEmulator::new_headless(None);
@@ -125,8 +124,8 @@ fn links_and_detected_text_of_a_mixed_screen_are_found_from_the_top_down() {
         [
             HintTargetKind::Detected(Number),
             HintTargetKind::Detected(Ipv4),
-            HintTargetKind::Link(DiffersFromAddress),
-            HintTargetKind::Link(SameAsAddress),
+            HintTargetKind::Link,
+            HintTargetKind::Link,
             HintTargetKind::Detected(HintKind::Hash),
             HintTargetKind::Detected(Ipv6),
         ]
@@ -385,23 +384,6 @@ fn a_match_that_shares_a_cell_with_a_link_is_part_of_the_link() {
     assert_eq!(found.search, Complete);
 }
 
-#[test]
-fn a_links_text_is_compared_with_its_address_exactly() {
-    let output = format!(
-        "{} {}",
-        link("https://a.example", "https://a.example"),
-        link("https://a.example/", "https://a.example"),
-    );
-    let snap = screen(60, 3, &output);
-    assert_eq!(
-        kinds(&find_hints(&snap)),
-        [
-            HintTargetKind::Link(SameAsAddress),
-            HintTargetKind::Link(DiffersFromAddress)
-        ]
-    );
-}
-
 // ── The edges of the window ─────────────────────────────────────────────
 
 /// A window of ten columns whose first row continues a line above it and reads
@@ -457,6 +439,24 @@ fn a_target_with_no_blank_between_it_and_the_bottom_is_left_out() {
 }
 
 #[test]
+fn a_links_text_is_compared_with_its_address_exactly() {
+    // Ten columns of text, cut off below. It is the address, or one byte short
+    // of it.
+    for (address, kept) in [("http://a.b", 0), ("http://a.b/", 1)] {
+        let output = format!("{}cd", link(address, "http://a.b"));
+        let mut emu = emulator(10, 2, &format!("z\r\n{output}"));
+        emu.set_requested_scroll_offset(1);
+        let snap = emu.build_snapshot();
+        assert_eq!(
+            snap.join_below_window,
+            RowJoin::ContinueLogicalLine,
+            "setup"
+        );
+        assert_eq!(find_hints(&snap).targets.len(), kept, "{address}");
+    }
+}
+
+#[test]
 fn a_link_is_cut_off_only_when_its_text_is_its_address() {
     // A detected URL has its text as its address, and only part of it is in
     // the window.
@@ -474,7 +474,7 @@ fn a_link_is_cut_off_only_when_its_text_is_its_address() {
     );
     let found = find_hints(&snap);
     assert_eq!(shown(&found), ["abcdefghij"]);
-    assert_eq!(kinds(&found), [HintTargetKind::Link(DiffersFromAddress)]);
+    assert_eq!(kinds(&found), [HintTargetKind::Link]);
 
     let text = link("https://e.example", "abcdefghij");
     let snap = screen(10, 2, &format!("aaaaaaaaaa{text}\r\nz"));

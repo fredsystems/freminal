@@ -896,10 +896,9 @@ pub enum KeyAction {
     ///
     /// Links, IP addresses, hashes and numbers on the focused pane's screen
     /// get a two-letter label each. Type a label to copy what it marks. To
-    /// open a link instead, hold Shift for the second letter; if the text on
-    /// screen does not show where the link goes, the address is shown first
-    /// and `Enter` opens it. `Escape`, a mouse click or the mouse wheel leaves
-    /// the mode.
+    /// open a link instead, hold Shift for the second letter: the address is
+    /// always shown first, and `Enter` opens it. `Escape`, a mouse click or
+    /// the mouse wheel leaves the mode.
     ///
     /// Default binding: `Ctrl+Shift+E`.
     EnterHintsMode,

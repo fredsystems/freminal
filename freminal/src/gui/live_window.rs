@@ -5156,6 +5156,29 @@ mod tests {
         picked.add(second.press(frame()).run(live));
         picked.add(frame().release(a).run(live));
         picked.add(live.frame(Vec::new()));
+        if matches!(second, Second::Shifted) {
+            assert_eq!(picked, Picked::default(), "nothing opens before Enter");
+            return answer(live);
+        }
+        picked
+    }
+
+    /// See the question about [`ADDRESS`], then press and release Enter.
+    #[track_caller]
+    fn answer(live: &mut Live) -> Picked {
+        let mut picked = Picked::default();
+        let ran = live.settle();
+        assert!(
+            ran.texts
+                .iter()
+                .any(|(t, _)| t.contains(ADDRESS) && t.contains("Enter opens it.")),
+            "setup: asked"
+        );
+        picked.add(ran);
+        assert_eq!(picked, Picked::default(), "nothing opens before Enter");
+        for stroke in [KeyStroke::Press, KeyStroke::Release] {
+            picked.add(frame().stroke(TestKey::ENTER, stroke).run(live));
+        }
         picked
     }
 
@@ -5299,7 +5322,8 @@ mod tests {
         // The first frame the mode has the keyboard again holds the tag.
         let mut picked = Picked::default();
         picked.add(shifted_tag(frame()).run(&mut live));
-        assert_eq!(picked, Picked::open());
+        assert_eq!(picked, Picked::default());
+        assert_eq!(answer(&mut live), Picked::open());
     }
 
     // ── A mode asked for in a pane that left the screen ─────────────
@@ -5466,6 +5490,10 @@ mod tests {
         type_chord(&mut live, 'e');
         live.settle();
         shifted_tag(frame()).run(&mut live);
+        live.settle();
+        for stroke in [KeyStroke::Press, KeyStroke::Release] {
+            frame().stroke(TestKey::ENTER, stroke).run(&mut live);
+        }
         assert!(
             !hinting_panes(&live).contains(&live.focused()),
             "setup: opened"

@@ -11,7 +11,7 @@ use super::{
 };
 use freminal_terminal_emulator::hints::HintSearch;
 
-const HOW_TO: &str = "Type a tag to copy it. Shift on its second letter opens a link. Esc leaves.";
+const HOW_TO: &str = "Type a tag to copy it. Shift on its second letter shows where a link goes, to open it. Esc leaves.";
 // Both stay true for as long as they are shown: no tag is ever added.
 const NOTHING_FOUND: &str = "Nothing to pick was found. Esc leaves.";
 const NOTHING_LEFT: &str = "Nothing is left to pick. Esc leaves.";

@@ -22,10 +22,7 @@ use freminal_common::buffer_states::{
 };
 use freminal_terminal_emulator::{
     ReflowGeneration,
-    hints::{
-        HintContent, HintPresence, HintSearch, HintTarget, HintTargetKind, HintTargets, LinkText,
-        presences,
-    },
+    hints::{HintContent, HintPresence, HintSearch, HintTarget, HintTargets, presences},
     snapshot::TerminalSnapshot,
 };
 
@@ -120,6 +117,13 @@ pub enum HintStage {
     /// For a tag.
     Choosing,
     /// For the user to confirm that an address is to be opened.
+    ///
+    /// Every link is asked about, one whose text is its address too. The
+    /// program chooses the text of the cells, and what the user sees can
+    /// differ from it: concealed text, a colour equal to its background, a
+    /// letter that only looks like another, a row that is folded away or
+    /// covered, an image over it. So the address is written out here, in a
+    /// form that hides none of it.
     ///
     /// The question is about the address, which is held here, and no longer
     /// about the screen, so the screen is not followed.
@@ -499,33 +503,24 @@ impl HintsState {
         };
         match pick_for(shift) {
             Pick::Copy => HintEffect::Copy(address.url.clone()),
-            Pick::Open => match classify_link(&address.url) {
-                LinkOpenDecision::Refused(reason) => {
-                    self.typed = None;
+            Pick::Open => {
+                self.typed = None;
+                if let LinkOpenDecision::Refused(reason) = classify_link(&address.url) {
                     self.refusal = Some(HintRefusal::Link(reason));
-                    HintEffect::Stay
+                    return HintEffect::Stay;
                 }
-                LinkOpenDecision::Open
-                    if tagged.target.kind == HintTargetKind::Link(LinkText::SameAsAddress) =>
-                {
-                    HintEffect::Open(address.url.clone())
-                }
-                // The text on screen does not say where this goes.
-                LinkOpenDecision::Open => {
-                    self.typed = None;
-                    let Some(shown) = address::show_address(&address.url) else {
-                        self.refusal = Some(HintRefusal::TooLongToShow);
-                        return HintEffect::Stay;
-                    };
-                    let address = Arc::clone(address);
-                    self.stage = HintStage::Confirming(Question {
-                        address,
-                        shown,
-                        view: QuestionView::NotDrawn,
-                    });
-                    HintEffect::Stay
-                }
-            },
+                let Some(shown) = address::show_address(&address.url) else {
+                    self.refusal = Some(HintRefusal::TooLongToShow);
+                    return HintEffect::Stay;
+                };
+                let address = Arc::clone(address);
+                self.stage = HintStage::Confirming(Question {
+                    address,
+                    shown,
+                    view: QuestionView::NotDrawn,
+                });
+                HintEffect::Stay
+            }
         }
     }
 }

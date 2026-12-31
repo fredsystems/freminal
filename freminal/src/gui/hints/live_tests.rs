@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use conv2::ConvUtil;
 use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchPhase, Vec2};
+use freminal_common::buffer_states::fonts::Concealment;
 use freminal_common::keybindings::KeyAction;
 use freminal_terminal_emulator::{interface::TerminalEmulator, snapshot::TerminalSnapshot};
 
@@ -303,31 +304,37 @@ fn a_screen_with_nothing_to_pick_keeps_the_keys() {
 // ── What picking does ───────────────────────────────────────────
 
 #[test]
-fn a_tag_copies_and_shift_on_its_second_letter_opens() {
+fn a_tag_copies_and_shift_on_its_second_letter_asks_to_open() {
     let output = link("https://a.example/", "https://a.example/");
-    for (modifiers, copied, opened) in [
-        (Modifiers::NONE, vec!["https://a.example/"], vec![]),
-        (Modifiers::SHIFT, vec![], vec!["https://a.example/"]),
-    ] {
-        let mut live = hinting(output.as_bytes());
-        live.frame(typed_with(Key::A, "a", Modifiers::NONE));
-        let ran = live.frame(typed_with(Key::A, "a", modifiers));
-        assert_eq!(ran.copied, copied, "{modifiers:?}");
-        assert_eq!(ran.opened, opened, "{modifiers:?}");
-        let told = live
-            .gui
+    let told = |live: &Live| {
+        live.gui
             .toasts
             .borrow()
             .last_text()
-            .map(|(title, _)| title.to_owned());
-        assert_eq!(
-            told.as_deref(),
-            (!copied.is_empty()).then_some("Copied to clipboard"),
-            "{modifiers:?}"
-        );
-        assert!(!is_open(&live), "{modifiers:?}");
-        assert_eq!(live.keys_sent(), [], "{modifiers:?}");
-    }
+            .map(|(title, _)| title.to_owned())
+    };
+
+    let mut live = hinting(output.as_bytes());
+    live.frame(typed_with(Key::A, "a", Modifiers::NONE));
+    let ran = live.frame(typed_with(Key::A, "a", Modifiers::NONE));
+    assert_eq!(ran.copied, ["https://a.example/"]);
+    assert_eq!(ran.opened, Vec::<String>::new());
+    assert_eq!(told(&live).as_deref(), Some("Copied to clipboard"));
+    assert!(!is_open(&live));
+    assert_eq!(live.keys_sent(), []);
+
+    let mut live = hinting(output.as_bytes());
+    live.frame(typed_with(Key::A, "a", Modifiers::NONE));
+    let ran = live.frame(typed_with(Key::A, "a", Modifiers::SHIFT));
+    assert_eq!((ran.copied, ran.opened), (Vec::new(), Vec::new()));
+    let ran = live.settle();
+    assert!(offers_enter(&ran), "setup: the question is seen");
+    let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
+    assert_eq!(ran.opened, ["https://a.example/"]);
+    assert_eq!(ran.copied, Vec::<String>::new());
+    assert_eq!(told(&live), None);
+    assert!(!is_open(&live));
+    assert_eq!(live.keys_sent(), []);
 }
 
 #[test]
@@ -549,19 +556,26 @@ fn a_press_on_the_scrollbar_leaves_without_scrolling() {
 
 #[test]
 fn an_enter_in_the_frame_that_asks_does_not_open() {
-    let mut live = hinting(link("https://a.example/x", "here").as_bytes());
-    let mut events = typed_with(Key::A, "a", Modifiers::NONE);
-    events.extend(typed_with(Key::A, "a", Modifiers::SHIFT));
-    events.extend([key(Key::Enter, true), key(Key::Enter, false)]);
-    let ran = live.frame(events);
-    assert_eq!(ran.opened, Vec::<String>::new());
-    assert!(is_open(&live));
-    assert!(
-        footer(&ran).is_some_and(|text| text.contains("https://a.example/x")),
-        "setup: the frame asks"
-    );
-    let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
-    assert_eq!(ran.opened, ["https://a.example/x"]);
+    let address = "https://a.example/x";
+    for output in [
+        link(address, "here"),
+        link(address, address),
+        address.to_owned(),
+    ] {
+        let mut live = hinting(output.as_bytes());
+        let mut events = typed_with(Key::A, "a", Modifiers::NONE);
+        events.extend(typed_with(Key::A, "a", Modifiers::SHIFT));
+        events.extend([key(Key::Enter, true), key(Key::Enter, false)]);
+        let ran = live.frame(events);
+        assert_eq!(ran.opened, Vec::<String>::new(), "{output:?}");
+        assert!(is_open(&live), "{output:?}");
+        assert!(
+            footer(&ran).is_some_and(|text| text.contains(address)),
+            "setup: the frame asks"
+        );
+        let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
+        assert_eq!(ran.opened, [address], "{output:?}");
+    }
 }
 
 /// A window of two panes, the focused one above the other.
@@ -987,6 +1001,213 @@ fn the_footer_keeps_its_side_until_the_mode_closes() {
     open_hints(&mut live);
     let ran = live.settle();
     assert!(!footer_is_above(&live, &ran), "chosen again");
+}
+
+// ── Text that misleads about where a link goes ──────────────────
+
+/// How the program's link is made.
+#[derive(Debug, Clone, Copy)]
+enum Linked {
+    /// Plain text that is detected as a URL.
+    Detected,
+    /// Declared with OSC 8, its address also its text.
+    Declared,
+}
+
+/// `text` on screen, linked to `address`.
+fn linked(how: Linked, address: &str, text: &str) -> String {
+    match how {
+        Linked::Detected => text.to_owned(),
+        Linked::Declared => link(address, text),
+    }
+}
+
+/// Ask to open the only tag of `live`, which is in hints mode. Nothing is
+/// opened by the tag, the question shows `shown`, and Escape opens nothing.
+#[track_caller]
+fn assert_asked_and_left(live: &mut Live, shown: &str, context: &str) {
+    let ran = live.settle();
+    assert_eq!(tags(&ran).len(), 1, "setup, {context}: {:?}", tags(&ran));
+    let first = live.frame(typed_with(Key::A, "a", Modifiers::NONE));
+    let second = live.frame(typed_with(Key::A, "a", Modifiers::SHIFT));
+    let ran = live.settle();
+    for opened in [&first.opened, &second.opened, &ran.opened] {
+        assert_eq!(opened, &Vec::<String>::new(), "{context}");
+    }
+    assert!(offers_enter(&ran), "{context}: {:?}", footer(&ran));
+    let said = footer(&ran).expect("a footer");
+    assert!(said.contains(&format!("\n{shown}\n")), "{context}: {said}");
+    let ran = live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+    assert_eq!(
+        (ran.opened, ran.copied),
+        (Vec::new(), Vec::new()),
+        "{context}"
+    );
+    assert!(!is_open(live), "{context}");
+}
+
+/// Whether the text `hidden`, in the snapshot the focused pane shows, is
+/// concealed, and whether it has the colour of its background.
+fn hidden_how(live: &Live, hidden: char) -> (bool, bool) {
+    let snapshot = live.pane(live.focused()).arc_swap.load();
+    let at = snapshot
+        .visible_chars
+        .iter()
+        .position(|c| c.as_bytes_with(&snapshot.clusters) == hidden.to_string().as_bytes())
+        .expect("the text is on the screen");
+    let tag = snapshot
+        .visible_tags
+        .iter()
+        .find(|tag| tag.start <= at && at < tag.end)
+        .expect("a tag over it");
+    (
+        tag.attributes.concealment() == Concealment::Concealed,
+        tag.colors.color == tag.colors.background_color,
+    )
+}
+
+const BOTH: [Linked; 2] = [Linked::Detected, Linked::Declared];
+
+#[test]
+fn a_host_hidden_after_what_looks_like_one_is_shown() {
+    let address = "https://bank.example@evil.example/";
+    for (sgr, hidden) in [
+        ("\x1b[8m", (true, false)),
+        ("\x1b[38;2;9;9;9;48;2;9;9;9m", (false, true)),
+    ] {
+        for how in BOTH {
+            let context = format!("{sgr:?}, {how:?}");
+            let text = format!("https://bank.example{sgr}@evil.example/\x1b[0m");
+            let mut live = hinting(linked(how, address, &text).as_bytes());
+            assert_eq!(hidden_how(&live, '@'), hidden, "setup, {context}");
+            assert_eq!(hidden_how(&live, 'b'), (false, false), "setup, {context}");
+            assert_asked_and_left(&mut live, address, &context);
+        }
+    }
+}
+
+#[test]
+fn a_letter_that_only_looks_latin_is_shown_encoded() {
+    let address = "https://p\u{430}ypal.example/";
+    for how in BOTH {
+        let mut live = hinting(linked(how, address, address).as_bytes());
+        assert_asked_and_left(
+            &mut live,
+            "https://p%D0%B0ypal.example/",
+            &format!("{how:?}"),
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_link_is_shown_and_waits_for_enter() {
+    let address = "https://example.com/a";
+    for how in BOTH {
+        let output = linked(how, address, address);
+        let mut live = hinting(output.as_bytes());
+        assert_asked_and_left(&mut live, address, &format!("{how:?}"));
+        let mut live = hinting(output.as_bytes());
+        type_word(&mut live, "a");
+        live.frame(typed_with(Key::A, "a", Modifiers::SHIFT));
+        live.settle();
+        let ran = live.stroke(TestKey::ENTER, KeyStroke::Press);
+        assert_eq!(ran.opened, [address], "{how:?}");
+    }
+}
+
+/// A link over two rows of an emulator `columns` wide: the first ends where
+/// what looks like the whole address does, and the second holds the rest and
+/// `after`.
+fn wrapped(how: Linked, columns: usize, between: &str, after: &str) -> (String, String) {
+    let head = "https://bank.example";
+    let tail = "@evil.example/";
+    let address = format!("{head}{tail}");
+    let pad = " ".repeat(columns - head.len());
+    let (first, rest) = tail.split_at(1);
+    let text = format!("{head}{first}{between}{rest}");
+    (
+        format!("{pad}{}{after}", linked(how, &address, &text)),
+        address,
+    )
+}
+
+#[test]
+fn a_host_on_a_row_that_is_folded_away_is_shown() {
+    for how in BOTH {
+        let context = format!("{how:?}");
+        let mut live = Live::new(1);
+        let (mut emulator, _) = filling(&mut live);
+        let columns = emulator.build_snapshot().term_width;
+        // The command's output is said to start once the line has wrapped, so
+        // folding it away hides the second row alone.
+        let (output, address) = wrapped(how, columns, "\x1b]133;C\x1b\\", " 4242\r\n");
+        emulator.handle_incoming_data(
+            format!("\x1b]133;A\x1b\\\x1b]133;B\x1b\\{output}\x1b]133;D;0\x1b\\").as_bytes(),
+        );
+        let snapshot = emulator.build_snapshot();
+        let block = snapshot.command_blocks.first().expect("setup: a block").id;
+        publish(&mut live, snapshot);
+        open_hints(&mut live);
+        let ran = live.settle();
+        assert_eq!(tags(&ran).len(), 2, "setup, unfolded: {context}");
+        live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+        live.stroke(TestKey::ESCAPE, KeyStroke::Release);
+
+        let focused = live.focused();
+        live.pane_mut(focused)
+            .view_state
+            .folded_blocks
+            .insert(block);
+        open_hints(&mut live);
+        // The number on the second row has no tag: the row is not shown.
+        assert_asked_and_left(&mut live, &address, &context);
+    }
+}
+
+#[test]
+fn a_host_on_a_row_under_the_footer_is_shown() {
+    for how in BOTH {
+        let context = format!("{how:?}");
+        let mut live = Live::new(1);
+        let (mut emulator, rows) = filling(&mut live);
+        let columns = emulator.build_snapshot().term_width;
+        let (output, address) = wrapped(how, columns, "", "");
+        // A target in the first row, so that the top is no better a place
+        // for the footer.
+        emulator.handle_incoming_data(format!("4242\x1b[{};1H{output}", rows - 1).as_bytes());
+        publish(&mut live, emulator.build_snapshot());
+        open_hints(&mut live);
+        let ran = live.settle();
+        assert_eq!(tags(&ran).len(), 2, "setup, {context}");
+        let (rect, cell) = grid(&live);
+        let (_, at) = ran
+            .texts
+            .iter()
+            .find(|(text, _)| text.contains("Esc leaves"))
+            .expect("a footer");
+        let last_row = (rows - 1).approx_as::<f32>().expect("a row");
+        assert!(
+            (at.y - rect.top()) / cell.y > last_row,
+            "setup, {context}: the footer is over the last row: {at:?}"
+        );
+        // The link has the first tag, being lower than the number.
+        let first = live.frame(typed_with(Key::A, "a", Modifiers::NONE));
+        let second = live.frame(typed_with(Key::A, "a", Modifiers::SHIFT));
+        let ran = live.settle();
+        assert_eq!(
+            [first.opened, second.opened, ran.opened.clone()],
+            [const { Vec::<String>::new() }; 3],
+            "{context}"
+        );
+        let said = footer(&ran).expect("a footer");
+        assert!(
+            said.contains(&format!("\n{address}\n")),
+            "{context}: {said}"
+        );
+        let ran = live.stroke(TestKey::ESCAPE, KeyStroke::Press);
+        assert_eq!(ran.opened, Vec::<String>::new(), "{context}");
+        assert!(!is_open(&live), "{context}");
+    }
 }
 
 // ── Leaving ─────────────────────────────────────────────────────

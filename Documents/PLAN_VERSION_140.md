@@ -3760,6 +3760,7 @@ By the orchestrator, 2026-12-31.
   2026-12-31,** over opening by default as kitty does. A mistyped tag must not launch anything. The choice
   stays one branch.
 - **`R82.5` — opening shows the address and waits for Enter when a link's text differs from its address.**
+  **Amended by `R82.17`: it does so for every link.**
   Escape cancels. Copying takes the address. The confirmation is part of the hints surface, not a new dialog.
 - **`R82.6` — tags are always two letters,** home row first, given to the targets nearest the bottom first. A
   footer counts the targets that got none. On a layout with no Latin letters the key's physical position
@@ -3793,7 +3794,25 @@ By the orchestrator, 2026-12-31.
 - **`R82.16` — the footer offers Enter only when Enter works** (orchestrator). When something covers the address on
   both sides of the pane, the footer says that instead of the question.
   By the same rule (lead), hints mode draws nothing while something else, such as a dialog, has the keyboard: typing a
-  tag or pressing Enter would not do what it says. It is drawn again when the keyboard comes back.
+  tag or pressing Enter would not do what it says. It is drawn again when the keyboard comes back. An Enter meant for
+  a dialog must not be able to open a link.
+  **Accepted exception, one frame:** a toast appearing in the same frame as the offer still shows it for that frame,
+  with the next frame refusing and correcting. The test that the offer and Enter agree in every state does not cover
+  that frame; a test of its own does.
+- **`R82.17` — amends `R82.5`: a link is never opened by its tag alone. The address is always shown, and Enter opens
+  it** (orchestrator, 2026-12-31). `R82.5` let a link open in one step when its text was its address, and the code
+  compared the bytes in the cells. The program chooses those bytes, and what the user can see is not the same thing.
+  The review of the branch got each of these to open a misleading address with no question:
+  - **Hidden text.** `https://bank.example`, then `@evil.example/` concealed or in the colour of its background, opens
+    `https://bank.example@evil.example/`.
+  - **A look-alike letter.** `paypal` with a Cyrillic `а` opens the other host.
+  - **A hidden row.** The second row of a wrapped link is folded away or under the footer of hints mode, and ends in
+    `@evil.example/`.
+
+  Terminal output is untrusted input, and `freminal-trust-boundary` names opening a URL as a dangerous action. Finding
+  every way to hide text instead is a list with no end: an image drawn over a link is one more that nobody has tested.
+  The price is one key for each link, the same bargain as the consent prompts. **Before proposing that links open in
+  one step again, answer all of the cases above.**
 
 ### Task 82 subtasks
 
@@ -3820,7 +3839,8 @@ cargo xtask check-docs
 | 82.5  | The action, its shortcut, copy and open                | Done        |
 | 82.C2 | A mode that output cannot close, and a truthful footer | Done        |
 | 82.C3 | The other findings of the first branch review          | Done        |
-| 82.C4 | Links whose text only seems to be the address          | Planned     |
+| 82.C4 | Links whose text only seems to be the address          | Done        |
+| 82.C5 | A configured shortcut adds to the default              | B.147       |
 | 82.6  | Fuzz target (after Task 269, `R82.8`)                  | Planned     |
 | 82.7  | Docs, changelog, branch review                         | Planned     |
 
@@ -4070,6 +4090,7 @@ cargo xtask check-docs
   found, and the longest address that can be confirmed. **R9, R10.** Out-of-date text here, and a badly wrapped comment.
 - **What tests still do not reach:** no test runs `App::update`, so removing its call of the shared function
   (`handle_pane_requests`) fails none. The same is true of every other call made there. Hands-on steps 2 to 4 cover it.
+- **Accepted:** if the window is closed before a link fails to open, the toast is lost. The log has the failure.
 
 #### 82.C4 — Links whose text only seems to be the address
 
@@ -4078,7 +4099,16 @@ cargo xtask check-docs
   background; a look-alike letter; a row that is folded away or under the footer. Each then opened
   `https://bank.example@evil.example/` or the like with no question. Plain text is enough, since detected URLs are
   treated the same.
-- **Awaits the orchestrator** (`Q82.17`), because the fix proposed changes `R82.5`: always ask.
+- **Fix (`R82.17`):** every link is asked about. There is one path, through the confirmation of 82.5, so its rules for
+  showing an address are in one place. Whether the text is the address is no longer part of what `find_hints` returns,
+  so nothing can decide on it.
+
+#### 82.C5 — A configured shortcut adds to the default instead of replacing it
+
+- **Found:** writing the documentation in 82.7. **Not hints mode's:** every action does it. **Home: `FUTURE_PLANS.md`
+  B.147** (orchestrator, 2026-12-31), with the facts, the impact, the approach and how to verify it. The lead and the
+  orchestrator both recommend that a configured shortcut replaces the default, as a task of its own; the maintainer
+  decides. The user documentation of hints mode describes what happens today.
 
 #### 82.6 — Fuzz target
 
@@ -4114,7 +4144,8 @@ cargo xtask check-docs
   | A new line scrolls in | 102,316 | 102,682 | +0.4%  |
   | Snapshot only         | 22,238  | 22,233  | 0.0%   |
 
-  All are under the 2% that needs an explanation. `Cell` and `Row` did not change.
+  All are under the 2% that needs an explanation. `Cell` and `Row` did not change. The first row is not zero, so part
+  of the allowance is spent already for anything later that adds to it.
 
 ### Task 82 hands-on steps
 
@@ -4129,14 +4160,16 @@ clear; printf 'https://example.com/a 192.0.2.7 fe80::1 deadbeef1 12345\n'; \
 ```
 
 1. **Look.** _Do:_ press `Ctrl+Shift+E`, over a light theme and over a dark one. _Expect:_ a tag on each of the six
-   targets (the prompt may add more), each on the first
-   cell of its target, none taller than a row, all easy to read, and a footer that hides none of them.
+   targets (the prompt may add more), each on the first cell of its target, none taller than a row, all easy to read,
+   and a footer that hides none of them.
 2. **Copy.** _Do:_ type the tag on `192.0.2.7`, then paste. _Expect:_ a "Copied to clipboard" notice, the address at the
    prompt, and nothing of the tag there.
 3. **Open.** _Do:_ enter the mode and type the tag of the first link with Shift on the second letter. _Expect:_ the
-   browser opens it at once.
-4. **Confirm.** _Do:_ the same with "a link with other text". _Expect:_ the footer shows
-   `https://example.com/hidden` and the browser opens it only after Enter. Escape opens nothing.
+   footer shows `https://example.com/a`, and the browser opens it only after Enter. **One key more than you may expect:
+   see `R82.17`.** Do it again and press Escape: nothing opens.
+4. **An address you cannot see.** _Do:_ the same with "a link with other text". _Expect:_ the footer shows
+   `https://example.com/hidden`. Then print `printf 'https://bank.example\033[8m@evil.example/\033[0m\n'` and pick that
+   link. _Expect:_ the footer shows all of it, with `@evil.example/`.
 5. **Output while it is open.** _Do:_ run `sleep 5; clear`, enter the mode before the screen clears, type one letter,
    wait, and type more letters and Enter. _Expect:_ the tags go, the footer says that nothing is left to pick, and the
    shell gets none of it. Escape leaves. **This is `R82.15`, which is yours to reverse.**

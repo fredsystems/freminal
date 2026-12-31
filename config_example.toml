@@ -1002,9 +1002,9 @@ limit = 10000
 #   Hints mode:
 #     enter_hints_mode = "Ctrl+Shift+E"      (label the links, IP addresses,
 #                                             hashes and numbers on screen;
-#                                             type a label to copy it, with Shift
-#                                             on the second letter to open a link;
-#                                             Escape leaves)
+#                                             type a label to copy it; Shift on the
+#                                             second letter shows a link's address
+#                                             and Enter opens it; Escape leaves)
 #
 #   Pane management:
 #     split_vertical   = "Ctrl+Shift+Pipe"   (split focused pane left | right)

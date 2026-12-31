@@ -2888,6 +2888,35 @@ use them, and convert `show_list` from `selectable_label`. Decide whether moving
 
 ---
 
+### B.147 — A Configured Shortcut Adds to the Default Instead of Replacing It
+
+**Severity: Medium** | **Reference: Task 82 (`82.C5`), found by reading while documenting `enter_hints_mode`**
+
+1. **The default stays.** `BindingMap::apply_overrides` (`freminal-common/src/keybindings.rs`) binds the configured
+   combination and never removes the default one. This is the same for every action.
+2. **The Settings window says otherwise.** After a new shortcut is recorded (`apply_recorded_binding`, `settings.rs`), it
+   shows only that one, while the old default still works. This is a bug whichever way the rest is decided.
+3. **So does the documentation.** `config_example.toml` says that you "override" the defaults, which reads as replacing
+   them. `docs/configuration.md` says that a later layer "replaces only the actions it names", which is true of one
+   configuration file over another and not of a file over the defaults.
+4. **A shortcut cannot be moved.** You can add one, or set `"none"` and have none. To drop the default and keep your own,
+   the only way is to give the default combination to another action.
+
+**Impact:** a combination that a user believes is free is still taken by freminal, so the program in the terminal never
+gets it.
+
+**Recommended** (Task 82's lead, supported by the orchestrator; **the maintainer decides**): a configured shortcut
+replaces the default, for every action, as a task of its own. Some users may rely on both working, so it is a change of
+behaviour with its own changelog entry, not a quiet fix. **To settle then:** actions with several defaults, whether a list
+of combinations can be given, and a default that is freed while another action is given it in the same file. That last
+case must not depend on order, and `apply_overrides` reads its overrides from a hash map.
+
+**Verify:** through the production loader, the old combination reaches the program and the new one runs the action; the
+Settings window shows every combination that works; the documentation of hints mode is corrected.
+**Trigger:** the maintainer's decision. If it becomes a task, it keeps `82.C5` as its reference. **Scope:** Medium.
+
+---
+
 ## Category C — Remaining Master Plan Tasks
 
 These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are

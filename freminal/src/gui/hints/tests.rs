@@ -389,7 +389,7 @@ fn a_detected_target_is_copied_with_or_without_shift() {
 }
 
 #[test]
-fn a_link_that_shows_its_address_is_copied_or_opened_at_once() {
+fn a_link_that_shows_its_address_is_asked_about_before_it_is_opened() {
     let address = "https://example.com/a";
     for output in [address.to_owned(), link(address, address)] {
         let (_, _, mut state) = opened(&output);
@@ -398,8 +398,12 @@ fn a_link_that_shows_its_address_is_copied_or_opened_at_once() {
             HintEffect::Copy(address.into())
         );
         let (_, _, mut state) = opened(&output);
+        assert_eq!(pick_aa(&mut state, HintShift::Down), HintEffect::Stay);
+        assert_confirming(&state, address);
+        assert_eq!(first_press(&mut state, HintKey::Enter), HintEffect::Stay);
+        state.question_drawn(QuestionView::Asked(Rect::ZERO));
         assert_eq!(
-            pick_aa(&mut state, HintShift::Down),
+            first_press(&mut state, HintKey::Enter),
             HintEffect::Open(address.into())
         );
     }
@@ -708,13 +712,11 @@ fn a_link_is_asked_about_at_the_limit_and_refused_one_over() {
         assert_eq!(state.refusal(), refused, "{over} over");
         let asked = matches!(state.stage(), HintStage::Confirming(_));
         assert_eq!(asked, refused.is_none(), "{over} over");
-        // A link that shows its own address is opened however long it is.
+        // Showing its own address as its text changes nothing.
         let address = format!("https://{host}");
         let mut emu = emulator(600, 6, &link(&address, &address));
         let mut state = open(&emu.build_snapshot());
-        assert_eq!(
-            pick_aa(&mut state, HintShift::Down),
-            HintEffect::Open(address)
-        );
+        assert_eq!(pick_aa(&mut state, HintShift::Down), HintEffect::Stay);
+        assert_eq!(state.refusal(), refused, "{over} over, as its text");
     }
 }

@@ -56,9 +56,12 @@ pub const MAX_HINT_TARGETS: usize = 4_096;
 /// the last one that reads anything.
 pub const MAX_HINT_ADDRESS_BYTES: usize = 8 * 1024 * 1024;
 
-/// Whether a link's text on screen is its address.
+/// Whether the text of a link's cells is its address.
+///
+/// It tells a URL that was cut off by the edge of the window from a link whose
+/// address is whole, and nothing else: see [`HintTargetKind::Link`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkText {
+enum LinkText {
     /// The text is the address, byte for byte.
     SameAsAddress,
     /// The text says something else, so it does not show where the link goes.
@@ -69,7 +72,14 @@ pub enum LinkText {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HintTargetKind {
     /// A link, declared by the program or detected as a URL.
-    Link(LinkText),
+    ///
+    /// Nothing here says whether its text is its address, so that nobody can
+    /// open it on the strength of that. The program chooses the text of the
+    /// cells, and what the user sees can differ from it: concealed text, a
+    /// colour equal to its background, a letter that only looks like another,
+    /// a row that is folded away or covered, an image over it. The address has
+    /// to be shown to the user before it is opened.
+    Link,
     /// Something detected in the text.
     Detected(HintKind),
 }
@@ -146,7 +156,7 @@ pub struct HintTargets {
 /// link is part of the link, and one that shares a cell with an earlier match
 /// is left out. A target that may continue past the top or the bottom of the
 /// window is left out, so that part of something is never picked; a link whose
-/// text differs from its address is kept, because its address is whole.
+/// text is not its address is kept, because its address is whole.
 #[must_use]
 pub fn find_hints(snapshot: &TerminalSnapshot) -> HintTargets {
     let window = Window::of(snapshot);
@@ -728,10 +738,7 @@ impl<'a> Line<'a> {
         }
         let shown = String::from_utf8_lossy(self.text_of(&candidate.bytes)).into_owned();
         let (kind, content) = match candidate.found {
-            Found::Link(url, text) => (
-                HintTargetKind::Link(text),
-                HintContent::Address(Arc::clone(url)),
-            ),
+            Found::Link(url, _) => (HintTargetKind::Link, HintContent::Address(Arc::clone(url))),
             Found::Detected(kind) => (
                 HintTargetKind::Detected(kind),
                 HintContent::Text(shown.clone()),
