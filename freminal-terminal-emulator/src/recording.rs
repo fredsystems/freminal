@@ -1917,6 +1917,60 @@ fn start_on_sink<W: Write + Send + 'static>(
     ))
 }
 
+/// A file whose writes wait until its [`WriterHold`] is dropped, standing in for a
+/// disk that has stopped answering.
+#[cfg(any(test, feature = "test-utils"))]
+struct HeldFile {
+    file: std::fs::File,
+    /// Nothing is ever sent: a receive returns once the sender is dropped, and at
+    /// once every time after that.
+    released: crossbeam_channel::Receiver<()>,
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl Write for HeldFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = self.released.recv();
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// Keeps the writer of [`start_recording_held`] stuck at its first write to the
+/// file for as long as this exists. Dropping it lets the writer go.
+#[cfg(any(test, feature = "test-utils"))]
+#[must_use]
+pub struct WriterHold {
+    _release: crossbeam_channel::Sender<()>,
+}
+
+/// Start a recording whose writer is stuck on its disk, for tests of code that
+/// meets a full queue.
+///
+/// The writer is still writing the header, so it takes nothing from its queue until
+/// the [`WriterHold`] is dropped. It then finishes a real file at `path`, which is
+/// complete once the join handle has been joined.
+///
+/// # Errors
+///
+/// Returns an error if the output file cannot be created or the writer thread
+/// cannot be spawned.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn start_recording_held(
+    path: &std::path::Path,
+    metadata: RecordingMetadata,
+    channel_capacity: usize,
+) -> Result<(RecordingHandle, RecordingJoinHandle, WriterHold), RecordingError> {
+    let file = create_recording_file(path)?;
+    let (release, released) = crossbeam_channel::bounded(0);
+    let sink = std::io::BufWriter::new(HeldFile { file, released });
+    let (handle, join) = start_on_sink(sink, metadata, channel_capacity)?;
+    Ok((handle, join, WriterHold { _release: release }))
+}
+
 /// A sink that accepts the header and every block but refuses the write that carries
 /// the seek index and footer, so the recording is [`RecordingHealth::Writing`] until
 /// it is finalized and [`RecordingHealth::Failed`] after.
@@ -3173,6 +3227,27 @@ mod tests {
         assert_eq!(parsed.total_events, 0);
         assert_eq!(parsed.version, FrecVersion::V3);
         assert_eq!(parsed.dropped_events, 0);
+    }
+
+    #[test]
+    fn a_header_larger_than_the_write_buffer_round_trips() {
+        let _serial = serial();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("large-header.frec");
+        // `BufWriter` holds 8 KiB and passes anything larger straight to the file.
+        let metadata = RecordingMetadata {
+            freminal_version: "x".repeat(256 * 1024),
+            ..test_metadata()
+        };
+
+        let (handle, mut join) = start_recording(&path, metadata.clone(), 64).unwrap();
+        handle.send(short_event(1));
+        drop(handle);
+        join.join();
+
+        let parsed = read_frec_file(&path);
+        assert_eq!(parsed.metadata, metadata);
+        assert_eq!(parsed.events, [short_event(1)]);
     }
 
     #[test]
@@ -5155,6 +5230,66 @@ mod tests {
 
         assert_eq!(health.state(), RecordingHealth::Failed);
         assert_eq!(join.health(), RecordingHealth::Failed);
+    }
+
+    #[test]
+    fn a_held_writer_takes_nothing_and_writes_nothing_until_let_go_then_writes_a_whole_file() {
+        let _serial = serial();
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("held.frec");
+        let (handle, mut join, hold) = start_recording_held(&path, test_metadata(), 1).unwrap();
+        let first = EventPayload::PaneClose { pane_id: 1 };
+
+        assert_eq!(handle.try_emit(first.clone()), EventQueued::Queued);
+        assert_eq!(
+            handle.try_emit(EventPayload::PaneClose { pane_id: 2 }),
+            EventQueued::Dropped
+        );
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+
+        drop(hold);
+        drop(handle);
+        join.join();
+
+        let parsed = parse_recording(&path).unwrap();
+        let payloads: Vec<EventPayload> = parsed
+            .events
+            .into_iter()
+            .map(|event| event.payload)
+            .collect();
+        assert_eq!(payloads, vec![first]);
+        assert_eq!(parsed.dropped_events, 1);
+    }
+
+    #[test]
+    fn a_held_file_takes_a_release_to_write() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let path = dir.path().join("held.bin");
+        let (release, released) = crossbeam_channel::bounded(1);
+        // A queued message lets the write through as a dropped sender would, and
+        // whether it was taken shows that the write waited for a release.
+        release.send(()).unwrap();
+        let mut held = HeldFile {
+            file: std::fs::File::create(&path).unwrap(),
+            released: released.clone(),
+        };
+
+        held.write_all(b"held").unwrap();
+
+        assert!(released.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"held");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recording_to_the_null_device_starts_and_finishes_without_failing() {
+        let _serial = serial();
+        let (handle, mut join) =
+            start_recording(std::path::Path::new("/dev/null"), test_metadata(), 8).unwrap();
+        handle.send(short_event(1));
+        drop(handle);
+        join.join();
+        assert_eq!(join.health(), RecordingHealth::Writing);
     }
 
     #[test]
