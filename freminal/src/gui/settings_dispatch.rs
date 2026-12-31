@@ -16,7 +16,7 @@ use tracing::{error, warn};
 
 use super::FreminalGui;
 use super::follow_up_frame::RepaintSink;
-use super::fonts::ChromeFonts;
+use super::fonts::{ChromeFonts, SettingsFonts};
 use super::host_capabilities::background_transparency;
 use super::ligature_shaping::LigatureShaping;
 use super::menu_bar_visibility::{MenuBarSessionOverride, MenuBarVisibility};
@@ -402,6 +402,7 @@ impl FreminalGui {
         }
 
         self.config = new_cfg;
+        self.mark_settings_fonts_due();
 
         // Routing may now use the system leg: have the notification service
         // up before the next OSC 99 is routed, not at the next frame.
@@ -1129,7 +1130,16 @@ impl FreminalGui {
     /// its own egui context, so the terminal windows' registrations do not
     /// reach it.
     pub(super) fn register_settings_fonts(&mut self, ctx: &egui::Context) {
-        self.settings_fonts = Some(ChromeFonts::new(ctx, self.config.font.family.as_deref()));
+        let fonts = ChromeFonts::new(ctx, self.config.font.family.as_deref());
+        self.settings_fonts = Some(SettingsFonts::new(fonts));
+    }
+
+    /// Have the Settings window, if it has fonts, compare them with the config
+    /// at the end of its next frame.
+    const fn mark_settings_fonts_due(&mut self) {
+        if let Some(fonts) = self.settings_fonts.as_mut() {
+            fonts.mark_due();
+        }
     }
 
     /// The end of a Settings window frame, after its action was handled:
@@ -1139,34 +1149,21 @@ impl FreminalGui {
     pub(super) fn finish_settings_frame(
         &mut self,
         ctx: &egui::Context,
-        action: &SettingsAction,
         handle: &impl PreviewRepaintSink,
         now: std::time::Instant,
     ) {
         self.tick_visual_preview_debounces(handle, now);
-        self.refresh_settings_fonts(ctx, action);
+        self.refresh_settings_fonts(ctx);
     }
 
-    /// Rebuild the Settings window's chrome fonts when the configured family
-    /// is not the one they were built for, or when `action` is an Apply and
-    /// the font could not be read before.
-    fn refresh_settings_fonts(&mut self, ctx: &egui::Context, action: &SettingsAction) {
-        let Some(fonts) = self.settings_fonts.as_mut() else {
-            return;
-        };
-        let family = self.config.font.family.as_deref();
-        // A font whose file could not be read reports `needs_update` for as
-        // long as it is chosen, so asking every frame would read the file, and
-        // wake the window, on every frame. Only an Apply tries it again, as it
-        // does in the terminal windows.
-        if fonts.family() == family && *action != SettingsAction::Applied {
+    /// Refresh the Settings window's chrome fonts from the config, unless the
+    /// session has just ended and the window closes in this same frame.
+    fn refresh_settings_fonts(&mut self, ctx: &egui::Context) {
+        if !self.settings_modal.is_open {
             return;
         }
-        if fonts.needs_update(family) {
-            fonts.update(ctx, family);
-            // This pass is already laid out in the old fonts, and nothing else
-            // wakes this window when a preview settles.
-            ctx.request_repaint();
+        if let Some(fonts) = self.settings_fonts.as_mut() {
+            fonts.refresh(ctx, self.config.font.family.as_deref());
         }
     }
 
@@ -1233,6 +1230,7 @@ impl FreminalGui {
         current: Option<&mut PerWindowState>,
     ) {
         if font.write_into(&mut self.config.font) {
+            self.mark_settings_fonts_due();
             for win in with_current(self.windows.values_mut(), current) {
                 win.terminal_widget.mark_egui_fonts_dirty();
             }
@@ -4448,9 +4446,11 @@ mod settings_font_tests {
 
     use crate::gui::FreminalGui;
     use crate::gui::chrome_style::apply_chrome_spacing;
-    use crate::gui::fonts::{ChromeFonts, loaded_user_font};
+    use crate::gui::fonts::{ChromeFonts, SettingsFonts, loaded_user_font};
     use crate::gui::settings::{SettingsAction, SettingsModal};
     use crate::gui::test_support::{RecordingSink, gui_with_windows};
+    #[cfg(unix)]
+    use crate::gui::visual_preview::{PreviewTrigger, VisualPreview};
 
     /// The text of the sample on the Font tab.
     const SAMPLE: &str = "The quick brown fox";
@@ -4485,7 +4485,9 @@ mod settings_font_tests {
 
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            gui.settings_fonts = Some(ChromeFonts::without_system_fonts(&ctx, None));
+            gui.settings_fonts = Some(SettingsFonts::new(ChromeFonts::without_system_fonts(
+                &ctx, None,
+            )));
 
             let mut session = Self {
                 gui,
@@ -4526,7 +4528,7 @@ mod settings_font_tests {
                     SettingsAction::None => {}
                     other => panic!("unexpected action {other:?}"),
                 }
-                gui.finish_settings_frame(ui.ctx(), &action, &RecordingSink::default(), now);
+                gui.finish_settings_frame(ui.ctx(), &RecordingSink::default(), now);
             });
             let tree = output.platform_output.accesskit_update.take();
             let shapes = std::mem::take(&mut output.shapes);
@@ -4719,13 +4721,106 @@ mod settings_font_tests {
         assert!(loaded_user_font(&session.ctx).is_none());
     }
 
-    /// Run a pass that draws nothing but the end of a Settings frame.
-    #[cfg(unix)]
-    fn finish_pass(gui: &mut FreminalGui, ctx: &egui::Context, action: &SettingsAction) {
+    /// Run a pass that draws nothing but the end of a Settings frame, as of
+    /// `now`.
+    fn finish_pass(gui: &mut FreminalGui, ctx: &egui::Context, now: Instant) {
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            gui.finish_settings_frame(ui.ctx(), action, &RecordingSink::default(), Instant::now());
+            gui.finish_settings_frame(ui.ctx(), &RecordingSink::default(), now);
         });
         output.drop_without_applying_deltas();
+    }
+
+    /// Put definitions in `ctx` that a rebuild would replace, and run passes
+    /// until they are in place and nothing is left asking for a frame.
+    fn mark_definitions(gui: &mut FreminalGui, ctx: &egui::Context) {
+        let mut marked = egui::FontDefinitions::default();
+        marked.font_data.insert(
+            "marker".to_owned(),
+            egui::FontData::from_static(DRAFTED_FACE).into(),
+        );
+        ctx.set_fonts(marked);
+        for _ in 0..5 {
+            finish_pass(gui, ctx, Instant::now());
+        }
+        assert_untouched(ctx);
+    }
+
+    /// Nothing replaced the definitions of [`mark_definitions`], and no frame
+    /// is asked for.
+    fn assert_untouched(ctx: &egui::Context) {
+        assert!(!ctx.has_requested_repaint(), "no frame is asked for");
+        assert!(definitions(ctx).font_data.contains_key("marker"));
+    }
+
+    /// A file holding the drafted face, its directory, and its path as a
+    /// font family.
+    fn font_file() -> (tempfile::TempDir, String) {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let path = dir.path().join("Chosen.ttf");
+        std::fs::write(&path, DRAFTED_FACE).expect("write temp font");
+        let family = path.to_str().expect("utf-8 temp path").to_owned();
+        (dir, family)
+    }
+
+    #[test]
+    fn a_new_settings_window_has_the_configured_font_in_its_first_pass() {
+        let (_dir, family) = font_file();
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        gui.config.font.family = Some(family);
+        let ctx = egui::Context::default();
+
+        gui.register_settings_fonts(&ctx);
+        let output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.drop_without_applying_deltas();
+
+        assert_eq!(
+            definitions(&ctx).families[&egui::FontFamily::Monospace][0],
+            "user-primary"
+        );
+        assert!(draws_the_drafted_face(&ctx));
+    }
+
+    #[test]
+    fn a_reopened_settings_window_gets_the_family_that_is_now_configured() {
+        let mut session = Session::open();
+        let family = session.family.clone();
+        session.draft_family(&family);
+        session.finish_after_the_debounce();
+        assert_eq!(session.gui.config.font.family.as_ref(), Some(&family));
+        let committed = session.gui.config.clone();
+        session.gui.apply_config_state(committed, None);
+
+        let reopened = egui::Context::default();
+        session.gui.register_settings_fonts(&reopened);
+        let output = reopened.run_ui(egui::RawInput::default(), |_| {});
+        output.drop_without_applying_deltas();
+
+        assert_eq!(
+            definitions(&reopened).families[&egui::FontFamily::Proportional][0],
+            "freminal-chrome-regular"
+        );
+        assert!(draws_the_drafted_face(&reopened));
+    }
+
+    #[test]
+    fn a_session_that_has_just_closed_rebuilds_nothing() {
+        let (_dir, family) = font_file();
+        let config = Config::default();
+        let (mut gui, _) = gui_with_windows(&config, &[1]);
+        gui.settings_modal.open(&config, Vec::new());
+        let ctx = egui::Context::default();
+        gui.settings_fonts = Some(SettingsFonts::new(ChromeFonts::without_system_fonts(
+            &ctx, None,
+        )));
+        mark_definitions(&mut gui, &ctx);
+
+        let mut applied = config;
+        applied.font.family = Some(family);
+        gui.apply_config_state(applied, None);
+        gui.settings_modal.is_open = false;
+        finish_pass(&mut gui, &ctx, Instant::now());
+
+        assert_untouched(&ctx);
     }
 
     /// A font file that exists but cannot be read, or `None` for a user (root)
@@ -4741,44 +4836,92 @@ mod settings_font_tests {
         std::fs::read(&path).is_err().then_some(path)
     }
 
+    /// An open Settings window whose configured font could not be read when
+    /// its fonts were registered, and can be now. Frames with no check due
+    /// have left it alone, both before and after.
+    #[cfg(unix)]
+    struct UnlockedFont {
+        gui: FreminalGui,
+        ctx: egui::Context,
+        _dir: tempfile::TempDir,
+    }
+
+    #[cfg(unix)]
+    impl UnlockedFont {
+        /// `None` for a user who can read any file.
+        fn open() -> Option<Self> {
+            use std::os::unix::fs::PermissionsExt;
+
+            let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+            let path = unreadable_font(dir.path())?;
+            let family = path.to_str().expect("utf-8 temp path").to_owned();
+
+            let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+            gui.config.font.family = Some(family.clone());
+            let config = gui.config.clone();
+            gui.settings_modal.open(&config, Vec::new());
+            gui.applied_preview = VisualPreview::from_config(&config);
+            gui.font_preview_debounce
+                .apply_immediately(gui.applied_preview.font.clone());
+
+            let ctx = egui::Context::default();
+            gui.settings_fonts = Some(SettingsFonts::new(ChromeFonts::without_system_fonts(
+                &ctx,
+                Some(&family),
+            )));
+            mark_definitions(&mut gui, &ctx);
+
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+                .expect("unlock temp font");
+            finish_pass(&mut gui, &ctx, Instant::now());
+            assert_untouched(&ctx);
+
+            Some(Self {
+                gui,
+                ctx,
+                _dir: dir,
+            })
+        }
+
+        /// Finish a frame as of `now`, which must load the font and ask for
+        /// the frame that draws it.
+        fn loads_on_the_next_finished_frame(mut self, now: Instant) {
+            finish_pass(&mut self.gui, &self.ctx, now);
+            assert!(self.ctx.has_requested_repaint());
+            finish_pass(&mut self.gui, &self.ctx, now);
+            assert!(draws_the_drafted_face(&self.ctx));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
-    fn an_unreadable_font_is_tried_again_by_an_apply_only() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
-        let Some(path) = unreadable_font(dir.path()) else {
+    fn an_unreadable_font_is_tried_again_after_a_whole_config_change() {
+        let Some(mut session) = UnlockedFont::open() else {
             return;
         };
-        let family = path.to_str().expect("utf-8 temp path").to_owned();
+        let unchanged = session.gui.config.clone();
 
-        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
-        gui.config.font.family = Some(family.clone());
-        let ctx = egui::Context::default();
-        gui.settings_fonts = Some(ChromeFonts::without_system_fonts(&ctx, Some(&family)));
+        session.gui.apply_config_state(unchanged, None);
 
-        // Definitions a rebuild would replace.
-        let mut marked = egui::FontDefinitions::default();
-        marked.font_data.insert(
-            "marker".to_owned(),
-            egui::FontData::from_static(DRAFTED_FACE).into(),
+        session.loads_on_the_next_finished_frame(Instant::now());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_font_is_tried_again_after_a_size_preview_settles() {
+        let Some(mut session) = UnlockedFont::open() else {
+            return;
+        };
+        let mut resized = session.gui.config.clone();
+        resized.font.size += 1.0;
+
+        session.gui.apply_visual_preview(
+            &VisualPreview::from_config(&resized),
+            PreviewTrigger::Edit,
+            &RecordingSink::default(),
+            None,
         );
-        ctx.set_fonts(marked);
-        for _ in 0..5 {
-            finish_pass(&mut gui, &ctx, &SettingsAction::None);
-        }
-        assert!(!ctx.has_requested_repaint(), "no frame is asked for");
-        assert!(definitions(&ctx).font_data.contains_key("marker"));
 
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
-            .expect("unlock temp font");
-        finish_pass(&mut gui, &ctx, &SettingsAction::None);
-        assert!(!ctx.has_requested_repaint());
-        assert!(definitions(&ctx).font_data.contains_key("marker"));
-
-        finish_pass(&mut gui, &ctx, &SettingsAction::Applied);
-        assert!(ctx.has_requested_repaint());
-        finish_pass(&mut gui, &ctx, &SettingsAction::None);
-        assert!(draws_the_drafted_face(&ctx));
+        session.loads_on_the_next_finished_frame(Instant::now() + Duration::from_secs(1));
     }
 }

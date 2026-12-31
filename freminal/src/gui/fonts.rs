@@ -342,6 +342,59 @@ impl ChromeFonts {
     }
 }
 
+/// Whether a window's chrome fonts are to be compared with the config again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FontCheck {
+    /// The config changed or a font preview settled, so they are.
+    Due,
+    /// Nothing has happened since they were last compared.
+    Done,
+}
+
+/// The Settings window's chrome fonts, and whether they are to be checked.
+///
+/// The terminal windows keep that flag on their widgets; the Settings window
+/// has no widget, so it is kept here.
+#[derive(Debug)]
+pub(crate) struct SettingsFonts {
+    fonts: ChromeFonts,
+    check: FontCheck,
+}
+
+impl SettingsFonts {
+    /// Fonts just registered, so no check is due.
+    pub(crate) const fn new(fonts: ChromeFonts) -> Self {
+        Self {
+            fonts,
+            check: FontCheck::Done,
+        }
+    }
+
+    /// Have the next [`Self::refresh`] compare the fonts with the config.
+    pub(crate) const fn mark_due(&mut self) {
+        self.check = FontCheck::Due;
+    }
+
+    /// Bring the fonts in line with `family`, and ask for a repaint of `ctx`
+    /// if that rebuilt them.
+    pub(crate) fn refresh(&mut self, ctx: &egui::Context, family: Option<&str>) {
+        let check = std::mem::replace(&mut self.check, FontCheck::Done);
+        // A font whose file could not be read reports `needs_update` for as
+        // long as it is chosen, so it is tried again only when a check is due,
+        // as in the terminal windows. Asking every frame would read the file,
+        // and wake the window, on every frame.
+        if check == FontCheck::Done && self.fonts.family() == family {
+            return;
+        }
+        if self.fonts.needs_update(family) {
+            self.fonts.update(ctx, family);
+            // This pass is already laid out in the old fonts, and nothing else
+            // wakes the window when a preview settles.
+            ctx.request_repaint();
+        }
+    }
+}
+
 // -------------------------------------------------------------------------------------------------
 //  Process-wide system font resolution
 // -------------------------------------------------------------------------------------------------
@@ -740,9 +793,10 @@ mod emoji_fonts {
 
     /// Add a system emoji font as a chrome-text fallback.
     ///
-    /// This is the **egui chrome** path of a terminal window (menu bar and the
-    /// other chrome; not the separate Settings window, whose egui context does
-    /// not get these definitions), NOT the terminal grid. It deliberately does NOT reuse the terminal-side emoji face (the
+    /// This is the **egui chrome** path: the menu bar and the other chrome of a
+    /// terminal window, and the separate Settings window (which has its own
+    /// egui context and its own copy of these definitions), NOT the terminal
+    /// grid. It deliberately does NOT reuse the terminal-side emoji face (the
     /// bundled Noto Color Emoji, always used): egui's
     /// grayscale atlas cannot render color (COLR/CPAL, CBDT/CBLC, sbix) glyphs
     /// — it locks glyph ownership by cmap and renders a color-only glyph as

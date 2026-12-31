@@ -377,7 +377,7 @@ struct FreminalGui {
     /// Built when that window is created (each one has a new context, so a
     /// value from an earlier window is replaced) and refreshed while it is
     /// open.
-    settings_fonts: Option<fonts::ChromeFonts>,
+    settings_fonts: Option<fonts::SettingsFonts>,
 
     /// Set to `true` when a settings window creation has been requested
     /// but `on_window_created()` has not yet been called for it.

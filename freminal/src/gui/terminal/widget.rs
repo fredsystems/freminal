@@ -6598,9 +6598,10 @@ impl FreminalTerminalWidget {
         self.middle_click_paste = MiddleClickPaste::from_config(&new_config.selection);
         self.prompt_click = PromptClickPolicy::from_config(&new_config.shell_integration);
 
-        // Keep the egui chrome fonts (menu bar, settings modal) on the
-        // configured family. Only a family change rebuilds them; the size does
-        // not enter the chrome definitions.
+        // Keep this window's egui chrome fonts (menu bar and the rest of its
+        // chrome) on the configured family. They are rebuilt for a new family,
+        // or for the same one whose font could not be read last time; the size
+        // does not enter the chrome definitions.
         self.chrome_fonts
             .update(ctx, new_config.font.family.as_deref());
         rebuild_result.font_changed()

@@ -3706,8 +3706,9 @@ A font-size change stalled about 230 ms, once for the Settings preview and once 
   is built with the window and refreshed while the window is open, once a drafted family settles, so
   the font sample shows the draft. The refresh has to wake the window itself: a settled preview
   repaints only the terminal windows.
-- Tests never scan the host's fonts (about 0.8 s and host-dependent): they construct the font
-  manager on an empty database, and one named test keeps the real constructor. Benches keep the scan
+- Tests of fonts do not scan the host's fonts (about 0.8 s and host-dependent): they construct the
+  font manager on an empty database, and one named test keeps the real constructor. The shared
+  `gui_with_windows` fixture is the exception: it builds the widget as production does. Benches keep the scan
   in untimed setup.
 
 ---

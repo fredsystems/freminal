@@ -96,7 +96,7 @@ in this version is withheld pending the maintainer's approval.
 | 96  | Per-Pane Title Bar                   | Medium | Complete      | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Medium | Complete      | Task 210 (was B.36)   |
-| 262 | Modern-Look Retrofit                 | Medium | Planned       | Tasks 261, 79, 83     |
+| 262 | Modern-Look Retrofit                 | Medium | In progress   | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
@@ -5207,8 +5207,21 @@ other subtasks wait for the maintainer's taste rulings and are not decomposed ye
   nothing new is cut off, elided or overlapping. A user's own wide font in Retro was not measured.
 - **Damage:** none. The Settings window has no per-window state and always presents in full.
 - **Tests:** both profiles use the chrome faces; the sample is drawn in the drafted family after it
-  settles, with the repaint asked for; drafting back restores; an unreadable font is not read again on
-  every frame.
+  settles, with the repaint asked for; drafting back restores; a reopened window gets the configured
+  family; an unreadable font is tried again after a config change or a settled preview, as in the
+  terminal windows, and not on every frame.
+- **Status:** done 2026-12-31, whole-branch review included. The hands-on check is the maintainer's.
+
+**`262.C1` — the shared test fixture scans the host's fonts.** Found by 262.1's review.
+`gui_with_windows` (`test_support.rs`) builds each window's widget with the production constructor,
+which reads the installed fonts, although `DESIGN_DECISIONS.md` says font tests must not.
+
+- **Impact:** tests only: slower, and dependent on the host's fonts. No assertion is known to rely on
+  them.
+- **Fix:** build the fixture's widgets with `FreminalTerminalWidget::new_for_tests`, and let
+  `register_settings_fonts` be tested without the system fonts.
+- **Verified by:** the whole suite, and a run with no system fonts installed.
+- **Scheduled:** the next subtask of this task, before the task closes.
 
 **Open for the maintainer (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
