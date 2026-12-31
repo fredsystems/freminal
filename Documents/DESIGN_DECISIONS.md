@@ -8908,3 +8908,53 @@ pins it. That input fell from 515 G to 29.8 G instructions. Release code is unch
   hits as uploaded and does not follow edits, so a PR that changes the guest dispatches the workflow
   on its head before reading patch coverage. It stays dispatch-only (sway and a long instrumented
   build), with the existing test timeouts unchanged. An empty report fails the run.
+
+## Expanded Auto-Detection Declined (Task 83a)
+
+Task 83a proposed detecting three further kinds of target in terminal output, each shippable alone:
+absolute file paths, schemeless URLs behind a TLD allow-list, and explicit `./` and `../` relative
+paths. It stood as `TENTATIVE` from v0.14.0's activation and was **declined by the maintainer on
+2026-12-31** after a read-only audit measured it. This section records what the audit measured, so
+that the question does not have to be asked a third time.
+
+**The evidence.** 33 named corpora of real output, 57,960 lines, from one NixOS machine and a
+Rust-heavy repository. Four corpora used a path style the audit chose and are excluded from its
+totals.
+
+- **Absolute paths: 869 matches, 405 of which exist on disk.** The misses are not noise but whole
+  categories — Nix sandbox and store paths that no longer exist (158 matches, 2 existing), Rust
+  backtrace `/rustc/<hash>/library/...` frames, example paths and fragments such as `/mode` and
+  `/a+w` in man pages, site links in Markdown, and paths inside sandbox arguments in `ps` output.
+- **Schemeless URLs: 12 of 115 matches were real hosts.** 72 were `.rs` filenames, 21 were macOS
+  `.app` bundles, 7 were `.sh` scripts, and 2 were Rust method calls (`first.dev()`). Narrowing the
+  list to com/org/net/edu/gov gets 11 of 12 right, but 7 of those are a single hostname in one CI
+  configuration file.
+- **Explicit relative paths: 26 matches in 55,960 lines, of which 3 resolved.**
+- **What the existing open path would do with them.** Running `classify_link` over the 872 targets:
+  130 openable files, 191 directories, 57 refused as executable, 30 special files (mostly device
+  nodes) that it _would_ open, and 464 missing, of which 452 would still be handed to the OS opener
+  and fail.
+- **Cost on the eager flatten path** (callgrind, against the current detector on 200x50 windows):
+  +0.6% to +3.3% on prose, code, documentation and diffs, but +4.9% to +8.6% on `ls -la`, `ps`, Nix
+  logs and backtraces, +19% on `mount`, and +44% on one path per line. The worst window measured
+  goes from 82.6M to 180.8M instructions. Extending the existing regular expression instead of
+  scanning separately costs between +13% and +192%. Neither `Cell` nor `Row` would have grown.
+
+**Why that decided it.** The sub-features are least accurate exactly where they fire most — build
+logs, process lists, backtraces — so the cost and the false positives rise together. And the
+targets users actually want are mostly outside all three: compiler error locations, `git log
+--stat` (446 existing paths in the corpora), `rg` (112) and `grep -rn` (110) print **bare** relative
+paths, which Task 83a excluded by design as too ambiguous. No surveyed terminal documents marking
+paths without a mode, a modifier or user configuration.
+
+**What covers the need instead.** Task 82's hints mode labels targets only when a user asks for
+them, detecting on the GUI thread at entry rather than per flatten (`R82.1`), and its detectors are
+a registry so a copy-only path kind could be added later without a redesign. Copying also sidesteps
+what makes a path target unreliable: `TerminalSnapshot::cwd` is OSC 7 only, and when a shell stops
+sending it the value is **stale rather than empty** — after `ssh` to a host that sends no OSC 7 the
+snapshot still holds the local directory, so a relative path would resolve on the wrong machine.
+
+**The one thing worth doing in this area** was found by the same audit and is not path guessing:
+`ls --hyperlink` emits `file://<hostname>/...` and `classify_link` refuses it as a remote file host,
+although OSC 7 already accepts the local hostname. Exact, program-declared file links work by
+construction where detection guesses.

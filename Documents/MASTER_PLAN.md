@@ -29,7 +29,7 @@ and plan document maintenance rules.
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 258–275                                                                            | In progress |
+| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–275                                                                       | In progress |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                                                            | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
@@ -72,7 +72,7 @@ two quadratics and adds caps; Task 269 builds the fuzzing that should have found
 Task 270 fixes OSC 8 hyperlink hashing and comparison, and absorbed Task 272's
 scrollback-memory fix when the caps alone proved insufficient (`R270.5`; Task 272 keeps its number); Task 271 fixes line
 feeds inside left/right margins. Three carry security advisories, drafted and published with their
-fixes. The audit's own answer to the Task 83a question is still open. Every version not yet activated (v0.15.0 onward) is an
+fixes. The audit's own answer came on 2026-12-31 and **Task 83a was declined and dropped** on the strength of it. **Task 208 (the Nix binary cache) was added to v0.14.0 on 2026-12-31**, from `FUTURE_PLANS.md` C.7, once the maintainer had created the cache and added its token. Every version not yet activated (v0.15.0 onward) is an
 **enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
 decomposition** — that happens in a dedicated session when the version is activated, against
 the code as it then exists. Capturing a durable decision in a far-term stub is expected;
@@ -214,7 +214,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Complete    | None (re-scoped, R140.1)      |
 | 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Planned     | Tasks 260, 261                |
 | 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | Complete    | Task 260                      |
-| 83a | Expanded Auto-Detection (TENTATIVE)         | `PLAN_VERSION_140.md` (Task 83a)              | Tentative   | Task 71.7b                    |
+| 83a | Expanded Auto-Detection                     | (dropped)                                     | Dropped     | —                             |
 | 84  | Event Hook API (Lua)                        | `PLAN_VERSION_200.md` (Task 84)               | Stub        | v0.19.0 (all features)        |
 | 85  | Powerline-Capable Status Bar                | `PLAN_VERSION_170.md` (Task 85)               | Stub        | v0.8.0                        |
 | 86  | SSH Integration + Remote Mux                | `PLAN_VERSION_150.md` (Task 86)               | Stub        | v0.8.0                        |
@@ -323,7 +323,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 202 | Kitty File Transmission Consent             | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | See `DESIGN_DECISIONS.md`                     | Complete    | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 104, 195                |
-| 208 | Nix Binary Cache (Cachix)                   | `FUTURE_PLANS.md` (C.7)                       | Stub        | None                          |
+| 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_140.md` (Task 208)              | In progress | None                          |
 | 209 | Website Config Reference (freminal side)    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 19                       |
 | 210 | FREC Compression                            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 59                       |
 | 211 | Click to Move the Cursor at a Prompt        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 145                      |
@@ -794,6 +794,18 @@ when Task 84 lands.
 
 ## Dropped Tasks
 
+**Task 83a — Expanded Auto-Detection (dropped, 2026-12-31).** Detecting absolute file paths,
+schemeless URLs behind a TLD allow-list, and explicit `./` and `../` paths was declined by the
+maintainer after a read-only audit measured all three against 33 named corpora of real terminal
+output. None of them earned the always-on detection path: 53% of absolute-path matches named
+nothing on disk, 103 of 115 schemeless matches were not hosts, and only 3 of 26 relative-path
+matches resolved. The things users would actually want to click — compiler error locations,
+`git log --stat`, `rg` and `grep -rn` output — print _bare_ relative paths, which the task
+excluded by design. It is dropped rather than deferred: the measurements are in
+`DESIGN_DECISIONS.md`, "Expanded Auto-Detection Declined (Task 83a)", so the question does not
+need asking again. Task 82's hints mode covers the use case for the patterns worth labelling, and
+`R82.2` keeps paths out of it.
+
 **Task 90 — Windows Platform Quality Pass (dropped).** Windows quality is handled ad hoc as
 issues surface (as Task 68 already did for the split-pane resize bug) rather than as a single
 gated version. There is no dedicated Windows-quality version; regressions are fixed inline.
@@ -1131,6 +1143,7 @@ Update this section as tasks complete:
 | 272  | 2026-12-30 | 2026-12-30 | landed inside Task 270 (R270.5); caps alone were not enough for scrollback memory; PR #772 (`a9989c77`)   |
 | 273  | 2026-12-30 | 2026-12-30 | macOS can lose a named pipe's end; test harness, not the stop; C1; R273.1-R273.3; PR #775 (`cd5981b7`)    |
 | 274  | 2026-12-30 | 2026-12-30 | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1 B.141, C2 Task 275; PR #776     |
+| 208  | 2026-12-31 |            | Nix binary cache; maintainer created `freminal.cachix.org` and the token; from C.7                        |
 | 80   | 2026-12-30 |            | 80.1-80.5, C1-C2, R80.1-R80.15; a mode per pane, by preset or toggle; clig follows it; PR pending         |
 
 ---

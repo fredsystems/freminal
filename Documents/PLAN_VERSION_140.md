@@ -62,14 +62,22 @@ All six were taken by the maintainer on 2026-12-26.
   accepted cost of staying eager is `FUTURE_PLANS.md` B.140: detection splits shaped runs, so an
   OpenType ligature never forms across a link edge.
 
-  What this does **not** decide: whether _expanding_ detection is worth doing. That is the question
-  Task 83a was commissioned to answer and it has still not been put to the maintainer. `R140.7`
-  settles how detection runs, not how much of it there should be.
+  What this does **not** decide: whether _expanding_ detection is worth doing. `R140.7` settles how
+  detection runs, not how much of it there should be. That question was put to the maintainer on
+  2026-12-31, measured, and answered — see `R140.8`.
+
+- **`R140.8` — expanding auto-detection is declined; Task 83a is dropped** (maintainer,
+  2026-12-31). A read-only audit measured all three of its sub-features against 33 named corpora of
+  real terminal output and none of them earned the always-on detection path. Task 83a is removed
+  from this version and is not deferred: it is in `MASTER_PLAN.md`'s dropped tasks, and the
+  measurements that decided it are in `DESIGN_DECISIONS.md`, "Expanded Auto-Detection Declined
+  (Task 83a)". **Task 82 is unaffected** — `R82.2` already kept file paths out of it, and its
+  detectors are built as a registry so that a later copy-only hints registration needs no redesign.
 
 ### Not activated
 
-**Task 83a remains `TENTATIVE`.** It was not decomposed and must not be started without the
-maintainer explicitly greenlighting it. Do not promote it or fold its detection work into Task 82.
+Every task in the table above is either complete, in progress or a stub with a named owner. Nothing
+in this version is withheld pending the maintainer's approval.
 
 ---
 
@@ -101,7 +109,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 273 | Held-Writer Recording Test Hang      | Small  | Complete      | Task 259 (its tests)  |
 | 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
 | 275 | Pane Freeze When a Program Ends      | Medium | Stub          | Task 274              |
-| 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
+| 208 | Nix Binary Cache (Cachix)            | Medium | In progress   | None                  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79 and Task 259 absorbs B.36.
@@ -4074,23 +4082,6 @@ at the end.
 - _Every action of the list._ The palette runs an action as its menu entry does; the steps try the ones where the palette
   itself matters.
 - _Text composed with an input method_ in the filter or name fields (Task 88).
-
----
-
-## Task 83a — Expanded Auto-Detection (TENTATIVE)
-
-**STATUS: TENTATIVE. Not activated. Do not start without maintainer approval.** The stub body is
-unchanged from before activation and is kept below for when it is ruled on.
-
-Follow-up brainstorm to Task 71.7b (auto-detection of plain `http`/`https`/`file`/`ftp`/`mailto`
-URLs). Three independent sub-features, each shippable alone: absolute file paths (optimistic, no
-filesystem I/O on the flatten path); schemeless URLs with a TLD allow-list (**opt-in only, default
-false** — the `.rs`/`.io`/`.sh`/`.dev` collision with filenames is too dangerous to default on in a
-Rust-first terminal); and explicit relative paths (`./`, `../` only, needing OSC 7 to open). Bare
-relative paths are out of scope. `UrlMatch` would gain a `kind: UrlKind` field.
-
-Non-goals: no filesystem I/O on the flatten path ever; no bare relative path detection; no
-hover-time existence verification in v1.
 
 ---
 
