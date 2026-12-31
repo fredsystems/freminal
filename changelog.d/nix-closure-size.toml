@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "packaging"
+summary = "Installing with Nix no longer keeps about 2.4 GB of Rust toolchain in the Nix store."
+details = """
+The package held on to the compiler that built it. Measured on x86_64 Linux, freminal and everything
+it needs went from 2,516 MB to 145 MB. The other systems were not measured. Run
+`nix-collect-garbage` after updating to free the space; old profile generations keep it until they are
+deleted.
+"""
+prs = [784]

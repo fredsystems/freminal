@@ -11,6 +11,17 @@ permissions:
   contents: write # required for creating GitHub Releases
 
 jobs:
+  # Nothing needs this job, so a failed push shows in the run and does not
+  # hold back the release.
+  nix-cache:
+    name: Nix cache
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/nix-cache.yml
+    secrets:
+      CACHIX_DEPLOY: ${{ secrets.CACHIX_DEPLOY }}
+
   build-linux-amd64:
     name: Build Linux AMD64
     runs-on: ubuntu-26.04

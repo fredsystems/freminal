@@ -65,6 +65,10 @@ jobs:
       # config_example.toml and nix/** (`include_str!`), res/**, assets/**
       # and shaders/** (embedded in the binary or the Nix fileset), fuzz/**
       # (`fuzz-replay`), and .github/** (self-referential).
+      #
+      # Keep `is_safe_path` the same as the `xtask-check` excludes in flake.nix,
+      # which skip the pre-commit test run for the same files: a test that
+      # starts to read one of them would otherwise be missed in both places.
       - name: Determine whether Rust-relevant files changed
         id: rust-needed
         run: |
@@ -350,8 +354,10 @@ jobs:
   # from a runner: no setuid or setgid bits, no network, HOME is a
   # nonexistent directory, and only the package's declared sources and inputs
   # are present. A test that passes in `test` can still fail here, and
-  # nothing else builds the package. The two systems are the ones downstream
-  # flakes build.
+  # no other pull request job builds the package. The three systems are the
+  # ones the flake offers. The job only reads the binary caches and holds no
+  # token. The freminal cache hits only when the package's inputs are
+  # unchanged, because the package is one derivation.
   nix-build:
     name: Nix package ${{ matrix.os }}
     needs: skip-if-clean
@@ -359,7 +365,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-26.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -372,10 +378,11 @@ jobs:
         uses: DeterminateSystems/determinate-nix-action@cd3e3d6d91e9e7ba9b416a3ad5e5ea1fbc2c072f # v3.25.0
         with:
           # fredsystems.cachix.org supplies already-built dependencies instead
-          # of compiling them on every run.
+          # of compiling them on every run; freminal.cachix.org supplies the
+          # package itself when it has already been published.
           extra-conf: |
-            extra-substituters = https://fredsystems.cachix.org
-            extra-trusted-public-keys = fredsystems.cachix.org-1:XeBBi2vhK7BV9Wez1VIJx2uSYNRsHdjGBQbjssp+/wk=
+            extra-substituters = https://fredsystems.cachix.org https://freminal.cachix.org
+            extra-trusted-public-keys = fredsystems.cachix.org-1:XeBBi2vhK7BV9Wez1VIJx2uSYNRsHdjGBQbjssp+/wk= freminal.cachix.org-1:Dk3FSh3+2eo2T/KSBn/gxHAtSQI0NNXqa7kEaAIgqYM=
 
       - name: Build the package (runs the test suite in the sandbox)
         run: nix build .#freminal --print-build-logs

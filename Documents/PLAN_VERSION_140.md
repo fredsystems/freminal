@@ -4555,6 +4555,172 @@ Nobody has seen any of this on screen. Completed in 96.7.
 
 ---
 
+## Task 208 — Nix Binary Cache (Cachix)
+
+**In v0.14.0** (maintainer, 2026-12-31), from `FUTURE_PLANS.md` C.7, which keeps the 2026-12-21 rulings
+and the facts about Cachix retention. From issue #677.
+
+**Goal.** Users who install freminal from the flake download it instead of building it.
+
+The maintainer created the cache and added the repository secret, `CACHIX_DEPLOY`:
+
+- `https://freminal.cachix.org`, public, zstd
+- `freminal.cachix.org-1:Dk3FSh3+2eo2T/KSBn/gxHAtSQI0NNXqa7kEaAIgqYM=`
+
+### Task 208 activation pass (2026-12-31)
+
+- **The package kept the whole Rust toolchain as a runtime dependency.** The closure on `x86_64-linux` was 2,516 MB;
+  without the toolchain it is 145 MB (both measured). The cause was 51 panic-location
+  strings in the binary that name `rust-default-1.101.0`. None of those 10 toolchain paths is on `cache.nixos.org`,
+  so a push would have uploaded them, about 458 MB compressed next to 37 MB for freminal, and every user would have
+  downloaded them. Anyone who installs freminal from the flake keeps them today. Fixed by 208.1.
+- **Why it happened, and why it can happen again.** The toolchain includes the standard library's source, so generic
+  library code compiled into freminal records its panic locations as paths inside the toolchain's store path. Nix treats
+  any store path found in an output as a runtime dependency. A build flag, environment variable or `env!` that embeds a
+  build input's path does the same, silently. `disallowedReferences` lists the toolchain, so it catches this case; a new
+  build input that must not be kept has to be added to that list.
+- **No CI job built the `aarch64-linux` Nix package**, although `docs/install.md` offers it. The arm64 runner only does
+  cargo builds and tests. `x86_64-linux` and `aarch64-darwin` are built by the `nix-build` job. The nightly and
+  release workflows build no Nix package.
+- **The flake's `nixConfig` reaches few users.** Nix ignores it when freminal is an input of someone else's flake
+  (Home Manager, overlay, NixOS) and for users the daemon does not trust. `nix.settings` is therefore the main route,
+  not the fallback. A downstream `inputs.nixpkgs.follows` usually changes the derivation and misses the cache.
+- **Runner-built paths match what users ask for.** The derivations from a git checkout and from the GitHub tarball
+  are identical, for both packages on all three systems.
+- **Users install two outputs, `freminal` and `terminfo`** (`nix flake show --all-systems`). The rest is not installed: two
+  checks, five dev shells, and the overlay and modules, which only refer to those two packages. `terminfo` is not in
+  freminal's closure, so it needs its own push.
+- **Who gets `terminfo`.** The NixOS module (`programs.freminal.terminfo.enable`) installs it, as `docs/install.md` and
+  `docs/terminfo.md` describe. The Home Manager module and the overlay install `freminal`, which carries its own copy of
+  the same files.
+- **What `terminfo` installs.** `xterm-freminal` and its alias `freminal`, each in both directory layouts:
+  `share/terminfo/x/xterm-freminal`, `78/xterm-freminal`, `f/freminal` and `66/freminal`. Run with an otherwise empty
+  environment, `tput` and `infocmp` find both names through `TERMINFO` and through `TERMINFO_DIRS`, and find neither
+  without them. That tried the letter layout; the hex one is for Apple's ncurses and was compared by bytes only.
+
+**How often the cache hits.** Calculated by replaying the 171 commits on `main` (first-parent) since 2026-11-30 against a
+simulated 06:00 UTC nightly:
+
+| Who                            | Hit rate            | Why                                                     |
+| ------------------------------ | ------------------- | ------------------------------------------------------- |
+| CI's `nix-build` job           | 9 of 142 runs (6%)  | One derivation, so any source change rebuilds all of it |
+| Someone tracking `main`        | 52% of the time     | `main` moves on after the nightly                       |
+| A release tag or a nightly tag | Always, once pushed | The pushed commit is the tagged one                     |
+
+The cache does not speed up CI for code changes. All 9 hits were workflow or action-pin changes. The job takes 10
+minutes on Linux and 21 on macOS (CI, 2026-12-30).
+
+### Task 208 rulings
+
+By the orchestrator, 2026-12-31:
+
+- **`R208.1`** 208.1 lands first, and nothing is pushed without it. `disallowedReferences` makes a regression fail the
+  build.
+- **`R208.2`** `aarch64-linux` is published, and joins the required `nix-build` matrix. If its sandboxed tests fail, that
+  is reported, not worked around.
+- **`R208.3`** CI reads from the cache, although it rarely hits.
+- **`R208.4`** One reusable workflow, `nix-cache.yml`, pushes. The nightly and release workflows call it, and it can be
+  dispatched by hand, which pushes without creating a tag or a release. It fails when the secret is empty, and it
+  fetches every pushed path from the public cache without credentials and fails on a miss. It never runs the nightly
+  version bump, which would change the paths.
+
+By the maintainer, 2026-12-31:
+
+- **`R208.5`** Three release pins per system. Nightlies stay unpinned.
+- **`R208.6`** `CACHIX_DEPLOY` is a push token and Cachix holds the signing key, so there is no `CACHIX_SIGNING_KEY`.
+- **`R208.7`** The maintainer manages the storage quota. The cost of each push is stated below.
+- **`R208.8`** `terminfo` is pushed for all three systems and pinned on releases like `freminal`, so that an old release
+  does not lose its entry.
+- **`R208.9`** One dispatch after the merge. The orchestrator triggers it.
+
+### Task 208: what each push costs
+
+Compressed, at Cachix's default (zstd level 2). Measured for `x86_64-linux`; the totals assume that the other two systems
+are the same size.
+
+| Push                                 | Per system | All three    |
+| ------------------------------------ | ---------- | ------------ |
+| `freminal`                           | 36.8 MB    | about 111 MB |
+| `terminfo`                           | 2.3 KB     | about 7 KB   |
+| Three pinned releases                | 111 MB     | about 332 MB |
+| One release without 208.1, for scale | 495 MB     | about 1.5 GB |
+
+A nightly adds about 111 MB only when a package input changed since the last one; otherwise the paths are already there and
+nothing is uploaded.
+
+### Task 208: who can use the token
+
+**`R208.10`** (maintainer, 2026-12-31): `CACHIX_DEPLOY` is a secret of the `nix-cache` environment, whose deployment policy
+allows the branch `main` and tags `v*`, as `site-sync` does. The token was rotated and the repository secret deleted. As a
+repository secret, anyone who could push a branch here could have read it, because a branch can change the workflows it
+runs.
+
+Two guards look alike, and both stay:
+
+- **The environment's policy** keeps the token from every other ref, whatever the workflow on that ref says. A merge queue run
+  (`gh-readonly-queue/main/...`) matches neither rule, so a queued change cannot push.
+- **The first step of `nix-cache.yml`** turns a missing token into a failed run with a reason. If the `environment` line is
+  lost or misspelt, GitHub passes an empty string without an error. Its branch check names the refused ref in the log, but
+  protects nothing by itself, because a branch controls its own copy of the file.
+
+A dispatch on a `v*` tag is allowed by both, so a failed release push is retried on its tag, not from a branch.
+
+### Task 208 subtasks
+
+- **208.1 — Keep the toolchain out of the closure.** `flake.nix`: `remove-references-to` on the installed binary, and
+  `disallowedReferences`. _Verify:_ closure size, the build failing with the removal taken out, and a panic that still
+  names its file and line.
+  **Done.** Closure 2,516,429,816 to 145,070,528 bytes, 19 paths, of which only freminal itself is not on
+  `cache.nixos.org`. With the removal taken out, the build fails and names the toolchain. The stripped binary runs and
+  reports a panic. A panic inside generic library code was tried in a small program built with the same toolchain: only
+  the hash changes to `eeee…`, and file, line and column stay. Built on `x86_64-linux` only; the pull request's CI is the
+  first build on the other two.
+- **208.2 — CI reads the cache and builds `aarch64-linux`.** `ci.yml`, job `nix-build` only. **Done;** the arm64 leg first runs on the
+  pull request.
+- **208.3 — `nix-cache.yml`.** Build, push, check, and pin on stable `v*` tags, with `cachix` from the flake's locked nixpkgs, so there is
+  no action to pin.
+  **Done.** It also refuses any branch but `main` and any tag but `v*`. The check is `assets/ci/check-nix-cache.sh`, which
+  downloads what the cache serves and verifies its hash and signature. Tried: it fails on the empty cache, on a forged key
+  of the right name and on an unknown path, and passes for a package on `cache.nixos.org`. Pins are
+  read back, and a retry does not use up a revision; that was tried against a stand-in for `cachix`, not the real one.
+  Pre-release tags (with a hyphen) are pushed but not pinned.
+- **208.4 — Call it from the nightly and release workflows.** A failed push shows as a failed run and does not hold back the
+  release. **Done.** The nightly's job is skipped only when there are no new commits or its CI job failed; the release's runs
+  on every `v*` tag. A failed push is retried by dispatching `nix-cache.yml`, on the tag for a release.
+- **208.5 — Users.** `nixConfig`, `docs/install.md`, changelog. **Done.**
+- **208.6 — Final review and full verification.** **Done.** Nothing blocking; five should-fix findings and eight nits. All are
+  fixed here but one: `208.C3`. The larger ones: the check only read the cache's listing, a failed pin lookup counted
+  as "no pin", and the install page was wrong for nix-darwin with the Determinate module and silent about older releases.
+- **208.7 — After the merge.** The dispatch (`R208.9`), then an install into an empty store with building disabled.
+
+### Task 208 verification ladder
+
+1. **On the pull request:** all three systems build. The push itself cannot be shown.
+2. **After the merge:** one dispatch on `main` proves the token, the push and the public download.
+3. **The next nightly** proves that it calls the workflow. It runs by itself, so merging authorises that push.
+4. **The v0.14.0 tag** proves the release call, and is the first time anything is pinned.
+
+An install without compiling can be checked without a clean machine, by using an empty store and `--max-jobs 0`. Tried
+before the first push: `hello` installs, and both freminal packages fail.
+
+### Task 208 cleanup entries
+
+- **`208.C1` — does the committed terminfo entry match its source?** _Checked 2026-12-31, for `R208.8`:_ **no drift.**
+  `tic -x` on `res/freminal.ti` into an empty directory gives the same bytes as all four committed files (ncurses
+  6.6.20251230). `res/terminfo.tar` and both built packages hold those bytes too. As a control, a source with a changed
+  colour count compiles to different bytes. CI already guards this: `source_compiles_from_stdin_to_the_committed_entry` in
+  `freminal-terminal-emulator/tests/terminfo_tree.rs` fails on a stale tree. **Closed,** nothing to fix.
+- **`208.C2` — the release procedure does not mention the cache.** _Found:_ 208.4. The `freminal-release` skill ends by
+  confirming what Deploy published, and does not say to check that the `Nix cache` job passed and that both packages are
+  pinned. _Impact:_ a failed push would show only as a red job. _Fix:_ add that check, and the retry by dispatching
+  `nix-cache.yml` on the tag. _Verify:_ by reading. **Scheduled:** the orchestrator's next skills change, before the v0.14.0
+  tag, because skills are not this task's to edit.
+- **`208.C3` — `FUTURE_PLANS.md` C.7 still reads as a stub.** _Found:_ final review. It says "Stub" and lists the secret's name,
+  the systems and the pin count as open. _Fix:_ mark it activated and point here. **Scheduled:** the orchestrator's next
+  bookkeeping change, because this task may edit only the secret's name in that file.
+
+---
+
 ## Task 258 — Remove the Legacy `freminal=1;fid=` OSC 133 Form
 
 From `FUTURE_PLANS.md` B.79 (`R140.5`). Since Task 145 freminal's shell scripts mark their OSC 133
@@ -7801,6 +7967,66 @@ pane does not look ended before its last output is in.
 the queue drains, the existing exit tests unchanged, and a test that a held pane keeps its last line.
 
 **Dependencies:** Task 274. **Scope:** Small to Medium.
+
+---
+
+## Task 277 — Skip the Pre-Commit Test Run for Documentation
+
+**In v0.14.0** (2026-12-31), from a read-only audit of the pre-commit hooks. A commit of three documentation files ran the
+whole test suite: `xtask-check` has no file filter, so it runs `cargo xtask pc` for every commit. It was the only one of
+30 hooks at fault.
+
+### Task 277 rulings
+
+- **`R277.1`** (orchestrator) A list of files to skip, not of files to run on. An unlisted file still runs the hook, alone or beside
+  listed ones. The hook's own `files` is empty, so everything else keeps triggering it, `flake.lock` and
+  `rust-toolchain.toml` included; a list of files to run on would have to name every such trigger in advance.
+- **`R277.2`** (orchestrator) Not "skip Markdown". Tests read `docs/*.md`, `CHANGELOG.md`, the `ESCAPE_SEQUENCE_*.md` files and
+  `docs/vt/`, and `shell-integration/README.md` is compiled into the binary. All of these still run the hook.
+- **`R277.3`** (maintainer, replacing the orchestrator's first ruling) The shared repository, `pre-commit-checks`, is in scope,
+  but not inside this task. freminal takes a local override now and adopts the upstream mechanism when it exists.
+- **`R277.4`** (orchestrator) The list in `flake.nix` and the one in `ci.yml` name each other in comments. A test that starts to read a
+  listed file would be missed in both places, and freminal has less behind it than the other repositories with this hook:
+  six of the seven run it in CI over all files, while freminal's CI skips it (`SKIP=xtask-check`) and filters its Rust jobs by
+  the same list. The merge queue does not filter by path, but it skips every job when the pull request is up to date and
+  first in the queue. The first run certain to catch a wrong entry is the nightly's `cargo test --all`.
+
+### Task 277 subtasks
+
+- **277.1 — The override.** `flake.nix`: the bundle's own `xtask-check` with `excludes`, through `extraHooks`. The bundle defines
+  the hook in `checks/rust.nix`, and `mkCheck` merges `extraHooks` over it last, so the override is what runs. The skipped
+  files are `Documents/**/*.md` except `ESCAPE_SEQUENCE_*`, `README.md`, `agents.md`, `ATTRIBUTIONS.md`, `LICENSE` and
+  `.opencode/`. `ci.yml`: a comment only. **Done.** In the generated configuration, that hook's `exclude` is the only
+  difference among all 31 hooks.
+- **277.2 — Proof by real commits.** Not by dry run, and not by a skip alone: a partial `extraHooks` entry, without the `//`
+  merge, deletes the hook without an error, and a deleted hook is skipped too.
+  **Done.** `git commit` with the installed hooks, the documentation-only case also on this branch and the rest in a scratch
+  clone:
+
+  | Commit                                      | `xtask-check` | Time  |
+  | ------------------------------------------- | ------------- | ----- |
+  | One `.rs` file                              | ran, passed   | 468 s |
+  | A listed document and a `.rs` file          | ran, passed   | 206 s |
+  | `docs/install.md`, which a test reads       | ran, passed   | 220 s |
+  | `Documents/FUTURE_PLANS.md` and `README.md` | skipped       | 2 s   |
+  | A skill under `.opencode/`                  | skipped       | 1 s   |
+
+  The first time includes building the clone from nothing.
+
+### Task 277: nothing the hook runs reads a skipped file
+
+All 57 files were deleted from a scratch copy, and `cargo xtask pc` was run there: it passed, with 22,691 tests run and none
+failed. A search of the sources agrees: the names appear only in text and in test data. The deletion would not show a
+reader that ignores a missing file; the search would.
+
+### Task 277 cleanup entries
+
+- **`277.C1` — replace the override with the upstream mechanism.** _Found:_ 277.1. The override is deliberately temporary: it
+  builds the bundle's Rust hooks a second time only to add a filter, and repeats the xtask arguments. _Impact:_ none today;
+  a change to those arguments has to be made twice. _Fix:_ once `pre-commit-checks` can express a filter for this hook (such as an
+  optional `xtaskExcludes`, empty by default), pass the list there and delete `extraHooks.xtask-check`. _Verify:_ the
+  generated configuration does not change. **Scheduled:** with the `flake.lock` bump that brings the upstream change, which
+  the orchestrator is having audited (`R277.3`).
 
 ---
 
