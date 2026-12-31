@@ -100,7 +100,7 @@ maintainer explicitly greenlighting it. Do not promote it or fold its detection 
 | 271 | Line Feed With Left/Right Margins    | Small  | Complete      | 142, 195, 207, 213    |
 | 273 | Held-Writer Recording Test Hang      | Small  | Complete      | Task 259 (its tests)  |
 | 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
-| 275 | Pane Freeze When a Program Ends      | Medium | Stub          | Task 274              |
+| 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
 | 83a | Expanded Auto-Detection (TENTATIVE)  | Medium | Tentative     | Task 71.7b; see above |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -7786,8 +7786,7 @@ Nothing blocking, and no fault in the code's behaviour. Each finding and what wa
 
 ## Task 275 — A Pane Freezes When Its Program Ends During a Flood
 
-**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. **Reproduced and timed on 2026-12-31;
-the design below waits for the orchestrator.**
+**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. Reproduced and timed on 2026-12-31.
 
 **The fault.** When a program ends, `drain_after_child_exit` (`freminal/src/gui/pty.rs`) applies every read already queued
 in one go, with no time limit, no publish and no input in between. For output that is slow to apply, the pane stands
@@ -7838,17 +7837,72 @@ snapshots and kept asking the pane a question (a copy of its text for the search
   the thread that waits for the process, not from the end of a pipe.
 - **A related fault, `275.C1`,** below.
 
-### Task 275 proposal, not ruled
+### Task 275 rulings
 
-1. The main loop finishes the drain, as above. Every read queued at the exit is still applied, in order, whatever the
-   time; the waits for later output keep their limits.
-2. **No output is dropped.** The drain takes as long as today, but the pane scrolls, takes input and can be closed. Dropping
-   the rest would also lose it from the scrollback of a held pane and from a recording.
-3. A pane that the user closes during the drain ends its thread at the next batch, as a running pane does. What was still
-   queued is then not recorded; today it is.
+- **`R275.1`** (maintainer) — the task ships in v0.14.0.
+- **`R275.2`** (orchestrator) — the main loop finishes the drain. There is no second drain loop. **This removes a duplicate
+  on purpose:** `drain_after_child_exit` and one of the two copies of the code that ends a pane go away.
+- **`R275.3`** (orchestrator) — all output is kept. The drain takes as long as before, but the pane scrolls, takes input and
+  can be closed. Dropping the rest would lose it from the scrollback of a held pane, which the user kept open to read it,
+  and from a recording.
+- **`R275.4`** (orchestrator) — `275.C1` is fixed in this task, in a commit of its own.
+- **`R275.5`** (orchestrator) — when the user closes a pane during the drain, the rest of its output may go unrecorded. It
+  was recorded before. Closing a running pane already works that way. The changelog must say it in users' terms.
 
-**Verification.** The probe above, before and after. A consumer-thread test with a limit of zero that sees publishes while
-the queue drains, the existing exit tests unchanged, and a test that a held pane keeps its last line.
+**The drain waits only on its own output queue, always with a limit, and recording from it never waits for the disk.** So
+this is not `B.130`, and the two must not be merged.
+
+### Task 275 subtasks
+
+In order, one commit each.
+
+#### 275.1 — Reproduce and time the freeze
+
+- _Done:_ `d0c01dac`. See "Task 275 reproduction".
+
+#### 275.2 — End a batch once output is held (`275.C1`)
+
+- _Scope:_ `freminal/src/gui/pty/read_batch.rs`, and the read arm and tests in `freminal/src/gui/pty.rs`.
+- _What:_ the `sink` of `drain_pty_reads` returns the emulator's `InputHold` after the read it applied. `Held` ends the
+  batch, so no further read is taken off the queue. This is the same question `read_arm_for` asks before each wait.
+- _Deliverable:_ the change; a fake-sink test that a hold ends the batch and leaves the rest queued in order; and a
+  consumer-thread test with an image-file request, showing that the reads behind it stay on the channel.
+- _Verification:_ `cargo xtask test`, clippy, `check-docs`, `cargo machete`; each new test shown to fail with the check
+  removed.
+- _Prohibitions:_ no change to what is held or for how long; nothing outside the two files.
+
+#### 275.3 — The main loop finishes the output of an ended program
+
+- _Scope:_ `freminal/src/gui/pty.rs` and a new module `freminal/src/gui/pty/exit_drain.rs`.
+- _What:_
+  - `ExitDrain` holds the exit status, how many of the reads queued at the exit are still to be applied, and the two
+    limits that start once those are applied: `EXIT_DRAIN_IDLE` with no read, and `EXIT_DRAIN_TOTAL` in all. It takes
+    the time as an argument, so its tests need no real time.
+  - The child-exit arm calls `finish_before_pane_ends`, sets `child_life` to `Ended`, replaces `child_exit` by a channel
+    that never yields, starts the `ExitDrain` and goes back to the loop. It applies nothing itself.
+  - While an `ExitDrain` is active the loop works as before: timed batches, a publish after each, one turn for waiting input.
+    Input is handled as for an ended child, so a key does not count as input the program received.
+  - The drain is over when the total limit has passed, when the idle limit has passed **and** the queue is empty, or when
+    the read channel closes. It is never over while a read queued at the exit is still to be applied.
+  - The pane ends in one place in the loop, for the closed read channel and for the finished drain, with the same steps
+    in the same order as today for each `PaneExitPolicy`.
+  - `drain_after_child_exit` goes away.
+- _Deliverable:_ the change and the tests under "Verification" below.
+- _Verification:_ as 275.2.
+- _Prohibitions:_ no read queued at the exit is dropped; no change to the two limits, to `PaneDeath` or to what a held
+  pane shows; no `bool` parameter; no new `#[allow]`; nothing outside the scope.
+
+#### 275.4 — Measure again, changelog, review
+
+- _Scope:_ this section, `Documents/MASTER_PLAN.md` (this task's rows) and `changelog.d/`.
+
+**Verification.** The probe above, before and after, for every row. Tests of the real consumer thread with all of its
+channels filled before it starts, so that no outcome depends on speed:
+
+- input is served between the reads applied after the program has ended;
+- a pane whose input channel closes during the drain ends its thread without applying the rest;
+- a key that arrives during the drain is not counted as input the program received;
+- every read queued at the exit is applied, for both exit policies, and a held pane shows its last line.
 
 **Dependencies:** Task 274. **Scope:** Small to Medium.
 
@@ -7861,7 +7915,7 @@ the queue drains, the existing exit tests unchanged, and a test that a held pane
   through the consumer thread). It happens to a running program as well as at the exit. Task 274 missed it.
   _Scope:_ `drain_pty_reads` in `freminal/src/gui/pty/read_batch.rs`. _Approach:_ end a batch once output is held; the
   rest stays queued and is applied in batches later. _Verification:_ a test that counts the reads taken after such a
-  request. _Status:_ proposed for this task; needs the orchestrator's word.
+  request. _Status:_ fixed in 275.2 (`R275.4`).
 
 ---
 
