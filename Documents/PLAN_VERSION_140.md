@@ -6470,8 +6470,9 @@ seeds until its fix was on `main`, which it has been since 2026-12-30.
 
 **Two rules this task ends with.**
 
-1. **A seed is not evidence until something asserts that the input took effect.** Every token and every
-   seed is checked against the state the terminal ends up in, not against the bytes that were sent.
+1. **A seed is not evidence until something asserts that the input took effect.** Every token
+   and seed of `consumer_work` is checked against the state the terminal ends up in, and the seeds of the
+   other formats of our own against their decoder; none against the bytes that were sent.
    Without that, this task found 25 dead seeds and then committed a 26th of its own (269.C2, 269.C3).
 2. **A green replay is not coverage.** A seed the decoder refuses returns early and passes. `fuzz-replay`
    was green over dead seeds for between 8 and 78 days (269.C2).
@@ -6773,7 +6774,8 @@ as first written it did so only for a link of full length with varied text. A re
 half the length, passed. And the figures given for it, 821,583 bytes against 1,115 today, did not show
 shared storage at work: today's was low because the seed's link was refused and **there was no link at all**.
 
-With the limits since lowered, it catches all four shapes tried, the last by only 1.24 times. Bytes held in compressed blocks, with
+With the limits since lowered, it catches all four shapes tried, the last by only 1.24 times. Bytes held in
+compressed blocks, with
 the code from before Task 270 and today's (which also holds the link once, outside the blocks):
 
 | Link across the blocks        | Old code | Allowed | Today |
@@ -6808,8 +6810,13 @@ between the margins of a row that holds or held it.
   searches for worse ones. The search with sized text tried only 3,972 changes, against 18,432 without.
 - **With sized text it is weak.** The fault is over that limit by 1.22 times at 80x24, and only when most of the
   screen has held sized text and the margins are nearly the full width. At half the width it is missed.
-- **Not covered:** grids of about 10 columns, the screen not in use, and the other scrolls (reverse index, insert
-  and delete line, scroll up and down, wrap).
+- **A small scrolled area hides the fault** (the columns between the margins times the rows of the region).
+  Measured with the fix taken out, it is caught from 672 to 696 cells upwards at 80x24 and from 800 to 840 at
+  132x40; with sized text from 1,584 to 1,632 and from 2,640 to 2,800. So margins 2 to 5 columns wide are missed on
+  every grid, and so are half the width of 40x24 or 80x12, any grid of 4 rows or 10 columns, and a short region.
+  A test holds a missed and a caught count for each.
+- **Not covered:** the screen not in use, and the other scrolls (reverse index, insert and delete line, scroll up
+  and down, wrap).
 - **Cost:** 6.6% more instructions on 600 fixed inputs, about 6 points of it the one extra reading of the counter.
 
 A ten-minute run on today's code (08:16 to 08:26, load about 10) found nothing in 20,044 inputs, 33 a second, with
@@ -6923,7 +6930,8 @@ Depends on Task 270 being on `main`: it updates one seed and adds two, one of th
   | `layout_toml`          | 1    | No parent `[[windows]]`                                               |
   | `rsync_delta`          | 1    | Asked for a block past the end                                        |
 
-  The decoration field has been two bytes since 2026-12-22. `hyperlink_row` was among the nine: Task 270 rewrote it with the old field width, so it was still dead.
+  The decoration field has been two bytes since 2026-12-22. `hyperlink_row` was among the
+  nine: Task 270 rewrote it with the old field width, so it was still dead.
   **Approach:** each `compact_row` original was decoded with the code it was written for and compared with
   its replacement field by field, because a seed that decodes to something else is still dead. Eight are
   identical, `hyperlink_row` lost its link id (no longer stored in a row), and the two-row seed is now two
@@ -6964,6 +6972,36 @@ Depends on Task 270 being on `main`: it updates one seed and adds two, one of th
   was copied from it: the environment example had no parent `[[windows]]` and `[[windows.tabs]]`. **Impact:** a
   user who copies it gets an error. **Approach:** both parents added. **Verification:** the example is now the
   text of the seed `documented_env_substitution`, which a test loads. **Status:** fixed in 269.8 (`R269.6`).
+- **269.C6 — The nightly job's build time is an old figure.** Found by the first review. The comment in
+  `fuzz-nightly.yml` says builds take about 5 minutes, measured before two targets had counted builds of their
+  own. **Impact:** none today: 97 minutes of fuzzing and the 35 allowed for other work make 132 of the 290
+  permitted. **Approach:** the comment says the figure is old; replace it with the time from the first nightly
+  run after the merge. **Verification:** that run's log. **Status:** scheduled for Task 276, which the same lead
+  does next.
+
+### Task 269 reviews
+
+Two passes over the whole branch, neither finding a fault in product code.
+
+**First, at `6a480a72`:** one blocking finding, four that should be fixed and six small ones. The blocking one was
+the dead seed (269.C3). The rest: a memory limit justified by it and three wrong statements here, both
+corrected; the time limit of `fuzz-replay` (269.C4); four scaling limits looser than documented, tightened;
+nothing proving that the GUI crate is counted, now checked at start; a target that loses its coverage figure,
+now named by `fuzz-report`; three stale notes, corrected; and the nightly build time (269.C6).
+
+**Second, at `7f474afc`:** nothing blocking, three that should be fixed and six small ones. The reviewer ran about
+34,000 inputs against the limits, and the nearest came to 32% of a line-feed limit and 71% of the one on link
+text. Each finding and what was done:
+
+- **What the line-feed limit misses was understated:** measured, and stated as an area.
+- **No tracking row in the roadmap:** added.
+- **Conflicts with `main`:** resolved when it is next merged.
+- **The first of the two rules claimed too much:** corrected.
+- **A new token could be added without a test of its effect:** it no longer compiles.
+- **Nothing showed that the limit on link text can fail:** a test does.
+- **The line feeds assumed that origin mode is off:** it is now turned off first.
+- **The nightly build time:** 269.C6.
+- **Two overlong lines here:** wrapped.
 
 ---
 
