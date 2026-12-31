@@ -3997,7 +3997,7 @@ All by the orchestrator, 2026-12-30.
   shipped the feature turned off, noticed only by a test that asserts the default.
   Break checks therefore run in a copy of the tree, never in the worktree.
 - **`R96.12`** — the instruction cost of the geometry is accepted, on the absolute figures and because it
-  grows with the number of panes only ("Task 96 cost of the geometry", below).
+  grows with the number of panes only ("Task 96 cost", below).
 - **`R96.13`** — a break check needs a control. Cargo can treat a restored file as unchanged and run the last
   broken build again, which falsifies a result in either direction. Before each break the unbroken code is
   built with new file times and must pass; whether cargo recompiled is recorded; a compile error is not a
@@ -4044,6 +4044,13 @@ All by the orchestrator, 2026-12-30.
   bar's sensing out to get it back would bring `96.C8` back.
 - **`R96.29`** — a right click, a middle click and the wheel do nothing on a bar, on purpose, and tests pin it. The
   bar is not part of the terminal's area, so a right click there never opened the terminal's menu.
+- **`R96.30`** — the instruction increases are accepted on their absolute size. The absolute change stands beside
+  every percentage below, because a percentage of a benchmark this small is not a share of a frame.
+- **`R96.31`** — the plan's statement that the cost does not grow with a program's output was wrong, and is
+  corrected below as wrong and not only replaced.
+- **`R96.32`** — a title is cleaned only as far as its bar can show it, overruling this task's advice to leave it:
+  work that output drives needs a bound tied to what the work is for. Measured, not extrapolated, and the bound is
+  tested by counting characters.
 
 **Damage classification: BOUNDABLE-NOW.** The complete old and new extents of a bar are its rectangles in
 the last frame and in this one, and both are known when the damage is decided. The change is reported as
@@ -4125,63 +4132,68 @@ Each new test is shown to fail with the code it covers broken.
    label and act on the press, for the reason given under 96.4. The hands-on steps check them.
 7. **96.7 — Close-out.** Callgrind comparison, `docs/`, changelog, hands-on steps, whole-branch review.
 
-### Task 96 cost of the geometry
+### Task 96 cost
 
-**A user who sets `never` pays about 20 instructions per pane per frame, three quarters of it the rounding
-bug fix.** **The bar's own cost, about 31 instructions per hidden pane, is paid only with `split`.**
+**In words: small in absolute terms against anything else this version measures.** Not "negligible": these
+benchmarks cover pane geometry and redraw decisions only, and no whole-frame instruction count exists, so
+nothing here says what share of a frame it is (`R96.30`). A percentage below is of a small benchmark, not of a
+frame. The 181-frame comparison under `96.C8` is about how many redraws are asked for, not what one costs.
 
-Instructions added to one pass of each benchmark, over the code before the bar:
+Callgrind instructions for one pass, `main` at `3fd3ae8f` against the finished branch. Two figures are two runs.
+`main` has no four-pane benchmark: its `pane_frame` column comes from this branch's benchmark added to a
+scratch copy of `main`.
 
-| Part                    | `steady/16x4` (60 hidden panes) | `active_grid/4` (4 shown panes) | Paid by      |
-| ----------------------- | ------------------------------- | ------------------------------- | ------------ |
-| `96.C1`, the rounding   | 900                             | 60                              | everyone     |
-| The restructured code   | 270                             | 4                               | everyone     |
-| **Total with `never`**  | **1,170** (17,329 to 18,499)    | **64** (1,251 to 1,315)         |              |
-| The bar                 | 1,861                           | 85                              | `split` only |
-| **Total with `split`**  | **3,031** (17,329 to 20,360)    | **149** (1,251 to 1,400)        |              |
+| Benchmark                                  | `main`                | `split` (default)     | Change                     |
+| ------------------------------------------ | --------------------- | --------------------- | -------------------------- |
+| `pane_frame`, four panes, nothing changed  | 2,319                 | 3,584 / 3,603         | +1,265 / +1,284 (+55%)     |
+| `pane_frame`, an inactive title changed    | 2,319                 | 5,081 / 5,054         | +2,762 / +2,735 (+118%)    |
+| `steady/16x4`, 60 hidden panes             | 17,261                | 20,776                | +3,515 (+20%)              |
+| `active_grid/4`                            | 1,187                 | 1,400                 | +213 (+18%)                |
+| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,539,043 / 6,538,877 | about +446,000 (+7%)       |
+| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,617 / 1,609         | +77 to +93 (+5% to +6%)    |
 
-These are narrow benchmarks of pane geometry. **No whole-frame instruction count exists**, so none of this
-says what share of a frame it is.
+| Benchmark                                  | `main`                | `never`               | Change                     |
+| ------------------------------------------ | --------------------- | --------------------- | -------------------------- |
+| `pane_frame`, four panes, nothing changed  | 2,319                 | 2,704 / 2,745         | +385 / +426 (+17% to +18%) |
+| `pane_frame`, an inactive title changed    | 2,319                 | 2,692 / 2,750         | +373 / +431 (+16% to +19%) |
+| `steady/16x4`, 60 hidden panes             | 17,261                | 19,155                | +1,894 (+11%)              |
+| `active_grid/4`                            | 1,187                 | 1,315                 | +128 (+11%)                |
+| `drag`, over 120 frames                    | 6,092,983 / 6,093,014 | 6,323,744 / 6,323,683 | about +231,000 (+4%)       |
+| `stage_chrome_steady_frame`                | 1,524 / 1,532         | 1,601                 | +69 to +77 (+5%)           |
 
-The cost is **per pane**. It does not grow with a program's output or with the window's size, so nothing a
-program running in the terminal does can raise it. The worst case measured adds about 3,000 instructions to a
-frame of a window with 64 panes.
+`damage_decision`, measured just before the title bound, which it does not run: `unchanged_frame` (231) and
+`cursor_only_*` (297) are the same on both. The other two vary between runs of one binary: `aggregate_mixed_panes`
+967 on `main` and 971 here, `bounded_*` 6,460 / 6,412 and 6,377 / 6,458.
 
-The other benchmarks, with `split`: `pane_frame`, both cases, 2,379 to 2,559; a whole drag of over 120 frames,
-414,593 more on 6.1 million; `stage_chrome_steady_frame` within 17 of its 1,518. In `damage_decision`,
-`unchanged_frame` (231) and `cursor_only_*` (297) are identical. The other two vary between runs of one
-binary: **the baseline binary, run again, gave 5,979 to 6,463** for `bounded_*`, against 6,056 to 6,468 now,
-and its measured functions have the same counts in both builds; the difference is inside the allocator.
+- **What it buys.** The check whether each shown pane's bar changed, and the bar's place in each pane's
+  geometry. It grows with the number of panes.
+- **Hidden panes** gave 20,369 with `split` and 18,508 with `never` in the build before the title bound, and
+  20,776 and 19,155 after it, although the bound changes nothing that runs there (`R96.17`).
+- **The stop condition on `Cell` and `Row` is met** because this branch changes no file in `freminal-buffer`, so
+  neither can have grown.
 
-### Task 96 cost of the damage check
+#### The title a program sends
 
-**A frame in which nothing changed costs about 870 more instructions with four panes shown, about 220 for
-each.** It is the check whether each pane's bar changed: finding the pane, working out its bar's rectangle,
-and comparing that and the text with the last frame's. **With `never` it is 74.**
+**This plan used to say that the cost does not grow with a program's output, and that nothing a program does can
+raise it. That was wrong** (`R96.31`). The control and invisible characters of a title are removed when it changes,
+a character at a time, and a program can send a new title for every frame, in every shown pane. Titles are capped
+at 4,096 bytes, which bounds the memory they take and not work that a bar has any use for.
 
-The benchmark covers pane geometry and redraw decisions only. **No whole-frame instruction count exists**, so
-this does not say what share of a frame it is.
+A bar now reads only what it can show (`R96.32`): it keeps as many characters as could fit it, and reads at most
+twice as many to find them, because a title can be made of characters that are all removed. Measured with real
+titles of 4,096 bytes, all four panes changing in one frame, in a window 1,200 points wide:
 
-| `pane_frame`, four panes     | Nothing changed | An inactive pane's title changed |
-| ---------------------------- | --------------- | -------------------------------- |
-| Before Task 96               | 2,379           | 2,379                            |
-| After 96.4, `split`          | 2,559           | 2,559                            |
-| After 96.5, `split`          | 3,396 to 3,465  | 3,815 to 3,904                   |
-| After 96.4, `never`          | 2,440           | 2,440                            |
-| After 96.5, `never`          | 2,514           | 2,514                            |
+| Titles                      | Whole title cleaned   | Bounded         |
+| --------------------------- | --------------------- | --------------- |
+| Printable                   | 1,061,168 / 1,061,137 | 46,582 / 46,497 |
+| Only invisible characters   | 515,325 / 513,838     | 76,437 / 76,112 |
 
-It grows with the number of panes shown and with the length of their bars' text, not with a program's output.
-A pane without a title of its own costs more, because its folder is looked up; no benchmark measures that
-case. For this, a title change presents one row of one pane where the active pane's title used to present the
-whole window.
-
-`96.C3` adds about 70 instructions to every frame, whatever the number of panes: 2,514 to 2,584 with `never`,
-which does not vary between runs, and 3,353 to 3,519 with `split`. `stage_chrome_steady_frame`, which holds
-that comparison, is at 1,497 to 1,505, against 1,518 before Task 96.
-
-**Hidden panes.** `steady/16x4` moved by 416 with `split` (20,360 to 20,776) and by 656 with `never` (18,499
-to 19,155), although 96.5 changes no code that runs there. For `split` the profile shows the compiler
-inlining the same functions differently. `never` was not profiled.
+- The bound grows with the width of the bar: 63 characters kept at 150 points, 264 at 600. **A bar wider than about
+  2,300 points can still read the whole of a title of invisible characters**, by arithmetic.
+- Comparing and copying still take the whole title, so that a change past the visible part is not missed.
+- The folder shown when a pane has no title comes from a program too, and was searched on every frame however long
+  it was. Its last 4,096 bytes are searched now.
+- A screen reader is given what the bar is given: for a long title, the characters kept and an ellipsis.
 
 ### Task 96 hands-on steps
 
