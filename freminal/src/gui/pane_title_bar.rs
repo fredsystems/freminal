@@ -9,9 +9,17 @@
 //! # Damage
 //!
 //! Classification: **bounded, with both extents known when the damage is
-//! decided**. A bar that changes can only change pixels inside its rectangle
-//! of the last frame and its rectangle of this one, and [`PaneTitleBars`]
-//! holds both. It is therefore reported as pane damage. It is not a
+//! decided**. A bar that stays and says or covers something else can only
+//! change pixels inside its rectangle of the last frame and its rectangle of
+//! this one, and [`PaneTitleBars`] holds both.
+//!
+//! A bar that appears or goes also moves its pane's content by a row, while the
+//! pane's own rectangle and its snapshot may stay as they were, so nothing
+//! else would present the content. The whole pane is damaged then. A bar that
+//! goes with its pane, which the frame's layout no longer has, damages where
+//! it was.
+//!
+//! All of this is reported as pane damage. It is not a
 //! [`ChromeDamage`](freminal_windowing::ChromeDamage) signal, which can only
 //! say that the chrome changed and so presents the whole window.
 //!
@@ -59,7 +67,9 @@ const FOLDER_SEARCH_BYTES: usize = 4096;
 /// `title`, if it names its pane: it is neither empty nor [`UNNAMED_TITLE`].
 ///
 /// A title of nothing but blanks is not empty: a program chose it, and it is
-/// shown as it is.
+/// shown as it is. Nor is one of nothing but characters that are removed before
+/// display, which leaves its bar blank rather than naming the folder: finding
+/// that out would be work on every frame over whatever a program sends.
 fn own_title(title: &str) -> Option<&str> {
     (!title.is_empty() && title != UNNAMED_TITLE).then_some(title)
 }
@@ -128,6 +138,15 @@ fn clean_into(shown: &mut String, text: &str, most: usize) {
     }
 }
 
+/// Whether [`PaneTitleBars::record`] found the pane to have had a bar already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recorded {
+    /// The pane had none last frame.
+    Appeared,
+    /// The pane had one, changed or not.
+    Stayed,
+}
+
 /// One title bar as a frame draws it.
 #[derive(Debug)]
 struct DrawnBar {
@@ -159,8 +178,8 @@ pub(super) struct PaneTitleBars {
 impl PaneTitleBars {
     /// Record the bars `tab` shows this frame, and work out which rectangles
     /// differ from the last frame's: the old and the new rectangle of a bar
-    /// that moved or says something else, the old one of a bar that went
-    /// away and the new one of a bar that appeared.
+    /// that moved or says something else, and the whole pane, from
+    /// `pane_layout`, of a bar that appeared or went.
     ///
     /// Call once per frame, with the layout and metrics the panes are drawn
     /// from. A frame in which no bar changed allocates nothing.
@@ -196,16 +215,23 @@ impl PaneTitleBars {
             let cwd = snapshot
                 .as_ref()
                 .and_then(|snapshot| snapshot.cwd.as_deref());
-            self.record(
+            let recorded = self.record(
                 kept,
                 pane_id,
                 geometry_interop::rect_to_egui(bar),
                 bar_text(&pane.title, cwd),
             );
+            if recorded == Recorded::Appeared {
+                self.damaged.push(pane_rect);
+            }
             kept += 1;
         }
-        self.damaged
-            .extend(self.drawn.drain(kept..).map(|gone| gone.rect));
+        self.damaged.extend(self.drawn.drain(kept..).map(|gone| {
+            pane_layout
+                .iter()
+                .find(|(pane, _)| *pane == gone.pane)
+                .map_or(gone.rect, |&(_, pane_rect)| pane_rect)
+        }));
     }
 
     /// The rectangles, in logical points, whose pixels the last
@@ -233,7 +259,9 @@ impl PaneTitleBars {
     /// Make the bar of `pane` the one at `index`, with `rect` and `text`,
     /// noting what that changes. The bars before `index` are this frame's;
     /// those from `index` on are still the last frame's.
-    fn record(&mut self, index: usize, pane: PaneId, rect: egui::Rect, text: &str) {
+    ///
+    /// The damage of a bar that [`Recorded::Appeared`] is the caller's to add.
+    fn record(&mut self, index: usize, pane: PaneId, rect: egui::Rect, text: &str) -> Recorded {
         // While the layout holds, the pane's bar is already at `index`.
         if self.drawn.get(index).is_none_or(|bar| bar.pane != pane) {
             let Some(offset) = self
@@ -253,16 +281,15 @@ impl PaneTitleBars {
                         shown,
                     },
                 );
-                self.damaged.push(rect);
-                return;
+                return Recorded::Appeared;
             };
             self.drawn.swap(index, index + offset);
         }
         let Some(bar) = self.drawn.get_mut(index) else {
-            return;
+            return Recorded::Stayed;
         };
         if bar.rect == rect && bar.text == text {
-            return;
+            return Recorded::Stayed;
         }
         let most = most_characters(rect);
         let mut stale = most != most_characters(bar.rect);
@@ -279,6 +306,7 @@ impl PaneTitleBars {
         if stale {
             clean_into(&mut bar.shown, text, most);
         }
+        Recorded::Stayed
     }
 }
 
@@ -343,6 +371,15 @@ mod tests {
 
     fn right_bar() -> egui::Rect {
         rect((400.5, 0.0), (800.0, 20.0))
+    }
+
+    /// The two panes those bars are on: they meet half way.
+    fn left_pane() -> egui::Rect {
+        rect((0.0, 0.0), (400.0, 600.0))
+    }
+
+    fn right_pane() -> egui::Rect {
+        rect((400.0, 0.0), (800.0, 600.0))
     }
 
     /// A tab of two panes side by side, titled `pane-<id>`, the left active.
@@ -415,7 +452,7 @@ mod tests {
         let mut bars = PaneTitleBars::default();
         assert_eq!(
             refresh(&mut bars, &tab),
-            vec![left_bar(), right_bar()],
+            vec![left_pane(), right_pane()],
             "both bars appear"
         );
         (bars, tab, left, right)
@@ -477,21 +514,23 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_that_closes_or_opens_damages_its_bar() {
+    fn a_bar_that_appears_or_goes_damages_its_whole_pane() {
         let (mut bars, mut tab, left, right) = drawn();
         let closed = tab
             .pane_tree
             .close(right)
             .expect("the pane closes")
             .closed_pane;
-        // One pane has no border and so no bar: both bars go.
-        assert_eq!(refresh(&mut bars, &tab), vec![left_bar(), right_bar()]);
+        // One pane has no border and so no bar: both bars go. The left pane
+        // now fills the area; the right one is gone, so only where its bar was
+        // is damaged.
+        assert_eq!(refresh(&mut bars, &tab), vec![central(), right_bar()]);
         assert_eq!(texts(&bars), Vec::<&str>::new());
 
         tab.pane_tree
             .split_with_id(left, SplitDirection::Horizontal, closed)
             .expect("the split succeeds");
-        assert_eq!(refresh(&mut bars, &tab), vec![left_bar(), right_bar()]);
+        assert_eq!(refresh(&mut bars, &tab), vec![left_pane(), right_pane()]);
     }
 
     #[test]
@@ -502,16 +541,23 @@ mod tests {
             .split_with_id(middle, SplitDirection::Horizontal, detached_pane(right).0)
             .expect("the split succeeds");
         let mut bars = PaneTitleBars::default();
-        let three = refresh(&mut bars, &tab);
         // 0 to 400, 400 to 600 and 600 to 800.
-        assert_eq!(three[1], rect((400.5, 0.0), (599.5, 20.0)));
-        assert_eq!(three[2], rect((600.5, 0.0), (800.0, 20.0)));
+        assert_eq!(
+            refresh(&mut bars, &tab),
+            vec![
+                left_pane(),
+                rect((400.0, 0.0), (600.0, 600.0)),
+                rect((600.0, 0.0), (800.0, 600.0)),
+            ]
+        );
+        let middle_bar = rect((400.5, 0.0), (599.5, 20.0));
+        let last_bar = rect((600.5, 0.0), (800.0, 20.0));
 
         tab.pane_tree.close(middle).expect("the pane closes");
         // The left pane stays, the right one grows over the middle one.
         assert_eq!(
             refresh(&mut bars, &tab),
-            vec![three[2], right_bar(), three[1]]
+            vec![last_bar, right_bar(), middle_bar]
         );
         assert_eq!(
             texts(&bars),
@@ -524,7 +570,7 @@ mod tests {
         let (mut bars, tab, ..) = drawn();
         assert_eq!(
             refresh_in(&mut bars, &tab, central(), PaneTitleBar::Never),
-            vec![left_bar(), right_bar()]
+            vec![left_pane(), right_pane()]
         );
         assert_eq!(
             refresh_in(&mut bars, &tab, central(), PaneTitleBar::Never),
@@ -536,10 +582,12 @@ mod tests {
     fn zooming_a_pane_damages_every_bar_and_unzooming_brings_them_back() {
         let (mut bars, mut tab, left, _) = drawn();
         tab.zoomed_pane = Some(left);
-        assert_eq!(refresh(&mut bars, &tab), vec![left_bar(), right_bar()]);
+        // The zoomed pane fills the area and has no bar; the other is not in
+        // the layout.
+        assert_eq!(refresh(&mut bars, &tab), vec![central(), right_bar()]);
         assert_eq!(refresh(&mut bars, &tab), Vec::new());
         tab.zoomed_pane = None;
-        assert_eq!(refresh(&mut bars, &tab), vec![left_bar(), right_bar()]);
+        assert_eq!(refresh(&mut bars, &tab), vec![left_pane(), right_pane()]);
     }
 
     fn shown(bars: &PaneTitleBars) -> Vec<&str> {
@@ -563,6 +611,16 @@ mod tests {
         set_title(&mut tab, right, "e\u{7}f");
         refresh(&mut bars, &tab);
         assert_eq!(shown(&bars)[1], "ef");
+    }
+
+    #[test]
+    fn a_title_of_invisible_characters_alone_leaves_the_bar_blank() {
+        let (mut bars, mut tab, _, right) = drawn();
+        set_cwd(&tab, right, "/srv/unseen");
+        // A zero-width space and a right-to-left override.
+        set_title(&mut tab, right, "\u{200b}\u{202e}");
+        refresh(&mut bars, &tab);
+        assert_eq!(shown(&bars)[1], "");
     }
 
     #[test]
@@ -639,7 +697,7 @@ mod bound_tests {
     /// Record `title` on a bar of `rect`, and give what it shows.
     fn record(bars: &mut PaneTitleBars, rect: egui::Rect, title: &str) -> String {
         bars.damaged.clear();
-        bars.record(0, pane(), rect, title);
+        let _ = bars.record(0, pane(), rect, title);
         bars.bars().map(|(_, _, shown)| shown.to_owned()).collect()
     }
 

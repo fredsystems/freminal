@@ -8657,6 +8657,12 @@ mod pane_title_bar_damage_tests {
     //! `update()` makes, in its order: the chrome snapshot begins, the
     //! window-command drain's writes land, the title bars are refreshed, the
     //! frame damage is staged, then the chrome, and the two are composed.
+    //!
+    //! Of the inputs `update()` derives in its own body, a display-scale change
+    //! comes from the terminal widget's font metrics, as there, and a broadcast
+    //! toggle from the chrome snapshot's own comparison. The active-pane and
+    //! window-focus changes are compared here the way `update()` compares them,
+    //! because that code is not callable on its own.
 
     use std::sync::atomic::Ordering;
     use std::time::Instant;
@@ -8668,6 +8674,7 @@ mod pane_title_bar_damage_tests {
     use crate::gui::follow_up_frame::FollowUpFrame;
     use crate::gui::fonts::ChromeFonts;
     use crate::gui::frame_damage::compose_with_chrome_damage;
+    use crate::gui::frame_drain::WindowFocus;
     use crate::gui::geometry_interop;
     use crate::gui::pane_grid::{self, PaneGridMetrics};
     use crate::gui::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
@@ -8713,6 +8720,10 @@ mod pane_title_bar_damage_tests {
         left: PaneId,
         right: PaneId,
         tab_bar: TabBarDraw,
+        /// The `[tabs] pane_title_bar` setting a frame draws by.
+        title_bars: PaneTitleBar,
+        /// Whether the window is given the input focus.
+        window_focus: WindowFocus,
     }
 
     /// Whether a rig's frame draws the tab bar, where `update()` does.
@@ -8720,6 +8731,14 @@ mod pane_title_bar_damage_tests {
     enum TabBarDraw {
         Drawn,
         Skipped,
+    }
+
+    /// What [`Rig::derive_inputs`] found for one frame.
+    struct Derived {
+        ppp_changed: bool,
+        chrome_focus_changed: bool,
+        active: PaneId,
+        active_pane_changed: bool,
     }
 
     const WINDOW: u64 = 1;
@@ -8753,6 +8772,8 @@ mod pane_title_bar_damage_tests {
                 left,
                 right,
                 tab_bar: TabBarDraw::Skipped,
+                title_bars: PaneTitleBar::Split,
+                window_focus: WindowFocus::Focused,
             };
             rig.frame();
             rig.frame();
@@ -8822,6 +8843,27 @@ mod pane_title_bar_damage_tests {
                 .drop_without_applying_deltas();
         }
 
+        /// Derive the inputs `update()` derives in its own body, and remember
+        /// what the next frame compares them with.
+        fn derive_inputs(&self, win: &mut PerWindowState) -> Derived {
+            let ppp_changed = win
+                .terminal_widget
+                .sync_pixels_per_point(self.ctx.pixels_per_point());
+            let focused = self.ctx.input(|i| i.focused);
+            let chrome_focus_changed = focused != win.prev_window_focused;
+            win.prev_window_focused = focused;
+            let active = win.tabs.active_tab().active_pane;
+            let active_pane_key = (win.tabs.active_tab().id, active);
+            let active_pane_changed = win.previous_active_pane_key != Some(active_pane_key);
+            win.previous_active_pane_key = Some(active_pane_key);
+            Derived {
+                ppp_changed,
+                chrome_focus_changed,
+                active,
+                active_pane_changed,
+            }
+        }
+
         fn frame_with(
             &mut self,
             between: impl FnOnce(&PerWindowState),
@@ -8832,6 +8874,7 @@ mod pane_title_bar_damage_tests {
                     egui::Pos2::ZERO,
                     egui::vec2(800.0, 600.0),
                 )),
+                focused: self.window_focus == WindowFocus::Focused,
                 ..Default::default()
             };
             raw.viewports
@@ -8872,8 +8915,13 @@ mod pane_title_bar_damage_tests {
             };
 
             let central = egui::Rect::from_min_max(egui::pos2(0.0, 30.0), egui::pos2(800.0, 600.0));
-            let layout = refresh_bars(&mut win, central);
-            let active = win.tabs.active_tab().active_pane;
+            let Derived {
+                ppp_changed,
+                chrome_focus_changed,
+                active,
+                active_pane_changed,
+            } = self.derive_inputs(&mut win);
+            let layout = refresh_bars(&mut win, central, self.title_bars);
             let (decided, observed) = stage_frame_damage(
                 &win,
                 &self.ctx,
@@ -8881,7 +8929,7 @@ mod pane_title_bar_damage_tests {
                 active,
                 &FrameDamageInputs {
                     ui_overlay_open: false,
-                    active_pane_changed: false,
+                    active_pane_changed,
                     border_drag_active: false,
                 },
                 &self.gui.toasts,
@@ -8898,12 +8946,12 @@ mod pane_title_bar_damage_tests {
                 &ChromeSignalInputs {
                     ui_overlay_open: false,
                     chrome_style_changed: restyle == super::ChromeRestyle::Restyled,
-                    active_pane_changed: false,
+                    active_pane_changed,
                     shader_recomposites: observed.shader_recomposites,
                     toast_active: observed.toast_active,
                     chrome_size_changed: false,
-                    ppp_changed: false,
-                    chrome_focus_changed: false,
+                    ppp_changed,
+                    chrome_focus_changed,
                     chrome_warming_up: false,
                     foreground_overlay_open: observed.foreground_overlay_open,
                     menu_dropdown: chrome_damage::MenuDropdown::Closed,
@@ -8928,7 +8976,11 @@ mod pane_title_bar_damage_tests {
 
     /// Lay the active tab of `win` out in `central` and record its title
     /// bars.
-    fn refresh_bars(win: &mut PerWindowState, central: egui::Rect) -> Vec<(PaneId, egui::Rect)> {
+    fn refresh_bars(
+        win: &mut PerWindowState,
+        central: egui::Rect,
+        title_bars: PaneTitleBar,
+    ) -> Vec<(PaneId, egui::Rect)> {
         let central_rect = geometry_interop::rect_from_egui(central);
         let tab_layout = pane_grid::tab_pane_layout(win.tabs.active_tab(), central_rect);
         let layout: Vec<(PaneId, egui::Rect)> = tab_layout
@@ -8945,7 +8997,7 @@ mod pane_title_bar_damage_tests {
                 logical_char_w: 10.0,
                 logical_char_h: 20.0,
                 gutter_inset_logical: 0.0,
-                pane_title_bar: PaneTitleBar::Split,
+                pane_title_bar: title_bars,
             },
         );
         layout
@@ -9326,6 +9378,64 @@ mod pane_title_bar_damage_tests {
                 assert_only(&rig.frame(), bar, "the next frame");
                 assert_none(&rig.frame(), "the frame after");
             }
+        }
+    }
+
+    /// The bars' coming and going moves every pane's content by a row while
+    /// the panes, and the snapshots they show, stay as they were.
+    #[test]
+    fn bars_appearing_or_going_present_their_whole_panes() {
+        let mut rig = Rig::new(&Config::default(), Tabs::One, 1.0);
+        let whole = [rect(0, 0, 401, 571), rect(399, 0, 402, 571)];
+        for (setting, what) in [
+            (PaneTitleBar::Never, "the bars go"),
+            (PaneTitleBar::Split, "the bars appear"),
+        ] {
+            rig.title_bars = setting;
+            let changed = rig.frame();
+            assert_eq!(changed.signals, ChromeSignals::default(), "{what}");
+            match &changed.damage {
+                FrameDamage::Partial(rects) => assert_eq!(rects, &whole, "{what}"),
+                other => panic!("{what}: expected the panes, got {other:?}"),
+            }
+            assert_none(&rig.frame(), "the frame after");
+        }
+    }
+
+    /// Each of these recolours or redraws the title bars without changing what
+    /// any of them says, so the frame has to present the window for another
+    /// reason. A rig of one tab, so no tab bar presents it instead.
+    #[test]
+    fn what_restyles_the_bars_from_outside_presents_the_window_once() {
+        let mut rig = Rig::new(&Config::default(), Tabs::One, 1.0);
+        let presented = |rig: &mut Rig, what: &str| {
+            let changed = rig.frame();
+            assert_full(&changed, what);
+            assert_eq!(rig.win().pane_title_bars.bars().count(), 2, "{what}");
+            assert!(rig.win().pane_title_bars.damaged().is_empty(), "{what}");
+            assert_none(&rig.frame(), what);
+            changed.signals
+        };
+
+        let right = rig.right;
+        rig.win().tabs.active_tab_mut().active_pane = right;
+        let signals = presented(&mut rig, "the focus moves to the other pane");
+        assert!(signals.active_pane_changed);
+
+        for broadcast in [true, false] {
+            rig.win().tabs.active_tab_mut().broadcast_input = broadcast;
+            let signals = presented(&mut rig, "broadcast is toggled");
+            assert!(signals.broadcast_state_changed, "{broadcast}");
+        }
+
+        rig.scale = 1.25;
+        let signals = presented(&mut rig, "the display scale changes");
+        assert!(signals.ppp_changed);
+
+        for focus in [WindowFocus::Unfocused, WindowFocus::Focused] {
+            rig.window_focus = focus;
+            let signals = presented(&mut rig, "the window's focus changes");
+            assert!(signals.focus_changed, "{focus:?}");
         }
     }
 }

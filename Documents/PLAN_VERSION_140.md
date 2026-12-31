@@ -4321,7 +4321,8 @@ Nobody has seen any of this on screen. Completed in 96.7.
   goes, its pane's content moves by a row, but only the bar's rectangle was reported, and the pane's own layout
   rectangle does not change. _Impact:_ after the option changes in an idle split tab, a row is covered or shown
   twice until the resized screen arrives. _Scope:_ present the whole pane whose bar appears or goes. _Verify:_ change
-  the option with the screens unchanged. **Home: 96.7.**
+  the option with the screens unchanged. **Fixed in 96.7.** The
+  test presented only the two bars before the fix, and both whole panes after it, never the whole window.
 
 ---
 
