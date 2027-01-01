@@ -74,13 +74,14 @@ impl FreminalGui {
         window_id: freminal_windowing::WindowId,
     ) -> SettingsTeardown {
         match outcome {
-            ConsentOutcome::Cancelled(ConsentRequest::Paste(_)) => {
+            ConsentOutcome::Cancelled(ConsentRequest::Paste(prompt)) => {
                 self.route_freminal_toast(
                     freminal_common::config::FreminalToastCategory::PasteBlocked,
                     crate::gui::toast::ToastKind::Warning,
                     "Paste blocked",
                     None,
-                    crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
+                    crate::gui::toast::ToastPlacement::WINDOW_CENTERED
+                        .with_origin(Some((window_id, prompt.target().pane_id))),
                 );
                 SettingsTeardown::NotNeeded
             }
@@ -602,6 +603,11 @@ mod tests {
             gui.toasts.borrow().last_kind(),
             Some(crate::gui::toast::ToastKind::Warning),
             "the Paste blocked toast is a warning"
+        );
+        assert_eq!(
+            gui.toasts.borrow().last_placement().and_then(|p| p.origin),
+            Some((window_id(), target.pane_id)),
+            "it is about the pane the paste was for"
         );
     }
 

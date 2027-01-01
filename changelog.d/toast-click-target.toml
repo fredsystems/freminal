@@ -1,0 +1,8 @@
+kind = "fixed"
+area = "notifications"
+summary = "Clicks on in-window messages are no longer lost with two windows open, or taken by a message that just moved."
+details = """
+A second window redrawing during a click could make the click do nothing. A click made just as the
+messages moved could dismiss a different one, or tell a program that its OSC 99 notification had
+been clicked; such a click now does nothing.
+"""

@@ -60,11 +60,12 @@ use freminal_windowing::{
 use tracing::debug;
 
 use super::FreminalGui;
+use super::follow_up_frame::RepaintSink;
 use super::kitty_clipboard::{KittyReads, KittyWrites, ReadStarter, list_outcome};
 use super::panes::PaneId;
 use super::paste_events::{PasteRead, request_paste_reads};
 use super::rendering::{
-    Osc52Events, Osc52ToastEvent, WriteSource, send_gui_completion, send_gui_reply,
+    Osc52Events, Osc52Toast, Osc52ToastEvent, WriteSource, send_gui_completion, send_gui_reply,
 };
 use super::view_state::{PasteAudience, PasteGuardMode, PasteOrigin, PendingPaste};
 use super::window::PerWindowState;
@@ -110,6 +111,8 @@ pub(super) struct Osc52Write {
     pub(super) selection: Osc52Selection,
     /// The decoded bytes, unchanged. Empty clears the locations.
     pub(super) bytes: Osc52Payload,
+    /// The window and pane whose program sent the write.
+    pub(super) origin: (WindowId, PaneId),
 }
 
 /// The system selection an OSC 52 location is.
@@ -196,12 +199,15 @@ fn osc52_write_plans(
 fn osc52_write_toast(
     write: &Osc52Write,
     plans: &[(SelectionKind, Osc52WritePlan)],
-) -> Option<Osc52ToastEvent> {
+) -> Option<Osc52Toast> {
     plans
         .iter()
         .any(|(_, plan)| !matches!(plan, Osc52WritePlan::Ignore(_)))
-        .then(|| Osc52ToastEvent::Wrote {
-            bytes: write.bytes.len(),
+        .then(|| Osc52Toast {
+            event: Osc52ToastEvent::Wrote {
+                bytes: write.bytes.len(),
+            },
+            origin: write.origin,
         })
 }
 
@@ -214,7 +220,7 @@ fn apply_osc52_write(
     write: &Osc52Write,
     window_id: WindowId,
     handle: &WindowHandle<'_>,
-) -> Option<Osc52ToastEvent> {
+) -> Option<Osc52Toast> {
     let plans = osc52_write_plans(write, |kind| {
         (
             handle.clipboard_supports(kind),
@@ -623,9 +629,9 @@ impl FreminalGui {
         win.clipboard_reads.kitty_writes.finish(token, result);
     }
 
-    /// Ask the windowing layer to read the clipboard for every OSC 52 query
-    /// window `window_id` has queued. Cheap when none is.
-    pub(super) fn request_queued_clipboard_reads(
+    /// Do the clipboard work window `window_id`, which is getting no frames, has
+    /// queued: see [`request_queued`]. Cheap when there is none.
+    pub(super) fn request_withheld_clipboard_work(
         &mut self,
         window_id: WindowId,
         handle: &WindowHandle<'_>,
@@ -635,19 +641,35 @@ impl FreminalGui {
             .get_mut(&window_id)
             .map(|win| request_queued(win, window_id, handle))
             .unwrap_or_default();
-        self.route_osc52_toasts(&toasts);
+        self.show_withheld_osc52_toasts(window_id, &toasts, handle);
+    }
+
+    /// Raise `toasts` for a window that is getting no frames, and wake the
+    /// windows that are. The pass that drained the writes has already woken them
+    /// for its own toasts, and nothing after this will.
+    fn show_withheld_osc52_toasts(
+        &self,
+        withheld: WindowId,
+        toasts: &[Osc52Toast],
+        sink: &impl RepaintSink,
+    ) {
+        self.route_osc52_toasts(toasts);
+        self.wake_toast_displays_except(withheld, sink);
     }
 
     /// Show the toasts OSC 52 events earn: a write carried out, a read blocked.
-    pub(super) fn route_osc52_toasts(&self, events: &[Osc52ToastEvent]) {
-        for event in events {
+    ///
+    /// Each is centered in the window, and carries its pane so that the same
+    /// words from two panes stay two toasts.
+    pub(super) fn route_osc52_toasts(&self, toasts: &[Osc52Toast]) {
+        for Osc52Toast { event, origin } in toasts {
             let (title, detail) = super::rendering::osc52_toast_text(event);
             self.route_freminal_toast(
                 freminal_common::config::FreminalToastCategory::ClipboardRemote,
                 super::toast::ToastKind::Info,
                 title,
                 detail,
-                super::toast::ToastPlacement::WINDOW_CENTERED,
+                super::toast::ToastPlacement::WINDOW_CENTERED.with_origin(Some(*origin)),
             );
         }
     }
@@ -665,7 +687,7 @@ pub(super) fn request_queued(
     win: &mut PerWindowState,
     window_id: WindowId,
     handle: &WindowHandle<'_>,
-) -> Vec<Osc52ToastEvent> {
+) -> Vec<Osc52Toast> {
     let (osc52_writes, order) = win.clipboard_reads.take_queued_writes();
     let toasts = apply_writes_in_order(
         osc52_writes,
@@ -696,10 +718,10 @@ fn apply_writes_in_order<T: Copy + Eq + Hash>(
     osc52_writes: Vec<Osc52Write>,
     order: VecDeque<WriteSource>,
     kitty: &mut KittyWrites<T>,
-    mut osc52: impl FnMut(&Osc52Write) -> Option<Osc52ToastEvent>,
+    mut osc52: impl FnMut(&Osc52Write) -> Option<Osc52Toast>,
     support: impl Fn(SelectionKind) -> SelectionAvailability,
     mut start: impl FnMut(SelectionKind, ClipboardContent) -> T,
-) -> Vec<Osc52ToastEvent> {
+) -> Vec<Osc52Toast> {
     let mut toasts = Vec::new();
     let mut osc52_writes = osc52_writes.into_iter();
     for source in order {
@@ -777,11 +799,15 @@ impl ReadStarter<ReadToken> for HandleStarter<'_, '_> {
 #[cfg(test)]
 mod tests {
     use crossbeam_channel::Receiver;
-    use freminal_common::config::Config;
+    use freminal_common::config::{ClipboardWritePolicy, Config};
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+    use freminal_terminal_emulator::io::WindowCommand;
     use freminal_windowing::ClipboardError;
 
     use super::*;
-    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::frame_drain::{CellPixels, WindowFocus, drain_window_manipulation_commands};
+    use crate::gui::test_support::{RecordingSink, feed_window_commands, gui_with_windows};
+    use crate::gui::viewport_effects::ViewportFacts;
 
     /// [`complete_clipboard_read`] under the default security policy, which
     /// lets a query that was asked for be answered with the clipboard.
@@ -1442,16 +1468,23 @@ mod tests {
 
     const AVAILABLE: SelectionAvailability = SelectionAvailability::Available;
 
+    /// The pane the writes under test come from.
+    fn test_origin() -> (WindowId, PaneId) {
+        (WindowId::for_test(1), PaneId::first())
+    }
+
     #[test]
     fn queued_writes_are_taken_once_and_in_order() {
         let mut reads = ClipboardReads::default();
         let first = Osc52Write {
             selection: Osc52Selection::Primary,
             bytes: Osc52Payload::new(b"one".to_vec()),
+            origin: test_origin(),
         };
         let second = Osc52Write {
             selection: Osc52Selection::Clipboard,
             bytes: Osc52Payload::new(Vec::new()),
+            origin: test_origin(),
         };
         let mut events = Osc52Events {
             toasts: Vec::new(),
@@ -1483,6 +1516,7 @@ mod tests {
         Osc52Write {
             selection: Osc52Selection::Clipboard,
             bytes: Osc52Payload::new(bytes.to_vec()),
+            origin: test_origin(),
         }
     }
 
@@ -1626,6 +1660,7 @@ mod tests {
         let write = Osc52Write {
             selection: Osc52Selection::PrimaryThenClipboard,
             bytes: Osc52Payload::new(b"x".to_vec()),
+            origin: test_origin(),
         };
         let plans = osc52_write_plans(&write, |kind| match kind {
             SelectionKind::Clipboard => (AVAILABLE, MimeSupport::TextOnly),
@@ -1646,10 +1681,123 @@ mod tests {
         );
     }
 
+    /// Feed `output` to a real emulator for the pane at each of `tabs`, run the
+    /// frame's drain over the window, carry the writes out on a platform with
+    /// both selections, and raise the toasts.
+    ///
+    /// Returns the locations written, in order, how many toasts were raised,
+    /// and the titles left on the stack.
+    fn osc52_output_to_toasts(
+        config: &Config,
+        tab_outputs: &[&[u8]],
+    ) -> (Vec<SelectionKind>, usize, Vec<String>) {
+        let id = WindowId::for_test(1);
+        let tab_count = u64::try_from(tab_outputs.len()).expect("a handful of tabs");
+        let (mut gui, mut panes) = gui_with_windows(config, &[tab_count]);
+        for ((pane, _rx), output) in panes.remove(0).into_iter().zip(tab_outputs) {
+            let feed = feed_window_commands(&mut gui, id, pane);
+            let (mut emulator, _pty_rx) = TerminalEmulator::new_headless(None);
+            emulator.handle_incoming_data(output);
+            for command in std::mem::take(&mut emulator.internal.window_commands) {
+                feed.send(WindowCommand::Viewport(command));
+            }
+        }
+
+        let win = gui.windows.get_mut(&id).expect("window 1 exists");
+        let mut events = drain_window_manipulation_commands(
+            &ViewportFacts::unknown(),
+            &mut Vec::new(),
+            &mut win.tabs,
+            CellPixels {
+                width: 8,
+                height: 16,
+            },
+            WindowFocus::Focused,
+            id,
+            config,
+        );
+        win.clipboard_reads
+            .queue_osc52_queries(&mut events.osc52_events);
+        let (writes, order) = win.clipboard_reads.take_queued_writes();
+        let mut written = Vec::new();
+        let raised = apply_writes_in_order(
+            writes,
+            order,
+            &mut KittyWrites::<u32>::default(),
+            |write| {
+                let plans = osc52_write_plans(write, |_| (AVAILABLE, MimeSupport::TextOnly));
+                written.extend(plans.iter().map(|(kind, _)| *kind));
+                osc52_write_toast(write, &plans)
+            },
+            |_| AVAILABLE,
+            |_, _| 1_u32,
+        );
+        gui.route_osc52_toasts(&raised);
+        let titles = gui.toasts.borrow().titles();
+        (written, raised.len(), titles)
+    }
+
+    #[test]
+    fn one_copy_sent_as_three_osc52_writes_shows_one_toast() {
+        // What an application sends for one copy when it writes the clipboard,
+        // PRIMARY and the clipboard again.
+        let output = b"\x1b]52;c;dGVzdGluZyBvdXQ=\x1b\\\
+            \x1b]52;p;dGVzdGluZyBvdXQ=\x1b\\\
+            \x1b]52;c;dGVzdGluZyBvdXQ=\x1b\\";
+
+        let (written, raised, shown) = osc52_output_to_toasts(&Config::default(), &[output]);
+
+        assert_eq!(
+            written,
+            [
+                SelectionKind::Clipboard,
+                SelectionKind::Primary,
+                SelectionKind::Clipboard
+            ],
+            "every write is still carried out"
+        );
+        assert_eq!(raised, 3, "each write has its toast to raise");
+        assert_eq!(shown, ["Clipboard updated"]);
+    }
+
+    #[test]
+    fn a_copy_in_a_window_without_frames_wakes_only_the_other_windows() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let sink = RecordingSink::default();
+        let toast = Osc52Toast {
+            event: Osc52ToastEvent::Wrote { bytes: 3 },
+            origin: test_origin(),
+        };
+
+        gui.show_withheld_osc52_toasts(WindowId::for_test(1), &[toast], &sink);
+        assert_eq!(gui.toasts.borrow().titles(), ["Clipboard updated"]);
+        assert_eq!(sink.requests(), [WindowId::for_test(2)]);
+
+        gui.show_withheld_osc52_toasts(WindowId::for_test(1), &[], &sink);
+        assert_eq!(sink.requests().len(), 1, "nothing new, nobody woken");
+    }
+
+    #[test]
+    fn copies_of_different_sizes_show_a_toast_each() {
+        let output = b"\x1b]52;c;b25l\x1b\\\x1b]52;c;dGhyZWU=\x1b\\";
+        let (_, _, shown) = osc52_output_to_toasts(&Config::default(), &[output]);
+        assert_eq!(shown, ["Clipboard updated", "Clipboard updated"]);
+    }
+
+    #[test]
+    fn the_same_copy_from_two_panes_shows_two_toasts() {
+        let mut config = Config::default();
+        config.security.allow_clipboard_write = ClipboardWritePolicy::All;
+        let output = b"\x1b]52;c;b25l\x1b\\";
+        let (_, _, shown) = osc52_output_to_toasts(&config, &[output, output]);
+        assert_eq!(shown, ["Clipboard updated", "Clipboard updated"]);
+    }
+
     fn write_of(selection: Osc52Selection, bytes: &[u8]) -> Osc52Write {
         Osc52Write {
             selection,
             bytes: Osc52Payload::new(bytes.to_vec()),
+            origin: test_origin(),
         }
     }
 
@@ -1675,7 +1823,10 @@ mod tests {
         let plans = osc52_write_plans(&write, |_| (AVAILABLE, MimeSupport::TextOnly));
         assert!(matches!(
             osc52_write_toast(&write, &plans),
-            Some(Osc52ToastEvent::Wrote { bytes: 7 })
+            Some(Osc52Toast {
+                event: Osc52ToastEvent::Wrote { bytes: 7 },
+                ..
+            })
         ));
     }
 
@@ -1686,7 +1837,10 @@ mod tests {
         assert_eq!(plans.len(), 2);
         assert!(matches!(
             osc52_write_toast(&write, &plans),
-            Some(Osc52ToastEvent::Wrote { bytes: 3 })
+            Some(Osc52Toast {
+                event: Osc52ToastEvent::Wrote { bytes: 3 },
+                ..
+            })
         ));
     }
 
@@ -1699,7 +1853,10 @@ mod tests {
         });
         assert!(matches!(
             osc52_write_toast(&write, &plans),
-            Some(Osc52ToastEvent::Wrote { bytes: 3 })
+            Some(Osc52Toast {
+                event: Osc52ToastEvent::Wrote { bytes: 3 },
+                ..
+            })
         ));
     }
 
@@ -1708,6 +1865,7 @@ mod tests {
         let write = Osc52Write {
             selection: Osc52Selection::Primary,
             bytes: Osc52Payload::new(b"sel".to_vec()),
+            origin: test_origin(),
         };
         let plans = osc52_write_plans(&write, |_| (AVAILABLE, MimeSupport::TextOnly));
         assert_eq!(

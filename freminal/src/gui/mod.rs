@@ -1034,12 +1034,34 @@ impl FreminalGui {
     /// before the frame ends), so one pass over the map covers it. The
     /// Settings window is not in the map and never draws toasts.
     pub(super) fn wake_toast_displays(&self, sink: &impl follow_up_frame::RepaintSink) {
+        self.wake_toast_displays_among(self.windows.keys().copied(), sink);
+    }
+
+    /// [`Self::wake_toast_displays`] for every window but `withheld`, which is
+    /// getting no frames: asking it for one would only start the wait for the
+    /// next frame that does not come. It draws the stack when it is back.
+    pub(super) fn wake_toast_displays_except(
+        &self,
+        withheld: WindowId,
+        sink: &impl follow_up_frame::RepaintSink,
+    ) {
+        let others = self.windows.keys().copied().filter(|&id| id != withheld);
+        self.wake_toast_displays_among(others, sink);
+    }
+
+    /// Take the stack's change record and wake the windows it concerns, out of
+    /// `displaying`.
+    fn wake_toast_displays_among(
+        &self,
+        displaying: impl Iterator<Item = WindowId>,
+        sink: &impl follow_up_frame::RepaintSink,
+    ) {
         let change = match self.toasts.try_borrow_mut() {
             Ok(mut stack) => stack.take_change(),
             // Contended: leave the record for the next call rather than lose it.
             Err(_) => return,
         };
-        for window_id in change.windows_to_wake(self.windows.keys().copied()) {
+        for window_id in change.windows_to_wake(displaying) {
             sink.request_repaint(window_id);
         }
     }
@@ -1313,6 +1335,19 @@ mod toast_wake_tests {
             after_first,
             "the record was consumed by the first call"
         );
+    }
+
+    #[test]
+    fn a_toast_from_a_withheld_window_wakes_the_others_and_not_that_one() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let sink = RecordingSink::default();
+
+        gui.push_info_toast("hello", None);
+        gui.wake_toast_displays_except(WindowId::for_test(1), &sink);
+        assert_eq!(sink.requests(), [WindowId::for_test(2)]);
+
+        gui.wake_toast_displays(&sink);
+        assert_eq!(sink.requests().len(), 1, "the record was consumed");
     }
 
     #[test]

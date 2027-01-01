@@ -18,6 +18,7 @@ use freminal_common::themes::ThemePalette;
 use freminal_terminal_emulator::io::{
     GuiReply, InputEvent, KittyClipboardStatus, WindowCommand, WindowStateReport,
 };
+use freminal_windowing::WindowId;
 
 use crate::gui::chrome_style;
 use crate::gui::clipboard_reads::{Osc52Query, Osc52Write};
@@ -28,6 +29,7 @@ use crate::gui::osc99::{
     Osc99ControlRequest, Osc99DisplayRequest, Osc99IconPrime, Osc99PaneContext, Osc99Request,
     WindowMinimized,
 };
+use crate::gui::panes::PaneId;
 use crate::gui::pty::WindowCommandBudget;
 use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, TitleStack};
 use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
@@ -460,7 +462,7 @@ const fn clipboard_write_permitted(flags: &WindowManipFlags) -> bool {
 /// [`FreminalToastCategory::ClipboardRemote`].
 ///
 /// [`FreminalToastCategory::ClipboardRemote`]: freminal_common::config::FreminalToastCategory::ClipboardRemote
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Osc52ToastEvent {
     /// A terminal application wrote text to the system clipboard (OSC 52
     /// set). Carries the byte length of the written payload for the toast
@@ -470,6 +472,15 @@ pub(super) enum Osc52ToastEvent {
     /// A terminal application attempted to READ the system clipboard (OSC 52
     /// query) but was blocked by `[security] allow_clipboard_read = false`.
     ReadBlocked,
+}
+
+/// An [`Osc52ToastEvent`] and the pane whose program caused it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Osc52Toast {
+    /// What happened.
+    pub(super) event: Osc52ToastEvent,
+    /// The window and pane the sequence came from.
+    pub(super) origin: (WindowId, PaneId),
 }
 
 /// Which write list of [`Osc52Events`] a write was queued on.
@@ -486,7 +497,7 @@ pub(super) enum WriteSource {
 #[derive(Debug, Default)]
 pub(super) struct Osc52Events {
     /// Remote writes and blocked reads, routed to a toast after the drain.
-    pub(super) toasts: Vec<Osc52ToastEvent>,
+    pub(super) toasts: Vec<Osc52Toast>,
     /// Permitted clipboard queries. The drain cannot read the clipboard (it
     /// has no window handle, and the read is asynchronous), so each waits for
     /// the caller to request the read; the answer is sent to the pane's reply
@@ -646,6 +657,7 @@ pub(super) fn handle_window_manipulation(
     // shell-driven titles take precedence once the user stops pinning a
     // rename.  Returned at end of function.
     let mut shell_set_title = false;
+    let origin = (flags.osc99.origin.window_id, flags.osc99.origin.pane_id);
     // Nearly every pane has nothing queued on nearly every pass, so return
     // before the loop: the empty case then costs one channel check. A command
     // that arrives after the check is drained by the next pass, as one arriving
@@ -907,6 +919,7 @@ pub(super) fn handle_window_manipulation(
                     osc52_events.writes.push(Osc52Write {
                         selection,
                         bytes: content,
+                        origin,
                     });
                     osc52_events.write_order.push(WriteSource::Osc52);
                 } else {
@@ -994,7 +1007,10 @@ pub(super) fn handle_window_manipulation(
                         "OSC 52 query ({} locations) — blocked by security config",
                         sel.locations().len()
                     );
-                    osc52_events.toasts.push(Osc52ToastEvent::ReadBlocked);
+                    osc52_events.toasts.push(Osc52Toast {
+                        event: Osc52ToastEvent::ReadBlocked,
+                        origin,
+                    });
                     for location in sel.locations() {
                         send_gui_reply(
                             reply_tx,
@@ -1012,7 +1028,10 @@ pub(super) fn handle_window_manipulation(
             // already written the empty reply in stream order, so this only
             // raises the "read blocked" toast and sends nothing.
             WindowManipulation::ClipboardReadDenied => {
-                osc52_events.toasts.push(Osc52ToastEvent::ReadBlocked);
+                osc52_events.toasts.push(Osc52Toast {
+                    event: Osc52ToastEvent::ReadBlocked,
+                    origin,
+                });
             }
 
             // Terminal bell: dispatch to the visual and/or audio paths based
@@ -1057,6 +1076,7 @@ pub(super) fn handle_window_manipulation(
                     source: Some(source),
                     title,
                     body,
+                    origin: Some(origin),
                 });
             }
             // OSC 99 stateful notification. Collect for
@@ -1172,7 +1192,7 @@ mod osc52_toast_text_tests {
 #[cfg(test)]
 mod window_manipulation_reply_tests {
     use super::{
-        FALLBACK_MONITOR_EXTENT, Osc52Events, Osc52Query, Osc52ToastEvent, Osc52Write,
+        FALLBACK_MONITOR_EXTENT, Osc52Events, Osc52Query, Osc52Toast, Osc52ToastEvent, Osc52Write,
         WindowManipFlags, WindowOpsPolicy, cells_to_points, clamp_move_target, clamp_resize_target,
         clipboard_write_permitted, handle_window_manipulation, is_mutating_window_op,
         monitor_bounds, physical_to_points, screen_physical_size, window_inner_physical_size,
@@ -1183,7 +1203,7 @@ mod window_manipulation_reply_tests {
         Osc99PaneContext, Osc99PaneState, Osc99Request, PaneActivity, PaneKeyboardFocus,
         PaneVisibility, TabActivity, WindowMinimized, ZoomOcclusion,
     };
-    use crate::gui::panes::PaneIdGenerator;
+    use crate::gui::panes::{PaneId, PaneIdGenerator};
     use crate::gui::pty::WindowCommandBudget;
     use crate::gui::title_stack::{DEFAULT_WINDOW_LABEL, MAX_TITLE_STACK_DEPTH, TitleStack};
     use crate::gui::viewport_effects::{ViewportEffect, ViewportFacts};
@@ -1215,7 +1235,7 @@ mod window_manipulation_reply_tests {
     /// the pane's reply handle so a test controls its lifetime.
     struct Drained {
         replies: Vec<GuiReply>,
-        osc52_events: Vec<Osc52ToastEvent>,
+        osc52_events: Vec<Osc52Toast>,
         /// The OSC 52 queries left to answer.
         osc52_queries: Vec<Osc52Query>,
         /// The OSC 52 writes left to carry out.
@@ -1272,6 +1292,11 @@ mod window_manipulation_reply_tests {
     /// so no test depends on the host clipboard.
     fn drain_commands(commands: Vec<WindowManipulation>) -> Drained {
         drain_commands_with(commands, test_osc99_context())
+    }
+
+    /// The window and pane of [`test_osc99_context`].
+    fn test_origin() -> (WindowId, PaneId) {
+        (WindowId::for_test(1), PaneId::first())
     }
 
     /// The OSC 99 context the plain [`drain_commands`] uses: window 1, the
@@ -1477,7 +1502,7 @@ mod window_manipulation_reply_tests {
         role: PaneRole,
         focus: WindowFocus,
         content: &str,
-    ) -> (Vec<Osc52ToastEvent>, Vec<Osc52Write>) {
+    ) -> (Vec<Osc52Toast>, Vec<Osc52Write>) {
         let (window_cmd_tx, window_cmd_rx) = unbounded::<WindowCommand>();
         let (reply_tx, _reply_rx): (_, Receiver<InputEvent>) = unbounded();
         let reply_tx = Arc::new(reply_tx);
@@ -1667,6 +1692,7 @@ mod window_manipulation_reply_tests {
                             freminal_common::buffer_states::window_manipulation::Osc52Payload::new(
                                 b"payload".to_vec()
                             ),
+                        origin: test_origin(),
                     }],
                     "{label}"
                 );
@@ -2060,7 +2086,7 @@ mod window_manipulation_reply_tests {
     }
 
     /// The replies and OSC 52 toast events from one frame.
-    fn run_commands(commands: Vec<WindowManipulation>) -> (Vec<GuiReply>, Vec<Osc52ToastEvent>) {
+    fn run_commands(commands: Vec<WindowManipulation>) -> (Vec<GuiReply>, Vec<Osc52Toast>) {
         let drained = drain_commands(commands);
         (drained.replies, drained.osc52_events)
     }
@@ -2288,7 +2314,10 @@ mod window_manipulation_reply_tests {
         assert!(
             matches!(
                 drained.osc52_events.as_slice(),
-                [Osc52ToastEvent::ReadBlocked]
+                [Osc52Toast {
+                    event: Osc52ToastEvent::ReadBlocked,
+                    ..
+                }]
             ),
             "a denied read must still surface the blocked toast: {:?}",
             drained.osc52_events
@@ -2314,7 +2343,13 @@ mod window_manipulation_reply_tests {
             }]
         );
         assert!(
-            matches!(events.as_slice(), [Osc52ToastEvent::ReadBlocked]),
+            matches!(
+                events.as_slice(),
+                [Osc52Toast {
+                    event: Osc52ToastEvent::ReadBlocked,
+                    ..
+                }]
+            ),
             "a denied read must still surface the blocked toast: {events:?}"
         );
     }
@@ -2375,7 +2410,7 @@ mod window_manipulation_reply_tests {
         // The read is asynchronous: the reply is sent when the text arrives,
         // not by the drain, and a permitted read raises no blocked toast.
         assert!(drained.replies.is_empty(), "{:?}", drained.replies);
-        assert!(drained.osc52_events.is_empty());
+        assert_eq!(drained.osc52_events, []);
         assert_eq!(drained.osc52_queries.len(), 1);
         let query = &drained.osc52_queries[0];
         assert_eq!(query.location, Osc52Location::Clipboard);
@@ -2493,6 +2528,7 @@ mod window_manipulation_reply_tests {
             [Osc52Write {
                 selection: Osc52Selection::ClipboardThenPrimary,
                 bytes: binary,
+                origin: test_origin(),
             }]
         );
     }

@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! What does the toast layout cost per frame?
+//! What does the toast layout cost per frame, and a push per toast?
 //!
 //! `ToastStack::show` lays the stack out with `layout_positioned` on every
 //! frame a toast is on screen: it resolves each toast's anchor in the window
@@ -21,12 +21,19 @@
 //!   window-centred and two pane-centred in a pane of this window.
 //! * `mixed/5`: the same five, but the two pane-centred toasts belong to
 //!   another window's pane and are left out here, so the call lays out three.
+//!
+//! The `toast_push` group times one push onto a full stack of five:
+//!
+//! * `distinct`: a toast unlike any on the stack, so the oldest is evicted.
+//! * `repeated`: the same toast every time.
 
 use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use freminal::gui::toast_layout_bench::{ToastLayoutCase, ToastLayoutFixture};
+use freminal::gui::toast_layout_bench::{
+    ToastLayoutCase, ToastLayoutFixture, ToastPushCase, ToastPushFixture,
+};
 use freminal_windowing::WindowId;
 
 fn configure() -> Criterion {
@@ -56,9 +63,21 @@ fn bench_toast_layout(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_toast_push(c: &mut Criterion) {
+    let mut group = c.benchmark_group("toast_push");
+    for (name, case) in [
+        ("distinct", ToastPushCase::Distinct),
+        ("repeated", ToastPushCase::Repeated),
+    ] {
+        let mut fixture = ToastPushFixture::new(case);
+        group.bench_function(name, |b| b.iter(|| black_box(&mut fixture).run()));
+    }
+    group.finish();
+}
+
 criterion_group!(
     name = benches;
     config = configure();
-    targets = bench_toast_layout,
+    targets = bench_toast_layout, bench_toast_push,
 );
 criterion_main!(benches);
