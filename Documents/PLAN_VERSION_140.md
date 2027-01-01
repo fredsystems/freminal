@@ -10817,10 +10817,12 @@ machine-enforced.
 - **288.1 — CI runs `cargo xtask lint-markdown`.** The config `agents.md` names becomes the config that gates. Expect it
   to find existing violations; fixing those is part of the subtask, since a gate that has to be landed broken is not
   landed. **Done** (2027-01-01): `build-and-check`'s devShell step runs it. It found no violations in 87 files, and it
-  rejects a misaligned table row and inline HTML that the hook passes.
+  rejects a misaligned table row and inline HTML that the shared config passes.
 - **288.2 — Reconcile the two configs, or record why they differ.** Two markdown configs with different rule sets is
   defensible only if a reader can tell which one applies where. `agents.md` currently tells them to satisfy both, which
-  is the safe instruction and an awkward one.
+  is the safe instruction and an awkward one. **Done** (2027-01-01): reconciled. `flake.nix` overrides the markdownlint
+  hook to use `.markdownlint-cli2.yaml`, so the hook, `cargo xtask lint-markdown` and CI share one config, and
+  `direnv.MD`, which neither read because of its extension, is now `direnv.md`.
 
 ---
 

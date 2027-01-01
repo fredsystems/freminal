@@ -287,11 +287,11 @@ Hardcoded shortcuts outside `BindingMap` are forbidden.
 Fuzzing procedures (targets, corpus policy, sandbox, triage) are in
 `fuzz/README.md`.
 
-The repo's `.markdownlint-cli2.yaml` (run by `cargo xtask lint-markdown`) is
-stricter than the markdownlint config the pre-commit hook uses: it leaves
-MD033 (inline HTML) and MD060 (table column alignment) enabled, and the hook
-disables both. CI runs both, so a markdown change must pass both, and a commit
-the hook accepted can still fail CI: run `cargo xtask lint-markdown`.
+One markdownlint config applies here: `.markdownlint-cli2.yaml`, used by the
+pre-commit hook, `cargo xtask lint-markdown` and CI alike. It is stricter than
+the shared `precommit-base` config, which `flake.nix` overrides: MD033 (inline
+HTML) and MD060 (table column alignment) are enabled, so a table row one
+character too wide is rejected at commit.
 
 ### Verification suite (mandatory before "done")
 

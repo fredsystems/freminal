@@ -408,6 +408,28 @@
                   "^\\.opencode/"
                 ];
               };
+            # Replaces the bundle's markdownlint hook whole, declared as
+            # pre-commit-checks declares it except that it names no config, so
+            # it reads this repository's `.markdownlint-cli2.yaml`: the one that
+            # `cargo xtask lint-markdown`, and so CI, uses. With the bundle's
+            # config a commit could pass the hook and fail CI.
+            #
+            # The known cost: the bundle turns MD060 (table column style) off
+            # because it accepts only a few fixed padding styles and cannot be
+            # told to leave a table's widths alone. It is on here deliberately.
+            # The plan documents are mostly wide tables, read and edited as
+            # text, and a misaligned row was otherwise caught only by eye. MD033
+            # (inline HTML) is on for the same reason as the rest: one config.
+            #
+            # `package` is set for the reason given at typos below.
+            markdownlint = {
+              enable = true;
+              package = (pkgsFor system).markdownlint-cli2;
+              entry = "${(pkgsFor system).markdownlint-cli2}/bin/markdownlint-cli2";
+              args = [ "--no-globs" ];
+              files = "\\.(md|mdx)$";
+              pass_filenames = true;
+            };
             # CI's spelling gate (`cargo xtask lint-typos`), at commit time. It
             # runs beside codespell, which reads a long `snake_case` name as one
             # unknown word and passes a misspelling inside it.

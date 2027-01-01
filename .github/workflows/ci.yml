@@ -251,9 +251,8 @@ jobs:
       # `cargo xtask lint-typos`: the typos hook above makes the same check. This
       # keeps the gate in CI whatever happens to the hook.
       #
-      # `cargo xtask lint-markdown`: the markdownlint hook above uses the shared
-      # pre-commit-checks config, which turns MD033 and MD060 off. This is the
-      # only CI step that uses `.markdownlint-cli2.yaml`, which leaves them on.
+      # `cargo xtask lint-markdown`: likewise the same check, with the same
+      # `.markdownlint-cli2.yaml`, as the markdownlint hook above.
       - name: Run the other checks in devShell
         run: |
           nix develop --impure .#ci --command bash -e -c '
