@@ -5791,8 +5791,10 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
   `R262.5` from "a move, not a rewrite" to "a move, except the hover colour". 262.6 had made that colour worse in
   Settings, so it is this task's to fix, and both strips share the one rule.
 - **`R262.14` (orchestrator, 2027-01-01) — `262.C10` is fixed here, as an exception to the cadence contract.** It is an
-  old fault, so by the contract it is patch material. The maintainer ruled it into v0.14.0 all the same (`R294.3`): a
-  question that cannot be read is not polish, and they meet it in Task 294's smoke check. This is the first exception.
+  old fault, so by the contract it is patch material. The orchestrator ruled it into v0.14.0 all the same (`R294.3`): a
+  question that cannot be read is not polish. The exception is the orchestrator's, not the maintainer's. The clause
+  that puts an old fault in scope when the version's own new behaviour is incorrect without the fix does not cover it:
+  nothing Task 262 builds depends on the prompts, so 262 only walks past this fault.
 - **`R262.15` (orchestrator, 2027-01-01) — `262.C11` goes to v0.14.1,** the first patch. `262.C12` and `262.C13` go with
   it if its budget has room.
 
@@ -6013,15 +6015,17 @@ looks like.
   the empty room below it, and kept a tab lit that was pressed with the secondary button and left; the review found
   both, and both are fixed. What still differs from before: one frame at a drop, a cancelled drag and the opening of a
   tab's menu, and a tab being renamed is lit from a few points around its text field, where a click reaches the field.
-  The first tab's close button used not to appear over the tab's lowest 6 points; that is fixed with it.
+  The first tab's close button used not to appear over the tab's lowest 6 points. That old fault is in scope by
+  the clause Task 298 is the worked example of: the new hover decision uses the same measurement and is wrong without
+  the fix.
 - **Fainter in one theme:** the hovered text in `solarized-light` goes from 5.56 to 4.64:1. It is still legible.
 - **Damage:** none new. The Settings window always presents in full, and the tab bar already repaints a tab whose hover
   changes, because its fill does.
 - **Tests mutated:** 35 deliberate breakages, all caught now. The review found six that the first tests let through:
   help at 30% opacity, a frame painted over its label, pointer clicks that do nothing, small help text, a scroll bar
   over the tabs, and a reopened window that did not scroll to its tab. For the hover colour, 14
-  more, all caught now. Seven passed at first, four of them because the tests used a theme in which the two colours are
-  the same one or looked only where old and new agree, and three the review found.
+  more, all caught now. Seven passed at first, three of them found by the review. **"My first tests for the colour
+  proved nothing."** They ran in a theme where the hovered and the resting colour are identical.
 - **What the tests cannot see, left to the hand checks:** whether help is easy to tell from a label in the themes with
   little room between them (`solarized-light` has almost none); whether the strip looks like the main tab bar; how the
   scrolling feels; text a tab shows only in some states, such as an error message.
@@ -6265,7 +6269,8 @@ of the close prompt; ruled into this task and into v0.14.0 by `R294.3`. It is on
 - **Approach:** one way to draw emphasised chrome text, in the chrome text colour, used by every such label.
 - **Verified by:** a contrast test over every theme, and a headless look at each prompt.
 - **Done here (`R262.14`), and an exception to the cadence contract:** it is an old fault, so by the contract it is patch
-  material, and the maintainer ruled it into v0.14.0 all the same, because a question that cannot be read is not polish.
+  material, and the orchestrator ruled it into v0.14.0 all the same, because a question that cannot be read is not
+  polish. Nothing in this task is incorrect without the fix, so the clause for such faults does not cover it.
 - **Wider than the report.** The close prompt was the reported symptom. The broadcast prompt's question and the heading
   of a program's request for permission were found by looking for the cause. 262.6 had already fixed Settings.
 - **As built:** the three are drawn as plain labels, as the Settings window's own close prompt draws its question. No
