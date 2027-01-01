@@ -403,8 +403,8 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 284 | Search Bar Border Left Behind               | `PLAN_VERSION_140.md` (Task 284)              | Complete    | None; before the rest of 262  |
 | 285 | Patched Versions on Advisories              | `PLAN_VERSION_140.md` (Task 285)              | Complete    | None                          |
 | 286 | Prune Superseded Build Units                | `PLAN_VERSION_140.md` (Task 286)              | Stub        | None (maintainer, 2026-12-31) |
-| 287 | A Commit Hook for the Spelling Gate         | `PLAN_VERSION_140.md` (Task 287)              | Stub        | None (from Task 285)          |
-| 288 | The Markdown Gate CI Does Not Run           | `PLAN_VERSION_140.md` (Task 288)              | Stub        | None (from Task 287)          |
+| 287 | A Commit Hook for the Spelling Gate         | `PLAN_VERSION_140.md` (Task 287)              | Complete    | None (from Task 285)          |
+| 288 | The Markdown Gate CI Does Not Run           | `PLAN_VERSION_140.md` (Task 288)              | Complete    | None (from Task 287)          |
 
 ---
 
@@ -1168,6 +1168,8 @@ Update this section as tasks complete:
 | 282  | 2026-12-31 | 2027-01-01 | one zoom per tab; a focus change resizes nothing, a split keeps the zoom; PR #817                         |
 | 284  | 2026-12-31 | 2027-01-01 | two faults: top and left edges never damaged; a resize misplaced; R284.1-R284.4; PR #801                  |
 | 285  | 2026-12-31 | 2027-01-01 | a release sets `patched_versions` on the advisories it fixes; 285.4 unrun live; PR #818                   |
+| 287  | 2027-01-01 | 2027-01-01 | a typos commit hook beside codespell; the whole tree, no filenames; PR #823                               |
+| 288  | 2027-01-01 | 2027-01-01 | CI runs the repository markdown config, and so does the hook; MD060 back; PR #823                         |
 
 ---
 

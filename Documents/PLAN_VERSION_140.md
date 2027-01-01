@@ -121,8 +121,8 @@ in this version is withheld pending the maintainer's approval.
 | 284 | Search Bar Border Left Behind        | Small  | Complete      | None; before 262      |
 | 285 | Patched Versions on Advisories       | Medium | Complete      | None                  |
 | 286 | Prune Superseded Build Units         | Medium | Stub          | None                  |
-| 287 | A Commit Hook for the Spelling Gate  | Small  | Stub          | None (from 285)       |
-| 288 | The Markdown Gate CI Does Not Run    | Small  | Stub          | None (from 287)       |
+| 287 | A Commit Hook for the Spelling Gate  | Small  | Complete      | None (from 285)       |
+| 288 | The Markdown Gate CI Does Not Run    | Small  | Complete      | None (from 287)       |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
