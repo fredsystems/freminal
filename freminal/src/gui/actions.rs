@@ -146,6 +146,19 @@ enum TabArrival {
     Stayed,
 }
 
+/// What one call to [`PerWindowState::sync_tab_font`] did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TabFontSync {
+    /// The font size in points the window now draws at: the active tab's font
+    /// zoom applied to the configured size.
+    pub(super) effective_size: f32,
+    /// Whether the display scale changed. Independent of `size_changed`: both
+    /// can be true at once.
+    pub(super) ppp_changed: bool,
+    /// Whether the font size changed.
+    pub(super) size_changed: bool,
+}
+
 impl PerWindowState {
     /// Select the visible window of the active pane.
     ///
@@ -379,15 +392,44 @@ impl PerWindowState {
     }
 
     pub(super) fn apply_zoom(&mut self, delta: f32, base_font_size: f32) {
-        let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() else {
-            warn!("apply_zoom: active tab has no active pane");
-            return;
-        };
-        let vs = &mut pane.view_state;
-        vs.adjust_zoom(base_font_size, delta);
-        let effective = vs.effective_font_size(base_font_size);
+        let zoom = &mut self.tabs.active_tab_mut().font_zoom;
+        zoom.adjust(base_font_size, delta);
+        let effective = zoom.effective_size(base_font_size);
         self.terminal_widget.apply_font_zoom(effective);
         self.invalidate_all_pane_atlases();
+    }
+
+    /// Bring the window's font manager to the display scale and to the font
+    /// size of the active tab: the configured size with that tab's zoom.
+    ///
+    /// Call this before `cell_size()` is read in a frame: otherwise the first
+    /// frame after a display scale change, or after switching to a tab of
+    /// another font size, lays out with stale metrics. The font manager holds
+    /// one size at a time per window, so the size follows the tab in view. It
+    /// runs every frame and is cheap when nothing changed. On a change every
+    /// pane's atlas and cached content are dropped, so glyphs are rasterised
+    /// at the new size.
+    pub(super) fn sync_tab_font(
+        &mut self,
+        base_font_size: f32,
+        pixels_per_point: f32,
+    ) -> TabFontSync {
+        let ppp_changed = self.terminal_widget.sync_pixels_per_point(pixels_per_point);
+        let effective_size = self
+            .tabs
+            .active_tab()
+            .font_zoom
+            .effective_size(base_font_size);
+        let size_changed = self.terminal_widget.apply_font_zoom(effective_size);
+        let sync = TabFontSync {
+            effective_size,
+            ppp_changed,
+            size_changed,
+        };
+        if sync.ppp_changed || sync.size_changed {
+            self.invalidate_all_pane_atlases();
+        }
+        sync
     }
 
     /// Make `pane` the active pane of the active tab.
@@ -1178,11 +1220,7 @@ impl super::FreminalGui {
             KeyAction::ZoomIn => win.apply_zoom(1.0, self.config.font.size),
             KeyAction::ZoomOut => win.apply_zoom(-1.0, self.config.font.size),
             KeyAction::ZoomReset => {
-                if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.view_state.reset_zoom();
-                } else {
-                    warn!("ZoomReset: active tab has no active pane");
-                }
+                win.tabs.active_tab_mut().font_zoom.reset();
                 win.terminal_widget.apply_font_zoom(self.config.font.size);
                 win.invalidate_all_pane_atlases();
             }
@@ -1203,6 +1241,13 @@ impl super::FreminalGui {
                     super::command_history::log_open(pane_id, seed_loaded, recent_len, texts_len);
                 } else {
                     warn!("ShowCommandHistory: active tab has no active pane");
+                }
+            }
+            KeyAction::EnterHintsMode => {
+                if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
+                    PaneSurface::Hints.open(&mut pane.view_state);
+                } else {
+                    warn!("EnterHintsMode: active tab has no active pane");
                 }
             }
             KeyAction::SearchNext => {
@@ -1470,12 +1515,6 @@ impl super::FreminalGui {
                     return;
                 };
                 pane.ligature_toggle.toggle(pane.preset.ligatures(global));
-            }
-            // This has no behaviour yet. A user may already have bound it,
-            // so it must do nothing quietly and cost no frame.
-            KeyAction::EnterHintsMode => {
-                trace!("{action:?} is not available yet");
-                return;
             }
             KeyAction::ReloadConfig => {
                 trace!(
@@ -2598,16 +2637,21 @@ mod tests {
 /// its `take()` contract in `follow_up_frame`.
 #[cfg(test)]
 mod follow_up_tests {
+    use std::sync::Arc;
+
     use freminal_common::config::{Config, FreminalToastRouting};
     use freminal_common::keybindings::KeyAction;
     use freminal_terminal_emulator::io::InputEvent;
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
     use freminal_windowing::WindowId;
 
-    use super::{PaneFocusOutcome, PaneLife, PendingClosePane, focus_pane_in_tabs};
+    use super::{PaneFocusOutcome, PaneLife, PendingClosePane, TabFontSync, focus_pane_in_tabs};
     use crate::gui::follow_up_frame::FollowUpFrame;
-    use crate::gui::panes::{PaneId, PaneIdGenerator};
+    use crate::gui::live_window::Live;
+    use crate::gui::panes::{PaneId, PaneIdGenerator, SplitDirection};
+    use crate::gui::renderer::PaneFrameDamage;
     use crate::gui::tabs::{Tab, TabManager};
-    use crate::gui::test_support::gui_with_windows;
+    use crate::gui::test_support::{ShowHarness, gui_with_windows, pane_with_input_rx};
     use crate::gui::toast::{ToastKind, ToastPlacement};
     use crate::gui::view_state::PendingPaste;
     use crate::gui::window::PerWindowState;
@@ -2656,12 +2700,8 @@ mod follow_up_tests {
                 FollowUpFrame::Needed,
                 "{action:?} changes the font size after the panes were drawn"
             );
-            let effective = win
-                .tabs
-                .active_tab()
-                .active_pane()
-                .map(|pane| pane.view_state.effective_font_size(base));
-            assert_eq!(effective, Some(expected_size), "{action:?}");
+            let effective = win.tabs.active_tab().font_zoom.effective_size(base);
+            assert_eq!(effective, expected_size, "{action:?}");
             // The widget already runs at the new size, so the next frame's
             // own zoom sync reports no change: the repaint of the rebuilt
             // content depends on this dispatch having invalidated it.
@@ -2670,6 +2710,148 @@ mod follow_up_tests {
                 "{action:?}: the widget is already at the new size"
             );
         }
+    }
+
+    #[test]
+    fn syncing_an_unzoomed_window_keeps_the_base_size_and_settles() {
+        let (gui, mut win) = app_with_window(1);
+        let base = gui.config.font.size;
+
+        let first = win.sync_tab_font(base, 1.0);
+        assert!((first.effective_size - base).abs() < f32::EPSILON);
+
+        let second = win.sync_tab_font(base, 1.0);
+        assert_eq!(
+            second,
+            TabFontSync {
+                effective_size: base,
+                ppp_changed: false,
+                size_changed: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_zoom_set_on_the_active_tab_is_picked_up_by_the_next_sync() {
+        let (gui, mut win) = app_with_window(1);
+        let base = gui.config.font.size;
+        win.sync_tab_font(base, 1.0);
+
+        win.tabs.active_tab_mut().font_zoom.adjust(base, 2.0);
+
+        let zoomed = win.sync_tab_font(base, 1.0);
+        assert_eq!(
+            zoomed,
+            TabFontSync {
+                effective_size: base + 2.0,
+                ppp_changed: false,
+                size_changed: true,
+            }
+        );
+        let again = win.sync_tab_font(base, 1.0);
+        assert!(!again.ppp_changed && !again.size_changed, "{again:?}");
+    }
+
+    #[test]
+    fn a_new_display_scale_is_reported_without_a_size_change() {
+        let (gui, mut win) = app_with_window(1);
+        let base = gui.config.font.size;
+        win.sync_tab_font(base, 1.0);
+
+        let scaled = win.sync_tab_font(base, 2.0);
+        assert_eq!(
+            scaled,
+            TabFontSync {
+                effective_size: base,
+                ppp_changed: true,
+                size_changed: false,
+            }
+        );
+        let again = win.sync_tab_font(base, 2.0);
+        assert!(!again.ppp_changed && !again.size_changed, "{again:?}");
+    }
+
+    /// A window of two tabs, the first split in two, every pane showing text
+    /// and already drawn. Returns it with each pane and its tab's index.
+    fn window_with_every_pane_drawn() -> (Live, Vec<(usize, PaneId)>) {
+        let mut live = Live::new(2);
+        let beside = PaneIdGenerator::new(100).next_id();
+        let (pane, _rx) = pane_with_input_rx(beside, TerminalSnapshot::empty());
+        let tab = live.win.tabs.active_tab_mut();
+        tab.pane_tree
+            .split_with_id(tab.active_pane, SplitDirection::Horizontal, pane)
+            .expect("the split succeeds");
+
+        let panes: Vec<(usize, PaneId)> = live
+            .win
+            .tabs
+            .iter()
+            .enumerate()
+            .flat_map(|(index, tab)| {
+                tab.pane_tree
+                    .iter_panes()
+                    .expect("the tree has panes")
+                    .into_iter()
+                    .map(move |pane| (index, pane.id))
+            })
+            .collect();
+        assert_eq!(panes.len(), 3, "setup: two panes and one in the other tab");
+
+        let shown = Arc::new(ShowHarness::new().feed(b"hello"));
+        for &(_, id) in &panes {
+            live.pane_mut(id).arc_swap.store(Arc::clone(&shown));
+        }
+        (live, panes)
+    }
+
+    /// The damage each pane reports for the first frame its tab is drawn.
+    fn damage_on_showing_each_tab(
+        live: &mut Live,
+        panes: &[(usize, PaneId)],
+    ) -> Vec<PaneFrameDamage> {
+        let mut damage = Vec::new();
+        for tab in 0..2 {
+            live.win.tabs.switch_to(tab).expect("the tab exists");
+            live.frame(Vec::new());
+            damage.extend(
+                panes
+                    .iter()
+                    .filter(|&&(index, _)| index == tab)
+                    .map(|&(_, id)| live.pane(id).render_cache.last_frame_cursor_damage.clone()),
+            );
+        }
+        live.win.tabs.switch_to(0).expect("there is a first tab");
+        damage
+    }
+
+    #[test]
+    fn a_sync_that_changes_the_font_rebuilds_every_pane_of_every_tab() {
+        let (mut live, panes) = window_with_every_pane_drawn();
+        let base = live.gui.config.font.size;
+        live.win.sync_tab_font(base, 1.0);
+        damage_on_showing_each_tab(&mut live, &panes);
+        damage_on_showing_each_tab(&mut live, &panes);
+
+        live.win.sync_tab_font(base, 1.0);
+        let unchanged = damage_on_showing_each_tab(&mut live, &panes);
+        assert!(
+            unchanged
+                .iter()
+                .all(|damage| *damage == PaneFrameDamage::Unchanged),
+            "a sync that changed nothing redraws nothing: {unchanged:?}"
+        );
+
+        live.win.tabs.active_tab_mut().font_zoom.adjust(base, 2.0);
+        assert!(live.win.sync_tab_font(base, 1.0).size_changed, "setup");
+        let changed = damage_on_showing_each_tab(&mut live, &panes);
+        // A cursor-only repaint is not enough: showing a tab can cause one
+        // with the pane's text still cached.
+        assert!(
+            changed
+                .iter()
+                .all(|damage| matches!(damage, PaneFrameDamage::Full | PaneFrameDamage::Region(_))),
+            "every pane is rebuilt at the new size: {changed:?}"
+        );
     }
 
     #[test]
@@ -3071,13 +3253,15 @@ mod follow_up_tests {
     }
 
     #[test]
-    fn actions_without_behaviour_yet_request_nothing() {
+    fn entering_hints_mode_opens_it_on_the_focused_pane_and_requests_a_frame() {
         let (mut gui, mut win) = app_with_window(1);
 
         assert_eq!(
             follow_up_after(&mut gui, &mut win, KeyAction::EnterHintsMode),
-            FollowUpFrame::NotNeeded
+            FollowUpFrame::Needed
         );
+        let pane = win.tabs.active_tab().active_pane().expect("an active pane");
+        assert!(pane.view_state.hints.is_open());
     }
 
     #[test]

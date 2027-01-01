@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "keyboard"
+prs = [770]
 summary = "Holding Enter or Escape while it closes a list, prompt or menu no longer types it into the shell as well."
 details = """
 A held Enter ran whatever was at the prompt, including the command just chosen from the command history. Keypad and

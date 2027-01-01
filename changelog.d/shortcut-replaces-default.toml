@@ -1,0 +1,20 @@
+kind = "changed"
+area = "keyboard"
+prs = [800]
+summary = "A shortcut you set under `[keybindings]` or in Settings now replaces the default instead of adding to it."
+details = """
+Before, the default kept working beside your own shortcut, although the Settings window showed only
+yours. The key never reached the program in the terminal. Settings now shows every shortcut an action
+really has.
+
+A combination you set for one action is taken from any other action that has it by default. If you set
+the same one for two actions, the action whose name comes first in the alphabet gets it, and the other
+does not go back to its default. Before, which one got it could change from one start to the next.
+"""
+migration = """
+If you use both the default and your own shortcut for an action, list both:
+`copy = ["Ctrl+Shift+C", "Ctrl+Insert"]`. This matters most for `copy`: if you moved it to another key,
+`Ctrl+Shift+C` no longer copies. The program in the terminal gets the key instead, and a shell that does
+not know it, such as bash or zsh, may print a few characters like `9;6u` on the command line. It does not
+interrupt the program.
+"""

@@ -14,8 +14,9 @@
 retries = 0
 
 # Flag any test running longer than 30s, and kill it after 4 periods (2 min)
-# so a hung test fails the run instead of stalling it. The slowest test in the
-# suite takes ~2s, so either threshold firing means something is wrong.
+# so a hung test fails the run instead of stalling it. Several tests take 5 to
+# 15s of CPU alone and tens of seconds on a loaded machine, so look at the load
+# before reading a slow-test flag as a hang.
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 # Report every failure in the run, not just the first.

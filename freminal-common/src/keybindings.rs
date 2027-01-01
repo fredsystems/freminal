@@ -33,12 +33,14 @@
 //!
 //! See [`BindingMap::default()`] for the complete list.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::shortcut_setting::ShortcutSetting;
 
 // ---------------------------------------------------------------------------
 //  Error types
@@ -62,6 +64,10 @@ pub enum KeyBindingError {
     /// The key combo string was empty.
     #[error("empty key combo string")]
     EmptyCombo,
+
+    /// A list of combos held `"none"` or `""`.
+    #[error("a list holds only key combinations; for no shortcut write [] or \"none\"")]
+    NoneInList,
 }
 
 // ---------------------------------------------------------------------------
@@ -891,11 +897,16 @@ pub enum KeyAction {
     ///
     /// Default binding: `Ctrl+Shift+P`.
     OpenCommandPalette,
-    /// Label the links and other patterns on screen so one can be picked by
-    /// typing its label.
+    /// Pick a link, or other text worth copying, off the screen by typing its
+    /// label.
     ///
-    /// Not available yet: the action is accepted in `[keybindings]` but does
-    /// nothing. No default binding; `Ctrl+Shift+E` is reserved for it.
+    /// Links, IP addresses, hashes and numbers on the focused pane's screen
+    /// get a two-letter label each. Type a label to copy what it marks. To
+    /// open a link instead, hold Shift for the second letter: the address is
+    /// always shown first, and `Enter` opens it. `Escape`, a mouse click or
+    /// the mouse wheel leaves the mode.
+    ///
+    /// Default binding: `Ctrl+Shift+E`.
     EnterHintsMode,
     /// Turn font ligatures on or off in the focused pane.
     ///
@@ -1484,32 +1495,76 @@ impl BindingMap {
 
     /// Apply user-specified overrides on top of the current bindings.
     ///
-    /// Each entry in `overrides` maps an action name (`snake_case`) to a key
-    /// combo string. A combo string of `"none"` or `""` removes all bindings
-    /// for that action.
+    /// Each entry in `overrides` maps an action name (`snake_case`, any case)
+    /// to what [`ShortcutSetting::combos`] reads: a key combo, a list of them,
+    /// or nothing. The result depends only on the entries, never on the order
+    /// they are read in:
+    ///
+    /// - A listed action has the combos listed for it and no others. All of
+    ///   its previous bindings are dropped.
+    /// - An unlisted action loses a combo listed for another action, and keeps
+    ///   the rest of its bindings.
+    /// - If several listed actions name one combo, the action whose name comes
+    ///   first in the alphabet gets it. The others keep the other combos they
+    ///   list, and do not fall back to their previous bindings.
+    /// - If one action is listed under two spellings, the one spelled as
+    ///   [`KeyAction::name`] counts, and otherwise the first in byte order.
     ///
     /// # Errors
     ///
-    /// Returns the first parse error encountered. Bindings applied before
-    /// the error are retained (partial application).
+    /// Returns the parse error of the first bad entry in byte order of the
+    /// action names as written. The map is then unchanged.
     pub fn apply_overrides(
         &mut self,
-        overrides: &HashMap<String, String>,
+        overrides: &HashMap<String, ShortcutSetting>,
     ) -> Result<(), KeyBindingError> {
-        for (action_str, combo_str) in overrides {
-            let action = KeyAction::from_str(action_str)?;
+        let listed = listed_overrides(overrides)?;
 
-            let combo_str = combo_str.trim();
-            if combo_str.is_empty() || combo_str.eq_ignore_ascii_case("none") {
-                // Unbind this action entirely.
-                self.unbind_action(action);
-            } else {
-                let combo = KeyCombo::from_str(combo_str)?;
-                self.bind(combo, action);
+        // Every default goes before any binding is made, so that an action
+        // cannot drop a combo another listed action has just been given.
+        for (action, _) in listed.values() {
+            self.unbind_action(*action);
+        }
+        // Backwards, so that the alphabetically first action binds last and
+        // keeps a contended combo.
+        for (action, combos) in listed.values().rev() {
+            for combo in combos {
+                self.bind(*combo, *action);
             }
         }
         Ok(())
     }
+}
+
+/// The combos each action named in `overrides` asks for, keyed by canonical
+/// action name so that iteration is alphabetical.
+///
+/// An action written under two spellings has one entry, chosen as
+/// [`BindingMap::apply_overrides`] describes.
+///
+/// # Errors
+///
+/// Returns the parse error of the first bad entry in byte order of the action
+/// names as written.
+pub(crate) fn listed_overrides(
+    overrides: &HashMap<String, ShortcutSetting>,
+) -> Result<BTreeMap<&'static str, (KeyAction, Vec<KeyCombo>)>, KeyBindingError> {
+    let written: BTreeMap<&str, &ShortcutSetting> = overrides
+        .iter()
+        .map(|(name, setting)| (name.as_str(), setting))
+        .collect();
+
+    let mut listed: BTreeMap<&'static str, (KeyAction, Vec<KeyCombo>)> = BTreeMap::new();
+    for (spelling, setting) in written {
+        let action = KeyAction::from_str(spelling)?;
+        let combos = setting.combos()?;
+        if spelling == action.name() {
+            listed.insert(action.name(), (action, combos));
+        } else {
+            listed.entry(action.name()).or_insert((action, combos));
+        }
+    }
+    Ok(listed)
 }
 
 /// Register the standard tab-management bindings (new, close, next, prev, switch 1–9).
@@ -1709,10 +1764,11 @@ fn register_misc_bindings(map: &mut BindingMap) {
         KeyAction::OpenCommandPalette,
     );
 
-    // `EnterHintsMode` does nothing yet and is deliberately unbound: a bound
-    // key is always consumed, so binding it now would take the key from the
-    // running program and give nothing back. Ctrl+Shift+E is reserved for
-    // hints mode, as in kitty.
+    map.bind(
+        KeyCombo::new(BindingKey::E, BindingModifiers::CTRL_SHIFT),
+        KeyAction::EnterHintsMode,
+    );
+
     // `ToggleLigatures` stays unbound, like the fold actions above.
 }
 
@@ -2322,17 +2378,204 @@ mod tests {
     fn apply_overrides_adds_new_binding() {
         let mut map = BindingMap::empty();
         let mut overrides = HashMap::new();
-        overrides.insert("copy".to_string(), "Ctrl+Shift+C".to_string());
+        overrides.insert("copy".to_string(), one("Ctrl+Shift+C"));
         map.apply_overrides(&overrides).unwrap();
         let combo = KeyCombo::new(BindingKey::C, BindingModifiers::CTRL_SHIFT);
         assert_eq!(map.lookup(&combo), Some(KeyAction::Copy));
+    }
+
+    fn one(combo: &str) -> ShortcutSetting {
+        ShortcutSetting::One(combo.to_string())
+    }
+
+    fn several(combos: &[&str]) -> ShortcutSetting {
+        ShortcutSetting::Several(combos.iter().map(|c| (*c).to_string()).collect())
+    }
+
+    fn overrides(entries: &[(&str, &str)]) -> HashMap<String, ShortcutSetting> {
+        entries
+            .iter()
+            .map(|(name, combo)| ((*name).to_string(), one(combo)))
+            .collect()
+    }
+
+    fn applied(entries: &[(&str, &str)]) -> BindingMap {
+        let mut map = BindingMap::default();
+        map.apply_overrides(&overrides(entries)).unwrap();
+        map
+    }
+
+    fn combo(text: &str) -> KeyCombo {
+        text.parse().unwrap()
+    }
+
+    /// Every binding, in a stable order.
+    fn bindings(map: &BindingMap) -> Vec<(KeyCombo, &'static str)> {
+        let mut all: Vec<_> = map.iter().map(|(c, a)| (*c, a.name())).collect();
+        all.sort_unstable();
+        all
+    }
+
+    /// Apply `entries` through many separately built `HashMap`s, each with its
+    /// own random iteration order and each filled in both directions, and
+    /// return the bindings, which must not differ between them.
+    fn applied_in_any_order(entries: &[(&str, &str)]) -> BindingMap {
+        let reversed: Vec<_> = entries.iter().rev().copied().collect();
+        let first = applied(entries);
+        for _ in 0..64 {
+            assert_eq!(bindings(&applied(entries)), bindings(&first));
+            assert_eq!(bindings(&applied(&reversed)), bindings(&first));
+        }
+        first
+    }
+
+    #[test]
+    fn a_configured_combo_replaces_the_default_of_every_action() {
+        let unused = combo("Ctrl+Alt+F12");
+        assert_eq!(BindingMap::default().lookup(&unused), None);
+        for &action in KeyAction::ALL {
+            let map = applied(&[(action.name(), "Ctrl+Alt+F12")]);
+            assert_eq!(map.all_combos_for(action), [unused], "{}", action.name());
+        }
+    }
+
+    #[test]
+    fn a_configured_combo_drops_both_zoom_in_defaults() {
+        assert_eq!(
+            BindingMap::default()
+                .all_combos_for(KeyAction::ZoomIn)
+                .len(),
+            2
+        );
+        let map = applied(&[("zoom_in", "Ctrl+Alt+F12")]);
+        assert_eq!(map.lookup(&combo("Ctrl+Equals")), None);
+        assert_eq!(map.lookup(&combo("Ctrl+Plus")), None);
+    }
+
+    #[test]
+    fn a_moved_default_can_be_given_to_another_listed_action() {
+        let map = applied_in_any_order(&[("copy", "Ctrl+Alt+F12"), ("paste", "Ctrl+Shift+C")]);
+        assert_eq!(map.all_combos_for(KeyAction::Copy), [combo("Ctrl+Alt+F12")]);
+        assert_eq!(
+            map.all_combos_for(KeyAction::Paste),
+            [combo("Ctrl+Shift+C")]
+        );
+    }
+
+    #[test]
+    fn an_unlisted_action_loses_only_the_combo_taken_from_it() {
+        let map = applied(&[("copy", "Ctrl+Plus")]);
+        assert_eq!(map.all_combos_for(KeyAction::Copy), [combo("Ctrl+Plus")]);
+        assert_eq!(
+            map.all_combos_for(KeyAction::ZoomIn),
+            [combo("Ctrl+Equals")]
+        );
+    }
+
+    #[test]
+    fn a_contended_combo_goes_to_the_alphabetically_first_action() {
+        let map = applied_in_any_order(&[
+            ("paste", "Ctrl+Alt+F12"),
+            ("new_tab", "Ctrl+Alt+F12"),
+            ("close_tab", "Ctrl+Alt+F12"),
+        ]);
+        assert_eq!(
+            map.lookup(&combo("Ctrl+Alt+F12")),
+            Some(KeyAction::CloseTab)
+        );
+        // The losers do not fall back to their defaults.
+        assert_eq!(map.all_combos_for(KeyAction::NewTab), []);
+        assert_eq!(map.all_combos_for(KeyAction::Paste), []);
+    }
+
+    #[test]
+    fn the_loser_of_a_contended_combo_keeps_the_others_it_lists() {
+        let entries = [
+            (
+                "paste".to_string(),
+                several(&["Ctrl+Alt+F12", "Ctrl+Alt+F11"]),
+            ),
+            (
+                "copy".to_string(),
+                several(&["Ctrl+Alt+F12", "Ctrl+Alt+F10"]),
+            ),
+        ];
+        for round in 0..128 {
+            let mut entries = entries.to_vec();
+            if round % 2 == 0 {
+                entries.reverse();
+            }
+            let mut map = BindingMap::default();
+            map.apply_overrides(&entries.into_iter().collect()).unwrap();
+            assert_eq!(
+                map.all_combos_for(KeyAction::Copy),
+                [combo("Ctrl+Alt+F10"), combo("Ctrl+Alt+F12")]
+            );
+            assert_eq!(
+                map.all_combos_for(KeyAction::Paste),
+                [combo("Ctrl+Alt+F11")]
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_replaces_both_zoom_in_defaults_unless_it_names_them() {
+        let mut map = BindingMap::default();
+        let listed = several(&["Ctrl+Plus", "Ctrl+Alt+F12"]);
+        map.apply_overrides(&HashMap::from([("zoom_in".to_string(), listed)]))
+            .unwrap();
+        assert_eq!(
+            map.all_combos_for(KeyAction::ZoomIn),
+            [combo("Ctrl+Alt+F12"), combo("Ctrl+Plus")]
+        );
+        assert_eq!(map.lookup(&combo("Ctrl+Equals")), None);
+    }
+
+    #[test]
+    fn an_empty_list_unbinds_the_action() {
+        let mut map = BindingMap::default();
+        map.apply_overrides(&HashMap::from([("zoom_in".to_string(), several(&[]))]))
+            .unwrap();
+        assert_eq!(map.all_combos_for(KeyAction::ZoomIn), []);
+    }
+
+    #[test]
+    fn the_canonical_spelling_of_an_action_counts_over_another() {
+        let map = applied_in_any_order(&[("Copy", "Ctrl+Alt+F11"), ("copy", "Ctrl+Alt+F12")]);
+        assert_eq!(map.all_combos_for(KeyAction::Copy), [combo("Ctrl+Alt+F12")]);
+    }
+
+    #[test]
+    fn with_no_canonical_spelling_the_first_in_byte_order_counts() {
+        let map = applied_in_any_order(&[("Copy", "Ctrl+Alt+F11"), ("COPY", "Ctrl+Alt+F12")]);
+        assert_eq!(map.all_combos_for(KeyAction::Copy), [combo("Ctrl+Alt+F12")]);
+    }
+
+    #[test]
+    fn a_bad_entry_leaves_the_map_unchanged_and_the_error_does_not_vary() {
+        let entries = overrides(&[
+            ("close_tab", "Ctrl+Alt+F12"),
+            ("copy", "Ctrl+???"),
+            ("launch_rockets", "Ctrl+R"),
+        ]);
+        for _ in 0..64 {
+            // Collecting anew gives this copy its own iteration order.
+            let fresh: HashMap<String, ShortcutSetting> = entries
+                .iter()
+                .map(|(name, combo)| (name.clone(), combo.clone()))
+                .collect();
+            let mut map = BindingMap::default();
+            let err = map.apply_overrides(&fresh).unwrap_err();
+            assert!(matches!(err, KeyBindingError::UnknownKey(_)), "{err}");
+            assert_eq!(bindings(&map), bindings(&BindingMap::default()));
+        }
     }
 
     #[test]
     fn apply_overrides_removes_with_none() {
         let mut map = BindingMap::default();
         let mut overrides = HashMap::new();
-        overrides.insert("copy".to_string(), "none".to_string());
+        overrides.insert("copy".to_string(), one("none"));
         map.apply_overrides(&overrides).unwrap();
         assert_eq!(map.all_combos_for(KeyAction::Copy), []);
     }
@@ -2341,7 +2584,7 @@ mod tests {
     fn apply_overrides_removes_with_empty() {
         let mut map = BindingMap::default();
         let mut overrides = HashMap::new();
-        overrides.insert("copy".to_string(), String::new());
+        overrides.insert("copy".to_string(), one(""));
         map.apply_overrides(&overrides).unwrap();
         assert_eq!(map.all_combos_for(KeyAction::Copy), []);
     }
@@ -2350,7 +2593,7 @@ mod tests {
     fn apply_overrides_rejects_bad_action() {
         let mut map = BindingMap::default();
         let mut overrides = HashMap::new();
-        overrides.insert("launch_rockets".to_string(), "Ctrl+R".to_string());
+        overrides.insert("launch_rockets".to_string(), one("Ctrl+R"));
         let err = map.apply_overrides(&overrides).unwrap_err();
         assert!(matches!(err, KeyBindingError::UnknownAction(_)));
     }
@@ -2359,7 +2602,7 @@ mod tests {
     fn apply_overrides_rejects_bad_combo() {
         let mut map = BindingMap::default();
         let mut overrides = HashMap::new();
-        overrides.insert("copy".to_string(), "Ctrl+???".to_string());
+        overrides.insert("copy".to_string(), one("Ctrl+???"));
         let err = map.apply_overrides(&overrides).unwrap_err();
         assert!(matches!(err, KeyBindingError::UnknownKey(_)));
     }
@@ -2640,11 +2883,12 @@ mod tests {
         //        + ToggleBroadcastInput(1) + ResetTerminal(1)
         //        + OpenCommandPalette(1)
         //        + NewTabWithPreset(1) + SwitchPreset(1)
-        //        + MovePaneLeft/Down/Up/Right(4) + StackPaneWithNeighbor(1) = 58
+        //        + MovePaneLeft/Down/Up/Right(4) + StackPaneWithNeighbor(1)
+        //        + EnterHintsMode(1) = 59
         assert_eq!(
             map.len(),
-            58,
-            "default binding map should have exactly 58 bindings"
+            59,
+            "default binding map should have exactly 59 bindings"
         );
     }
 
@@ -2712,21 +2956,16 @@ mod tests {
     }
 
     #[test]
-    fn actions_without_behaviour_yet_round_trip_and_take_no_key() {
-        let cases = [(KeyAction::EnterHintsMode, "enter_hints_mode", "Hints Mode")];
+    fn hints_mode_round_trips_and_is_on_ctrl_shift_e() {
+        let action = KeyAction::EnterHintsMode;
+        assert_eq!(action.name(), "enter_hints_mode");
+        assert_eq!(action.display_label(), "Hints Mode");
+        assert_eq!("enter_hints_mode".parse::<KeyAction>().unwrap(), action);
+        assert!(KeyAction::ALL.contains(&action));
         let map = BindingMap::default();
-        for (action, name, label) in cases {
-            assert_eq!(action.name(), name);
-            assert_eq!(action.display_label(), label);
-            assert_eq!(name.parse::<KeyAction>().unwrap(), action);
-            assert!(KeyAction::ALL.contains(&action));
-            assert!(map.combo_for(action).is_none(), "{action:?} is bound");
-        }
-        // The combo kept for hints mode still reaches the running program.
-        assert_eq!(
-            map.lookup(&KeyCombo::new(BindingKey::E, BindingModifiers::CTRL_SHIFT)),
-            None
-        );
+        let combo = KeyCombo::new(BindingKey::E, BindingModifiers::CTRL_SHIFT);
+        assert_eq!(map.all_combos_for(action), [combo]);
+        assert_eq!(map.lookup(&combo), Some(action));
     }
 
     #[test]

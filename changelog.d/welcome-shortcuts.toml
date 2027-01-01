@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "ui"
+prs = [800]
+summary = "The welcome dialog names the shortcuts you actually have, and says Settings is in the Freminal menu."
+details = """
+It named a menu bar shortcut that opens the command history, a Settings shortcut that was
+wrong, and the Edit menu. It also said every change applies as you edit; only appearance changes
+are previewed before you click Apply or OK. The Layouts page now names the right folder on macOS and
+Windows, and says that a layout saves every window and opens in new ones.
+"""

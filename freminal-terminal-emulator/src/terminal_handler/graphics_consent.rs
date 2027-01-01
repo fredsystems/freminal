@@ -71,7 +71,9 @@ pub(super) enum PaneImageGrant {
     Denied,
     /// The program has ended, so nobody is left to ask: every host medium is
     /// refused at once, without a prompt. Nobody denied anything, so the user
-    /// is not told that images were blocked.
+    /// is not told that images were blocked. A change of the host's
+    /// file-transmission policy clears this like any other grant, so under
+    /// `ask` a later request of the ended program can prompt again.
     Ended,
 }
 
@@ -590,7 +592,9 @@ impl TerminalHandler {
     /// The program has ended: take back the waiting request's prompt and drop
     /// the kept command without a reply (nobody is left to read it), and
     /// refuse every later host medium without asking, so the output still
-    /// waiting is applied without anything able to hold it again.
+    /// waiting is applied without an image request holding it. That lasts until
+    /// the host's file-transmission policy changes: a later request can then
+    /// ask and hold the output again, and the caller must call this again.
     pub(crate) fn end_image_consent_exited(&mut self) {
         if let Some(pending) = self.image_consent.pending.take() {
             self.withdraw_consent(pending.id);

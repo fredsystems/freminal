@@ -2039,7 +2039,7 @@ left, and each does nothing the user can see in the state named:**
 | Focus Pane, four directions            | a pane is zoomed, or none lies that way                                                    | the zoomed pane and the published layout                                       |
 | Resize Pane, four directions           | a pane is zoomed (the change shows later), no split has that axis, or it is at its limit   | a read-only query on `PaneTree`                                                |
 | Force Close                            | the prompt shown is not a close prompt, or has not been drawn (see B.119)                  | a query on the consent queue that takes nothing                                |
-| Zoom In, Zoom Out, Zoom Reset          | the font size is at 96 or 4, or is not zoomed                                              | the pane's effective font size                                                 |
+| Zoom In, Zoom Out, Zoom Reset          | the font size is at 96 or 4, or is not zoomed                                              | the active tab's effective font size                                           |
 | Search Next, Search Previous           | there is one match and it is already centred, or its row has gone                          | the pane's search state                                                        |
 | Fold Previous Command, Unfold All      | no fold would be drawn or removed (rows gone, or on the other screen)                      | `compute_fold_ranges`                                                          |
 | Clear Scrollback                       | there is no scrollback and no image                                                        | the snapshot                                                                   |
@@ -2296,6 +2296,12 @@ that copying the cells between margins one by one cannot come back unnoticed. Be
 an input that sent sized text needs a much higher limit, and with margins at half the width of the
 screen that copying would be missed. Once the scan is gone, the two limits can be one.
 
+**Blocks that are still there cost more** (Task 82, 2026-12-31, in a release build). Blocks of scale 3 sent between margins
+four columns apart wrap at nearly every character and scroll the region each time; most of the time is in
+`swap_row_columns`. 64 KB took 0.65 s on a 400x100 screen, against about 0.02 s without margins. It grows in proportion to
+the bytes (128 KB: 1.28 s) and nearly to the rows (25 rows: 0.21 s, 400 rows: 2.40 s), and hardly with the columns.
+`hint_targets` charges such input more, so that it does not time out; take that charge away again if this gets cheap.
+
 **Why it is low, and not an advisory.** It costs a fixed number of reads for each scroll, in the pane
 that sent the output, and Task 274's limit on a batch of output already bounds how long that pane
 can stand still.
@@ -2305,6 +2311,24 @@ columns the blocks cover beside it. Every path that writes cells has to keep it 
 **Verification:** measure `consumer_work`'s limits again and merge the two; the margin benchmarks in
 `buffer_row_bench` with a block on each row.
 **Trigger:** the next change to sized text or to scrolling between margins. **Scope:** Small to Medium.
+
+---
+
+### B.148 — A New Tab or a Loaded Layout Starts at the Wrong Size From a Zoomed Tab
+
+**Severity: Low** | **Reference: Task 282, `282.C2`, 2026-12-31. From reading the code, not run**
+
+A tab has its own font zoom and a new one has none. `spawn_tab` (`freminal/src/gui/tab_spawning.rs`) and
+`runtime_layout_spawn_size` (`freminal/src/gui/layout_ops.rs`) still start the new programs at the grid and
+cell size of the tab in view. From a zoomed tab that is too few or too many columns, corrected by a resize on
+the next frames. `spawn_tab` also copies the grid of the focused pane, so a tab opened from a split one starts
+at one pane's size.
+
+**Approach, not ruled:** one function for both, which works the grid out from the window's published central
+area as `runtime_layout_spawn_size` does, with the cell size of the configured font size
+(`FreminalTerminalWidget::cell_size_at`). **Verification:** open a tab, and load a layout, from a zoomed tab and from a
+split one: the first grid is the one the next frame would send, and no resize follows.
+**Trigger:** the next change to how a new tab is sized. **Scope:** Small.
 
 ---
 
@@ -2406,7 +2430,7 @@ as the dialogs of Task 267 are.
 
 ---
 
-### B.134 — A Long Glyph Test Has Thin Headroom Under Its Time Limit
+### B.134 — Two Long Tests Have Thin Headroom Under Their Time Limit
 
 **Severity: Low** | **Reference: Task 267. Not a flaky test and not a fault in the test**
 
@@ -2418,7 +2442,17 @@ with a load average of 129 on 32 cores, and every long test in that run took abo
 inside a full suite run earlier that day. Later runs under lighter load took 20 to 22 seconds. The headroom is three times or more, enough on a machine that is not
 overloaded.
 
-**What to keep from it:** this is the first test to be killed when a machine is overloaded, so look at the load before
+**A second test, the same cause** (Task 284, 2026-12-31): `a_prompt_over_a_focused_menu_entry_leaves_it_alone`
+(`freminal/src/gui/live_window.rs`) was killed once in a full run while the load average went from 40 to 133. It runs a
+fixed matrix of cases one after another, about 25 seconds of CPU time, and nothing in it waits on a clock. Run with its 39 neighbours
+at a load of about 50 it took 21, 21 and 26 seconds, and the next full suite passed. To win the time back, split the matrix
+into several tests.
+
+**Both seen again on 2026-12-31 (Task 82),** in a full suite run beside a fuzz replay at a load average of 158. By themselves
+they use 22 and 16 seconds of processor time. The whole suite passed when it was run alone at a load of 72 to 86. Task 262
+has since split the second test into six (`262.C2`, PR #797).
+
+**What to keep from it:** these are the first tests to be killed when a machine is overloaded, so look at the load before
 looking at the test. If it is killed at low load, that is a new finding, and is root-caused then.
 
 **Approach, only if the time is wanted back:** it runs 24 cases, eight seeds in three atlas sizes. **Not** a longer limit
@@ -2787,7 +2821,7 @@ to the PTY thread's loop. **Scope:** Small.
 
 **Severity: Low** | **Reference: Task 81 (cleanup entry 81.C24)**
 
-Five gaps. The first three were found when every platform failed on a pull request whose branch had passed
+Four gaps. The first three were found when every platform failed on a pull request whose branch had passed
 every check on the list:
 
 - **Nothing builds the merge result.** CI builds the branch merged with `main`. A method removed on one side
@@ -2796,9 +2830,6 @@ every check on the list:
   the path: 1.101.0 in the dev shell, not 1.96.0. It passes there whatever the code needs.
 - **`cargo xtask check-macos` leaves out `freminal` and `freminal-notify`**, since one build script needs
   Apple's headers. A stand-in C compiler that writes empty files is enough to lint both from Linux.
-- **`cargo xtask lint-typos` is not on the list of mandatory checks in `agents.md`.** Of the local commands,
-  only `lint` and `ci` include it. It reads test data as well as prose: it failed on a two-letter search
-  pattern that no reviewer would question.
 - **A merge can compile and still fail lint.** Two branches each added lines to one function, and together
   they passed the 100-line limit. `cargo check` on the merge result passes there, so checking it is not
   enough.
@@ -2858,22 +2889,21 @@ reflow (B.10). **Scope:** Medium.
 
 ---
 
-### B.101 — Places That Do Not Use the Minimum Pane Width
+### B.101 — A New Pane's Noted Size Can Be Under the Minimum Width
 
 **Severity: Low** | **Reference: Task 81 (cleanup entry 81.C27, `R81.49`)**
 
-A terminal is never narrower than two columns (`MIN_COLUMNS`). Two places do not use that value. Neither
-loses text. A third, the width a resize is recorded with, was fixed in Task 259.
+A terminal is never narrower than two columns (`MIN_COLUMNS`). One place still does not use that value. It
+loses no text. Two others are fixed: the width a resize is recorded with (Task 259) and the size shown while
+resizing (Task 96, subtask 96.4).
 
-- **The size shown while resizing** (`start_resize_overlay` in `freminal/src/gui/app_impl.rs`) has its own
-  minimum of 1. A window under two cells wide shows 1 column while the screen has 2.
 - **The size a new pane is noted as starting at** (`reported_spawn_grid` and `spawn_grid` in
   `freminal/src/gui/pty.rs`) is read before `TerminalEmulator::new` raises it. A pane asked to start at 1
   column is noted as 1 while it has 2, so the next frame sends one resize that changes nothing. The comments
   there say the two sizes are the same.
 
-**Approach:** take the starting size from the emulator after it is built, and use `MIN_COLUMNS` for the readout.
-**Trigger:** the next change to the resize readout or to how a pane is spawned.
+**Approach:** take the starting size from the emulator after it is built.
+**Trigger:** the next change to how a pane is spawned.
 Not done in Task 81 because Task 78 was changing both files. **Scope:** Small.
 
 ---
@@ -3007,6 +3037,34 @@ Tab stop with the arrow keys moving inside it and know nothing about themes. Mov
 use them, and convert `show_list` from `selectable_label`. Decide whether moving also selects, since selecting a preset here only shows it.
 **Trigger:** the next work on that list. Task 262 may take it if it rewrites the list anyway.
 **Scope:** Small.
+
+---
+
+### B.147 — A Configured Shortcut Adds to the Default Instead of Replacing It
+
+**Status: closed by Task 281 (v0.14.0, PR #800).** Found as `82.C5`. The task's section in the plan has what was wrong,
+which was more than `82.C5` found, and what a configured shortcut does now.
+
+---
+
+### B.149 — Clearing a Blank Screen Writes Every Cell Again
+
+**Severity: Low** | **Reference: Task 82, `82.C10`, 2026-12-31**
+
+With a background colour set, each `CSI ? 1049 h` builds every row of the alternate screen anew, also when that screen is
+already blank (`clear_alternate_screen`, from `switch_to_alternate_cleared`). One request costs about 65 µs on a 400x100
+screen in a release build, so 33 KB of them take 0.27 s, against 0.004 s without the colour. By callgrind about 69% is
+building the rows and 30% dropping the old ones. Erasing the display (`CSI 0 J`, `1 J`, `2 J`) has a like cost.
+
+**Why it is low:** a real program clears the screen once for each picture, and Task 274's limit on a batch of output keeps
+the pane answering.
+
+**In the fuzz targets:** `hint_targets` charges these sequences by the cells they clear. `terminal_state` does not: 64 KB of
+`CSI 2 J` took 10.3 s there. Its inputs end at 32 KB, so it stays under the limit of 25 s.
+
+**Approach, not ruled:** reuse the rows that are there, and skip a row that is already blank in the same colour.
+**Verification:** a benchmark of repeated clears with a colour, at 80x24 and 400x100. **Trigger:** a time-out of
+`terminal_state`, or the next change to erasing or to the alternate screen. **Scope:** Small.
 
 ---
 

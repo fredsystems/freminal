@@ -110,28 +110,45 @@ pub struct SearchBarFrame {
     /// The action the user triggered this frame, if any.
     pub action: SearchBarAction,
     /// The bar's actual paint bounds this frame, in the same logical-point
-    /// coordinate space as the `terminal_rect` passed in -- the
-    /// `egui::Area`'s own response rect, expanded by the popup frame's
-    /// drop-shadow margin ([`Shadow::margin`]), not a guessed constant. See
+    /// coordinate space as the `terminal_rect` passed in: the rect the popup
+    /// frame was drawn in, together with its drop shadow. See
     /// `expand_by_shadow_margin`.
     pub paint_rect: Rect,
     /// Whether this frame's chrome is safely bounded to `paint_rect`.
     pub safety: SearchOverlaySafety,
-    /// How long until the bar says something else with no further input, for
-    /// the caller to ask for that frame.
+    /// How long until the caller must draw the bar again with no further
+    /// input: until it says something else, or zero when it was drawn out of
+    /// place because its size changed.
     pub changes_in: Option<std::time::Duration>,
 }
 
-/// Expand `area_rect` by a popup frame's drop-shadow margin.
+/// The bounds of a popup frame drawn at `frame_rect` with its drop shadow.
 ///
-/// Pure and free of any `Ui`/`Context`, so the shadow-margin arithmetic is
-/// unit-testable directly against an asymmetric [`Shadow`] -- proving all
-/// four margins independently -- rather than only reachable through a live
-/// `show_search_bar` call, where a symmetric default shadow would not
-/// distinguish this from a hand-rolled constant.
+/// A [`Shadow::margin`] is negative on the side the shadow is offset away
+/// from, so the margin alone would cut into the frame. The result is never
+/// smaller than `frame_rect`.
+///
+/// Pure and free of any `Ui`/`Context`, so the arithmetic is unit-testable
+/// directly against an asymmetric [`Shadow`].
 #[must_use]
-fn expand_by_shadow_margin(area_rect: Rect, shadow: Shadow) -> Rect {
-    area_rect + shadow.margin()
+fn expand_by_shadow_margin(frame_rect: Rect, shadow: Shadow) -> Rect {
+    frame_rect.union(frame_rect + shadow.margin())
+}
+
+/// Whether a bar drawn at `drawn` must be drawn again to move to where its
+/// area reports it, at `reported`.
+///
+/// A bar held at the window's edge, in a pane narrower than itself, stays
+/// where it was drawn. A change of its size then asks for a frame that moves
+/// nothing, once.
+///
+/// Only the top-left corners are compared, by more than one physical pixel on
+/// either axis. A settled bar matches exactly today; the allowance is there so
+/// that a rounding difference within a pixel, which no further frame would
+/// correct, can never keep asking for frames.
+#[must_use]
+fn is_out_of_place(drawn: Rect, reported: Rect, pixels_per_point: f32) -> bool {
+    (drawn.min - reported.min).abs().max_elem() > 1.0 / pixels_per_point
 }
 
 // ---------------------------------------------------------------------------
@@ -651,7 +668,9 @@ pub fn show_search_bar(
                     action = row_1_action;
                     safety = safety.combine(row_1_safety);
                     safety = safety.combine(show_search_bar_row_2(ui, view_state));
-                });
+                })
+                .response
+                .rect
         });
 
     // Also allow Escape at the window level (in case the text field doesn't have focus).
@@ -662,7 +681,22 @@ pub fn show_search_bar(
         action = SearchBarAction::Close;
     }
 
-    let paint_rect = expand_by_shadow_margin(area_response.response.rect, popup_frame.shadow);
+    // Where the frame was drawn, not the area's own rect. An area with a
+    // right-hand pivot places its content using the size it had last frame,
+    // but reports a rect built from this frame's size.
+    let drawn = area_response.inner;
+    let paint_rect = expand_by_shadow_margin(drawn, popup_frame.shadow);
+
+    // The two differ when the size changed, which normally leaves the bar out
+    // of place until another frame, and egui does not ask for one.
+    if is_out_of_place(
+        drawn,
+        area_response.response.rect,
+        ui.ctx().pixels_per_point(),
+    ) {
+        changes_in = Some(std::time::Duration::ZERO);
+    }
+
     SearchBarFrame {
         action,
         paint_rect,
@@ -1114,28 +1148,264 @@ mod tests {
 
     #[test]
     fn the_bar_asks_for_a_frame_when_the_hold_ends() {
-        let ctx = egui::Context::default();
-        let mut view_state = ViewState::new();
-        view_state.search_state = answered("a", 2);
-        edit(&mut view_state.search_state, "ab");
-        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let input = egui::RawInput {
-            time: Some(10.0),
-            screen_rect: Some(rect),
-            ..egui::RawInput::default()
-        };
-        let mut changes_in = None;
-        let mut output = ctx.run_ui(input, |ui| {
-            changes_in =
-                show_search_bar(ui, &mut view_state, rect, PaneId::first(), ListInput::Takes)
-                    .changes_in;
-        });
-        // Nothing paints it.
-        output.textures_delta.clear();
+        let mut bar = Bar::new(roomy_pane(), 1.0);
+        bar.settle();
+        edit(&mut bar.view_state.search_state, "ab");
+        bar.time = 10.0;
         assert_eq!(
-            changes_in,
+            bar.draw().frame.changes_in,
             Some(std::time::Duration::from_secs_f64(EDIT_HOLD_SECONDS))
         );
+    }
+
+    // ── Where the bar paints, and when it asks to be drawn again ─────────
+
+    const WINDOW: egui::Vec2 = egui::vec2(1200.0, 600.0);
+
+    /// A pane with free window space on every side, so that the window clips
+    /// nothing the bar paints.
+    fn roomy_pane() -> Rect {
+        Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(900.0, 500.0))
+    }
+
+    /// A search bar drawn frame after frame, its query answered with two
+    /// matches.
+    struct Bar {
+        ctx: egui::Context,
+        view_state: ViewState,
+        pane: Rect,
+        pixels_per_point: f32,
+        time: f64,
+    }
+
+    /// One frame of the bar: what it reported, and what it really painted.
+    struct Drawn {
+        frame: SearchBarFrame,
+        painted: Rect,
+    }
+
+    impl Bar {
+        fn new(pane: Rect, pixels_per_point: f32) -> Self {
+            let mut view_state = ViewState::new();
+            view_state.search_state = answered("a", 2);
+            Self {
+                ctx: egui::Context::default(),
+                view_state,
+                pane,
+                pixels_per_point,
+                time: 0.0,
+            }
+        }
+
+        fn draw(&mut self) -> Drawn {
+            let mut input = egui::RawInput {
+                time: Some(self.time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WINDOW)),
+                ..egui::RawInput::default()
+            };
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(self.pixels_per_point);
+            self.time += 0.1;
+
+            let Self {
+                ctx,
+                view_state,
+                pane,
+                ..
+            } = self;
+            let mut frame = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                frame = Some(show_search_bar(
+                    ui,
+                    view_state,
+                    *pane,
+                    PaneId::first(),
+                    ListInput::Takes,
+                ));
+            });
+            // Nothing is painted, so the glyph atlas uploads are thrown away.
+            output.textures_delta.clear();
+            let painted = output
+                .shapes
+                .iter()
+                .map(|clipped| {
+                    clipped
+                        .shape
+                        .visual_bounding_rect()
+                        .intersect(clipped.clip_rect)
+                })
+                .filter(Rect::is_positive)
+                .fold(Rect::NOTHING, Rect::union);
+            Drawn {
+                frame: frame.expect("the bar was drawn"),
+                painted,
+            }
+        }
+
+        /// Draw until the bar has its size and has faded in: the last of six
+        /// frames is 0.5 s after the first, and the fade takes egui's
+        /// `animation_time`, 0.2 s.
+        fn settle(&mut self) -> Drawn {
+            for _ in 0..5 {
+                self.draw();
+            }
+            self.draw()
+        }
+
+        /// The right-hand edge of the popup frame, found from what was
+        /// painted: its shadow is the rightmost thing.
+        fn frame_right(&self, drawn: &Drawn) -> f32 {
+            let shadow = Frame::popup(&self.ctx.global_style()).shadow;
+            drawn.painted.max.x - shadow.margin().right
+        }
+    }
+
+    fn assert_covers_paint(drawn: &Drawn, what: &str) {
+        assert!(drawn.painted.is_positive(), "{what}: nothing painted");
+        assert!(
+            drawn
+                .frame
+                .paint_rect
+                .expand(0.05)
+                .contains_rect(drawn.painted),
+            "{what}: painted {:?} outside {:?}",
+            drawn.painted,
+            drawn.frame.paint_rect
+        );
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Width {
+        Grows,
+        Shrinks,
+    }
+
+    /// Changes of the counter that change the width of the bar: the matches
+    /// before and after.
+    const RESIZES: [(usize, usize, Width); 3] = [
+        // "1/2" to "1/90000".
+        (2, 90_000, Width::Grows),
+        // "1/90000" to "1/2".
+        (90_000, 2, Width::Shrinks),
+        // "No matches" to "1/90000".
+        (0, 90_000, Width::Shrinks),
+    ];
+
+    const SCALES: [f32; 2] = [1.0, 1.5];
+
+    #[test]
+    fn a_settled_bar_paints_only_inside_its_paint_rect() {
+        for scale in SCALES {
+            let mut bar = Bar::new(roomy_pane(), scale);
+            let drawn = bar.settle();
+            assert_covers_paint(&drawn, &format!("at {scale}"));
+        }
+    }
+
+    #[test]
+    fn a_bar_changing_width_paints_only_inside_its_paint_rect() {
+        for scale in SCALES {
+            for (from, to, width) in RESIZES {
+                let what = format!("{from} to {to} matches at {scale}");
+                let mut bar = Bar::new(roomy_pane(), scale);
+                answer(&mut bar.view_state.search_state, from);
+                let before = bar.settle();
+                answer(&mut bar.view_state.search_state, to);
+                let resizing = bar.draw();
+                let after = bar.draw();
+
+                let change = after.painted.width() - before.painted.width();
+                match width {
+                    Width::Grows => assert!(change > 1.0, "{what}: {change}"),
+                    Width::Shrinks => assert!(change < -1.0, "{what}: {change}"),
+                }
+                assert_covers_paint(&resizing, &what);
+                assert_covers_paint(&after, &what);
+            }
+        }
+    }
+
+    #[test]
+    fn a_bar_changing_width_asks_for_one_frame_to_move_back_into_place() {
+        for scale in SCALES {
+            for (from, to, _) in RESIZES {
+                let what = format!("{from} to {to} matches at {scale}");
+                let mut bar = Bar::new(roomy_pane(), scale);
+                answer(&mut bar.view_state.search_state, from);
+                bar.settle();
+                answer(&mut bar.view_state.search_state, to);
+                let anchor = bar.pane.right() - 4.0;
+                let pixel = 1.0 / scale;
+
+                let resizing = bar.draw();
+                assert_eq!(resizing.frame.changes_in, Some(Duration::ZERO), "{what}");
+                assert!(
+                    (bar.frame_right(&resizing) - anchor).abs() > pixel,
+                    "{what}: the bar was not out of place"
+                );
+
+                let after = bar.draw();
+                let right = bar.frame_right(&after);
+                assert!(
+                    (right - anchor).abs() <= pixel,
+                    "{what}: {right} not at {anchor}"
+                );
+                assert_eq!(after.frame.changes_in, None, "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bar_is_out_of_place_only_by_more_than_a_physical_pixel() {
+        let reported = Rect::from_min_size(Pos2::new(100.0, 50.0), egui::vec2(300.0, 60.0));
+        for scale in [1.0, 2.0] {
+            let pixel = 1.0 / scale;
+            let moved =
+                |by: egui::Vec2| is_out_of_place(reported.translate(by * pixel), reported, scale);
+            assert!(!moved(egui::Vec2::ZERO), "identical at {scale}");
+            for axis in [egui::Vec2::X, egui::Vec2::Y] {
+                for direction in [1.0, -1.0] {
+                    let along = axis * direction;
+                    assert!(!moved(along * 0.5), "half a pixel {along:?} at {scale}");
+                    assert!(moved(along * 1.5), "1.5 pixels {along:?} at {scale}");
+                }
+            }
+            let larger = Rect::from_min_size(reported.min, egui::vec2(400.0, 90.0));
+            assert!(
+                !is_out_of_place(larger, reported, scale),
+                "same corner, other size at {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_settled_bar_asks_for_no_frame() {
+        let panes = [
+            roomy_pane(),
+            Rect::from_min_max(Pos2::new(100.3, 100.7), Pos2::new(900.55, 500.2)),
+            // Narrower than the bar, at the window's left edge.
+            Rect::from_min_max(Pos2::new(0.0, 100.0), Pos2::new(150.0, 500.0)),
+            Rect::from_min_max(Pos2::new(0.0, 0.3), Pos2::new(150.7, 500.0)),
+        ];
+        for pane in panes {
+            for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25] {
+                for matches in [0, 2, 90_000] {
+                    let mut bar = Bar::new(pane, scale);
+                    answer(&mut bar.view_state.search_state, matches);
+                    bar.settle();
+                    for index in 0..30 {
+                        assert_eq!(
+                            bar.draw().frame.changes_in,
+                            None,
+                            "{matches} matches in {pane:?} at {scale}, frame {index}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     // ── SearchOverlaySafety::combine ─────────────────────────────────────
@@ -2205,6 +2475,27 @@ mod tests {
             expanded.max.y.to_bits(),
             151.0_f32.to_bits(),
             "bottom margin"
+        );
+    }
+
+    /// The default popup shadow is offset down and right by more than half
+    /// its blur, so its left and top margins are negative. Those sides stay
+    /// at the frame's edge.
+    #[test]
+    fn expand_by_shadow_margin_never_shrinks_the_frame() {
+        let shadow = Shadow {
+            offset: [6, 10],
+            blur: 8,
+            spread: 0,
+            color: Color32::BLACK,
+        };
+        let frame_rect = Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(200.0, 150.0));
+
+        let expanded = expand_by_shadow_margin(frame_rect, shadow);
+
+        assert_eq!(
+            expanded,
+            Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(210.0, 164.0))
         );
     }
 

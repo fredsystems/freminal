@@ -64,6 +64,7 @@ pub(super) const fn keyboard_after(action: KeyAction) -> KeyboardAfter {
         | KeyAction::AddTabToNewGroup
         | KeyAction::Paste
         | KeyAction::ToggleBroadcastInput
+        | KeyAction::EnterHintsMode
         // Creates, closes, switches or focuses a tab or a pane.
         | KeyAction::NewTab
         | KeyAction::CloseTab
@@ -120,7 +121,6 @@ pub(super) const fn keyboard_after(action: KeyAction) -> KeyboardAfter {
         | KeyAction::CopyLastCommandOutput
         | KeyAction::CopyCommandOutputAtCursor
         | KeyAction::ToggleRecording
-        | KeyAction::EnterHintsMode
         | KeyAction::ToggleLigatures
         | KeyAction::ResizePaneLeft
         | KeyAction::ResizePaneDown
@@ -589,6 +589,7 @@ mod tests {
             "add_tab_to_new_group",
             "paste",
             "toggle_broadcast_input",
+            "enter_hints_mode",
             "new_tab",
             "close_tab",
             "next_tab",

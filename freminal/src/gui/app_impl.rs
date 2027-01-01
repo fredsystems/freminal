@@ -12,10 +12,11 @@ use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::CommandBlocksConfig;
 use freminal_common::geometry::Rect;
+use freminal_common::keybindings::KeyCombo;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
-use freminal_windowing::{GlContextState, WindowId};
+use freminal_windowing::{GlContextState, PasteKeyUse, WindowId};
 use tracing::{debug, error, trace, warn};
 
 use super::actions::PendingClosePane;
@@ -32,6 +33,7 @@ use super::frame_drain::{
     drain_command_finished_events, drain_frame_window_commands,
     drain_window_commands_without_frame, process_dead_panes,
 };
+use super::frame_wake::{FrameRequest, frame_wake};
 use super::geometry_interop;
 use super::hidden_sizing;
 use super::hover_focus::{
@@ -39,6 +41,7 @@ use super::hover_focus::{
     record_active_pane_at_frame_end, shown_pane, title_bar_press,
 };
 use super::layout_ops::{PendingLayoutWindow, SourcedLayout};
+use super::link_open::LinkRoute;
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::osc99::WindowMinimized;
 use super::pane_grid;
@@ -67,7 +70,10 @@ use super::terminal::cursor_appearance::{
     CursorAppearance, CursorAppearanceInputs, CursorFocus, CursorVisibility, EchoState,
     ExtraCursorAppearances, cursor_focus, resolve_cursor_appearance,
 };
-use super::terminal::input::{BroadcastTarget, PaneFocus, ResetRefusal, broadcast_targets};
+use super::terminal::input::{
+    BroadcastTarget, PaneFocus, ResetRefusal, broadcast_targets, egui_key_to_binding_key,
+    egui_mods_to_binding_mods,
+};
 use super::terminal::middle_click::MiddleClickPasteRequest;
 use super::terminal::primary_selection::PrimarySupport;
 use super::terminal::shift_override::PressOrigin;
@@ -660,10 +666,12 @@ fn stage_frame_damage(
         // full pane tree.
         let context_menu_open = pane.view_state.context_menu_pos.is_some();
         let command_history_open = pane.view_state.command_history.is_open;
+        let hints = PaneSurface::Hints.state(&pane.view_state);
         foreground_overlay_open |= chrome_damage::pane_forces_foreground_overlay_open(
             chrome_damage::PaneForegroundOverlayInputs {
                 context_menu_open,
                 command_history_open,
+                hints,
                 hover_tooltip_active: pane.render_cache.hover_tooltip_active(),
                 search_overlay_safety: pane.render_cache.search_overlay_safety(),
             },
@@ -671,12 +679,10 @@ fn stage_frame_damage(
         // Read after the pane was drawn, so a popup that closed during its own
         // draw pass is already absent; the chrome-damage snapshot diffs this
         // set against the previous frame's.
-        if context_menu_open {
-            pane_popups.push(chrome_damage::OpenPopup::ContextMenu(*pane_id));
-        }
-        if command_history_open {
-            pane_popups.push(chrome_damage::OpenPopup::CommandHistory(*pane_id));
-        }
+        pane_popups.extend(chrome_damage::OpenPopup::of_pane(
+            *pane_id,
+            &pane.view_state,
+        ));
         if *pane_id == active_pane_id {
             active_pane_damage = Some(pane.render_cache.last_frame_cursor_damage.clone());
         }
@@ -2005,11 +2011,37 @@ impl freminal_windowing::App for FreminalGui {
         win.pending_raw_keys.push(event);
     }
 
+    /// A paste press is a key when a shortcut is being recorded or bound to
+    /// it.
+    fn paste_key_use(
+        &self,
+        window_id: WindowId,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) -> PasteKeyUse {
+        let recording = self.settings_window_id == Some(window_id)
+            && self.settings_modal.is_recording_shortcut();
+        let bound = egui_key_to_binding_key(key).is_some_and(|key| {
+            let combo = KeyCombo::new(key, egui_mods_to_binding_mods(modifiers));
+            self.binding_map.lookup(&combo).is_some()
+        });
+        if recording || bound {
+            PasteKeyUse::Key
+        } else {
+            PasteKeyUse::Paste
+        }
+    }
+
     fn on_key_record(&mut self, window_id: WindowId, record: freminal_windowing::KeyRecord) {
         // Queue only: the record is resolved against the frame's egui events
-        // at the top of `update()` (see `KeyIdentityTable::resolve_pass`). A
-        // window with no `PerWindowState` (the settings window, or one being
-        // torn down) has no terminal input to describe.
+        // at the top of `update()` (see `KeyIdentityTable::resolve_pass`), or
+        // by the Settings window's shortcut recorder. A window with no
+        // `PerWindowState` (one being torn down) has no terminal input to
+        // describe.
+        if self.settings_window_id == Some(window_id) {
+            self.settings_modal.note_key_record(record);
+            return;
+        }
         let Some(win) = self.windows.get_mut(&window_id) else {
             trace!(?window_id, "key record for unknown window; dropping");
             return;
@@ -2885,11 +2917,12 @@ impl FreminalGui {
             #[cfg(feature = "frame-profiling")]
             let central_body_start = std::time::Instant::now();
 
-            // Synchronise font metrics with the current display scale *before*
-            // reading `cell_size()`.  Without this, the first frame after a DPI
-            // change would use stale pixel metrics for the resize calculation.
+            // Synchronise the font with the display scale and the tab's zoom
+            // *before* anything reads `cell_size()`.
             let ppp = ctx.pixels_per_point();
-            let ppp_changed = win.terminal_widget.sync_pixels_per_point(ppp);
+            let font_sync = win.sync_tab_font(self.config.font.size, ppp);
+            let ppp_changed = font_sync.ppp_changed;
+            let effective = font_sync.effective_size;
 
             // The panes' kitty clipboard capability follows the same answers,
             // so a change reaches them (this window's panes included, which
@@ -2904,26 +2937,6 @@ impl FreminalGui {
                 .set_primary_support(PrimarySupport::from(
                     handle.clipboard_supports(freminal_windowing::SelectionKind::Primary),
                 ));
-
-            // Synchronise font zoom for the active tab.  Each tab has its own
-            // zoom_delta and the font manager only knows one size at a time.
-            // This check fires on every frame but is a single float comparison
-            // when no change is needed.
-            let effective = win
-                .tabs
-                .active_tab()
-                .active_pane()
-                .map_or(self.config.font.size, |p| {
-                    p.view_state.effective_font_size(self.config.font.size)
-                });
-            let zoom_changed = win.terminal_widget.apply_font_zoom(effective);
-
-            // When pixels-per-point or font zoom changes, every pane's GL
-            // atlas and cached content must be invalidated so glyphs are
-            // re-rasterised at the new size.
-            if ppp_changed || zoom_changed {
-                win.invalidate_all_pane_atlases();
-            }
 
             // Compute char size once — shared across all panes since all panes
             // use the same font at the same size.
@@ -3273,7 +3286,7 @@ impl FreminalGui {
             // knowable but not wired into chrome damage, so they are boundable
             // with work and fall back to a full present through
             // `ChromeSignals::any_overlay_open`.
-            let terminal_hold = self.hold_terminals(&win, keyboard, overlays_at_start);
+            let terminal_hold = self.ready_terminals(&mut win, keyboard, overlays_at_start);
             let ui_overlay_open = terminal_hold != TerminalHold::Free;
 
             // ── Pane border drag-to-resize ───────────────────────────
@@ -3881,21 +3894,28 @@ impl FreminalGui {
                             &present_region_for_panes,
                             split_border_hover,
                             &mut pane.life,
-                            keyboard.input_of(pane_id, PaneSurface::SearchBar),
+                            keyboard,
                         )
                     });
                 #[cfg(feature = "frame-profiling")]
                 {
                     phase_panes_this_frame += pane_show_start.elapsed();
                 }
+                let mut outcome = show_result.inner;
+                self.handle_pane_requests(
+                    window_id,
+                    pane_id,
+                    &mut outcome,
+                    &win.terminal_widget.links,
+                    &win.repaint_handle,
+                    &mut all_deferred_actions,
+                );
                 let PaneShowOutcome {
                     left_clicked,
                     middle_click_paste,
-                    copy_notice,
-                    deferred_actions,
                     reset_refused,
-                } = show_result.inner;
-                all_deferred_actions.extend(deferred_actions);
+                    ..
+                } = outcome;
                 if reset_refused == ResetRefusal::PaneHeld {
                     win.refused_resets.push(pane_id);
                 }
@@ -3946,8 +3966,6 @@ impl FreminalGui {
                 // gate.
                 win.published
                     .publish_pane_hover_targets(pane_id, &pane.render_cache.hover_targets);
-
-                self.raise_copy_toast(copy_notice, window_id, pane_id);
 
                 // Drain any egui-blocked raw key events queued
                 // this frame (keypad operators/directional, media,
@@ -5440,19 +5458,53 @@ impl FreminalGui {
         &self,
         ctx: &egui::Context,
     ) -> FreminalTerminalWidget {
-        FreminalTerminalWidget::new(ctx, &self.config, self.fallback_index.clone()).unwrap_or_else(
-            |e| {
-                tracing::error!("fatal: failed to initialise terminal widget (font manager): {e}");
-                crate::recording_exit::exit_fatally(1);
-            },
-        )
+        // Test builds skip the installed fonts, so no test depends on the host.
+        #[cfg(test)]
+        let build = FreminalTerminalWidget::new_for_tests;
+        #[cfg(not(test))]
+        let build = FreminalTerminalWidget::new;
+        build(ctx, &self.config, self.fallback_index.clone()).unwrap_or_else(|e| {
+            tracing::error!("fatal: failed to initialise terminal widget (font manager): {e}");
+            crate::recording_exit::exit_fatally(1);
+        })
+    }
+
+    /// Do what a pane's frame asks of the window: open the address hints mode
+    /// gave, queue its actions on `deferred`, raise its copy toast, and say
+    /// which links asked for in this window have failed to open, each on the
+    /// pane that asked.
+    pub(super) fn handle_pane_requests<F: FrameRequest>(
+        &self,
+        window_id: WindowId,
+        pane_id: panes::PaneId,
+        outcome: &mut PaneShowOutcome,
+        links: &LinkRoute,
+        repaint: &Arc<OnceLock<(F, WindowId)>>,
+        deferred: &mut Vec<freminal_common::keybindings::KeyAction>,
+    ) {
+        if let Some(address) = outcome.open_address.take() {
+            links.open(pane_id, address, frame_wake(Arc::clone(repaint)));
+        }
+        deferred.append(&mut outcome.deferred_actions);
+        self.raise_copy_toast(outcome.copy_notice, window_id, pane_id);
+        for (asked_by, failure) in links.take_failures() {
+            // The address is a program's text, so it is not repeated.
+            self.toasts.borrow_mut().push_positioned(
+                crate::gui::toast::ToastKind::Error,
+                "Link not opened",
+                Some(format!("Not opened: {}.", failure.words())),
+                crate::gui::toast::ToastPlacement::pane_centered_in_origin_window(
+                    window_id, asked_by,
+                ),
+            );
+        }
     }
 
     /// Raise the toast a copy outcome calls for, centered on the copy's pane
     /// (the toast layout falls back to the window when that pane is not on
     /// screen). Every copy outcome of a frame goes through here, so a failure
     /// and a success in the same frame each get their own toast.
-    fn raise_copy_toast(
+    pub(super) fn raise_copy_toast(
         &self,
         notice: panes::copy_request::CopyNotice,
         window_id: WindowId,
@@ -7504,10 +7556,33 @@ mod key_record_hook_tests {
     }
 
     #[test]
+    fn the_settings_window_keeps_records_only_while_recording() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let settings = WindowId::for_test(99);
+        gui.settings_window_id = Some(settings);
+
+        gui.on_key_record(settings, record());
+        assert_eq!(gui.settings_modal.waiting_key_records(), 0);
+
+        gui.settings_modal
+            .start_recording(freminal_common::keybindings::KeyAction::NewTab);
+        gui.on_key_record(settings, record());
+        assert_eq!(gui.settings_modal.waiting_key_records(), 1);
+        assert_eq!(
+            gui.windows[&WindowId::for_test(1)]
+                .pending_key_records
+                .len(),
+            0
+        );
+
+        gui.on_key_record(WindowId::for_test(1), record());
+        assert_eq!(gui.settings_modal.waiting_key_records(), 1);
+    }
+
+    #[test]
     fn record_for_a_window_without_terminal_state_is_ignored() {
         let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
-        // The settings window, and any window being torn down, has no
-        // `PerWindowState`.
+        // A window being torn down has no `PerWindowState`.
         gui.on_key_record(WindowId::for_test(99), record());
 
         assert_eq!(gui.windows.len(), 1);
@@ -8404,6 +8479,27 @@ mod popup_and_geometry_damage_tests {
         );
     }
 
+    // The labels and footer are painted by the egui painter, and no pane's
+    // own damage covers them.
+    #[test]
+    fn the_frame_that_closes_hints_mode_presents() {
+        let (gui, mut win) = settled();
+
+        view_state(&mut win).hints.open();
+        let frame = quiet_frame(&win);
+        assert_presents(&composed(&gui, &mut win, &frame), "hints open");
+
+        view_state(&mut win).hints.close();
+        assert_presents(
+            &composed(&gui, &mut win, &frame),
+            "the frame that closes hints mode",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &frame),
+            "the idle frame after hints mode closed",
+        );
+    }
+
     /// A menu-bar dropdown reaches the decision as the level `ui_overlay_open`,
     /// which is false by the time the frame that closes it is staged.
     #[test]
@@ -8853,8 +8949,8 @@ mod pane_title_bar_damage_tests {
         /// what the next frame compares them with.
         fn derive_inputs(&self, win: &mut PerWindowState) -> Derived {
             let ppp_changed = win
-                .terminal_widget
-                .sync_pixels_per_point(self.ctx.pixels_per_point());
+                .sync_tab_font(self.gui.config.font.size, self.ctx.pixels_per_point())
+                .ppp_changed;
             let focused = self.ctx.input(|i| i.focused);
             let chrome_focus_changed = focused != win.prev_window_focused;
             win.prev_window_focused = focused;
@@ -12524,6 +12620,74 @@ mod frameless_pass_tests {
         assert_eq!(system, []);
         assert_eq!(toast_count(&gui), 0);
         assert_eq!(host.attention_requests(), vec![]);
+    }
+
+    use freminal_common::keybindings::KeyAction;
+    use freminal_windowing::PasteKeyUse;
+
+    /// What the app wants of a paste press, under `keybindings`.
+    fn paste_key_use_of(
+        gui: &FreminalGui,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) -> PasteKeyUse {
+        freminal_windowing::App::paste_key_use(gui, window_id(WINDOW), key, modifiers)
+    }
+
+    const CMD: egui::Modifiers = egui::Modifiers {
+        mac_cmd: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+
+    const CMD_SHIFT: egui::Modifiers = egui::Modifiers { shift: true, ..CMD };
+
+    #[test]
+    fn the_app_claims_a_paste_press_only_when_something_is_bound_to_it() {
+        let (gui, _input_rx, _feed) = one_pane(&Config::default());
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::V, CMD),
+            PasteKeyUse::Paste
+        );
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::Insert, egui::Modifiers::SHIFT),
+            PasteKeyUse::Paste
+        );
+        // The default paste shortcut, with Cmd counting as Ctrl.
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::V, CMD_SHIFT),
+            PasteKeyUse::Key
+        );
+
+        let moved = Config::from_toml_str(
+            "[keybindings]\npaste = \"Ctrl+Alt+F12\"\nnew_tab = \"Ctrl+V\"\n\
+             close_tab = \"Shift+Insert\"\n",
+        )
+        .expect("config loads");
+        let (gui, _input_rx, _feed) = one_pane(&moved);
+        assert_eq!(paste_key_use_of(&gui, egui::Key::V, CMD), PasteKeyUse::Key);
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::Insert, egui::Modifiers::SHIFT),
+            PasteKeyUse::Key
+        );
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::V, CMD_SHIFT),
+            PasteKeyUse::Paste
+        );
+    }
+
+    #[test]
+    fn the_settings_window_claims_a_paste_press_while_it_records() {
+        let (mut gui, _input_rx, _feed) = one_pane(&Config::default());
+        gui.settings_modal.start_recording(KeyAction::NewTab);
+        // The recording is the Settings window's, not this one's.
+        assert_eq!(
+            paste_key_use_of(&gui, egui::Key::V, CMD),
+            PasteKeyUse::Paste
+        );
+
+        gui.settings_window_id = Some(window_id(WINDOW));
+        assert_eq!(paste_key_use_of(&gui, egui::Key::V, CMD), PasteKeyUse::Key);
     }
 
     #[test]

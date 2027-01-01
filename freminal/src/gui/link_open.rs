@@ -10,8 +10,9 @@
 //! Ctrl/Cmd-click then passes it to the platform opener. Left unchecked that
 //! launches `.desktop` / `.command` files, `ms-msdt:` / `search-ms:` handlers,
 //! or `\\host\share` paths. [`classify_link`] is the allow-list that sits in
-//! front of the opener; [`open_link`] is the only function in the GUI that
-//! hands a terminal-supplied target to `open::that`.
+//! front of the opener. Every terminal-supplied target goes through
+//! [`open_link_using`], which applies it before the platform opener is given
+//! anything.
 //!
 //! The allowed schemes are exactly the set auto-detection produces
 //! (`freminal-buffer/src/url_detect.rs`), so one rule covers both the
@@ -24,8 +25,19 @@
 //! extension, see [`LAUNCHER_EXTENSIONS`], or on unix by an execute bit at
 //! click time), and a `mailto:` target is refused when it asks the mail client
 //! to attach a local file (`attach=` / `attachment=`).
+//!
+//! Some of this is known only on the worker thread that opens the target: what
+//! the file is, and whether the system opener accepted it. [`LinkRoute`]
+//! brings that answer back to the GUI thread, so that the user can be told.
+//! The opener's own failure counts only if it comes soon, see
+//! [`OPENER_FAILURE_WINDOW`].
+
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use tracing::{debug, error, warn};
+
+use super::panes::PaneId;
 
 /// File extensions (ASCII case-insensitive, no leading dot) that mean "this
 /// file runs something when opened": desktop-entry and launcher formats
@@ -135,6 +147,116 @@ pub enum LinkRefusal {
     MailtoAttachment,
 }
 
+impl LinkRefusal {
+    /// The reason in words, to follow "because" or "Not opened:".
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::NotAUrl => "it is not a well-formed address",
+            Self::SchemeNotAllowed => "links of this kind are never opened",
+            Self::RemoteFileHost => "it names a file on another machine",
+            Self::UncPath => "it names a network share",
+            Self::ExecutableTarget => "opening it could run a program",
+            Self::MailtoAttachment => "it asks the mail program to attach a file",
+        }
+    }
+}
+
+/// Why a link that was asked for was not opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkFailure {
+    /// It is one that is never opened.
+    Refused(LinkRefusal),
+    /// The system could not be asked, or said that it could not.
+    Opener,
+}
+
+impl LinkFailure {
+    /// The reason in words, as [`LinkRefusal::words`].
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Refused(refusal) => refusal.words(),
+            Self::Opener => "the system could not open it",
+        }
+    }
+}
+
+/// How soon after it was asked the platform opener must fail for the user to
+/// be told.
+///
+/// The call waits for the launcher, and a launcher such as `xdg-open` may run
+/// the browser in the foreground: it then returns when the browser does, and a
+/// browser closed or crashed an hour later comes back as a failure although
+/// the link was opened. A launcher that cannot open anything says so within a
+/// few seconds.
+const OPENER_FAILURE_WINDOW: Duration = Duration::from_secs(5);
+
+/// Whether the user is to be told of `failure`, found `after` the platform
+/// opener was asked. A refusal is always news: nothing was opened, however long
+/// the file took to be examined.
+fn is_worth_reporting(failure: LinkFailure, after: Duration) -> bool {
+    match failure {
+        LinkFailure::Refused(_) => true,
+        LinkFailure::Opener => after <= OPENER_FAILURE_WINDOW,
+    }
+}
+
+/// Where a worker says why it did not open its target.
+pub type LinkReport = Box<dyn FnOnce(LinkFailure) + Send>;
+
+/// What opens a target for a [`LinkRoute`]. A failure known at once is
+/// returned; one found by the worker goes to the report.
+pub type LinkOpener = Box<dyn Fn(String, LinkReport) -> Result<(), LinkFailure>>;
+
+/// Opening targets and hearing back why one was not opened.
+pub struct LinkRoute {
+    opener: LinkOpener,
+    failed: Sender<(PaneId, LinkFailure)>,
+    failures: Receiver<(PaneId, LinkFailure)>,
+}
+
+impl Default for LinkRoute {
+    fn default() -> Self {
+        let (failed, failures) = channel();
+        Self {
+            opener: Box::new(open_link_reporting),
+            failed,
+            failures,
+        }
+    }
+}
+
+impl LinkRoute {
+    /// Open `target`, which `pane` asked for. `wake` asks for a frame once a
+    /// failure that the worker found is waiting in [`Self::take_failures`].
+    pub fn open(&self, pane: PaneId, target: String, wake: impl FnOnce() + Send + 'static) {
+        let failed = self.failed.clone();
+        let report: LinkReport = Box::new(move |failure| {
+            // The window, and the route with it, may have gone.
+            if failed.send((pane, failure)).is_ok() {
+                wake();
+            }
+        });
+        if let Err(failure) = (self.opener)(target, report) {
+            // Known at once: the caller's own frame takes it.
+            let _ = self.failed.send((pane, failure));
+        }
+    }
+
+    /// The failures that have arrived since the last call, each with the pane
+    /// that asked.
+    pub fn take_failures(&self) -> impl Iterator<Item = (PaneId, LinkFailure)> + '_ {
+        self.failures.try_iter()
+    }
+
+    /// Have `opener` open targets, so that a test opens nothing.
+    #[cfg(test)]
+    pub fn set_opener(&mut self, opener: LinkOpener) {
+        self.opener = opener;
+    }
+}
+
 /// Classify `target` against the link allow-list.
 ///
 /// Allowed: `http`, `https`, `ftp`, `mailto` (without an attachment
@@ -143,7 +265,7 @@ pub enum LinkRefusal {
 /// Scheme comparison is case-insensitive.
 ///
 /// Pure: it never touches the filesystem. The unix execute-bit check lives in
-/// [`decide_open`], which [`open_link`] uses.
+/// [`decide_open`], which [`open_link_reporting`] uses.
 #[must_use]
 pub fn classify_link(target: &str) -> LinkOpenDecision {
     use LinkOpenDecision::{Open, Refused};
@@ -385,33 +507,103 @@ const fn local_file_is_executable(_target: &str) -> bool {
     false
 }
 
+/// [`open_link_reporting`] for a caller that only needs the log.
+pub fn open_link(target: String) {
+    let _ = open_link_reporting(target, |_| {});
+}
+
 /// Open `target` with the platform opener if [`decide_open`] allows it.
 ///
 /// A refused target is logged (reason at `warn`, the target's length at
-/// `debug`, never the target itself) and otherwise ignored. The opener runs on its own thread so a
-/// slow handler cannot stall the GUI.
-pub fn open_link(target: String) {
+/// `debug`, never the target itself). The opener runs on its own thread so a
+/// slow handler cannot stall the GUI; `report` is called there if the target
+/// is refused, or the opener fails within [`OPENER_FAILURE_WINDOW`]. A later
+/// failure is only logged.
+///
+/// # Errors
+///
+/// Why the target was not opened, when that is known without the worker.
+pub fn open_link_reporting(
+    target: String,
+    report: impl FnOnce(LinkFailure) + Send + 'static,
+) -> Result<(), LinkFailure> {
+    open_link_using(target, report, system_open)
+}
+
+/// [`open_link_reporting`] with `system` as the platform opener.
+///
+/// # Errors
+///
+/// The same as [`open_link_reporting`].
+pub fn open_link_using(
+    target: String,
+    report: impl FnOnce(LinkFailure) + Send + 'static,
+    system: impl FnOnce(&str) -> std::io::Result<()> + Send + 'static,
+) -> Result<(), LinkFailure> {
     // The pure checks run here; the `stat` in `decide_open` runs on the worker
     // thread, so a link on a hung network mount cannot stall the GUI.
-    if refuse_logged(&target, classify_link(&target)) {
-        return;
+    let decision = classify_link(&target);
+    if let LinkOpenDecision::Refused(reason) = decision {
+        refuse_logged(&target, decision);
+        return Err(LinkFailure::Refused(reason));
     }
 
-    if let Err(e) = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("freminal-open-url".to_string())
         .spawn(move || {
-            if refuse_logged(&target, decide_open(&target)) {
-                return;
-            }
-            if let Err(e) = open::that(&target) {
-                error!("Failed to open hyperlink: {e}");
-                // The target is terminal output, so only its length is logged.
-                debug!("Failed hyperlink target: {} bytes", target.len());
+            if let Some(failure) = failure_to_report(&target, system, Instant::now) {
+                report(failure);
             }
         })
-    {
-        error!("Failed to spawn URL-open thread: {e}");
+        .map(drop)
+        .map_err(|e| {
+            error!("Failed to spawn URL-open thread: {e}");
+            LinkFailure::Opener
+        })
+}
+
+/// What the worker thread does: open `target`, and give the failure the user
+/// is to be told of. `now` is the clock that times the opener.
+fn failure_to_report(
+    target: &str,
+    system: impl FnOnce(&str) -> std::io::Result<()>,
+    mut now: impl FnMut() -> Instant,
+) -> Option<LinkFailure> {
+    let mut asked = None;
+    let failure = open_checked(target, |target| {
+        asked = Some(now());
+        system(target)
+    })
+    .err()?;
+    // A target refused before the opener was asked has taken it no time.
+    let after = asked.map_or(Duration::ZERO, |asked| now().duration_since(asked));
+    is_worth_reporting(failure, after).then_some(failure)
+}
+
+/// Check `target` against the file it names, and hand it to `system`.
+fn open_checked(
+    target: &str,
+    system: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Result<(), LinkFailure> {
+    let decision = decide_open(target);
+    if let LinkOpenDecision::Refused(reason) = decision {
+        refuse_logged(target, decision);
+        return Err(LinkFailure::Refused(reason));
     }
+    system(target).map_err(|e| {
+        error!("Failed to open hyperlink: {e}");
+        // The target is terminal output, so only its length is logged.
+        debug!("Failed hyperlink target: {} bytes", target.len());
+        LinkFailure::Opener
+    })
+}
+
+/// Hand `target` to the platform opener. A test never does.
+fn system_open(target: &str) -> std::io::Result<()> {
+    if cfg!(test) {
+        return Err(std::io::Error::other("tests open nothing"));
+    }
+    open::that(target)
 }
 
 /// Log a refusal (reason at warn, the target's length at debug) and
@@ -669,6 +861,87 @@ mod tests {
             let target = format!("{scheme}{rest}");
             assert_eq!(classify_link(&target), Open, "{target}");
         }
+    }
+
+    #[test]
+    fn the_worker_wakes_only_after_its_failure_can_be_taken() {
+        use std::sync::mpsc::channel;
+
+        let mut route = LinkRoute::default();
+        route.set_opener(Box::new(|target, report| {
+            open_link_using(target, report, |_| Err(std::io::Error::other("no opener")))
+        }));
+        let (woken, wakes) = channel();
+        route.open(
+            PaneId::first(),
+            "https://a.example/".to_owned(),
+            move || {
+                let _ = woken.send(());
+            },
+        );
+        wakes
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("woken");
+        let failures: Vec<_> = route.take_failures().collect();
+        assert_eq!(failures, [(PaneId::first(), LinkFailure::Opener)]);
+        assert_eq!(route.take_failures().count(), 0);
+    }
+
+    #[test]
+    fn a_target_refused_at_once_is_waiting_when_open_returns() {
+        let route = LinkRoute::default();
+        route.open(PaneId::first(), "ssh://host/x".to_owned(), || {});
+        let failures: Vec<_> = route.take_failures().collect();
+        assert_eq!(
+            failures,
+            [(PaneId::first(), LinkFailure::Refused(SchemeNotAllowed))]
+        );
+    }
+
+    /// A clock that reads `first`, and then `after` later.
+    fn clock(after: Duration) -> impl FnMut() -> Instant {
+        let first = Instant::now();
+        let mut reads = [first, first + after].into_iter();
+        move || reads.next().expect("the clock is read twice")
+    }
+
+    #[test]
+    fn an_opener_that_fails_is_reported_only_if_it_fails_soon() {
+        let failing = |_: &str| Err(std::io::Error::other("no opener"));
+        for (after, reported) in [
+            (Duration::ZERO, Some(LinkFailure::Opener)),
+            (OPENER_FAILURE_WINDOW, Some(LinkFailure::Opener)),
+            (OPENER_FAILURE_WINDOW + Duration::from_nanos(1), None),
+            (Duration::from_secs(3600), None),
+        ] {
+            let told = failure_to_report("https://a.example/", failing, clock(after));
+            assert_eq!(told, reported, "{after:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_is_reported_however_long_it_took() {
+        let refusal = LinkFailure::Refused(ExecutableTarget);
+        assert!(is_worth_reporting(refusal, Duration::from_secs(3600)));
+        let told = failure_to_report("file:///home/u/x.desktop", |_| Ok(()), Instant::now);
+        assert_eq!(told, Some(refusal));
+    }
+
+    #[test]
+    fn a_target_that_opens_is_reported_by_nothing() {
+        let told = failure_to_report("https://a.example/", |_| Ok(()), Instant::now);
+        assert_eq!(told, None);
+    }
+
+    #[test]
+    fn the_worker_does_not_hand_a_refused_target_to_the_system() {
+        let mut asked = false;
+        let failure = open_checked("file:///home/u/x.desktop", |_| {
+            asked = true;
+            Ok(())
+        });
+        assert_eq!(failure, Err(LinkFailure::Refused(ExecutableTarget)));
+        assert!(!asked);
     }
 
     #[test]

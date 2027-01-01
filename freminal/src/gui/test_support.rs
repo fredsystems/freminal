@@ -256,7 +256,8 @@ pub(super) fn gui_with_startup(
     let mut ids = PaneIdGenerator::new(0);
     let mut panes = Vec::new();
     for (n, &count) in (1_u64..).zip(tab_counts) {
-        // The widget a production window gets, built the way production builds it.
+        // The widget comes from the method production uses, which in a test
+        // build takes the bundled fonts only.
         let widget = gui.new_terminal_widget_or_exit(&ctx);
         let (first, first_rx) = tab_with_input_rx(TabId::first(), ids.next_id());
         let mut window = FreminalGui::new_per_window_state(
@@ -750,7 +751,10 @@ impl ShowHarness {
                 &self.present_region,
                 super::terminal::SplitBorderHover::Clear,
                 &mut pane_life,
-                super::select_list::ListInput::Takes,
+                super::window_overlay::KeyboardOwner::Pane(
+                    PaneId::first(),
+                    super::window_overlay::PaneSurface::SearchBar,
+                ),
             );
         });
         let lock_glyph = super::icons::ChromeIcon::Lock.glyph();
@@ -806,5 +810,31 @@ impl ShowHarness {
         // No painter consumes this pass, so the texture deltas it carries must
         // be defused explicitly.
         output.drop_without_applying_deltas();
+    }
+}
+
+/// The fixture's own guarantee to the tests built on it.
+#[cfg(test)]
+mod fixture_font_tests {
+    use super::*;
+    use crate::gui::fonts::FontSource;
+
+    #[test]
+    fn no_window_of_the_fixture_reads_the_host_fonts() {
+        let (gui, _) = gui_with_windows(&Config::default(), &[1, 2]);
+
+        assert_eq!(gui.windows.len(), 2);
+        for (id, win) in &gui.windows {
+            assert_eq!(
+                win.terminal_widget.chrome_font_source(),
+                FontSource::Test,
+                "the chrome fonts of window {id:?} read the host"
+            );
+            assert_eq!(
+                win.terminal_widget.terminal_font_source(),
+                FontSource::Test,
+                "the terminal fonts of window {id:?} read the host"
+            );
+        }
     }
 }

@@ -30,7 +30,7 @@
 //! there is no reflow to spread out, and the PTY thread still has to re-derive
 //! what every placed image covers from the cell size.
 //!
-//! A tab is drawn at its active pane's font size, so a hidden tab zoomed away
+//! A tab is drawn at its own font zoom, so a hidden tab zoomed away
 //! from the shown tab's size has a different cell size. [`CellSizes`] measures
 //! it (the font manager answers for any size without switching to it), and the
 //! tab's grid is computed with that size, which is also the cell size its
@@ -66,9 +66,9 @@ use super::view_state::PaneSizeChange;
 /// The font sizes a frame's cell metrics were measured at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct FontSizes {
-    /// The configured base font size, to which each pane's zoom is applied.
+    /// The configured base font size, to which each tab's zoom is applied.
     pub(super) base: f32,
-    /// The active pane's effective size: the one the frame's cell metrics
+    /// The shown tab's effective size: the one the frame's cell metrics
     /// belong to.
     pub(super) active: f32,
 }
@@ -430,9 +430,9 @@ impl HiddenSizing {
     ///   the walk produces it for each such tab, so it is compared too;
     /// - which tabs and panes exist, their order and their count: the walk
     ///   must produce exactly the stored targets, no more and no fewer;
-    /// - each tab's zoom, split ratios and active pane's font size: they shape
-    ///   the targets the walk produces (a tab leaves the walk when its font
-    ///   differs, and its panes' grids move with the layout);
+    /// - each tab's zoomed pane, split ratios and font zoom: they shape the
+    ///   targets the walk produces (a tab whose font size differs gets its own
+    ///   cell size, and its panes' grids move with the layout);
     /// - each pane's last-sent grid: part of the target, so part of the compare.
     ///
     /// Anything that differs falls back to the slow path, which makes the
@@ -635,8 +635,8 @@ fn same_font_size(a: f32, b: f32) -> bool {
 /// The target of every pane in every tab but `active_tab`, and the cell size
 /// of each tab that is not measured at the shown tab's font size.
 ///
-/// A tab is drawn at its active pane's effective font size, whatever its
-/// other panes' zoom, so that is the size its cells are measured at.
+/// A tab's cells are measured at the size it is drawn at: the base size with
+/// the tab's font zoom.
 fn hidden_targets(
     tabs: &TabManager,
     active_tab: TabId,
@@ -690,9 +690,7 @@ fn for_each_hidden_target<B>(
         fonts,
     } = geometry;
     for tab in tabs.iter().filter(|tab| tab.id != active_tab) {
-        let tab_font = tab.active_pane().map_or(fonts.base, |pane| {
-            pane.view_state.effective_font_size(fonts.base)
-        });
+        let tab_font = tab.font_zoom.effective_size(fonts.base);
         let zoomed;
         let tab_metrics = if same_font_size(tab_font, fonts.active) {
             &metrics
@@ -888,11 +886,11 @@ mod tests {
         }
     }
 
-    /// The font size of a tab zoomed by [`ZOOM_DELTA`] from [`FONTS`]' base.
+    /// The font size of a tab zoomed by [`ZOOM_POINTS`] from [`FONTS`]' base.
     const ZOOMED_FONT: f32 = 28.0;
 
     /// The zoom that takes [`FONTS`]' base size to [`ZOOMED_FONT`].
-    const ZOOM_DELTA: f32 = 14.0;
+    const ZOOM_POINTS: f32 = 14.0;
 
     /// The physical cell size at [`ZOOMED_FONT`]: twice [`CELL_PX`], as the
     /// font manager would measure for a doubled size.
@@ -1431,10 +1429,10 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_pane_whose_font_size_cannot_be_measured_is_not_targeted() {
+    fn a_hidden_tab_whose_font_size_cannot_be_measured_is_not_targeted() {
         let mut f = Fixture::new(3, 8);
         // 14 + 4 is a size the test measurement does not answer for.
-        f.pane_mut(1).view_state.zoom_delta = 4.0;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, 4.0);
 
         let (all, _) = f.run_to_idle(0, central(800.0));
 
@@ -1643,14 +1641,13 @@ mod tests {
         assert_eq!(f.frame(ms + 1, central(800.0)), None);
     }
 
-    // ── a tab is measured at its active pane's zoom ───────────────────
+    // ── a tab is measured at its own font zoom ────────────────────────
 
     #[test]
-    fn a_hidden_tab_whose_active_pane_cannot_be_measured_is_not_targeted_at_all() {
+    fn a_split_hidden_tab_whose_font_size_cannot_be_measured_is_not_targeted_at_all() {
         let mut f = Fixture::new(2, 8);
         let (sibling, _) = f.split_tab(1);
-        // Tab 1's active pane is its first pane; the sibling is unzoomed.
-        f.pane_mut(1).view_state.zoom_delta = 4.0;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, 4.0);
 
         let (all, _) = f.run_to_idle(0, central(800.0));
 
@@ -1661,27 +1658,44 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_tab_whose_active_pane_is_unzoomed_is_targeted_in_full() {
+    fn a_hidden_split_tab_is_sized_at_its_zoom_whichever_pane_is_active() {
         let rect = central(800.0);
-        let mut f = Fixture::new(2, 8);
-        let (sibling, sibling_index) = f.split_tab(1);
-        // The sibling is zoomed but the tab is drawn at its active pane's
-        // size, so both panes are measured at the shown size.
-        f.pane_by_id_mut(sibling).view_state.zoom_delta = 4.0;
+        for active in [0, 1] {
+            let mut f = Fixture::new(2, 8);
+            let (sibling, sibling_index) = f.split_tab(1);
+            let panes = [f.pane_ids[1], sibling];
+            let tab = tab_mut(&mut f, 1);
+            tab.active_pane = panes[active];
+            tab.font_zoom.adjust(FONTS.base, ZOOM_POINTS);
 
-        let (all, _) = f.run_to_idle(0, rect);
+            f.frame(0, rect);
+            f.frame(1, rect);
 
-        let expected: Vec<(PaneId, PaneGrid)> =
-            tab_pane_grids(f.tabs.iter().nth(1).unwrap(), rect, &METRICS);
-        assert_eq!(expected.len(), 2);
-        for (id, grid) in expected {
-            let index = if id == sibling { sibling_index } else { 1 };
-            assert!(
-                all.contains(&(index, (grid.cols, grid.rows))),
-                "pane {id} is sized to {grid:?}"
+            let expected: Vec<(PaneId, PaneGrid)> = tab_pane_grids(
+                f.tabs.iter().nth(1).unwrap(),
+                rect,
+                &PaneGridMetrics {
+                    logical_char_w: 14.0,
+                    logical_char_h: 26.0,
+                    ..METRICS
+                },
             );
+            assert_eq!(expected.len(), 2);
+            let sent = drain_with_cells(&f);
+            for (id, grid) in expected {
+                let index = if id == sibling { sibling_index } else { 1 };
+                let of_pane: Vec<_> = sent
+                    .iter()
+                    .filter(|(i, _)| *i == index)
+                    .map(|(_, resize)| *resize)
+                    .collect();
+                assert_eq!(
+                    of_pane,
+                    vec![(grid.cols, grid.rows, ZOOMED_CELL_PX.0, ZOOMED_CELL_PX.1)],
+                    "active pane {active}, pane {id}"
+                );
+            }
         }
-        assert_eq!(all.len(), 2, "each pane is sized once");
     }
 
     // ── a hidden tab with its own font zoom is sized at its own cells ──
@@ -1710,10 +1724,10 @@ mod tests {
     }
 
     #[test]
-    fn a_zoomed_hidden_pane_is_sized_at_its_own_cells() {
+    fn a_zoomed_hidden_tab_is_sized_at_its_own_cells() {
         let rect = central(800.0);
         let mut f = Fixture::new(3, 8);
-        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
 
         f.run_to_idle(0, rect);
 
@@ -1733,7 +1747,7 @@ mod tests {
     fn a_zoomed_hidden_tab_is_sent_its_grid_and_cell_size_together() {
         let rect = central(800.0);
         let mut f = Fixture::new(2, 8);
-        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
 
         f.frame(0, rect);
         f.frame(1, rect);
@@ -1749,7 +1763,7 @@ mod tests {
     fn a_zoomed_hidden_tab_shown_for_the_first_time_is_not_resized() {
         let rect = central(800.0);
         let mut f = Fixture::new(2, 8);
-        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
         let (_, ms) = f.run_to_idle(0, rect);
         drop(drain_with_cells(&f));
 
@@ -1790,7 +1804,7 @@ mod tests {
         // measured at another size.
         let rect = central(800.0);
         let mut f = Fixture::new(2, 8);
-        f.pane_mut(0).view_state.zoom_delta = ZOOM_DELTA;
+        tab_mut(&mut f, 0).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
         let zoomed_shown = HiddenGeometry {
             central_rect: rect,
             metrics: PaneGridMetrics {
@@ -1834,7 +1848,7 @@ mod tests {
         // 7 x 13 logical, with the gutter taken off the width first.
         let rect = central(800.0);
         let mut f = Fixture::new(2, 8);
-        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
         let metrics = PaneGridMetrics {
             gutter_inset_logical: 30.0,
             ..METRICS
@@ -1861,10 +1875,10 @@ mod tests {
     }
 
     #[test]
-    fn a_zoomed_hidden_panes_changed_cell_size_is_sent_with_an_unchanged_grid() {
+    fn a_zoomed_hidden_tabs_changed_cell_size_is_sent_with_an_unchanged_grid() {
         let rect = central(800.0);
         let mut f = Fixture::new(2, 8);
-        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
         let (_, ms) = f.run_to_idle(0, rect);
         drop(drain_with_cells(&f));
 
@@ -1893,7 +1907,7 @@ mod tests {
     fn a_zoomed_hidden_tab_sends_nothing_once_sized() {
         let rect = central(800.0);
         let mut f = Fixture::new(2, 8);
-        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
         let (_, ms) = f.run_to_idle(0, rect);
         drop(drain_with_cells(&f));
 
@@ -1908,7 +1922,7 @@ mod tests {
     fn the_steady_check_holds_with_a_zoomed_hidden_tab() {
         let rect = central(800.0);
         let mut f = settled_split_tabs(rect);
-        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
         f.run_to_idle(100, rect);
         assert!(steady_check(&f, geometry_of(rect, METRICS), CELL_PX));
     }
@@ -1917,7 +1931,7 @@ mod tests {
     fn the_steady_check_fails_when_a_zoomed_hidden_tabs_cell_size_changes() {
         let rect = central(800.0);
         let mut f = Fixture::new(2, 8);
-        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
         f.run_to_idle(0, rect);
         let geometry = geometry_of(rect, METRICS);
 
@@ -1942,7 +1956,7 @@ mod tests {
     fn a_zoomed_hidden_tab_with_unusable_cells_is_not_targeted() {
         let rect = central(800.0);
         let mut f = Fixture::new(2, 8);
-        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
         let zero = |_: f32| Some((0, 0));
         let geometry = geometry_of(rect, METRICS);
         let cells = CellSizes::new(CELL_PX, 1.0, &zero);
@@ -2280,7 +2294,7 @@ mod tests {
         let mut f = Fixture::new(3, 8);
         // Tab 1 is zoomed away from the shown font size, so it is not
         // targeted. Its pane was last sent its grid at the old cell size.
-        f.pane_mut(1).view_state.zoom_delta = 4.0;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, 4.0);
         f.pane_mut(1).view_state.record_sent_size((80, 30), CELL_PX);
         let (_, ms) = f.run_to_idle(0, rect);
         frame_at_cell(&mut f, ms + 1, rect, OTHER_CELL_PX);
@@ -2289,7 +2303,7 @@ mod tests {
 
         // Unzoomed, with the cell size the same as the frame before: the pane
         // becomes a target and has never been sent this cell size.
-        f.pane_mut(1).view_state.zoom_delta = 0.0;
+        tab_mut(&mut f, 1).font_zoom.reset();
         frame_at_cell(&mut f, ms + 2, rect, OTHER_CELL_PX);
 
         assert_eq!(
@@ -2615,7 +2629,7 @@ mod tests {
         let rect = Rect::from_min_max(point(0.0, 0.0), point(1000.0, 596.0));
         let mut f = Fixture::new(2, 8);
         f.split_tab(1);
-        f.pane_mut(1).view_state.zoom_delta = ZOOM_DELTA;
+        tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
 
         size_at(&mut f, 0, rect, BARS);
         size_at(&mut f, 1, rect, BARS);
@@ -2878,8 +2892,8 @@ mod tests {
                 let id = f.pane_ids[1];
                 tab_mut(f, 1).zoomed_pane = Some(id);
             }),
-            ("a hidden tab's active pane font zoom", |f| {
-                f.pane_mut(1).view_state.zoom_delta = 4.0;
+            ("a hidden tab's font zoom", |f| {
+                tab_mut(f, 1).font_zoom.adjust(FONTS.base, 4.0);
             }),
             ("a hidden pane's last-sent grid", |f| {
                 f.pane_mut(4).view_state.last_sent_size = (0, 0);

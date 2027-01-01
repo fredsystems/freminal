@@ -29,7 +29,7 @@ and plan document maintenance rules.
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–278                                                                       | In progress |
+| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–279, 281, 282, 284–288                                                    | In progress |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                                                            | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
@@ -212,7 +212,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 79  | Theme Preview + Color Picker                | `PLAN_VERSION_140.md` (Task 79)               | Complete    | Tasks 260, 261                |
 | 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Complete    | Task 78                       |
 | 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Complete    | None (re-scoped, R140.1)      |
-| 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | In progress | Tasks 260, 261                |
+| 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Complete    | Tasks 260, 261                |
 | 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | Complete    | Task 260                      |
 | 83a | Expanded Auto-Detection                     | (dropped)                                     | Dropped     | —                             |
 | 84  | Event Hook API (Lua)                        | `PLAN_VERSION_200.md` (Task 84)               | Stub        | v0.19.0 (all features)        |
@@ -386,16 +386,25 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | Complete    | Task 83 (found it)            |
 | 267 | A Covered Dialog Still Answers Keys         | `PLAN_VERSION_140.md` (Task 267)              | Complete    | Task 83 (found it)            |
 | 268 | URL Detection Cost and Caps                 | `PLAN_VERSION_140.md` (Task 268)              | Complete    | None (from the 83a audit)     |
-| 269 | Fuzz the Consumers of Stored State          | `PLAN_VERSION_140.md` (Task 269)              | In progress | None (from Task 268)          |
+| 269 | Fuzz the Consumers of Stored State          | `PLAN_VERSION_140.md` (Task 269)              | Complete    | None (from Task 268)          |
 | 270 | OSC 8 Link Hashing and Comparison           | `PLAN_VERSION_140.md` (Task 270)              | Complete    | None (from Task 269)          |
 | 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | Complete    | 142, 195, 207, 213; from 269  |
 | 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | Complete    | Lands in Task 270 (R270.5)    |
 | 273 | Held-Writer Recording Test Hang (macOS)     | `PLAN_VERSION_140.md` (Task 273)              | Complete    | Task 259 (its tests)          |
 | 274 | A Time Limit for a Batch of Output          | `PLAN_VERSION_140.md` (Task 274)              | Complete    | None (from Task 271)          |
-| 275 | Pane Freeze When a Program Ends in a Flood  | `PLAN_VERSION_140.md` (Task 275)              | In progress | Task 274                      |
+| 275 | Pane Freeze When a Program Ends in a Flood  | `PLAN_VERSION_140.md` (Task 275)              | Complete    | Task 274                      |
 | 276 | Copy and Resize of Compressed Scrollback    | `PLAN_VERSION_140.md` (Task 276)              | Stub        | Task 269 (its scaling tests)  |
 | 277 | Documentation Filter for `xtask-check`      | `PLAN_VERSION_140.md` (Task 277)              | Complete    | None (from the PCC audit)     |
-| 278 | Build Script Churn and `vergen`             | `PLAN_VERSION_140.md` (Task 278)              | In progress | None (absorbs B.145)          |
+| 278 | Build Script Churn and `vergen`             | `PLAN_VERSION_140.md` (Task 278)              | Complete    | None (absorbs B.145)          |
+| 279 | Docs-Only PRs Skip the Clippy Hook          | `PLAN_VERSION_140.md` (Task 279)              | Complete    | None (from the PCC audit)     |
+| 280 | Dependency Bump Round                       | `PLAN_VERSION_140.md` (Task 280)              | Planned     | None                          |
+| 281 | A Shortcut Replaces the Default             | `PLAN_VERSION_140.md` (Task 281)              | Complete    | None (was B.147)              |
+| 282 | Font Zoom Belongs to the Tab                | `PLAN_VERSION_140.md` (Task 282)              | Complete    | None (found in validation)    |
+| 284 | Search Bar Border Left Behind               | `PLAN_VERSION_140.md` (Task 284)              | Complete    | None; before the rest of 262  |
+| 285 | Patched Versions on Advisories              | `PLAN_VERSION_140.md` (Task 285)              | Complete    | None                          |
+| 286 | Prune Superseded Build Units                | `PLAN_VERSION_140.md` (Task 286)              | Stub        | None (maintainer, 2026-12-31) |
+| 287 | A Commit Hook for the Spelling Gate         | `PLAN_VERSION_140.md` (Task 287)              | Complete    | None (from Task 285)          |
+| 288 | The Markdown Gate CI Does Not Run           | `PLAN_VERSION_140.md` (Task 288)              | Complete    | None (from Task 287)          |
 
 ---
 
@@ -1141,7 +1150,7 @@ Update this section as tasks complete:
 | 266  | 2026-12-30 | 2026-12-30 | 266.1-266.6, C1-C5 (C2 B.133), R266.1-R266.14; B.132, B.134; closes B.127; PR #770 (`3fd3ae8f`)           |
 | 267  | 2026-12-30 | 2026-12-30 | 267.1-267.3, C1-C4 (C3 B.135), R267.1-R267.4; two review passes; PR #770 (`3fd3ae8f`)                     |
 | 268  | 2026-12-30 | 2026-12-30 | linear URL detection, caps; C1-C6 (C2 with Task 270), R268.1-R268.6; GHSA-6g2j-m943-5mcq; PR #769         |
-| 269  | 2026-12-30 |            | work counted, not timed; shaping, search, margins; 26 dead seeds; C1-C11, R269.1-R269.8 (C9 B.146)        |
+| 269  | 2026-12-30 | 2026-12-31 | work counted, not timed; shaping, search, margins; 26 dead seeds; C1-C11, R269.1-R269.8; PR #791          |
 | 270  | 2026-12-30 | 2026-12-30 | OSC 8 link hashing and comparison; R270.1-R270.14; two advisories; absorbs 272; PR #772 (`a9989c77`)      |
 | 271  | 2026-12-30 | 2026-12-30 | margin cells moved, not copied; 0.46 ms to 5 us per line feed; R271.1-R271.6; PR #774 (`a1987678`)        |
 | 272  | 2026-12-30 | 2026-12-30 | landed inside Task 270 (R270.5); caps alone were not enough for scrollback memory; PR #772 (`a9989c77`)   |
@@ -1149,11 +1158,18 @@ Update this section as tasks complete:
 | 274  | 2026-12-30 | 2026-12-30 | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1 B.141, C2 Task 275; PR #776     |
 | 208  | 2026-12-31 | 2026-12-31 | cache live; closure 2,516 -> 145 MB; first push + 12 s install check; PRs #784, #786                      |
 | 80   | 2026-12-30 | 2026-12-31 | 80.1-80.5, C1-C2, R80.1-R80.15; a mode per pane, by preset or toggle; PR #779 (`91ddb587`)                |
-| 82   | 2026-12-31 |            | hints mode; R82.1-R82.10 ruled at recon; detectors first, fuzz target after Task 269                      |
-| 275  | 2026-12-31 |            | freeze measured at 22.3-33.6 s before any fix; R275.2-R275.5; absorbs 274.C1                              |
+| 82   | 2026-12-31 | 2027-01-01 | hints mode, five review rounds R1-R31; links show the address first; PR #821                              |
+| 275  | 2026-12-31 | 2026-12-31 | freeze 33.3 s -> 0.13 s, drain unchanged (R275.3); R275.1-R275.6, C1-C2; PR #794 (`72f92150`)             |
 | 277  | 2026-12-31 | 2026-12-31 | docs excluded from the whole-workspace hook; R277.1-R277.5; 277.C2 accepted; PR #784                      |
-| 278  | 2026-12-31 |            | vergen emits four groups, only GIT_DESCRIBE is read; CPU_FREQUENCY varies; absorbs B.145                  |
+| 278  | 2026-12-31 | 2026-12-31 | vergen removed; a fetch rebuilds nothing; B.145 refuted; PR #789 (`8c0e2852`)                             |
+| 279  | 2026-12-31 | 2026-12-31 | docs-only PRs skip the clippy hook, guarded; six deliberate breaks fail; PR #790 (`c54dff96`)             |
 | 262  | 2026-12-31 |            | 262.1 (Settings chrome font, R261.9, R79.4) ahead of the rest, which waits on rulings; Q262.1, C1         |
+| 281  | 2026-12-31 | 2027-01-01 | a configured shortcut replaces the default instead of adding to it; closes B.147; PR #800                 |
+| 282  | 2026-12-31 | 2027-01-01 | one zoom per tab; a focus change resizes nothing, a split keeps the zoom; PR #817                         |
+| 284  | 2026-12-31 | 2027-01-01 | two faults: top and left edges never damaged; a resize misplaced; R284.1-R284.4; PR #801                  |
+| 285  | 2026-12-31 | 2027-01-01 | a release sets `patched_versions` on the advisories it fixes; 285.4 unrun live; PR #818                   |
+| 287  | 2027-01-01 | 2027-01-01 | a typos commit hook beside codespell; the whole tree, no filenames; PR #823                               |
+| 288  | 2027-01-01 | 2027-01-01 | CI runs the repository markdown config, and so does the hook; MD060 back; PR #823                         |
 
 ---
 
@@ -1165,7 +1181,7 @@ Update this section as tasks complete:
 - `Documents/FREC_FORMAT.md` — FREC v2 recording format reference
 - `Documents/LAYOUT_FORMAT.md` — Saved layout TOML format reference
 - `Documents/DECOUPLING_FRAMEWORK.md` — decision record for the egui main-window rewrite question (reopened, leaning against); not a plan document and not tracked in this file
-- `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (activated 2026-12-26; Tasks 78–83, 96, 258–265)
+- `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (activated 2026-12-26; its tasks are in the Version Roadmap table)
 - `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stub, Task 86)
 - `Documents/PLAN_VERSION_160.md` — v0.16.0 "Reach & Credibility" (stubs, Tasks 18, 88, 89, 91, 93)
 - `Documents/PLAN_VERSION_170.md` — v0.17.0 "Status Bar" (stub, Task 85)

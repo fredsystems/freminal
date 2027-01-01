@@ -74,7 +74,7 @@ use freminal_terminal_emulator::recording::{EventPayload, RecordingContext};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_terminal_emulator::terminal_handler::InputReportingReset;
 use freminal_windowing::{KeyOrigin, KeyRecord, KeyTransition, SideModifiers};
-use winit::keyboard::{Key, PhysicalKey};
+use winit::keyboard::{Key, NamedKey, PhysicalKey};
 
 use crate::gui::panes::{PaneId, PaneInputGate, PaneLife};
 use crate::gui::tabs::Tab;
@@ -83,7 +83,7 @@ use super::alt_text::HostPlatform;
 use super::held_keys::{HandedOnPress, HeldKeys, KeyAdmission};
 use super::input::{egui_key_to_binding_key, egui_mods_to_binding_mods, payload_bytes};
 use super::key_event_builder::{build_key_event, build_key_event_from_egui, build_pure_text_event};
-use super::key_identity::KeyIdentityTable;
+use super::key_identity::{KeyIdentity, KeyIdentityTable};
 use super::keyboard_handoff::{HandedOn, KeyReading};
 
 /// What the keyboard path did with one event.
@@ -231,7 +231,7 @@ impl KeyInput<'_> {
                 .events_of_record(record_index)
                 .filter_map(|i| events.get(i))
         };
-        let bound = own().find_map(|event| self.bound_action(event));
+        let bound = own().find_map(|event| self.bound_action(event, Some(record)));
         let text = own().find_map(|event| match event {
             Event::Text(text) => Some(text.as_str()),
             _ => None,
@@ -259,9 +259,11 @@ impl KeyInput<'_> {
             return KeyOutcome::Dropped;
         }
         if record.transition == KeyTransition::Press {
-            let bound = identities
-                .events_of_record(record_index)
-                .find_map(|i| self.events.get(i).and_then(|e| self.bound_action(e)));
+            let bound = identities.events_of_record(record_index).find_map(|i| {
+                self.events
+                    .get(i)
+                    .and_then(|e| self.bound_action(e, Some(record)))
+            });
             if let Some(action) = bound {
                 self.held_keys.bind(record.physical_key);
                 return KeyOutcome::Bound(action);
@@ -335,7 +337,7 @@ impl KeyInput<'_> {
 
     /// An event with no record: bound, or described from egui's own data.
     fn handle_unrecorded(&mut self, index: usize, event: &Event) -> KeyOutcome {
-        if let Some(action) = self.bound_action(event) {
+        if let Some(action) = self.bound_action(event, None) {
             return KeyOutcome::Bound(action);
         }
         build_key_event_from_egui(event, self.identities.sides_at(index))
@@ -344,9 +346,9 @@ impl KeyInput<'_> {
             })
     }
 
-    /// The action the binding map has for a key press, or for the copy
-    /// event egui-winit makes of Ctrl+C and Ctrl+Shift+C.
-    fn bound_action(&self, event: &Event) -> Option<KeyAction> {
+    /// The action the binding map has for a key press, or for the copy or cut
+    /// event egui-winit makes of a clipboard shortcut.
+    fn bound_action(&self, event: &Event, record: Option<&KeyRecord>) -> Option<KeyAction> {
         let combo = match event {
             Event::Key {
                 key,
@@ -357,14 +359,8 @@ impl KeyInput<'_> {
                 egui_key_to_binding_key(*key)?,
                 egui_mods_to_binding_mods(*modifiers),
             ),
-            Event::Copy => KeyCombo::new(
-                BindingKey::C,
-                BindingModifiers {
-                    ctrl: true,
-                    shift: self.frame_modifiers.shift,
-                    alt: false,
-                },
-            ),
+            Event::Copy => clipboard_combo(BindingKey::C, record, self.frame_modifiers)?,
+            Event::Cut => clipboard_combo(BindingKey::X, record, self.frame_modifiers)?,
             _ => return None,
         };
         let action = self.binding_map.lookup(&combo)?;
@@ -619,6 +615,57 @@ pub fn broadcast_targets(tab: &Tab) -> Vec<(PaneId, BroadcastTarget)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The combo behind a copy or cut event, which names no key. egui-winit makes
+/// one of Ctrl+`letter`, and on Windows also of Ctrl+Insert (copy) and
+/// Shift+Delete (cut) with anything else held, so the record says which was
+/// pressed.
+///
+/// `None` for the keyboard's own Copy and Cut keys: no shortcut names them.
+const fn clipboard_combo(
+    letter: BindingKey,
+    record: Option<&KeyRecord>,
+    held: Modifiers,
+) -> Option<KeyCombo> {
+    if let Some(record) = record {
+        let key = match record.logical_key {
+            Key::Named(NamedKey::Copy | NamedKey::Cut) => return None,
+            Key::Named(NamedKey::Insert) => Some(BindingKey::Insert),
+            Key::Named(NamedKey::Delete) => Some(BindingKey::Delete),
+            _ => None,
+        };
+        if let Some(key) = key {
+            return Some(KeyCombo::new(
+                key,
+                BindingModifiers {
+                    ctrl: record.sides.control.is_held(),
+                    shift: record.sides.shift.is_held(),
+                    alt: record.sides.alt.is_held(),
+                },
+            ));
+        }
+    }
+    Some(KeyCombo::new(
+        letter,
+        BindingModifiers {
+            ctrl: true,
+            shift: held.shift,
+            alt: false,
+        },
+    ))
+}
+
+impl KeyIdentity {
+    /// The shortcut behind the copy or cut event this key made, by the rule
+    /// the terminal looks it up with.
+    pub(in crate::gui) const fn clipboard_combo(
+        &self,
+        letter: BindingKey,
+        held: Modifiers,
+    ) -> Option<KeyCombo> {
+        clipboard_combo(letter, Some(self.record()), held)
+    }
 }
 
 /// Emit the keyboard-input recording event for `encoded`, named after what the
@@ -1089,6 +1136,320 @@ mod tests {
         let (outcomes, sent) = harness.run();
         assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::Copy)]);
         assert_eq!(sent, Vec::<Vec<u8>>::new());
+    }
+
+    /// The bindings of a config file with `text` in it, built as the app
+    /// builds them.
+    fn configured(text: &str) -> BindingMap {
+        freminal_common::config::Config::from_toml_str(text)
+            .expect("config loads")
+            .build_binding_map()
+            .expect("binding map")
+    }
+
+    fn ctrl_shift_sides() -> SideModifiers {
+        SideModifiers {
+            control: ModifierSide::Left,
+            shift: ModifierSide::Left,
+            ..SideModifiers::default()
+        }
+    }
+
+    const CTRL_SHIFT: Modifiers = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::NONE
+    };
+
+    #[test]
+    fn a_moved_shortcut_gives_its_default_back_to_the_program() {
+        let map = configured("[keybindings]\nnew_tab = \"Ctrl+Alt+F12\"\n");
+
+        let t = record(
+            KeyCode::KeyT,
+            "t",
+            None,
+            ctrl_shift_sides(),
+            EmittedEvents {
+                key: Some(index(0)),
+                ..EmittedEvents::default()
+            },
+        );
+        let mut harness = Harness::new(vec![key_event(egui::Key::T, true, CTRL_SHIFT)], vec![t])
+            .bound(map.clone());
+        let (outcomes, sent) = harness.run();
+        assert_eq!(outcomes, vec![KeyOutcome::Sent]);
+        // The legacy form of a Ctrl+Shift letter.
+        assert_eq!(sent, vec![b"\x1b[116;6u".to_vec()]);
+
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::NONE
+        };
+        let mut harness =
+            Harness::new(vec![key_event(egui::Key::F12, true, ctrl_alt)], vec![]).bound(map);
+        assert_eq!(harness.run().0, vec![KeyOutcome::Bound(KeyAction::NewTab)]);
+    }
+
+    /// Ctrl+Shift+C reaches the path as a key event, and a copy event with
+    /// Shift held takes its own way to the binding map.
+    #[test]
+    fn a_moved_copy_shortcut_lets_ctrl_shift_c_reach_the_program() {
+        let map = configured("[keybindings]\ncopy = \"Ctrl+Alt+F12\"\n");
+        let as_key = (
+            key_event(egui::Key::C, true, CTRL_SHIFT),
+            EmittedEvents {
+                key: Some(index(0)),
+                ..EmittedEvents::default()
+            },
+        );
+        let as_copy = (
+            Event::Copy,
+            EmittedEvents {
+                clipboard: Some((ClipboardEvent::Copy, index(0))),
+                ..EmittedEvents::default()
+            },
+        );
+        // With no kitty flags, and with "disambiguate escape codes".
+        for flags in [0, 1] {
+            for (event, emitted) in [as_key.clone(), as_copy.clone()] {
+                let c = record(KeyCode::KeyC, "c", None, ctrl_shift_sides(), emitted);
+                let mut harness = Harness::new(vec![event.clone()], vec![c])
+                    .flags(flags)
+                    .bound(map.clone());
+                harness.frame_modifiers = CTRL_SHIFT;
+                let (outcomes, sent) = harness.run();
+                assert_eq!(outcomes, vec![KeyOutcome::Sent], "flags {flags} {event:?}");
+                assert_eq!(
+                    sent,
+                    vec![b"\x1b[99;6u".to_vec()],
+                    "flags {flags} {event:?}"
+                );
+            }
+        }
+    }
+
+    /// A copy or cut event at the only event of a record for `key`, the named
+    /// key or the letter pressed with `sides`.
+    fn clipboard_press(
+        clipboard: ClipboardEvent,
+        key: WinitKey,
+        sides: SideModifiers,
+        map: BindingMap,
+    ) -> (Vec<KeyOutcome>, Vec<Vec<u8>>) {
+        let (event, code) = match clipboard {
+            ClipboardEvent::Copy => (Event::Copy, KeyCode::KeyC),
+            _ => (Event::Cut, KeyCode::KeyX),
+        };
+        let code = match key {
+            WinitKey::Named(NamedKey::Insert) => KeyCode::Insert,
+            WinitKey::Named(NamedKey::Delete) => KeyCode::Delete,
+            _ => code,
+        };
+        let emitted = EmittedEvents {
+            clipboard: Some((clipboard, index(0))),
+            ..EmittedEvents::default()
+        };
+        let mut pressed = record(code, "x", None, sides, emitted);
+        pressed.logical_key = key.clone();
+        pressed.key_without_modifiers = key;
+        let mut harness = Harness::new(vec![event], vec![pressed]).bound(map);
+        harness.frame_modifiers = Modifiers {
+            ctrl: sides.control.is_held(),
+            shift: sides.shift.is_held(),
+            ..Modifiers::NONE
+        };
+        harness.run()
+    }
+
+    fn letter(c: &str) -> WinitKey {
+        WinitKey::Character(SmolStr::new(c))
+    }
+
+    fn ctrl_only() -> SideModifiers {
+        SideModifiers {
+            control: ModifierSide::Left,
+            ..SideModifiers::default()
+        }
+    }
+
+    fn shift_only() -> SideModifiers {
+        SideModifiers {
+            shift: ModifierSide::Left,
+            ..SideModifiers::default()
+        }
+    }
+
+    /// macOS Cmd+Shift+V, as it arrives once the windowing layer hands it on.
+    fn cmd_shift_v(map: BindingMap) -> (Vec<KeyOutcome>, Vec<Vec<u8>>) {
+        let held = Modifiers {
+            mac_cmd: true,
+            command: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let sides = SideModifiers {
+            super_key: ModifierSide::Left,
+            shift: ModifierSide::Left,
+            ..SideModifiers::default()
+        };
+        let emitted = EmittedEvents {
+            key: Some(index(0)),
+            ..EmittedEvents::default()
+        };
+        let pressed = record(KeyCode::KeyV, "v", None, sides, emitted);
+        let mut harness = Harness::new(vec![key_event(egui::Key::V, true, held)], vec![pressed])
+            .flags(1)
+            .bound(map);
+        harness.frame_modifiers = held;
+        harness.run()
+    }
+
+    #[test]
+    fn cmd_shift_v_is_the_default_paste_binding() {
+        let (outcomes, sent) = cmd_shift_v(BindingMap::default());
+        assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::Paste)]);
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn cmd_shift_v_reaches_the_program_once_paste_has_moved() {
+        let (outcomes, sent) = cmd_shift_v(configured("[keybindings]\npaste = \"Ctrl+Alt+F12\"\n"));
+        assert_eq!(outcomes, vec![KeyOutcome::Sent]);
+        // Kitty's encoding of Super+Shift+V.
+        assert_eq!(sent, vec![b"\x1b[118;10u".to_vec()]);
+    }
+
+    /// Cmd+V and Shift+Insert, handed on as key events.
+    #[test]
+    fn an_action_on_a_paste_key_runs_when_the_key_is_handed_on() {
+        let map = configured("[keybindings]\nnew_tab = \"Ctrl+V\"\nclose_tab = \"Shift+Insert\"\n");
+        let cmd = Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        for (event, action) in [
+            (key_event(egui::Key::V, true, cmd), KeyAction::NewTab),
+            (
+                key_event(egui::Key::Insert, true, Modifiers::SHIFT),
+                KeyAction::CloseTab,
+            ),
+        ] {
+            let mut harness = Harness::new(vec![event], vec![]).bound(map.clone());
+            let (outcomes, sent) = harness.run();
+            assert_eq!(outcomes, vec![KeyOutcome::Bound(action)]);
+            assert_eq!(sent, Vec::<Vec<u8>>::new());
+        }
+    }
+
+    #[test]
+    fn a_bound_ctrl_x_is_the_action_and_sends_nothing() {
+        let map = configured("[keybindings]\nnew_tab = \"Ctrl+X\"\n");
+        let (outcomes, sent) = clipboard_press(ClipboardEvent::Cut, letter("x"), ctrl_only(), map);
+        assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::NewTab)]);
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn an_unbound_ctrl_x_is_sent_as_before() {
+        let (outcomes, sent) = clipboard_press(
+            ClipboardEvent::Cut,
+            letter("x"),
+            ctrl_only(),
+            BindingMap::default(),
+        );
+        assert_eq!(outcomes, vec![KeyOutcome::Sent]);
+        assert_eq!(sent, vec![b"\x18".to_vec()]);
+    }
+
+    /// Windows makes a cut event of Shift+Delete, whatever else is held.
+    #[test]
+    fn a_cut_of_ctrl_shift_delete_runs_its_default_action() {
+        let (outcomes, sent) = clipboard_press(
+            ClipboardEvent::Cut,
+            WinitKey::Named(NamedKey::Delete),
+            ctrl_shift_sides(),
+            BindingMap::default(),
+        );
+        assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::ResetTerminal)]);
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+    }
+
+    /// Windows makes a copy event of Ctrl+Insert.
+    #[test]
+    fn a_copy_of_ctrl_insert_is_looked_up_as_ctrl_insert() {
+        let map = configured("[keybindings]\nnew_tab = \"Ctrl+Insert\"\nclose_tab = \"Ctrl+C\"\n");
+        let (outcomes, sent) = clipboard_press(
+            ClipboardEvent::Copy,
+            WinitKey::Named(NamedKey::Insert),
+            ctrl_only(),
+            map,
+        );
+        assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::NewTab)]);
+        assert_eq!(sent, Vec::<Vec<u8>>::new());
+    }
+
+    /// No shortcut names the keyboard's Copy and Cut keys, so they run none,
+    /// and they send what they send with nothing bound.
+    #[test]
+    fn the_copy_and_cut_keys_run_no_ctrl_c_or_ctrl_x_shortcut() {
+        let map = configured("[keybindings]\nnew_tab = \"Ctrl+C\"\nclose_tab = \"Ctrl+X\"\n");
+        for (clipboard, key) in [
+            (ClipboardEvent::Copy, NamedKey::Copy),
+            (ClipboardEvent::Cut, NamedKey::Cut),
+        ] {
+            let press = |map: BindingMap| {
+                clipboard_press(
+                    clipboard,
+                    WinitKey::Named(key),
+                    SideModifiers::default(),
+                    map,
+                )
+            };
+            let bound = press(map.clone());
+            assert!(
+                !bound.0.iter().any(|o| matches!(o, KeyOutcome::Bound(_))),
+                "{key:?} {bound:?}"
+            );
+            assert_eq!(bound, press(BindingMap::empty()), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn an_unbound_shift_delete_is_sent_as_the_key_it_is() {
+        let (outcomes, sent) = clipboard_press(
+            ClipboardEvent::Cut,
+            WinitKey::Named(NamedKey::Delete),
+            shift_only(),
+            BindingMap::default(),
+        );
+        assert_eq!(outcomes, vec![KeyOutcome::Sent]);
+        assert_eq!(sent, vec![b"\x1b[3;2~".to_vec()]);
+    }
+
+    #[test]
+    fn a_default_listed_beside_another_key_is_kept() {
+        let ctrl_alt = Modifiers {
+            ctrl: true,
+            alt: true,
+            ..Modifiers::NONE
+        };
+        let both = configured("[keybindings]\nnew_tab = [\"Ctrl+Shift+T\", \"Ctrl+Alt+F12\"]\n");
+        let second = configured("[keybindings]\nnew_tab = [\"Ctrl+Alt+F12\"]\n");
+        let bound = KeyOutcome::Bound(KeyAction::NewTab);
+
+        for (map, default_outcome) in [(both, bound), (second, KeyOutcome::Sent)] {
+            for (key, modifiers, outcome) in [
+                (egui::Key::T, CTRL_SHIFT, default_outcome),
+                (egui::Key::F12, ctrl_alt, bound),
+            ] {
+                let mut harness =
+                    Harness::new(vec![key_event(key, true, modifiers)], vec![]).bound(map.clone());
+                assert_eq!(harness.run().0, vec![outcome], "{key:?}");
+            }
+        }
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! This crate is **not** production code. `anyhow`/`color-eyre` are
 //! acceptable here.
 
+mod advisories;
 mod changelog;
 mod fuzz;
 mod published_text;
@@ -237,7 +238,7 @@ enum Command {
     /// Lightweight pre-commit check (test + machete)
     ///
     /// Runs only the checks that are NOT already covered by separate
-    /// pre-commit hooks (clippy, rustfmt, codespell, markdownlint, prettier).
+    /// pre-commit hooks (clippy, rustfmt, codespell, typos, markdownlint, prettier).
     /// Use this instead of `ci` in the pre-commit hook for faster commits.
     #[command(visible_alias = "pc")]
     Precommit,
@@ -433,6 +434,17 @@ enum Command {
         action: changelog::ChangelogAction,
     },
 
+    /// Compare the changelog with the security advisories on GitHub
+    ///
+    /// The version files say which advisories each release fixes, in the
+    /// `advisories` of an entry, and which published ones it does not, in
+    /// `unfixed_advisories`. Only `apply` changes anything on GitHub.
+    Advisories {
+        /// What to do with the advisories.
+        #[command(subcommand)]
+        action: advisories::AdvisoriesAction,
+    },
+
     /// Work with the escape-sequence reference (`docs/vt/`)
     ///
     /// Sources, one file per sequence and the concept pages are structured
@@ -519,6 +531,7 @@ impl Command {
             Self::FuzzTriage(args) => fuzz::fuzz_triage(&args),
             Self::FuzzIssueBody(args) => fuzz::fuzz_issue_body(&args),
             Self::Changelog { action } => changelog::run(action),
+            Self::Advisories { action } => advisories::run(&action),
             Self::Vt { action } => vt::run(&action),
             Self::SiteData(args) => site_data::run(&args),
         }
@@ -1112,7 +1125,7 @@ fn test_default_features() -> Result<()> {
 /// Lightweight pre-commit check.
 ///
 /// The separate pre-commit hooks already cover clippy, rustfmt, codespell,
-/// markdownlint, and prettier.  This subcommand runs only the checks that
+/// typos, markdownlint, and prettier.  This subcommand runs only the checks that
 /// those hooks do NOT cover:
 ///
 /// 1. `changelog check` — the changelog sources and `CHANGELOG.md` (fast).
@@ -1124,8 +1137,7 @@ fn test_default_features() -> Result<()> {
 /// Skipped (handled by other hooks or too slow for pre-commit):
 /// - clippy (separate hook)
 /// - rustfmt (separate hook)
-/// - codespell (separate hook). typos is not a hook: it runs only in
-///   `lint` / `lint-typos`, and so in `ci`
+/// - codespell and typos (separate hooks)
 /// - markdownlint (separate hook)
 /// - `lint_docs` / docs-rs (slow, CI-only)
 /// - cargo-deny (slow, CI-only)

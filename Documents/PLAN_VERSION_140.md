@@ -91,7 +91,7 @@ in this version is withheld pending the maintainer's approval.
 | 79  | Theme Preview + Colour Picker        | Medium | Complete      | Tasks 260, 261        |
 | 80  | Font Ligatures Per-Profile Toggle    | Small  | Complete      | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
-| 82  | Quick-Select / Hints Mode            | Medium | In progress   | Tasks 260, 261        |
+| 82  | Quick-Select / Hints Mode            | Medium | Complete      | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Complete      | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
@@ -103,18 +103,26 @@ in this version is withheld pending the maintainer's approval.
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Complete      | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | Complete      | Task 83 (found it)    |
 | 268 | URL Detection Cost and Caps          | Medium | Complete      | None (security fix)   |
-| 269 | Fuzz the Consumers of Stored State   | Medium | In progress   | None                  |
+| 269 | Fuzz the Consumers of Stored State   | Medium | Complete      | None                  |
 | 270 | OSC 8 Link Hashing and Comparison    | Medium | Complete      | None (from Task 269)  |
 | 272 | OSC 8 Link Memory in Scrollback      | Small  | Complete      | Lands in Task 270     |
 | 271 | Line Feed With Left/Right Margins    | Small  | Complete      | 142, 195, 207, 213    |
 | 273 | Held-Writer Recording Test Hang      | Small  | Complete      | Task 259 (its tests)  |
 | 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
-| 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
+| 275 | Pane Freeze When a Program Ends      | Medium | Complete      | Task 274              |
 | 276 | Copy and Resize Packed Scrollback    | Small  | Stub          | Task 269 (its tests)  |
 | 208 | Nix Binary Cache (Cachix)            | Medium | Complete      | None                  |
 | 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
-| 278 | Build Script Churn and `vergen`      | Medium | In progress   | None                  |
-| 279 | The Right Checks for the Change      | Small  | In progress   | None (from Task 277)  |
+| 278 | Build Script Churn and `vergen`      | Medium | Complete      | None                  |
+| 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
+| 280 | Dependency Bump Round                | Medium | Planned       | None                  |
+| 281 | A Shortcut Replaces the Default      | Small  | Complete      | None (was B.147)      |
+| 282 | Font Zoom Belongs to the Tab         | Small  | Complete      | None                  |
+| 284 | Search Bar Border Left Behind        | Small  | Complete      | None; before 262      |
+| 285 | Patched Versions on Advisories       | Medium | Complete      | None                  |
+| 286 | Prune Superseded Build Units         | Medium | Stub          | None                  |
+| 287 | A Commit Hook for the Spelling Gate  | Small  | Complete      | None (from 285)       |
+| 288 | The Markdown Gate CI Does Not Run    | Small  | Complete      | None (from 287)       |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -3722,52 +3730,585 @@ Neither excluded feature is needed: rows are still searched one at a time, in on
 Absorbs `FUTURE_PLANS.md` B.3. A keybinding enters hints mode, every detected pattern is labelled
 with a two-letter tag, and typing the tag copies or opens the target.
 
-What recon established:
+### Task 82 activation pass: corrections to the recon
 
-- **Only URLs are detected today** — `(?-u)(?:https?://|file://|ftp://|mailto:)[^\s\x00-\x1f\x7f]+`
-  (`url_detect.rs:87`), with right-to-left trailing-punctuation trimming and bracket balancing
-  (`:175-199`). Nothing detects file paths, git hashes, IPs or numbers.
-- Detection runs on the **PTY thread inside flatten**, cached per row in `RowCacheEntry`
-  (`flatten.rs:2748`, `:2761`), and only over the visible window — scrollback is never scanned.
-  There is **no cap** on match count or match length.
-- **Matches are neither `RowNumber`s nor screen coordinates.** They are flat character-index
-  ranges in one snapshot's `visible_chars`, carried as `FormatTag.url` with `url_tag_indices`
-  (`snapshot.rs:254`, `:420`). So a hints mode scoped to the visible window has no row-addressing
-  problem at all — but it also cannot ride on `FormatTag.url` for non-URL patterns, because that
-  field means "this is a link".
-- **The open path is already well gated.** `classify_link` (`link_open.rs:148`) is pure and
-  refuses everything but `http`, `https`, `ftp`, a restricted `mailto`, and `file:` under strict
-  rules: empty or `localhost` host, absolute path, no UNC forms, and a refusal for ~60
-  `LAUNCHER_EXTENSIONS` after percent-decoding and stripping trailing dots, spaces and NTFS
-  stream suffixes. `decide_open` adds a unix execute-bit `stat` on a worker thread so a hung mount
-  cannot stall the GUI. Every hint-opened target goes through this, so hints inherit Ctrl+click's
-  gates.
-- **No `[security]` option gates link opening** — the allow-list is hardcoded, and the module
-  notes that confirmation for other schemes awaits the shared consent prompt (Task 133), which is
-  not wired to links. The eight existing `[security]` options cover clipboard, kitty file
-  transfer, window ops and the password indicator; none covers opening files or running commands.
-- **There is no `$EDITOR` path anywhere in the codebase.**
-- Detection has no fuzz target (`terminal_state.rs` reaches it only indirectly through
-  `build_snapshot`), and `classify_link` is not directly fuzzed.
+Read against `91ddb587`; nothing was run. The recon that stood here was wrong or out of date in six
+places:
 
-Reuses: the URL regex and snapshot data as-is, `link_open::open_link` for opening,
-`WindowHandle::set_clipboard_text(SelectionKind, String)` (`freminal-windowing/src/lib.rs:1095`)
-for copying with a PRIMARY/CLIPBOARD choice, and Task 260's overlay seam. Builds new: detectors
-for the other pattern kinds, a label allocator and typed-key state machine, and glyph-drawing for
-the labels — the search highlight paints background rects only.
+- **There is a row-addressing problem.** One snapshot has none, as the recon said, but the mode stays
+  open across many. If output scrolls while a tag is being typed, an index from the first snapshot names
+  other text. Targets are therefore held by `RowNumber` (`R82.3`).
+- **Hints do not inherit all of Ctrl+click's protection.** `classify_link` gates the scheme. It cannot
+  tell the user that an OSC 8 link's text says one thing and its address another. Hovering shows the
+  address and a hint does not (`R82.5`).
+- **File paths were in two places.** B.3 lists them, and "Not activated" forbids folding Task 83a's
+  detection into this task (`R82.2`).
+- **`268.C4` is scheduled, not fixed.** A detected URL cut off by the window's bottom edge carries a
+  shortened address.
+- **URL detection does have caps.** The recon said that match length and count had none. Task 268 added
+  8,192 bytes for a URL, 8,192 for a row and 65,536 for a wrapped line.
+- **Copying has a simpler route than the one named.** The right-click menu's Copy URL uses egui's
+  `copy_text` and reports `CopyNotice::Copied`. Hints do the same, so `set_clipboard_text` is not needed.
 
-Open for the lead (`Q82.x`): which thread the new detectors run on, and whether they run on demand
-at hints entry (GUI-side over `visible_chars`, costing nothing per frame) or per flatten; the
-pattern registry (built-in versus user regex, which would be a second user-regex trust surface);
-the label alphabet; and the action per pattern kind. **An action beyond "copy" or "open a URL" —
-opening a file in an editor, running a command — needs a `[security]` option, a trust-boundary
-review and the maintainer's decision; it is not the lead's to choose.**
+What still holds: URLs reach the GUI as `FormatTag.url`, which cannot carry other kinds because it means
+"this is a link"; every opened target goes through `link_open::open_link`; nothing in the codebase starts
+an editor. The snapshot also carries `row_joins` and `join_below_window`, so wrapped lines can be put
+together without asking the PTY thread.
 
-Inherited from Task 260: the `EnterHintsMode` action exists unbound; this task binds it to
-Ctrl+Shift+E (`R260.5`) and gives it its behaviour.
+### Task 82 rulings
 
-New detectors act on untrusted terminal text, so `freminal-fuzz-coverage` applies: a fuzz target
-is expected, and the caps the current URL path lacks are named constants with boundary tests.
+By the orchestrator, 2026-12-31.
+
+- **`R82.1` — the new kinds are detected on the GUI thread, once, as the mode opens.** URLs stay eager and
+  are read from the tags (`R140.7`). That ruling's reasoning does not carry over: URL detection also serves
+  hover, clicks and the right-click menu, while the new kinds serve hints alone. Per flatten they would
+  charge every user for every changed row and need a new snapshot field. The cost that remains is real: the
+  user waits for this scan. 82.2 measures it before any UI exists, and a hostile window that does not fit in
+  a frame goes back to the orchestrator.
+- **`R82.2` — no file paths. Confirmed by the maintainer, 2026-12-31:** path detection stays with Task 83a. The
+  guard under "Not activated" is newer and more specific than B.3. **The detectors are a registry because of
+  this.** An audit of whether to expand auto-detection at all is under way, and file paths may come out of it
+  as a kind registered for hints, not as detection that always runs. A new kind must then be one variant and
+  one entry, with no change to the search, the targets, the tags or the surface. **Later the same day the
+  audit reported and the maintainer declined Task 83a,** so nothing is waiting to be registered. The registry
+  stays, because it is how the four kinds are written.
+- **`R82.3` — a target is what was on screen when the mode opened, followed by `RowNumber`.** A tag goes when
+  its text is no longer there. No tag is ever added, moved or ranked again: a tag that changes meaning under
+  the user's fingers is worse than one that disappears. The mode closes on a reflow, a change of screen or
+  pane, and when no tag is left. Closing on any output would make it useless beside a spinner. **When it closes
+  was amended by `R82.15`.**
+- **`R82.4` — the tag copies; Shift on the second letter opens a link. Confirmed by the maintainer,
+  2026-12-31,** over opening by default as kitty does. A mistyped tag must not launch anything. The choice
+  stays one branch.
+- **`R82.5` — opening shows the address and waits for Enter when a link's text differs from its address.**
+  **Amended by `R82.17`: it does so for every link.**
+  Escape cancels. Copying takes the address. The confirmation is part of the hints surface, not a new dialog.
+- **`R82.6` — tags are always two letters,** home row first, given to the targets nearest the bottom first. A
+  footer counts the targets that got none. On a layout with no Latin letters the key's physical position
+  counts. There is no config option in this version.
+- **`R82.7` — no user-defined patterns.** They would be a second place where user regexes meet untrusted text.
+- **`R82.8` — 82.6 waits for Task 269 to merge.** Nothing under `fuzz/` is edited before that.
+- **`R82.9` — `keyboard_after(EnterHintsMode)` is `MayMove`.** With `Stays`, a slow frame that holds the
+  shortcut and `as` types `as` into the shell. Two things follow. Text carried over to the next frame has no
+  key record, so the mode reads text events as well as keys. And Shift may still be down from Ctrl+Shift+E,
+  so only Shift on the second letter counts; Caps Lock and carried capitals mean copy.
+- **`R82.10` — the new detectors do not use the `regex` crate.** Its documentation gives `O(m * n^2)` as the
+  worst case for iterating over matches, the class of fault Task 268 removed. They are written by hand, read
+  each byte a fixed number of times, and have named limits.
+- **`R82.11` — with nothing to label, the mode still opens and its footer says so.** If it stayed closed, the
+  tag's letters would go to the shell.
+- **`R82.12` — a target that continues past the top or bottom of the window gets no tag,** so that a hint
+  never copies part of something. The user documentation says so, because a URL on screen with no tag looks
+  like a bug.
+- **`R82.13` — the number of targets in a window has its own limit, beside the limits on bytes.** Measured by the
+  audit of auto-detection: a limit on bytes also limits how many URLs come out, because a URL is long, but
+  does not do so for short targets. A number of four digits and a blank are five bytes, so 262,144 bytes can
+  hold 52,428 of them. The footer tells "more targets than tags" from "not everything was searched".
+- **`R82.14` — clean room.** The detectors come from the data formats alone. kitty is GPLv3 and freminal is MIT, so
+  no pattern of kitty's is read or used, including any that a web search shows.
+- **`R82.15` — amends `R82.3`: output never closes the mode.** When the last tag goes, on a reflow, and on a change
+  of screen, the tags go, the mode stays open, and the footer says that nothing is left to pick. Only Escape, a
+  click, a scroll or a change of pane closes it, besides picking something. Closing it because of output puts the
+  user's next key into the shell, which is the fault that Tasks 266 and 267 fixed in this version: a program that
+  clears the screen between the two letters of a tag would make the second one a shell command. The cost is one key
+  to leave an empty mode. **Flagged for the maintainer, and reversible:** the old behaviour is a small change.
+- **`R82.16` — the footer offers Enter only when Enter works** (orchestrator). When something covers the address on
+  both sides of the pane, the footer says that instead of the question.
+  By the same rule (lead), hints mode draws nothing while something else, such as a dialog, has the keyboard: typing a
+  tag or pressing Enter would not do what it says. It is drawn again when the keyboard comes back. An Enter meant for
+  a dialog must not be able to open a link.
+  **Accepted exception, one frame:** a toast appearing in the same frame as the offer still shows it for that frame,
+  with the next frame refusing and correcting. The test that the offer and Enter agree in every state does not cover
+  that frame; a test of its own does.
+- **`R82.17` — amends `R82.5`: a link is never opened by its tag alone. The address is always shown, and Enter opens
+  it** (orchestrator, 2026-12-31). `R82.5` let a link open in one step when its text was its address, and the code
+  compared the bytes in the cells. The program chooses those bytes, and what the user can see is not the same thing.
+  The review of the branch got each of these to open a misleading address with no question:
+  - **Hidden text.** `https://bank.example`, then `@evil.example/` concealed or in the colour of its background, opens
+    `https://bank.example@evil.example/`.
+  - **A look-alike letter.** `paypal` with a Cyrillic `а` opens the other host.
+  - **A hidden row.** The second row of a wrapped link is folded away or under the footer of hints mode, and ends in
+    `@evil.example/`.
+
+  Terminal output is untrusted input, and `freminal-trust-boundary` names opening a URL as a dangerous action. Finding
+  every way to hide text instead is a list with no end: an image drawn over a link is one more that nobody has tested.
+  The price is one key for each link, the same bargain as the consent prompts. **Before proposing that links open in
+  one step again, answer all of the cases above.**
+
+### Task 82 subtasks
+
+In order. 82.3, 82.4 and 82.5 may share a commit if the dead-code lint requires it. Hints are a third
+`PaneSurface`, beside the search bar and command history, and follow the same rules for who has the keyboard.
+
+**Every subtask** leaves these green, has each test proved by breaking the code it covers, and leaves files
+outside its scope alone. An implementer who needs another file, or finds a choice this section does not make,
+stops and reports. It does not commit or start the next subtask.
+
+```text
+cargo xtask test
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo machete
+cargo xtask check-docs
+```
+
+| #      | Deliverable                                            | Status   |
+| ------ | ------------------------------------------------------ | -------- |
+| 82.1   | Detectors for the new kinds                            | Done     |
+| 82.2   | Targets from a snapshot, and what they cost            | Done     |
+| 82.3   | Tags, typed keys and following the text                | Done     |
+| 82.4   | The surface: labels, footer, keyboard                  | Done     |
+| 82.5   | The action, its shortcut, copy and open                | Done     |
+| 82.C2  | A mode that output cannot close, and a truthful footer | Done     |
+| 82.C3  | The other findings of the first branch review          | Done     |
+| 82.C4  | Links whose text only seems to be the address          | Done     |
+| 82.C5  | A configured shortcut adds to the default              | Task 281 |
+| 82.C6  | The findings of the recheck                            | Done     |
+| 82.C7  | A tag on a blank part of a link                        | Done     |
+| 82.C8  | The findings of the second review                      | Done     |
+| 82.C9  | The findings of the recheck                            | Done     |
+| 82.C10 | Clearing the screen in the fuzz target                 | Done     |
+| 82.6   | Fuzz target (after Task 269, `R82.8`)                  | Done     |
+| 82.7   | Docs, changelog, branch review                         | Done     |
+
+#### 82.1 — Detectors for the new kinds
+
+- **Files:** new `freminal-buffer/src/hint_detect.rs`; one `mod` line in `freminal-buffer/src/lib.rs`.
+- **Types:** `HintKind { Ipv6, Ipv4, Hash, Number }`; `HintMatch { kind, byte_start, byte_end }`, half open.
+  A private `Detector` holds a kind, `in_run: fn(u8) -> bool`, `max_run_bytes` and
+  `accept: fn(&[u8]) -> Option<usize>`, which returns how many bytes from the run's start are the match.
+  `DETECTORS` lists them in order of precedence, as `HintKind` does. A new kind is a variant and an entry
+  (`R82.2`): the size of the stack buffer is worked out from `DETECTORS`, and no code outside a kind's own
+  entry names that kind.
+- **Functions:** `find_hints_bytes(&[u8]) -> Vec<HintMatch>`, a call of
+  `find_hints_with(len, byte_at: impl FnMut(usize) -> u8)`. The second is public so that a test or a fuzz
+  target can count the reads. `MAX_READS_PER_BYTE` is 2 for each detector: once to split
+  the text, once to copy a run. (It was 4 in the first contract, too loose to notice an extra read.)
+- **Method:** each detector splits the text once into the longest runs of its own bytes, trims `.` from both
+  ends of a run, skips a run over `max_run_bytes` without looking inside it, and otherwise copies it to a
+  buffer on the stack for `accept`. A run is never shortened to fit. Matches come out ascending and do not
+  overlap: where two overlap, the detector listed first wins, by one merge of two sorted lists.
+- **Runs.** A word byte is an ASCII letter, a digit or `_`. Every byte above `0x7f` ends a run, so that a frame
+  or quotation mark beside a match does not hide it. The limit is on the trimmed run.
+
+  | Kind   | Bytes of a run            | Accepted when                                               | Limit |
+  | ------ | ------------------------- | ----------------------------------------------------------- | ----- |
+  | Ipv6   | word bytes, `.`, `:`, `%` | see below                                                   | 62    |
+  | Ipv4   | word bytes, `.`           | `Ipv4Addr` parses it                                        | 15    |
+  | Hash   | word bytes, `.`           | 7 to 64 hex digits of one case, at least a letter and digit | 64    |
+  | Number | word bytes, `.`           | 4 to 64 digits and nothing else                             | 64    |
+
+  For Ipv6, one trailing `:` that is not part of `::` is dropped (`from fe80::1: icmp_seq`). A zone after `%`
+  is 1 to 15 word bytes or `.` and stays part of the match, because the address does not work without it.
+  `Ipv6Addr` parses the rest, which also has to hold a digit, so that `a::b` in source code is not an address.
+  The longest address with a zone is 61 bytes; the limit has one more for that trailing `:`.
+- **Constants:** `MIN_HASH_BYTES`, `MAX_HASH_BYTES`, `MIN_NUMBER_BYTES`, `MAX_NUMBER_BYTES`, `MAX_IPV4_BYTES`,
+  `MAX_IPV6_BYTES`, `MAX_IPV6_ZONE_BYTES`, each with its reason.
+- **Tests:** each kind accepted and refused; each limit exactly met and one byte over, with nothing shorter
+  reported; each precedence; text around a match (`pid=12345,` `127.0.0.1:8080` `[::1]:8080` `(abc1234)`
+  `│abc1234│`). The reads are counted for at least: one run of 1 MB, single-byte runs, a run of dots, digits
+  then dots, `:` and `%` alone, and matches packed as close as they can be. A count at two lengths shows that
+  it is linear. The search takes the list of detectors as an argument inside the module, and a test runs it
+  with a kind of detector that is not registered, to show that adding one needs no other change.
+- **Known misses, stated in the module's documentation:** an abbreviated hash with no letter is a number, and
+  one with no digit is not found; nor is an IPv6 address with no decimal digit, such as `dead::beef`.
+- **Accepted:** each kind splits the text by its own bytes, so a run that one kind refuses can hold a match of
+  another. `2001:db8:::` is no address, and the number `2001` in it is reported.
+- **Limit of the registry:** a run ends at a blank and at every byte above `0x7f`. File paths that hold either would
+  need more than a new entry.
+
+#### 82.2 — Targets from a snapshot, and what they cost
+
+- **Files:** new `freminal-terminal-emulator/src/hints/`; its `mod` line; `benches/buffer_benches.rs` there.
+- **Types:** `HintTarget { kind, content, shown, cells }`. `HintTargetKind` is `Link` or
+  `Detected(HintKind)`. Whether a link's text is its address stays private (`R82.17`).
+  `HintContent` is `Address(Arc<Url>)` or `Text(String)`: an address is never copied per target, because
+  20,000 links of 8 KB would then need 160 MB. `shown` is the text on screen. `cells` is one
+  `HintCells { row: RowNumber, columns: Range<usize> }` for each row, in order. `HintPresence` is `Shown` or
+  `Gone`.
+- **Functions:** `find_hints(&TerminalSnapshot) -> HintTargets { targets, search }`, with `targets` from the top
+  down. `HintSearch` is `Complete`, or `Incomplete` when a limit below, or the rule of one target for each
+  cell, left something out. And `presences(targets, &TerminalSnapshot) -> Vec<HintPresence>`, which is `Shown`
+  only for a target whose every cell is in the window with the same text and the same link. It takes all the
+  targets at once so that they share one limit on addresses.
+- **Lines:** rows are joined by `row_joins`, with a blank between them where `wrap_gap_joins` says that they do
+  not meet. The window is every row the snapshot holds, extra fold rows included.
+- **Text sizing blocks:** `visible_chars` holds the block's text at its top left cell and a blank on its other
+  rows. One cell can therefore hold a target and other text, so two private fields say where `shown` starts in
+  the text of the cells and how long that text is, and `presences` compares both. It stops reading a target as
+  soon as its cells hold more text than they did. A cell belongs to one target: a later match
+  that shares a cell with an earlier one is left out.
+- **Links:** neighbouring cells of one line with the same link are one target, whatever their colours. Links are
+  compared by `Arc::ptr_eq` before `==`, which reads the whole address when they are equal. A link whose text is
+  all blank is no target: there is nothing on screen to label, and the lower rows of a tall linked block would
+  each be one. A detected match
+  that shares a cell with a link is dropped; that is not a loss, so it does not make the search `Incomplete`.
+- **Edges (`R82.12`):** when the first row continues a line above the window, or `join_below_window` says that the
+  last row continues below it, a target is dropped if there is no blank between it and that edge. Touching the
+  edge is not the test, because trimming hides it: `fe80::1:` at the edge gives `fe80::1`, and `:2` may be
+  below. A link whose text differs from its address is kept, since its address is whole. Dropping a target
+  here does not make the search `Incomplete`: the user documentation explains it.
+- **Limits on bytes, links included:** a line with a row over `MAX_ROW_SCAN_BYTES`, or over
+  `MAX_WRAPPED_LINE_SCAN_BYTES` in all, has no targets. `MAX_HINT_SCAN_BYTES` (262,144) covers the window:
+  lines are searched from the bottom up, and the first that does not fit ends the search. An ASCII window of
+  400 by 100 is 40,000 bytes. Links are included because one cell can hold a block with 4,096 bytes of text:
+  without the limit, the text of links alone could reach 160 MB. A line's size is found from the lengths of
+  its texts, without reading them.
+- **Limit on addresses read:** `MAX_HINT_ADDRESS_BYTES` (8 MiB) covers the equal addresses, held as separate copies,
+  that one call compares. A program that sends an 8 KB address again for each of 40,000 cells would otherwise
+  have 328 MB read, by `find_hints` and again by `presences` for each new snapshot. Past the limit `find_hints`
+  ends the search, and `presences` says `Gone`. A 200-byte address sent again for each cell of a 400 by 100
+  window is within it. The pair of copies found equal last is remembered
+  (82.C8, 82.C9), so a new copy under a target is read once.
+- **Limit on the count (`R82.13`):** `MAX_HINT_TARGETS` (4,096) covers the window, links included. The targets
+  nearest the bottom are kept, and the search ends once there is one more than that. No more than that are
+  built, however many a line has. It is above the 676 tags
+  for two reasons: targets in a fold are dropped later and must not use up the tags, and a 200 by 50 window
+  packed with four-digit numbers holds 2,000, which the footer can still count exactly.
+- **Tests:** wide characters, clusters, text sizing blocks, double-width rows, wraps with and without a gap,
+  scrollback, extra fold rows and the alternate screen; both edges, with a trimmed match at each; each limit
+  and one over, with `search` asserted on both sides; which targets the limit on the count keeps; `presences`
+  after scrolling, eviction, an overwrite and a change of link under the same text.
+- **Measure:** `bench_hint_targets` with `prose`, `dense_targets`, `dense_links`, `one_link_resent` (one long
+  address sent again for each cell, so that every comparison reads it) and `over_limit`, at 200x50 and
+  400x100, with callgrind counts. **Gate (`R82.1`):** the results go to the orchestrator before 82.3 starts if
+  the worst case would not fit in a frame.
+
+- **Result: the gate is met.** Milliseconds and millions of instructions for one call, on a machine that other
+  lanes were loading (load average 27 to 51 on 32 cores). The first version took about 17 ms for
+  `one_link_resent` at 400x100, which is why addresses have a limit.
+
+  | Case                           | 200x50 ms | 200x50 M | 400x100 ms | 400x100 M |
+  | ------------------------------ | --------- | -------- | ---------- | --------- |
+  | `prose`                        | 0.05      | 1.3      | 0.10       | 2.6       |
+  | `dense_targets`                | 0.46      | 7.9      | 1.14       | 26.3      |
+  | `dense_links`                  | 0.54      | 9.4      | 1.40       | 25.7      |
+  | `one_link_resent`              | 0.28      | 7.5      | 1.12       | 22.6      |
+  | `one_link_resent_within_limit` | 0.25      | 6.1      | 1.10       | 19.2      |
+  | `over_limit`                   | 3.47      | 95.8     | 3.34       | 95.8      |
+  | `presence_676`                 | 0.08      | 2.8      | 0.14       | 5.2       |
+  | `presence_resent`              | 0.15      | 3.2      | 0.37       | 9.0       |
+
+#### 82.C1 — The rule for the head of a wrap is written twice
+
+- **Found:** 82.2. `wrapped_head` and the gap before a wrap are worked out in `freminal/src/gui/selection_unit.rs`
+  and again in `freminal-terminal-emulator/src/hints/mod.rs`.
+- **Impact:** a change to one would make a double click and a hint disagree about where a wrapped word ends.
+- **Fix:** one function over a snapshot in `freminal-terminal-emulator`, used by both; no change of behaviour. The
+  tests of both callers stay as they are.
+- **Done** in its own commit, before 82.3: `TerminalSnapshot::joins_over_wrap`.
+
+#### 82.3 — Tags, typed keys and following the text
+
+- **Files:** new `freminal/src/gui/hints/`; the `mod` line in `gui/mod.rs`. `ViewState` gets its field in 82.4.
+- **Tags:** `HintTag`, two letters. `TAG_LETTERS` is the 26 letters, home row first. Tags go to the targets from
+  the last one up. Of `n` targets, tags use only the first `ceil(sqrt(n))` letters, so up to 81 targets need
+  the home row alone. `MAX_HINT_TAGS` is 676. The rest are counted.
+- **State:** `HintsState::open(HintTargets, &TerminalSnapshot, may_label)`, where `may_label` answers for each target
+  whether it can have a tag (82.4 refuses those in a fold; they are not counted as having none). It holds the
+  tagged targets, the count without a tag, `HintSearch`, the first letter typed, the stage, the reason of the
+  last refusal, and the screen and reflow generation it opened on.
+- **Stages:** `Choosing`, or `Confirming`, which holds the address itself. Confirming is about that address and no
+  longer about the screen, so nothing on the screen ends it. Escape in either stage closes the mode.
+- **Keys:** `HintInput` is a key, which is a letter with its Shift state, `Backspace`, `Enter` or `Escape`, and
+  whether it is a first press or a repeat. A repeat does nothing, so that holding `a` does not pick `aa`.
+  `HintEffect` is `Stay`, `Close`, `Copy(String)` or `Open(String)`; the last two close the mode. A letter that
+  fits no tag does nothing. If every tag with the typed first letter disappears, that letter stays typed: the
+  next one must not be taken for a first letter. Backspace takes the first letter back. One function maps Shift
+  to copy or open (`R82.4`). Shift on something that is not a link copies it. Shift on a link that
+  `classify_link` refuses keeps the mode open, clears the typed letter and holds the reason until the next key.
+- **Following:** `follow(&TerminalSnapshot)` applies `R82.3`, as amended by `R82.15`, while `Choosing`. It does no work while
+  the text, the tags and the place of the window are the ones it last looked at; the text alone is not enough,
+  because a link can change under the same text and the window can scroll over rows that read the same. Any newer
+  reflow generation takes every tag, although some only move rows.
+- **Tests:** all without drawing, and every rule above from both sides.
+- The dead-code lint rejects this file until 82.4 and 82.5 use it, so it is committed with them.
+
+#### 82.4 — The surface
+
+- **Files:** `hints/`; `view_state.rs`; `window_overlay.rs`; `terminal/widget.rs`; `chrome_damage.rs`;
+  `app_impl.rs`; `live_window.rs`; the tests in other files that list every `PaneSurface`.
+- **Opening:** `ViewState` holds `HintsMode`: `Closed`, `Opening` or `Open(Box<HintsState>)`.
+  `PaneSurface::Hints.open(view)` sets `Opening`, which has the keyboard already. The first `show` of the pane
+  after that has the snapshot and its `FoldLayout`, and searches then. A target gets a tag when one of its rows
+  is on the screen; its label goes on the first such row.
+- **Where:** in `TerminalWidget::show`, as the search bar, because that is where the layout and the cell size are.
+  The parameter that says what the search bar may do with the keyboard becomes one value that says it for both
+  surfaces. `PaneShowOutcome` gains the address to open, and `app_impl.rs` opens it, so that `Live` can record it.
+  A copy uses `copy_text` and the notice that Copy URL uses.
+- **Labels:** the tag in the chrome's fixed-width font, no taller than a cell, on an opaque fill with a contrast
+  that every theme gives. A double-width row doubles the column. A label stays inside the terminal's rectangle.
+  Once a first letter is typed, only the tags that start with it are drawn. While confirming, none is drawn.
+- **Footer,** in words, at the bottom of the pane, or at the top if it would cover fewer tags there. The side is
+  chosen when the footer is first drawn and then kept, so that it does not jump while a tag is typed:
+  - how to copy, open and leave; or that nothing on the screen can be picked;
+  - the first letter, once typed; the last refusal, in words;
+  - after a `Complete` search, how many have no tag, if any; after an `Incomplete` one, that the screen holds more
+    than was searched, with no number that could be read as a total;
+  - while confirming, the address, and that Enter opens it and Escape leaves.
+- **The address to confirm** is text that a program chose, shown so that the user can judge it:
+  - every character that is not printable ASCII is shown percent-encoded, which is how RFC 3987 writes such an
+    address as a URI. So a character that reverses the text cannot disguise it, and a letter that only looks Latin
+    does not pass for one.
+  - what says where it goes is never cut: the authority of `http`, `https` and `ftp`, and everything before `?` or
+    `#` for `mailto` and `file`. Otherwise `https://bank.example:aaaa…@evil.example` would show the wrong host. A
+    link for which that part is over `MAX_CONFIRM_TARGET_BYTES` (512) is refused, with its own reason. What
+    follows it may be cut at the end, and what is cut is counted. Openers skip any number of slashes and
+    backslashes before the authority, so the authority starts after all of them.
+  - Enter opens only an address that an earlier frame showed in full. One frame can hold both the letter that asks
+    and an Enter typed for something else, and a pane can be too small for the question. A pane that is too small
+    says so instead of asking, and Enter then does nothing.
+  - An address that something is drawn over was not shown in full. A program can raise a toast with words of its own,
+    and the pane's search bar can be on the same side. If the question is covered, it moves to the other side of the
+    pane; if it is covered on both, Enter does nothing until it is clear, and the footer says so (`R82.16`).
+- **Input:** one function turns the frame's events into `HintInput`s. A letter comes from a text event. Its Shift
+  state and whether it is a repeat come from the key press just before it; text with no key press before it was
+  carried over from an earlier frame, and is a first press without Shift. A letter that is not ASCII is replaced
+  by the letter at the key's physical position, if it has one. A chord types nothing. The events are taken out of
+  the frame, so that egui does not move its focus with them.
+- **Leaving:** a press of any mouse button on the pane, a turn of the wheel over it, or the pane losing the focus.
+  That press or turn does nothing else. Effects that end the mode are carried out only while the surface has the
+  keyboard.
+- **Damage:** full while open, as command history: BOUNDABLE-WITH-WORK, since the labels' rectangles are not
+  recorded. `OpenPopup::Hints(PaneId)` makes the frame that closes it present what it erases. No cost while closed.
+- **Tests:** the events to inputs, with Caps Lock, a non-Latin layout, a carried letter, a chord and a held key; the
+  footer's words in every state; the address with a reversing character, a look-alike letter and a long user name;
+  the limit and one over. Through `live_window.rs`: label positions with folds, double-width rows and scrollback;
+  what leaves the mode; no key reaches the program or a broadcast pane, in the opening frame, the closing frame, or
+  when held; the cases that `live_window.rs` runs for every surface also run for hints.
+
+#### 82.5 — The action, its shortcut, copy and open
+
+- **Files:** `freminal-common/src/keybindings.rs`; `actions.rs`; `action_applicability.rs`;
+  `keyboard_handoff.rs`; `command_palette.rs` (tests); `live_window.rs`; `config_example.toml`; `app_impl.rs`
+  for the copy notice.
+- **Change:** Ctrl+Shift+E (Cmd+Shift+E on macOS); the arm that opens the surface; `Applies` whenever the focused
+  pane exists; `MayMove`. The action leaves the shared "does nothing yet" arms and their three tests, and the
+  published description says what it does. Opening goes only through `link_open`.
+- **Typed ahead:** a tag typed in the same slow frame as the shortcut picks its target (`R82.9`), and none of it
+  reaches the program. Shift is not carried out of that frame, so a link typed ahead is copied and never
+  opened.
+- **Tests:** two go from key presses to the effect, one with a config file through the production loader and one
+  through the palette with nothing bound. Each ends at the clipboard and at the open request, which the test
+  captures so that no browser starts, and **asserts that the program in the pane received nothing.**
+
+#### 82.C2 — A mode that output cannot close, and a truthful footer
+
+- **Found:** `Q82.9`, and the orchestrator's reading of the report on 82.5. **Impact:** a key typed for a tag could
+  reach the shell; the footer offered an Enter that did nothing.
+- **Scope:** `freminal/src/gui/hints/`. **Scheduled:** before 82.7.
+- **Change:** `R82.15` and `R82.16`. What the footer says stays true as the screen changes: one that opened with
+  nothing to pick does not claim that nothing can be picked now, and once the tags have gone it gives no count of
+  targets without one.
+- **Tests:** for each of the last tag going, a reflow and a change of screen: typed letters, Enter included, reach
+  no program, nothing is copied, and Escape still leaves. In every state of the question, whether the footer offers
+  Enter and whether Enter opens agree.
+
+#### 82.C3 — The other findings of the first branch review
+
+- **Found:** the review of `91ddb587..97d2e9fd`, R2 to R10. **Scheduled:** before 82.7 is committed.
+- **R2.** A link typed before any tag was drawn opened. Until a frame has drawn the tags, Shift copies.
+- **R3.** A `file:` link that is refused only by the check of the file itself closed the mode and said nothing. The
+  user is told, without that check moving to the GUI thread.
+- **R4.** No test covered the line of `app_impl.rs` that opens a link. `App` and `Live` handle what a pane asks for in
+  one shared function, and tests replace the opener.
+- **R5.** The count of targets without a tag went stale. It goes with the first change on the screen.
+- **R6.** A mode asked for in a pane that then left the screen opened when the pane came back. It is dropped.
+- **R7, R8.** The documentation names the main Enter key, the limits on a search, the hashes and addresses that are not
+  found, and the longest address that can be confirmed. **R9, R10.** Out-of-date text here, and a badly wrapped comment.
+- **What tests still do not reach:** no test runs `App::update`, so removing its call of the shared function
+  (`handle_pane_requests`) fails none. The same is true of every other call made there. Hands-on steps 2 to 4 cover it.
+- **Accepted:** if the window is closed before a link fails to open, the toast is lost. The log has the failure.
+
+#### 82.C4 — Links whose text only seems to be the address
+
+- **Found:** the same review, R1, **blocking.** `R82.5` lets a link open at once when its text is its address, and the
+  code compares the bytes in the cells. What the user sees can differ: text that is concealed, or in the colour of its
+  background; a look-alike letter; a row that is folded away or under the footer. Each then opened
+  `https://bank.example@evil.example/` or the like with no question. Plain text is enough, since detected URLs are
+  treated the same.
+- **Fix (`R82.17`):** every link is asked about. There is one path, through the confirmation of 82.5, so its rules for
+  showing an address are in one place. Whether the text is the address is no longer part of what `find_hints` returns,
+  so nothing can decide on it.
+
+#### 82.C5 — A configured shortcut adds to the default instead of replacing it
+
+- **Found:** writing the documentation in 82.7. **Not hints mode's:** every action did it. **Fixed by Task 281** (PR #800;
+  it was `FUTURE_PLANS.md` B.147), which also found that the Settings window showed a combination as bound when another
+  action had won it. The user documentation of hints mode says only what is true before and after that change.
+
+#### 82.C6 — The findings of the recheck
+
+- **Found:** a recheck by the same reviewer of `97d2e9fd..21206b16`, because 82.C3 and 82.C4 came after the first review
+  and the second covers only the fuzz target. R1 to R10 are closed; it reran its own cases for R1, R2, R3, R4 and R6.
+- **R11.** "Link not opened" could be said long after the link had opened: the launcher may run the browser itself, and
+  returns a failure when that crashes later. A failure of the launcher is told only within 5 seconds of asking it.
+  **Accepted:** one that takes longer to fail is only logged.
+- **R12.** No test covered the wake that shows a late failure. **R13.** The failure was shown in every window; it is
+  shown in the one that asked. **R14.** Out-of-date text in `link_open.rs`, 82.2 and 82.5. **R15.** The limit of 512
+  counts the address as it is shown, and the documentation says so.
+
+#### 82.C7 — A tag on a blank part of a link
+
+- **Found:** building 82.6. **Scheduled:** with it. The cells of a link can begin or end with blanks: `OSC 8` around
+  padded text, or the lower rows of a text sizing block that wrapped. Its tag was then on the blank, which can be under
+  other text.
+- **Fix:** a link's target begins and ends with text. Blanks inside it stay, and picking it gives what it gave. A regression
+  test for each case, and an oracle in `hint_targets`.
+- **Accepted:** one link over wrapped blocks can have two tags. Both give its address.
+
+#### 82.C8 — The findings of the second review
+
+- **Found:** the second review, of `abdc1977` and `39297081` only (82.C6, 82.C7 and 82.6). R16 to R23.
+- **R16, a fault of 82.2 that users can meet.** A detected URL is a new copy each time its row is searched again.
+  `presences` compared the copy with the address it held once for each cell, so the cost was the square of the URL's
+  length, and past the limit on address bytes the answer was `Gone`. One plain URL of 3,019 characters lost its tag with
+  the next output, and so did one of nine of 1,019. **Fix:** a copy already found equal is known by its
+  pointer (as 82.C9 left it).
+- **R17.** The target reached that case and excused it: its rule for when the limit can be met also took every cell to
+  hold its own copy. It counts the copies that are on the screen. The claim that no input reaches the limit was wrong.
+- **R18.** The seeds for the limits on a window and a line met the limit on a row first. **R19.** No oracle saw a target
+  that was missing, or checked what `HintSearch` says. **R20.** No scaling shape has a link with many blanks at an end.
+- **R21.** No test showed a late failure on the pane that asked when another pane is handled. **R22.** No input sent a link
+  with an `id`. **R23.** `frame_wake` is not about links, and has a module of its own.
+- **Every planted fault that nothing in the fuzz crate caught** is run again. Each is caught there, or the target names the
+  production test that catches it.
+- **Done.** `find_hints` had the same pattern for two copies that take turns, and is fixed with it. Eleven faults that
+  nothing had caught, or only an oracle, were run again, each by itself: nine are caught by a seed or the scaling test.
+  The limit on address bytes switched off, and `presences` reading past the length a target had, are caught by production
+  tests only (`one_comparison_over_the_address_limit_ends_the_search`, `a_target_whose_cells_grew_is_not_read_to_the_end`).
+- **Not asked by the oracles, and said so in the target:** hashes, IPv6 addresses and detected URLs that are missing, and
+  `Incomplete` said without a reason.
+
+#### 82.C9 — The findings of the recheck
+
+- **Found:** the recheck of 82.C8 (`27cd31b0..64627a53`), which closed R16 to R23. R24 to R29.
+- **R24. Nine bytes of input timed the target out** (limit 25 s): text sizing blocks between margins a few columns apart.
+  The cost is the emulator's own (`FUTURE_PLANS.md` B.146). Once margins are set, a byte counts three times toward the
+  size of an input, and each row a block can scroll ten bytes more. The slowest inputs between margins went from 76 s to 3.5 s.
+- **R25. The fix of R16 made hostile screens up to 4.9 times slower.** It kept a set of pairs. It keeps the last pair, which
+  covers the cases a real screen has; three copies that take turns are read at every change again. Median of three alternating passes, in microseconds, at a load average of 3 to 22:
+
+  | Case at 400x100                | Before 82.C8 | 82.C8 | Now   |
+  | ------------------------------ | ------------ | ----- | ----- |
+  | `presence_resent`              | 346          | 1,574 | 367   |
+  | `one_link_resent_within_limit` | 1,044        | 2,303 | 958   |
+  | `one_link_resent`              | 1,417        | 1,679 | 1,326 |
+
+  The other cases are within 7%, but for one reading of `dense_links` at 21%. Three more alternating passes put it within
+  2% at both sizes (load average 5 to 13).
+- **R26.** Nothing in the fuzz crate noticed a target whose text had moved past its edges, or a pair known by one copy
+  only. Seeds for each. **R27.** The target claimed more than its oracle asks. **R28.** The oracle could count less than
+  `presences` reads, and call a right answer wrong. **R29.** The work figures were measured again.
+
+#### 82.C10 — Clearing the screen in the fuzz target
+
+- **Found:** the recheck of 82.C9, which closed R24 to R29. R30. Twelve bytes of input took 20.5 s of the 25 s allowed, by
+  asking for the alternate screen 8,000 times. R31 was a claim in 82.C9 that was too wide, now corrected there.
+- **Fix:** of every kind of output the target can send, the costly ones are erasing the display and `?1049h`, with a
+  background colour set (the slowest took 40.6 s). Each counts one byte more for every 100 cells of the grid. Of about
+  1,200 inputs built to be slow, none takes over 2 s. The emulator's own cost is `FUTURE_PLANS.md` B.149.
+- **No fourth review:** the change is to the fuzz target's input format only. The task lead read it.
+
+#### 82.6 — Fuzz target
+
+- **Files:** `fuzz/`; `xtask/src/fuzz/` for the registration of a counted target and a dictionary. Nothing outside those: a
+  need for a new production API stops the subtask.
+- **Target `hint_targets`,** repeat-count kind, counted, without the GUI crate. An input is a grid and steps. Each step
+  sends text, links and control sequences, scrolls or resizes, and takes a snapshot. `find_hints` runs on each, and
+  `presences` of the targets found first runs on every later one.
+- **Asserted after every step,** against a plain second reading of the snapshot:
+  - targets come from the top down, lie in the window, share no cell, and are at most `MAX_HINT_TARGETS`;
+  - `shown` is exactly the text of the cells. A detected target is what its kind says (the addresses parse with
+    `std::net`) and no cell of it has a link; each cell of a link has the link whose address picking it gives;
+  - every target is `Shown` on the snapshot it came from. Later, `Shown` is never said of other text or another link,
+    and `Gone` is never said of a target that is still there, unless the limit on address bytes can have been met;
+  - a target that may go on past the top or bottom of the window is not found (`R82.12`);
+  - the counted work of each call is at most a fixed amount plus a multiple of what it reads.
+- **Scaling:** `find_hints` and `presences` join `fuzz/tests/scaling/` over every shape there, with new shapes for what
+  the detectors look for: digits, dots, colons and hexadecimal letters, many short targets, and a mix.
+- **Not covered, and says so.** The counter does not see inside the precompiled standard library, so it misses the
+  comparing of long addresses that are sent again for every cell, the costliest case found in 82.2. The target's module
+  comment names the tests that guard it, in `freminal-terminal-emulator/src/hints/tests.rs`:
+  `equal_copies_of_an_address_are_read_up_to_the_limit`, `one_comparison_over_the_address_limit_ends_the_search`,
+  `the_address_limit_covers_all_lines_of_a_call`, `a_target_is_shown_up_to_the_address_limit` and
+  `the_targets_of_one_call_share_the_address_limit`.
+- **Seeds:** one for each kind and edge. A test runs each through the target's own decoder and asserts the targets that
+  its name says; one that is meant to be refused is listed with its error.
+- **Recorded in the Done note:** a run's time, exec/s, `cov` and `ft`; and the largest sizes it reached (bytes of a line
+  and of a window, targets, cells of one target), because a covered line does not show that a cost was exercised.
+
+- **Done,** with 82.C8 to 82.C10. Run of 601 s in the default sandbox, from the seeds: 20,932 executions at 34/s (load
+  average 2 to 6), `cov` 13,817, `ft` 58,122, slowest input 1.2 s, no finding. **No production fault was found by
+  fuzzing.** 82.C7 was seen while writing a seed; the long URL of 82.C8 was found by the reviewer, in a case the target
+  had excused. The sizes and the work below are the largest over this run and the one before it.
+  - **Largest sizes reached,** in bytes that are searched: 8,174 in a row (limit 8,192), 65,400 in a line (65,536), 261,608
+    in a window (262,144), and 4,096 targets (4,096). An earlier figure of 580,905 for a window counted text that the limit
+    on a row keeps from being searched.
+  - **Comparing addresses is hardly exercised:** at most 12,116 bytes in a call, of 8 MiB. Whether an input can reach that
+    limit is not known. The production tests that the target names hold it.
+  - **Work:** `find_hints` is held to 20,000 + 200 for each item and `presences` to 10,000 + 20; the closest measured
+    calls are at 44% and 50% of that. The scaling test uses the same bounds, and a planted quadratic trips both.
+  - **Breaks:** `presences` ignoring the link, two targets in one cell, columns off by one, and the cut-off rule removed are
+    each found by an oracle and by a seed. The first two needed a seed that was not there at first. A detector that
+    re-reads its run passed every seed, and is found by the scaling test and by a time-out of the target.
+  - **Accepted:** `presences` reads a row from its first column for each target on it. Hints mode follows at most 676
+    targets, and only when the text has changed.
+  - **Nightly:** 3 minutes, from the 28 of `terminal_state`.
+
+#### 82.7 — Docs, changelog, branch review
+
+- **Files:** `docs/`, `changelog.d/hints-mode.toml`, this section.
+- **Change:** user documentation, with `R82.12` stated; the changelog entry; hands-on steps for the maintainer;
+  `ci`, `check-windows`, `check-macos`, `site-data`, `changelog check`; Callgrind on the code that runs while the
+  mode is closed.
+- **Two reviews, by plan** (orchestrator): 82.7 starts before Task 269 merges. The first covers the whole branch
+  without 82.6. The second covers the fuzz target alone, and says so.
+- **Callgrind, with hints mode closed.** Instructions per headless frame of the terminal widget, release build, an
+  uncommitted probe on both sides, two runs each that agree within 0.5%. `91ddb587` against `1cd7c42e`. The machine was
+  busy with other lanes, which does not move these counts.
+
+  | Frame                 | Before  | After   | Change |
+  | --------------------- | ------- | ------- | ------ |
+  | Nothing changed       | 29,985  | 30,412  | +1.4%  |
+  | One line rewritten    | 208,121 | 209,204 | +0.5%  |
+  | A new line scrolls in | 102,316 | 102,827 | +0.5%  |
+  | Snapshot only         | 22,238  | 22,712  | +2.1%  |
+
+  **The last row is over the 2% that needs an explanation, and it is not freminal's.** No function of freminal's costs
+  more; 427 of the 474 are in `memcpy`, where a `realloc` of glibc's moves its block in about every second frame
+  instead of growing it in place. With glibc held to one arena (`glibc.malloc.arena_max=1`) the two builds give 22,196
+  and 22,198. `Cell` and `Row` did not change. The first row is not zero, so part of the allowance is spent already for
+  anything later that adds to it.
+
+### Task 82 hands-on steps
+
+**No one has seen any of this on screen yet.** It is known from tests that draw frames without a window. For the
+maintainer's validation run of v0.14.0. All of it is new.
+
+**Setup.** Paste both lines at once. The `clear` takes the command itself off the screen:
+
+```sh
+clear; printf 'https://example.com/a 192.0.2.7 fe80::1 deadbeef1 12345\n'; \
+  printf '\033]8;;https://example.com/hidden\033\\a link with other text\033]8;;\033\\\n'
+```
+
+1. **Look.** _Do:_ press `Ctrl+Shift+E`, over a light theme and over a dark one. _Expect:_ a tag on each of the six
+   targets (the prompt may add more), each on the first cell of its target, none taller than a row, all easy to read,
+   and a footer that hides none of them.
+2. **Copy.** _Do:_ type the tag on `192.0.2.7`, then paste. _Expect:_ a "Copied to clipboard" notice, the address at the
+   prompt, and nothing of the tag there.
+3. **Open.** _Do:_ enter the mode and type the tag of the first link with Shift on the second letter. _Expect:_ the
+   footer shows `https://example.com/a`, and the browser opens it only after Enter. **One key more than you may expect:
+   see `R82.17`.** Do it again and press Escape: nothing opens.
+4. **An address you cannot see.** _Do:_ the same with "a link with other text". _Expect:_ the footer shows
+   `https://example.com/hidden`. Then print `printf 'https://bank.example\033[8m@evil.example/\033[0m\n'` and pick that
+   link. _Expect:_ the footer shows all of it, with `@evil.example/`.
+5. **Output while it is open.** _Do:_ run `sleep 5; clear`, enter the mode before the screen clears, type one letter,
+   wait, and type more letters and Enter. _Expect:_ the tags go, the footer says that nothing is left to pick, and the
+   shell gets none of it. Escape leaves. **This is `R82.15`, which is yours to reverse.**
+6. **Leave.** _Do:_ enter the mode and click in the pane; again, and turn the wheel; again, and focus another pane.
+   _Expect:_ each leaves, and does nothing else on the first two.
+7. **The palette.** _Do:_ press `Ctrl+Shift+P`, type `hints`, press Enter and pick a tag. _Expect:_ as in step 2.
 
 ---
 
@@ -5193,10 +5734,129 @@ the work is the same work, and it belongs here.
 
 Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
 
-Open for the lead (`Q262.x`): how far to go on the menu bar.
+The lead's open question (`Q262.x`), how far to go on the menu bar, is answered by `R262.1`.
 
-**262.1 started ahead of the rest** (2026-12-31), because `R261.9` and `R79.4` already rule it. The
-other subtasks wait for the maintainer's taste rulings and are not decomposed yet.
+**262.1 started ahead of the rest** (2026-12-31), because `R261.9` and `R79.4` already rule it.
+
+### Task 262 rulings (2026-12-31)
+
+- **`R262.1` (orchestrator) — the menu bar and the context menus stay as they are.** They already follow
+  the theme, and a height change there resizes every terminal, so restyling them would reflow the user's
+  text. Task 82's footer and labels are left alone too.
+- **`R262.2` (orchestrator) — the "Drop files here" overlay takes theme colours**, with contrast tests per
+  theme and per profile. If a bundled theme cannot give legible text there, report it; do not pick a
+  colour that is nearly legible.
+  **Amended the same day: a light theme-coloured scrim, with the text on an opaque card.** Text straight
+  on a scrim needs 93 to 96% opacity to reach 4.5:1 over any content in `solarized-light`,
+  `everforest-light` and `solarized-dark` (calculated), which would hide the terminal the drop is aimed
+  at. On an opaque card all 27 themes reach it; the lowest is 4.99:1.
+- **`R262.3` (orchestrator) — the Presets list is one Tab stop, and the arrow keys move within it.** Tab
+  must still leave the list, and both directions are tested. For the startup layout: if the value is a
+  draft that Cancel reverts, the arrows select there too; if it is applied at once, they only move the
+  highlight. Say in the commit which it is.
+  **Settled the same day:** in the Presets list the arrows also select. The startup layout is a combo box,
+  already one Tab stop, and its value is a draft that Cancel discards, so it is left alone.
+- **`R262.4` (orchestrator) — the search bar's buttons become icons and keep their tooltips.** The glyphs
+  must come from a bundled face, checked with the fallback chain unavailable.
+- **`R262.5` (maintainer) — the Settings tab strip becomes pills matching the main tab bar**: the same 15
+  tabs in the same order. One painter decides what a pill is; a second one that looks like it is not
+  acceptable. Check the narrowest window, both profiles, the longest name and a translated length.
+  The rule for a tab's text colour (`tab_text_color`) moves from `menu.rs` into `chrome_paint/`: a move,
+  not a rewrite, and the main tab bar uses the moved function, so there is one copy.
+- **`R262.6` (maintainer) — the resize readout becomes a theme card**: theme fill, rounded, chrome font,
+  fading as now. It closes `261.C5`. It must not become a toast: no placement, category, routing field or
+  `push_positioned`. It is drawn during a drag, so its cost per frame is compared with what it replaces.
+
+### Task 262 breakdown (2026-12-31)
+
+| Order | Subtask                                  | Main files                                                                      |
+| ----- | ---------------------------------------- | ------------------------------------------------------------------------------- |
+| 1     | 262.2 Drop overlay and resize readout    | `chrome_paint/`, `terminal/widget.rs`, `app_impl.rs`                            |
+| 2     | 262.3 Picker rows                        | `select_list.rs`, `command_history.rs`, the two pickers, `command_palette.rs`   |
+| 3     | 262.4 Search and command history buttons | `search.rs`, `command_history.rs`, `icons.rs`                                   |
+| 4     | 262.6 Settings pills, headings and help  | `settings.rs`, `theme_editor_panel.rs`, `menu.rs`, `chrome_paint/`              |
+| 5     | 262.5 Presets list                       | `settings_presets.rs`, `settings_theme.rs`, `theme_editor_panel.rs`             |
+| 6     | 262.7 Text-field padding                 | every file with a product text field                                            |
+| 7     | 262.8 Close-out                          | plan, docs, changelog                                                           |
+
+- **One editor at a time.** 262.3 and 262.4 both edit `command_history.rs`, 262.5 to 262.7 all edit the
+  Settings files, and 262.7 returns to files of 262.3 and 262.4. The subtasks do not run in parallel.
+- **Task 284 lands before 262.4.** The search bar's border is drawn at its old size after a resize, and
+  262.4 changes the button widths that depends on. If 284 is not merged when 262.4 is reached, 262.6 and
+  262.5 go first.
+- **262.3 does not wait for Task 82.** The only overlap is a few lines of `command_palette.rs`.
+- **Every subtask:** contrast of at least 4.5:1 for its text in every bundled theme and both profiles, a
+  `widget_info` entry for newly painted text, no change to `build_visuals`, no new config option.
+
+#### 262.2 — The drop overlay and the resize readout
+
+- **What:** one painter in `chrome_paint/` draws a centred label on `card_frame`, with an opacity for the
+  fade. The "Drop files here" overlay uses it over a light theme-coloured scrim (`R262.2`), and the resize
+  readout uses it in place of its white-on-black box (`R262.6`, closes `261.C5`).
+- **Not:** no toast machinery; no other change in `app_impl.rs`; not `FUTURE_PLANS.md` B.101,
+  whose readout half 96.4 already fixed and whose `pty.rs` half is outside this task.
+- **Verified by:** contrast tests; the fade reaches zero; the shown size is still never under two columns; the
+  readout's cost per frame against the box it replaces.
+
+#### 262.3 — Picker rows in the chrome idiom
+
+- **What:** the command history, the layout picker and the preset picker draw their rows as
+  `RowDrawing::Item`, as the command palette does: rounded, roomier, highlighted on hover.
+  `RowDrawing::Plain` then has no user and is deleted, with `plain_row` and `list_row`.
+- **Not:** the hints surface is left alone.
+- **Watch:** a `Plain` row's closure draws the whole row, and an `Item` row's closure draws only what
+  stands at the right of the label, so each list's row content is divided again.
+- **Verified by:** the list tests in both shapes; in each list, a long entry is cut and does not push out
+  what stands at its right; unavailable rows stay unchoosable; keyboard and pointer choose as before.
+
+#### 262.4 — Search bar and command history buttons
+
+- **What:** the search bar's previous, next and close buttons and the command history window's `X` become
+  icons and keep their tooltips (`R262.4`). Close is the shared `close_button`; previous and next are new
+  `ChromeIcon`s. Each gets an accessible name.
+- **After:** Task 284, and 262.3, which edits `command_history.rs` too.
+- **Verified by:** each codepoint is in the bundled face alone; the search bar is no wider than before; a
+  click and the keys do what they did.
+
+#### 262.5 — The Presets list
+
+- **What:** `one_stop_list`, `keys_in_lists` and their types such as `ListInput` move out of
+  `settings_theme.rs` into a module both tabs use (`theme_editor_panel.rs` imports them too), and the Presets list draws its rows with `item_row_with_stop`: one Tab stop, and the arrow keys
+  move and select (`R262.3`). Closes B.124.
+- **Verified by:** Tab and Shift-Tab leave the list; the arrows stop at its ends; the Theme tab's own
+  tests pass unchanged.
+
+#### 262.6 — Settings: tab pills, one heading style, one help-text style
+
+- **What:** the tab strip becomes pills drawn with `ChromeShape::item_frame`, and `tab_text_color` moves
+  into `chrome_paint/` (`R262.5`). Across all 15 tabs there is then **one heading style and one help-text
+  style**. Headings are now drawn two ways (`ui.heading` and strong labels), and help text as weak, weak
+  and small, or plain labels.
+- **Size:** the headings and help text are the larger part, done by hand tab by tab.
+- **Watch:** a test in `settings.rs` finds group titles by searching the source for `.heading(` and
+  `.strong(`. It must be taught the new helper, or it will pass while checking nothing.
+- **Known:** the Settings window has no minimum size. None is added here; if the strip cannot work below
+  some width, that is reported as its own decision.
+- **Verified by:** a headless look at every tab in both profiles, at 600 pt wide and much narrower, for
+  text that is cut, elided or overlapping; the longest tab name and a translated length; every pill state.
+
+#### 262.7 — Text-field padding
+
+- **What:** `text_edit_margin`, which the style defines and nothing uses yet, is applied to the product
+  text fields: search, the list filters, Settings, Save Layout, the theme editor, the tab-group name and
+  the paste prompt.
+- **Deliberately not the tab rename field.** That field once made the tab bar taller while a tab was
+  renamed (`261.C11`), and a change of the bar's height resizes every terminal. It pads its text with only
+  what the row leaves. The difference is intended; do not make it consistent.
+- **Verified by:** each named field takes the margin in both profiles; the tab bar is as tall while
+  renaming as at rest; fields that share a row still fit at 600 pt.
+
+#### 262.8 — Close-out
+
+- **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
+  and docs pages; the whole-branch review with every finding settled.
+- **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
+  `262.C3` (done), and `262.C4`. B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -5224,7 +5884,46 @@ which reads the installed fonts, although `DESIGN_DECISIONS.md` says font tests 
 - **Fix:** build the fixture's widgets with `FreminalTerminalWidget::new_for_tests`, and let
   `register_settings_fonts` be tested without the system fonts.
 - **Verified by:** the whole suite, and a run with no system fonts installed.
-- **Scheduled:** the next subtask of this task, before the task closes.
+- **Status: done (2026-12-31).** The fixture was not the only path: 12 tests scanned through
+  `new_terminal_widget_or_exit` and 2 through the tab-width helpers, so those are fixed too. One test
+  still scans, on purpose (two since `262.C3`). Guard tests cover the fixture, a window built from a layout and the Settings
+  window's fonts. No assertion needed the host's fonts: all tests pass with none installed.
+
+**`262.C2` — two tests are large enough to hit the 120 s limit under load.** Found while timing
+`262.C1`: `a_prompt_over_a_focused_menu_entry_leaves_it_alone` timed out once at load 63.
+
+- **Impact:** a sporadic suite failure on a busy machine. The font scan is not the main cause: without
+  it the test still took 25 to 42 s in full runs at load 68 to 107, and 8.5 s alone (7.1 s of CPU). It
+  builds a window for each of 54 cases. `no_icon_is_drawn_over_the_space_after_it` took 13.6 s alone.
+- **Fix:** split each into tests that run in parallel and together cover the same cases. No longer limit
+  and no fewer cases.
+- **Verified by:** the case count before and after, and the time of the slowest part, alone and loaded.
+- **Status: done (2026-12-31).** Six tests of 9 cases each, one per menu entry and prompt, and one icon
+  test per font family. The 54 cases and the icon counts are unchanged. Alone, at load about 50, each
+  menu part takes about 2 s. The slowest part is the proportional icons: 4 to 14 s alone, depending on
+  the load, and up to 19 s in a full run.
+
+**`262.C3` — the production font constructors lost their only test.** Found by the review of `262.C1`
+and `262.C2`. Two Settings font tests had covered `ChromeFonts::new` indirectly; after `262.C1` they
+checked only the line a test build compiles. No assertion had changed.
+
+- **Impact:** tests only. A `ChromeFonts::new` that ignored the configured family passed the suite.
+- **Fix:** one named test runs the production widget constructor with a font given as a file, so it holds
+  on any host. The guards now check which constructor was used and not how many fonts were found, so
+  they also work on a host with no fonts. The fixture is back on the method production uses, and the
+  comment in `.config/nextest.toml` about the slowest test is corrected.
+- **Verified by:** breaking each constructor in turn; the matching test fails each time.
+- **Status: done (2026-12-31).**
+
+**`262.C4` — a graphics test is now the closest to the 120 s limit.** Found by the same review:
+`instances_sample_their_own_glyph_from_a_small_gpu_atlas` takes 13 to 22 s alone, and took over 30 s in
+one full run.
+
+- **Impact:** a possible sporadic failure on a very busy machine. It has not failed.
+- **Fix:** it runs 24 cases, 8 seeds at each of 3 atlas sizes. Split it into one test per size, with the
+  same cases and the same limit, as `262.C2` did.
+- **Verified by:** the case count before and after, and the time of the slowest part.
+- **Scheduled:** the first subtask on the restyle branch, before 262.2.
 
 **Open for the maintainer (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
@@ -8625,29 +9324,264 @@ Nothing blocking, and no fault in the code's behaviour. Each finding and what wa
 
 ## Task 275 — A Pane Freezes When Its Program Ends During a Flood
 
-**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. Stub: not decomposed.
+**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. Reproduced and timed on 2026-12-31.
 
 **The fault.** When a program ends, `drain_after_child_exit` (`freminal/src/gui/pty.rs`) applies every read already queued
 in one go, with no time limit, no publish and no input in between. For output that is slow to apply, the pane stands
 still until that is done, and only then closes or shows that the program ended. Task 274 does not cover it: its limit is
 on the batches of a running program.
 
-**How long.** Up to 256 reads can be queued (`PTY_READ_QUEUE_CAPACITY`). For line feeds between margins 1 and 150 of a
-300x120 screen that is about 23 s, and about 35 s with a text sizing block on each row. **Both are calculated, not
-measured** (256 reads at the measured 90 and 137 ms). The fault was found by reading and has not been reproduced. By the
-same arithmetic ordinary output takes about 30 ms.
+**How long.** First calculated from the code (256 queued reads at 90 and 137 ms: 23 and 35 s), then **measured** at 22.3
+to 22.7 s and 33.6 s. See "Task 275 reproduction".
 
 **Why it is so today.** On purpose: a held pane must keep its program's last lines, so everything queued is applied. The
 one-second limit on output that arrives later (`EXIT_DRAIN_TOTAL`) does not apply to it.
 
-**Approach, not ruled.** Publish and serve input between batches limited as in Task 274, and still apply every read.
-Settle at activation: what keys do once the program has gone (closing the pane is the one that matters), and that the
-pane does not look ended before its last output is in.
+### Task 275 reproduction
 
-**Verification.** First reproduce and time it. Then a consumer-thread test with a limit of zero that sees publishes while
-the queue drains, the existing exit tests unchanged, and a test that a held pane keeps its last line.
+A real program under `/bin/sh`, the real reader thread and the production consumer loop, with no window. The program
+fills a 300x120 screen, sets the margins, prints line feeds, prints a last line and ends. The probe watched the published
+snapshots and kept asking the pane a question (a copy of its text for the search). AMD Ryzen 9 9950X, Linux 7.4.0, on
+`main` at `91ddb587`; CPU pressure under 2% as each run started. The probe is not part of the test suite; it is kept in
+`assets/profiling/exit-drain/`.
+
+| Output                                                               | Runs | Longest time with no update and no answer |
+| -------------------------------------------------------------------- | ---- | ----------------------------------------- |
+| Line feeds, margins 11 to 290                                        | 2    | 5.2 s                                     |
+| Line feeds, margins 1 to 150                                         | 4    | 22.3 to 22.7 s                            |
+| The same, with line breaks as a terminal normally sends them (CR LF) | 1    | 10.0 s                                    |
+| Margins 1 to 150 with a text sizing block a row                      | 1    | 33.6 s                                    |
+| Plain lines, 20 MB, 200x50                                           | 2    | 2 ms or less                              |
+
+- **Left out, for load:** one run with margins 11 to 290 (12.0 s) and two with blocks (48.4 and 36.3 s). Other work
+  started on the machine during those passes. The block figure therefore rests on one quiet run.
+- **The queue was full (256 reads) each time it froze,** and 258 to 262 reads were applied in one go. The last line was
+  always on screen at the end, with a pane that closes and with one that is held.
+- **Ordinary output does not freeze.** The queue is empty by the time the program has ended, so the pane ends by the
+  other route, the closed read channel, and never enters this drain.
+- **A pane the user closes meanwhile keeps working out of sight:** its thread ran on for 21 s, because the drain never
+  looks at its input.
+
+### Task 275 findings
+
+- **A second drain loop is not needed.** `drain_after_child_exit` exists only because the main loop stops being a loop
+  once the child has ended. If the end of the child is instead remembered and the main loop goes on, the batches of
+  Task 274, the publish after each and the turn for waiting input all apply as they are. Two things are new: how many of
+  the reads queued at the exit are still to be applied, and the two waits that follow them (200 ms of silence, one second
+  in all). `drain_after_child_exit` then goes, and so does one of the two copies of the code that ends the pane.
+- **Input must be handled as for an ended child during the drain.** Otherwise a key pressed then would count as input
+  the program received (`ChildInput::Received`), which decides whether a restored session is saved.
+- **No wait is shared with Task 273 or `B.130`** (read, not run). The drain waits only on its own read channel and always
+  with a limit. Recording from it uses `try_send` and never waits for the disk. It learns of the child's end from
+  the thread that waits for the process, not from the end of a pipe.
+- **A related fault, `275.C1`,** below.
+
+### Task 275 rulings
+
+- **`R275.1`** (maintainer) — the task ships in v0.14.0.
+- **`R275.2`** (orchestrator) — the main loop finishes the drain. There is no second drain loop. **This removes a duplicate
+  on purpose:** `drain_after_child_exit` and one of the two copies of the code that ends a pane go away.
+- **`R275.3`** (orchestrator) — all output is kept. The drain takes as long as before, but the pane scrolls, takes input and
+  can be closed. Dropping the rest would lose it from the scrollback of a held pane, which the user kept open to read it,
+  and from a recording.
+- **`R275.4`** (orchestrator) — `275.C1` is fixed in this task, in a commit of its own.
+- **`R275.5`** (orchestrator) — when the user closes a pane during the drain, the rest of its output may go unrecorded. It
+  was recorded before. Closing a running pane already works that way. The changelog must say it in users' terms.
+- **`R275.6`** (orchestrator) — four comments in `freminal-terminal-emulator` and one sentence in
+  `KITTY_PROTOCOL_REFERENCE.md` said that nothing can hold an ended program's output again. They are corrected here, prose
+  only. The cost of the second round (a background job can about double the drain) goes in the changelog too.
+
+**The drain waits only on its own output queue, always with a limit, and recording from it never waits for the disk.** So
+this is not `B.130`, and the two must not be merged.
+
+### Task 275 subtasks
+
+In order, one commit each.
+
+#### 275.1 — Reproduce and time the freeze
+
+- _Done:_ `d0c01dac`. See "Task 275 reproduction".
+
+#### 275.2 — End a batch once output is held (`275.C1`)
+
+- _Done:_ `5c819801`.
+- _Scope:_ `freminal/src/gui/pty/read_batch.rs`, and the read arm and tests in `freminal/src/gui/pty.rs`.
+- _What:_ the `sink` of `drain_pty_reads` returns the emulator's `InputHold` after the read it applied. `Held` ends the
+  batch, so no further read is taken off the queue. This is the same question `read_arm_for` asks before each wait.
+- _Deliverable:_ the change; a fake-sink test that a hold ends the batch and leaves the rest queued in order; and a
+  consumer-thread test with an image-file request, showing that the reads behind it stay on the channel.
+- _Verification:_ `cargo xtask test`, clippy, `check-docs`, `cargo machete`; each new test shown to fail with the check
+  removed.
+- _Prohibitions:_ no change to what is held or for how long; nothing outside the two files.
+
+#### 275.3 — The main loop finishes the output of an ended program
+
+- _Done:_ `8bb72144`, and `fix: 275.3 -- review` for what the review found.
+- _Scope:_ `freminal/src/gui/pty.rs` and a new module `freminal/src/gui/pty/exit_drain.rs`.
+- _What:_
+  - `ExitDrain` holds the exit status, how many of the reads queued at the exit are still to be applied, and the two
+    limits that start once those are applied: `EXIT_DRAIN_IDLE` with no read, and `EXIT_DRAIN_TOTAL` in all. It takes
+    the time as an argument, so its tests need no real time.
+  - The child-exit arm calls `finish_before_pane_ends`, sets `child_life` to `Ended`, replaces `child_exit` by a channel
+    that never yields, starts the `ExitDrain` and goes back to the loop. It applies nothing itself.
+  - While an `ExitDrain` is active the loop works as before: timed batches, a publish after each, one turn for waiting input.
+    Input is handled as for an ended child, so a key does not count as input the program received.
+  - The drain is over when the total limit has passed, when the idle limit has passed **and** the queue is empty, or when
+    the read channel closes. It is never over while a read queued at the exit is still to be applied.
+    (After the review: nor while one that was waiting when those were done is. The two limits start after both rounds.)
+  - The pane ends in one place in the loop, for the closed read channel and for the finished drain, with the same steps
+    in the same order as today for each `PaneExitPolicy`. (One step moved: a held pane whose read channel closes now
+    waits up to 500 ms for the exit status before it finishes held output, not after. The reader has ended by then.)
+  - `drain_after_child_exit` goes away.
+- _Deliverable:_ the change and the tests under "Verification" below.
+- _Verification:_ as 275.2.
+- _Prohibitions:_ no read queued at the exit is dropped; no change to the two limits, to `PaneDeath` or to what a held
+  pane shows; no `bool` parameter; no new `#[allow]`; nothing outside the scope.
+
+#### 275.4 — Measure again, changelog, review
+
+- _Done:_ measured on 2026-12-31. See "Task 275 measurements".
+- _Scope:_ this section, `Documents/MASTER_PLAN.md` (this task's rows) and `changelog.d/`.
+
+**Verification.** The probe above, before and after, for every row. Tests of the real consumer thread with all of its
+channels filled before it starts, so that no outcome depends on speed:
+
+- input is served between the reads applied after the program has ended;
+- a pane whose input channel closes during the drain ends its thread without applying the rest;
+- a key that arrives during the drain is not counted as input the program received;
+- every read queued at the exit is applied, for both exit policies, and a held pane shows its last line;
+- a snapshot is published for the reads applied after the program has ended;
+- output of an ended program is not held after the image-file policy changes.
+
+**Break-checks**, each alone and restored afterwards, over the `freminal` tests:
+
+| Break                                                           | Tests that fail                           |
+| --------------------------------------------------------------- | ----------------------------------------- |
+| Output that is held does not end a batch                        | 3                                         |
+| The whole queue is applied at the exit, as before               | 2: input between the reads; a closed pane |
+| Waiting input gets no turn during the drain                     | 3: the two above; a key during the drain  |
+| A closed input channel is ignored during the drain              | 1: a closed pane                          |
+| Input is handled as for a running program                       | 1: a key during the drain                 |
+| The total limit runs from the exit, the queued count is ignored | 4                                         |
+| The idle limit ends the drain with a read waiting               | 2                                         |
+| The total limit is never reached                                | 6                                         |
+
+- **A closed pane's thread ends** (it ran on for 21 s before). `a_pane_closed_during_the_drain_leaves_the_rest_of_the_output`
+  pins it. It fails when the old drain is put back.
+- **After the review,** each alone, over the 7,030 `freminal` tests: held output not let go during the drain, 1; no second
+  round, 1; a second round that repeats, 1; nothing published during the drain, 1.
+- **No Callgrind run.** Only `freminal/src/gui/pty*` changed, and no benchmark builds that loop. The library code that
+  `bench_flood_pipeline` counts is untouched, and so are `Cell` and `Row`.
+- **Fuzzing:** none. No parser, buffer or protocol code changed, and no fuzz target runs the consumer thread.
+- **File transfers (275.2), read and not measured:** only a delta packet that is partly applied holds output. Each one
+  already waits for its own step, so ending the batch there adds at most one publish a packet.
+
+**Review.** An independent review found nothing blocking. What it found, and what became of it:
+
+- **A settings change could make an ended program's output be held again** (a stall of over 10 s reproduced). The loop now serves input during
+  the drain, so a change of the image-file policy to `ask` made the next request prompt for a dead program. By reading: a
+  stall of up to 30 s for each request, and lost output if it came after the queued reads. Fixed: held output is let go at once during the drain. The prompt is taken back in the same
+  step as it is raised, so it can show for one frame at most, as when a program ends with a prompt open.
+- **The program's very last reads could be lost** (by reading). Only the reads queued at the exit had no time limit; those
+  still with the blocked reader shared one second with publishing and input. Fixed: the reads waiting when the first ones
+  are done are also applied without a limit, once. This relies on the reader having run meanwhile. It is covered by unit
+  tests of `ExitDrain`, not by a test of the thread. **Its cost, accepted:** a background job that keeps printing slow
+  output after the program has ended can fill the queue again meanwhile, so the drain can take about twice as long (by
+  reading). The pane scrolls and can be closed, and the drain still ends.
+- **No test failed when nothing was published during the drain.** Fixed with a test.
+- **Smaller ones:** a stale comment, a test that drove its own copy of the loop (removed), the odds in the test comments,
+  the changelog's figure, a sentence in `docs/shell-integration.md`, and one in the contract of 275.3. All fixed.
+
+- **Pull request review: the queue and the clock were looked at too early.** Right, and fixed after the measurements. When
+  the last read of a round held output, the reads waiting were counted and the limits started before that output was let
+  go. Reads that arrived during that time, about 0.1 s for slow output, then had one second in all instead of no limit,
+  and those not applied by then were lost. It takes an ended program whose last output in a round asks for an image file
+  or the like, after a change to the `ask` policy, and more than a second of slow output behind it. `ExitDrain::finish_batch` now
+  holds the order: let go, count, start the limits. Two unit tests pin it, and both fail with the old order. They run that
+  function, not the thread.
 
 **Dependencies:** Task 274. **Scope:** Small to Medium.
+
+### Task 275 measurements
+
+**The pane no longer stands still while an ended program's output is applied. The output is not finished any sooner.** That
+is by design (`R275.3`: all of it is kept). In the first table, "freeze" is what the task changes; "program end to pane
+end" is the time the output takes, and it is about the same before and after.
+
+Each figure is the range over 3 runs per build. "Freeze" is the longest time with no published update. The longest wait for
+an answer from the pane was within 1 ms of it in every run.
+
+| Workload                                        | Freeze before      | Freeze after  | Program end to pane end, before | Program end to pane end, after |
+| ----------------------------------------------- | ------------------ | ------------- | ------------------------------- | ------------------------------ |
+| Line feeds, margins 11 to 290                   | 5.22 to 5.32 s     | 0.031-0.033 s | 5.24 to 5.34 s                  | 5.27 to 5.33 s                 |
+| Line feeds, margins 1 to 150                    | 22.39 to 22.48 s   | 0.087-0.096 s | 22.48 to 22.58 s                | 22.08 to 22.29 s               |
+| The same, CR LF                                 | 10.81 to 11.13 s   | 0.054-0.058 s | 10.83 to 11.26 s                | 10.39 to 11.03 s               |
+| Margins 1 to 150 with a text sizing block a row | 32.96 to 33.27 s   | 0.132-0.134 s | 33.48 to 33.79 s                | 33.25 to 33.45 s               |
+| Plain lines, 20 MB, 200x50                      | 1 to 2 ms (2 runs) | 1 to 2 ms     | 1 ms or less                    | 1 ms or less                   |
+
+The last line was on screen at the end of every completed run.
+
+| Check                                                  | Runs per build | Before              | After               |
+| ------------------------------------------------------ | -------------- | ------------------- | ------------------- |
+| The thread runs on after the user closes the pane      | 3              | 20.4 to 21.0 s      | 0.025 to 0.031 s    |
+| Longest step once an image-file prompt ends (`275.C1`) | 3              | 5.45 to 5.55 s      | 0.086 to 0.087 s    |
+| Ordinary output, `flood_seq`, median (range)           | 10             | 792 ms (768 to 814) | 783 ms (756 to 804) |
+| Ordinary output, `flood_zeros`, median (range)         | 10             | 852 ms (846 to 882) | 848 ms (842 to 856) |
+
+`flood_seq` and `flood_zeros` show no slowdown for ordinary output.
+
+**Why the worst case is 0.13 s and not 16 ms, or zero.** The 16 ms limit of Task 274 is looked at between reads, never
+inside one. One read of up to 4 KB of this output takes about 90 to 130 ms to apply and cannot be split, so a batch is then
+one read long and the pane updates about 8 to 11 times a second. A shorter limit would change nothing; only applying such
+a read faster, or in parts, would.
+
+**Method.** Headless: a real program under `/bin/sh` on a PTY, the real reader thread and the production consumer loop. No
+window and no desktop input. The `275.C1` check drives the emulator and the batch code without the thread. The machine is
+the one of the reproduction, just restarted and otherwise idle. The two builds alternated, and the one that went first
+changed each pass.
+
+- **82 runs:** 30 for the first table, 12 for the two checks with 3 runs per build, 40 for ordinary output. (The first
+  report to the orchestrator said 76. That was wrong.)
+- **Load average** 1.61 at the start, 2.39 at the end, 1.37 to 2.39 throughout. CPU stall was under 0.1% in the slow runs
+  and under 1% in the short ones.
+- **Builds:** "before" is `91ddb587` plus the probe. "After" is the code of `23758d12` plus the probe; the tree it was built
+  from differed from that commit in comments and documents only.
+- **The tables describe `23758d12`, not the code as merged.** One fix came later: `ExitDrain::finish_batch` (see "Review").
+  It was not measured again. It changes only what happens when a batch ends with output held, and no program in the tables
+  asks for an image file or transfers a file, so none of them holds any. For them the loop does the same steps, in
+  another order. The `275.C1` check does not run `ExitDrain` at all.
+  The merge of `main` after the measurements (`9d91d8d4`) changed no consumer, emulator or buffer source, only a build script.
+- **Evidence:** `assets/profiling/exit-drain/` has the script, its raw output and the probe as a diff for each build.
+
+**Limits.**
+
+- One "before" run (plain lines, second pass) ended in a panic of the probe and gave no figure. It is a race in the probe,
+  not a fault in the fix (`275.C2`).
+- The "freeze" is taken over the whole run, the time before the program ended included. After the change its longest gap
+  often fell there, so it is an upper bound for the drain.
+- **Not measured:** the background job that keeps printing. That it can make the drain take about twice as long still rests
+  on reading the code.
+
+### Task 275 cleanup entries
+
+- **`275.C1` — output held behind a prompt is applied in one go.** _Found:_ 275, by reading, then timed. _Impact:_ while a
+  program waits for the user to allow an image file, or for a file-transfer step, its later output is kept unread.
+  Keeping it costs almost nothing, so the 16 ms limit does not end the batch: 65 reads were taken in 0.07 ms. When the
+  wait ends all of it is applied at once, 5.5 s for line feeds at margins 1 to 150 (two runs of the emulator alone, not
+  through the consumer thread). It happens to a running program as well as at the exit. Task 274 missed it.
+  _Scope:_ `drain_pty_reads` in `freminal/src/gui/pty/read_batch.rs`. _Approach:_ end a batch once output is held; the
+  rest stays queued and is applied in batches later. _Verification:_ a test that counts the reads taken after such a
+  request. _Status:_ fixed in 275.2 (`R275.4`).
+- **`275.C2` — the probe can panic when a pane closes under it.** _Found:_ 275.4, one run of 82. _Impact:_ a pane that closes
+  reports its end and then drops its input channel. If both happen between the probe's check for the end and its next
+  question, sending that question fails and the probe unwraps the error. **It can lose a run but not change a figure:**
+  the panic comes before anything is printed, so there is no partial result. It needs a pane that closes (not one that is
+  held) and no question open at that moment, so it cannot strike a frozen pane, whose question is open until the end.
+  Which runs are lost therefore depends on half a millisecond of timing, not on the length of a freeze. Only the
+  plain-lines row lost one. _Scope:_ `probe_exit` in `assets/profiling/exit-drain/`; no product code and no test of the
+  suite. _Approach:_ take a failed send as the end of the pane and read the reported end. _Verification:_ repeated runs of the
+  plain-lines workload. _Status:_ recorded, and left as it ran, because the diffs are the evidence for the figures above. To be
+  fixed by whoever next uses the probe, before the first run.
 
 ---
 
@@ -9309,6 +10243,713 @@ Nothing blocking. Each finding and what was done:
 - **R6** — the cache premise, and a cache saved without clippy's output: reworded, and fixed in 279.3.
 - **R7** — a `.rs` file under `.opencode/` would be called safe and then fail the check. No change: there is none, and failing is
   the right result, because the classification would then be wrong.
+
+---
+
+---
+
+## Task 280 — Dependency Bump Round
+
+Stub. The dependencies held back during v0.14.0, each with its own gate rather than one
+sweeping bump, so a failure names the crate that caused it.
+
+- **`lz4_flex` v1** — scrollback compression (Task 119) depends on it, so the gate is the
+  compression benchmarks and the ratio figures, not only that it builds.
+- **`x11rb` 0.14** — reached through the clipboard's X11 backend; the gate is
+  `cargo xtask test-x11`, which runs the live X11 clipboard test under `xvfb-run`.
+- **`tauri-winrt-notification` 0.9** — the Windows notification backend; `check-windows` is
+  a compile gate only, so say plainly what is unverified until someone runs Windows.
+- **`zbus` 6.11.1** — the Linux and BSD notification service (Tasks 149, 150).
+- **Rust 1.101.0** — a toolchain bump lands with the lints it introduces fixed, never with
+  them allowed. Task 244's `244.C1` is the precedent.
+
+`vergen` is **not** on this list: Task 278 removed it.
+
+The version pins and the "one gate per crate" rule are the point of this task. A single
+commit bumping everything would pass or fail as a unit and tell nobody which crate did it.
+
+---
+
+## Task 281 — A Configured Shortcut Replaces the Default
+
+**In v0.14.0** (2026-12-31), found by Task 82's lane (`82.C5`). A shortcut set under `[keybindings]` was added to the default one
+instead of replacing it, for every action, while the Settings window showed only the new one.
+
+**Impact:** a combination that a user believed to be free never reached the program in the terminal, because freminal still took
+it.
+
+### Task 281 activation pass
+
+The four reported facts, checked against `e395091d`:
+
+1. **Confirmed.** `BindingMap::apply_overrides` (`freminal-common/src/keybindings.rs`) calls `bind` and never removes the
+   default. Only `"none"` and `""` call `unbind_action`.
+2. **Confirmed, and wider.** `show_keybinding_row` (`freminal/src/gui/settings.rs`) shows the text from the configuration and asks the
+   binding map only when there is none. So it also claims a combination that another action won.
+3. **Confirmed.** `config_example.toml` says "Override the default key bindings". `KeybindingsConfig`'s comment and the Nix option say
+   the same.
+4. **Confirmed.** Each action takes one string, so there is no way to write "mine and not the default", nor "both".
+
+Also found:
+
+- **The order trap is real.** `overrides` is a `HashMap`, read in a different order in every run. Two actions given one combination
+  already resolve at random today.
+- **One action can be written twice.** Action names are read without regard to case, so `Copy` and `copy` are two entries for one
+  action. Settings writes `copy` and leaves `Copy` in place.
+- **`zoom_in` is the only action with two defaults,** `Ctrl+Equals` and `Ctrl+Plus`.
+- **The menus and the command palette** already ask the binding map, so they follow the change by themselves.
+
+### Task 281 rulings
+
+- **`R281.1`** (maintainer) A configured shortcut replaces the default, for every action, with a changelog entry.
+- **`R281.2`** (task lead) **Who gets a combination.** The result depends only on what is configured, never on the order it is read in:
+  1. An action listed in `[keybindings]` has the combinations listed for it and no others. Its defaults are all dropped.
+  2. A listed combination beats another action's default. That action loses this one combination and keeps the rest of its defaults.
+  3. If two listed actions name the same combination, the action whose name comes first in the alphabet gets it. The other does not
+     fall back to its default.
+
+  The alphabet, because it can be explained in one line and checked by reading the file. The order of the lines is not kept by the
+  map, and could not decide between two files.
+- **`R281.3`** (task lead, **confirmed** 2026-12-31) An action also takes a list: `copy = ["Ctrl+Shift+C", "Ctrl+Insert"]`.
+  Before this task a user could have the default and one of their own. Replacing alone would take that away, and would leave no way
+  to keep both `zoom_in` defaults next to another key. It is a second form for the value of an existing option, not a new
+  option. It has its own commit (281.2).
+- **`R281.4`** (task lead) If one action is written with two spellings in one file, the lower-case one counts, and otherwise the first
+  in byte order. A later file's entry replaces an earlier file's whatever the spelling, and Settings removes the other
+  spellings when it writes one.
+- **`R281.5`** (task lead) Settings shows what the binding map holds and nothing else: every combination, or "unbound".
+- **`R281.6`** (task lead) Recording a combination in Settings takes it from every action that lists it, not only from the one that has it.
+  Otherwise the next one in the alphabet could win it, and the action just recorded would show "unbound". The dialog names them all.
+
+### Task 281: what a freed Ctrl+Shift+C does
+
+It was expected to send `0x03` and interrupt the running program. **It does not.** freminal encodes Ctrl+Shift and a letter as
+`ESC [ 99 ; 6 u`, with no kitty flags as well as with them; a test in `key_input.rs` pins the bytes. That sequence, written to an
+idle prompt in a pseudo-terminal, left `9;6u` on the command line in bash 5.3 and in zsh 5.9. fish 4.10 gave no output to judge
+by. The changelog, `config_example.toml` and `docs/configuration.md` say so.
+
+### Task 281 subtasks
+
+In order, one branch, no parallel work.
+
+- **281.1 — Replace, and show what is bound.** _Scope:_ `freminal-common/src/keybindings.rs`, `freminal-common/src/config.rs`,
+  `freminal/src/gui/settings.rs`, and tests in `freminal/src/gui/terminal/key_input.rs`. `apply_overrides` reads every entry first, then
+  drops the defaults of every listed action, then binds by `R281.2`. An error leaves the map unchanged. `KeybindingsConfig::set`
+  is the one way Settings writes a shortcut. One function in `settings.rs` turns the binding map into the text of a row and of
+  the Tabs page's broadcast shortcut. **Done** (`6a1bfffc`). _Checked by breaking it:_ leaving the default bound fails 20 tests,
+  showing the configured text in Settings fails 2, and dropping the alphabetical rule fails 3.
+- **281.2 — Several combinations for one action.** _Scope:_ as 281.1, plus a new `freminal-common/src/shortcut_setting.rs` with
+  `ShortcutSetting`, `lib.rs`, and `nix/home-manager-module.nix`. A single string means what it did. An empty list means none. Every
+  entry of a list has to be a combination. Recording a combination in Settings that another action has takes only that one from it,
+  where it used to unbind the action. A configuration with several bad entries now always reports the same one. **Done**
+  (`ba24d42b`). _Checked by breaking it:_ a loser that drops its whole list fails 1 test, a recording that unbinds the whole holder
+  fails 4, and checking the entries in map order fails 1.
+- **281.3 — What users read.** _Scope:_ `config_example.toml`, `docs/configuration.md`, the comments of `keybindings` in `config.rs`, the
+  Nix option's description and two changelog fragments, one for the change and one for lists. **Done.**
+
+### Task 281 cleanup entries
+
+- **`281.C1` — the welcome dialog names shortcuts that do not do what it says.** _Found:_ the activation pass, in
+  `freminal/src/gui/welcome.rs`. It says that `Ctrl+Shift+M` hides the menu bar; that key opens the command history, and
+  `toggle_menu_bar` has none. It says that `Ctrl+,` opens Settings; the default is `Ctrl+Shift+,`. _Impact:_ the first thing a new user
+  reads is wrong, and a moved shortcut would make any fixed text wrong again. _Fix:_ take both from the binding map, and name
+  the menu alone when there is no shortcut. _Verify:_ tests with the defaults, a moved shortcut and none. **Fixed** in
+  this task, with two more false statements: where layouts are kept off Linux, and that a layout opens in a new tab.
+- **`281.C2` — a shortcut on `Ctrl+X` never works.** _Found:_ while checking the example for 281.3. `egui-winit` turns `Ctrl+X` into a cut
+  event, and `KeyInput::bound_action` looks up only key and copy events. _Impact:_ Settings shows the shortcut as bound, but the key goes to the
+  program. On Windows, `egui-winit` also makes a cut of Shift+Delete and a copy of Ctrl+Insert, whatever else is held, so by the code a
+  shortcut on those is lost as well, and `Ctrl+Shift+Delete`, the default of `reset_terminal`, with it. _Fix:_ take the key from the event's
+  key record. _Verify:_ tests that feed those events with their records. **Fixed** in this task.
+- **`281.C3` — Settings cannot record `Ctrl+C` or `Ctrl+X`.** _Found:_ with `281.C2`; the recorder ignores copy and cut events. _Impact:_ nothing
+  happens when the keys are pressed; the file still takes them. _Fix:_ read both events in `scan_key_events`. _Verify:_ a test through the
+  drawn tab. **Fixed** in this task.
+- **`281.C4` — the window layer takes some paste keys before any shortcut is looked up.** _Found:_ in review of `281.C2`. On macOS it pastes on Cmd+V
+  with anything else held, and on Windows on Shift+Insert with anything but Ctrl. _Impact:_ by the code, on macOS a moved `paste` still pastes on
+  Cmd+Shift+V, which breaks `R281.1`, and another action set to one of these keys never runs. _Fix:_ ask the application first; a key that is a
+  shortcut, or is being recorded in Settings, is passed on as a key. _Verify:_ tests of the decision for each platform. **Fixed** in
+  this task. Cmd+Alt+V has no binding of its own, so it still pastes. Not yet pressed on a real macOS or Windows machine.
+- **`281.C5` — the branch review's findings.** _Found:_ in the final review; none was blocking. _Fixed_ in this task: recording over a shortcut that
+  hid one of `zoom_in`'s two defaults unbound `zoom_in`; on Windows, Settings offered Ctrl+C for Ctrl+Insert and could not record Shift+Delete, so
+  the recorder now reads the key record; the keyboard's own Copy and Cut keys no longer run a Ctrl+C or Ctrl+X shortcut; the documents name the paste
+  keys that still paste with nothing bound; the Nix example keeps both of `zoom_in`'s defaults; the confirm dialog names what a recording replaces;
+  one comment and one test model follow the code. _Checked by breaking it:_ the first three fail 2, 2 and 2 tests.
+
+---
+
+## Task 282 — Font Zoom Belongs to the Tab
+
+**In v0.14.0 (`R282.1`, maintainer, 2026-12-31).** Found by hand while validating v0.14.0: zooming seemed to zoom every
+pane, moving the pointer to another pane undid it everywhere, and coming back restored it.
+
+**The fault.** Each pane kept its own zoom, but a window has one font manager and draws every pane at one size. Each frame
+took that size from the focused pane. So a focus change between two panes of different zoom resized and reflowed every pane
+of the tab, and rebuilt the glyph atlas of every pane in the window. With focus follows mouse on, moving the pointer was
+enough. The screen and `stty size` always agreed; no program was told a wrong size.
+
+**The worse half: the zoom was lost without a word.** A new pane starts unzoomed and takes the focus, so splitting a zoomed
+tab put the whole tab back to the configured size. Closing the pane that was zoomed did the same.
+
+**Not new in v0.14.0, and not how it was first built.** Task 40 (v0.3.0) kept the zoom in the view state, which was then part of
+`Tab`: it really was one zoom per tab, as its comment said. Split panes (58.3, `6da0cb8a`) moved the view state into each
+pane, and the zoom went along unnoticed, with its comment unchanged. Focus follows mouse (Task 110) then made it show on
+pointer movement. That a tab is drawn at its active pane's size was written down and tested for hidden tabs only. No test
+asked what a focus change, a split or a closed pane does to the tab in view.
+
+### Task 282 rulings
+
+- **`R282.1`** (maintainer) — one zoom per tab. Zooming in any pane zooms every pane of that tab, and other tabs keep their
+  own. A zoom per pane needs a font size per pane, which is a change to the renderer and not a fix; an option would cost the
+  same work and the option on top.
+
+### Task 282 measurement
+
+One focus change in a tab split in two and zoomed in by four steps. The same test ran on the old code (the commit of 282.1)
+and on the new:
+
+| What one focus change does | Before               | Now           |
+| -------------------------- | -------------------- | ------------- |
+| Resizes sent               | One to **each** pane | None          |
+| Glyph atlas rebuilds       | One in **each** pane | None          |
+| Font size                  | From 16pt to 12pt    | Stays at 16pt |
+
+- **The resizes and rebuilds stop, counted; the time saved is unmeasured.** `hidden_sizing_bench` cannot show it: it times the
+  sizing pass and never touches the font manager or an atlas.
+- **The sizing pass itself costs the same**, which is all that benchmark says. Best of 15 interleaved passes, old then new, at a
+  load of 24 to 51: `steady/1x1` 3.72 and 3.86 ns (+3.6%), `steady/16x4` 1.290 and 1.258 µs (-2.5%). Single passes of one build
+  differed by three times or more, so these are indicative only.
+- The counts before are from a move with the directional keys. Hovering and clicking changed the font size on the old code
+  too. The test covers both routes.
+
+### Task 282 consequences
+
+- **Moving between panes no longer resizes anything.** It does not follow that zoom is free: **switching between tabs of
+  different zoom still rebuilds the glyphs**, because the window still has one font manager. It sends no resize once the
+  hidden tab has been sized, since a hidden tab is sized at its own zoom beforehand.
+- **Recordings hold fewer events, on purpose.** Each resize a pane handles is recorded as `PaneResize`, so a focus change used
+  to add one for every pane whose size changed, and then the program's redraw. Those are gone because the resizes are gone.
+  The focus move itself is still recorded, as a `WindowLayout`, and the format is the same. **This is not a fault in the
+  recorder.**
+- **Hidden-tab sizing is simpler.** It reads the tab's zoom. Before, it looked up the active pane, with a fallback for a tab
+  without one.
+- **The zoom actions are unchanged:** the same three, bound through `BindingMap`, and Ctrl with the wheel. No configuration
+  option or page under `docs/` said whose zoom it was.
+
+### Task 282 subtasks
+
+1. **282.1 — One method syncs the window's font.** **Done.** `PerWindowState::sync_tab_font` holds what `update()` did inline:
+   the display scale, the font size, and dropping the atlases when either changed. No behaviour change. It comes first so that
+   the tests of 282.2 call the real decision and not a copy of it.
+2. **282.2 — The zoom moves to the tab.** **Done.** `FontZoom` (`freminal/src/gui/font_zoom.rs`) is a field of `Tab`. Its delta is
+   private, with `effective_size`, `adjust` and `reset`, so no code outside can read a raw delta again. It is named apart from
+   `Tab::zoomed_pane`, which hides the other panes. The field in `ViewState` is deleted. The tests were written first and run
+   on the old code: the focus change, the split, the close and zooming from either pane failed there.
+3. **282.3 — Documents.** **Done.** This section, the roadmap, the changelog, and the two documents that described the old
+   model: the hidden-sizing decisions in `DESIGN_DECISIONS.md` and the zoom row in `FUTURE_PLANS.md`. A third, the comment in
+   `visual_preview.rs`, was corrected in 282.2 with the code, so the two never disagreed.
+4. **282.4 — Final gate.** **Done.** The full suite, clippy, `cargo machete`, the documentation build and the Windows check pass.
+   The review of the whole branch found nothing blocking. It corrected this section's history and scope, had the split test
+   call the real split and not a copy of it, and asked for the test of a display scale change. It also found `282.C2`.
+
+### Task 282 tests
+
+Two existing tests changed because the model did, both in `hidden_sizing.rs`:
+
+- The test of a hidden tab with one zoomed and one unzoomed pane set up what can no longer exist. In its place, a hidden
+  split tab is sized at its zoom whichever of its panes is active.
+- The test of a hidden tab whose font size cannot be measured keeps its assertions. Its name and set-up spoke of the active
+  pane.
+
+**Clearing the atlases was not tested at all.** With `clear_atlas` made to do nothing, the whole `freminal` suite still passed:
+a check that seems to pass because nothing exercises the real path. A test now counts the clears through the atlas's layout
+epoch, for every pane of every tab, and fails without them. Another does the same for a display scale change alone.
+
+**Known gap: when in the frame the font is synced.** It must happen before anything reads `cell_size()`, or the first frame
+after a switch to a tab of another zoom, or after a scale change, is laid out with the old metrics. (A zoom action sets the
+font itself.) Deleting the call in `update()` does not compile, but moving it later does, and **no test would notice**: the headless window of the tests (`live_window.rs`) repeats the order of `update()`
+by hand, and does not sync the font. Whoever reorders the top of the frame must keep the call ahead of the metrics.
+
+### Task 282 cleanup entries
+
+- **`282.C1` — One test stops a full run when the machine is busy.** _Found:_ the first full run of 282.1, at a load of 75 to
+  120: `a_prompt_over_a_focused_menu_entry_leaves_it_alone` exceeded the 120-second limit. _Cause:_ one test draws a new window
+  for each of 54 cases and takes 21.5 s alone, so it has little room when it gets a fraction of a core. It does not hang, and
+  it succeeded alone three times. _Impact:_ three lanes (Tasks 276, 282 and 284) each lost a full run to it within a few hours,
+  which is what one oversized test costs on a shared machine. **Fixed by `262.C2`** (#797, not in this branch), which splits it
+  into six.
+- **`282.C2` — A new tab or a loaded layout starts at the wrong size from a zoomed tab.** _Found:_ the final review, by reading
+  `spawn_tab` (`tab_spawning.rs`) and `runtime_layout_spawn_size` (`layout_ops.rs`). Both use the cell size of the tab in view,
+  but what they open is not zoomed. _Impact:_ the new programs start at the zoomed tab's grid and are resized on the next
+  frames. Nothing is drawn wrong. Older than this task. _Fix and check:_ **`FUTURE_PLANS.md` B.148.** It is not done here
+  because the right grid for a new tab is not the same numbers at another cell size: it has to be worked out from the window's
+  area, which also corrects a new tab opened from a split one.
+
+---
+
+## Task 284 — The Search Bar's Damage Rect Misses Part of the Bar
+
+**In v0.14.0** (2026-12-31). Found by hand during the maintainer's v0.14.0 validation: with a large scrollback, a search for
+`\w` leaves the search bar's border drawn at its old size. Moving the pointer does not repair it; scrolling the buffer does.
+
+The search bar is presented as a bounded region: only the pixels in `SearchBarFrame::paint_rect` are cleared, drawn and
+presented. **Two separate faults made that rect smaller than, or beside, what the bar painted.** Only the second involves
+resizing. The union of the old and new rects (`SearchDamageState::finish_overlay_frame`) is right, and was given wrong rects.
+
+### Task 284 findings
+
+- **Fault 1, on every frame since the rect was introduced: the bar's top and left edges were outside it.** This is the more
+  important of the two. `expand_by_shadow_margin` added `Shadow::margin()` to the bar's rect, but that margin is **negative** on the
+  sides the shadow is offset away from. The popup shadow is offset by `[6, 10]` with a blur of 8, so the rect **shrank**, by 6 pt
+  at the top and 2 pt at the left, resize or not. The top and left borders lie in those strips, and the 1 px safety pad does
+  not reach them. The function has one caller, the search bar, and it is the only use of `Shadow::margin()` in `freminal/src`.
+- **Fault 2, on a frame that resizes the bar: egui reports a rect that is not where it drew.** egui 0.38.1 places an `Area` from
+  **last frame's** size (`AreaState::left_top_pos`), then reports a rect made from the **new** size and the same pivot
+  (`Prepared::end`). It asks for another frame only after a sizing pass, so a later resize gets none. For a `LEFT_TOP` pivot the size
+  cancels out; the search bar's pivot is `RIGHT_TOP`.
+
+Measured by drawing the real bar without a window, `x` in points, pane edge at 800:
+
+| Frame                                  | Reported | Painted |
+| -------------------------------------- | -------- | ------- |
+| Grow, `1/2` to `1/90000`               | 453–806  | 480–835 |
+| Shrink, `1/90000` to `1/2`             | 482–806  | 451–777 |
+| Shrink, "No matches" to `1/90000`      | 453–806  | 431–786 |
+| Settled, `1/2` (fault 1 only)          | 482–806  | 480–806 |
+| Settled, any counter, `y` (fault 1)    | 10–76    | 4–76    |
+
+What each direction of fault 2 leaves on screen:
+
+- **Shrink strands a strip on the left.** The next frame's damage starts at the new left edge (482), so 451 to 482 is never erased.
+- **Grow cuts off the right end** until the next frame: a partial present clips egui's shapes to the damage region. The
+  overhang is stranded only if other damage in that frame widened the region.
+
+"No matches" is **wider** than `1/90000`, so the maintainer's case is probably a shrink: the old left border stays behind.
+A scroll repairs both faults because the terminal's own damage covers the stale pixels.
+
+### Task 284 rulings
+
+- **`R284.1`** (maintainer) A rule plus the one fix. No shared layer that remembers previous rectangles, and the other
+  surfaces do not become bounded. The search bar is the only surface that is both bounded and placed late by egui. The others
+  are presented in Full while visible, and pane title bars take their rect from `pane_rects`. The maintainer checked by hand
+  that neither the command palette nor the command history shows the symptom.
+- **`R284.2`** (orchestrator) Never by forcing Full.
+- **`R284.3`** (orchestrator) Fault 1 is fixed here too, and recorded as a fault of its own.
+- **`R284.4`** (orchestrator) The damage rect comes from the inner popup `Frame`'s own rect, united with its shadow's. The bar asks
+  for a follow-up frame when the drawn and reported positions differ by more than one physical pixel; without that threshold,
+  rounding could ask for frames forever.
+
+### Task 284 subtasks
+
+- **284.1 — This section and the `MASTER_PLAN.md` rows.** **Done.**
+- **284.2 — Both fixes, with tests.** `search.rs`. **Done.**
+  - `expand_by_shadow_margin` returns the rect united with the shadow-expanded one, so it can never be smaller than its input.
+  - `show_search_bar` takes `paint_rect` from the popup `Frame`'s response, not the `Area`'s.
+  - `changes_in` is zero when the drawn and reported top-left corners differ by more than one physical pixel, on either axis. The
+    caller already passes it to `PaneRenderCache::request_repaint_after`.
+  - Tests: everything painted lies inside `paint_rect` when growing, when shrinking and when settled; a resize asks for a frame at
+    once, and that frame puts the bar back at its anchor; a settled bar does not ask; the shadow helper never shrinks a rect.
+    Each fails without the fix it covers.
+- **284.3 — The rule and the egui assumption.** `freminal-damage-model`, and A18 in `EGUI_UPGRADE_ASSUMPTIONS.md`. The rule names
+  the blind spot of its own check: egui's `Popup` sets a pivot that a search for `.pivot(` does not find. **Done.**
+- **284.4 — Changelog fragment.** **Done.**
+- **284.5 — Close-out.** Review of the whole branch, full verification, the pixel harness and `check-windows`. **Done.**
+
+### Task 284 break-checks
+
+| Put back or removed                     | Tests that fail                                                   |
+| --------------------------------------- | ----------------------------------------------------------------- |
+| Fault 1, the shadow margin alone        | the settled bar, the resizing bar and the shadow helper           |
+| Fault 2, the `Area`'s rect              | the resizing bar                                                  |
+| The follow-up frame                     | the resize that asks for one, and the dead search thread          |
+| The one-pixel threshold                 | the direct test of `is_out_of_place` only                         |
+
+**The threshold is a precaution.** A settled bar's two positions agree exactly in every case tried (four panes, seven scale
+factors), so without the threshold the bar would not ask for frames today.
+
+One existing test changed. When the search thread dies, the bar grows to say "Search unavailable", so it now asks for a frame
+that puts it back in place (`a_thread_that_dies_with_a_corpus_waiting_leaves_search_unavailable`).
+
+### Task 284 cleanup entries
+
+- **`284.C1` — a long test was killed at nextest's limit** in one of this task's full runs. The machine was overloaded, and the
+  test does not draw a search bar. Added to `FUTURE_PLANS.md` B.134, which has the same cause in another test. **Scheduled there.**
+
+### Task 284 final review
+
+Nothing blocking. Every finding was fixed in 284.5:
+
+- **R1** — this document's summary table had no row for the task.
+- **R2** — A18 and a comment said that the reported rect is always where the next frame draws. It is not for a bar held at the
+  window's edge, which asks for a frame that moves nothing. It asks once per resize and does not loop.
+- **R3** — the follow-up is normally two frames in the real app, because egui adds one of its own to settle.
+- **R4** — the changed search-thread test did not check that its frame comes at once.
+- **R5 to R8** — a missing entry in the break-check table, context menus described too broadly in the skill, a reference to a
+  subtask this branch does not have, and the heading of B.134.
+
+**Not seen on a screen.** The pixel harnesses pass but do not draw the search bar, and nobody has yet looked at the fix in a real
+window. The steps: fill the scrollback, search for `\w` with Regex on, then change the query so that the counter gets wider and narrower.
+The border must be whole each time, without scrolling.
+
+---
+
+## Task 285 — A Release Sets the Patched Version on the Advisories It Fixes
+
+Status: **In progress** (2026-12-31). Nothing set `patched_versions` on a published advisory when its
+fix shipped: no workflow and no skill mentioned it, and five advisories in a row were left without
+one. The changelog already carries the data (`advisories` on an entry, folded into
+`changelog/vX.Y.Z.toml`), so that file stays the only list of what a version fixes. This task makes
+that input reliable, checks it against GitHub, and has Deploy write the result back.
+
+### Task 285 findings
+
+- **The default `GITHUB_TOKEN` cannot write advisories.** The update endpoint needs the "Repository
+  security advisories" permission (write), and a workflow's `permissions:` block has no key for it.
+  `security-events` covers code scanning alerts only. This is from GitHub's documentation; it has not
+  been tried in a run.
+- **Reading needs no permission.** GitHub documents the list endpoint as usable without
+  authentication when only public resources are requested, and an unauthenticated request returned all
+  19 published advisories. The Actions token itself has not been tried; if GitHub refused it, the
+  check could read without one. Only 285.4 needs a credential.
+- **`patched_versions` is inside the `vulnerabilities` array**, and a PATCH replaces the array. A
+  request holding only the changed field would drop the package, the range and the functions.
+- **All five unpatched advisories have a closed range** (each ends in `<= 0.13.4`).
+- **The guard this task was asked for could not have caught every gap.** The request was a guard over
+  `security` entries. `GHSA-93vx-v3f5-73cq` is patched in 0.13.4, but its entry shipped as
+  `kind = "fixed"` and named no advisory, so a rule about `security` entries never looks at it. The
+  guard is kept (285.1b), but the rule that closes the gap is the wider one in 285.2: every published
+  advisory is named by some version file or listed as unfixed in the newest one.
+- **`cargo xtask changelog check` is not the "Changelog fragment" job.** That job runs
+  `changelog require-fragment`. `check` runs in `ci.yml`'s "Run the other checks in devShell" step,
+  and first in `cargo xtask precommit`. The guard goes into `check`.
+
+### Task 285 rulings
+
+- **R285.1 — CI may write `patched_versions` to published advisories** (maintainer). Nothing else: not
+  the range, the text, the severity or the state.
+- **R285.2 — An open-ended range fails the step, naming the advisory.** Narrowing a range is a claim
+  about which versions are vulnerable, which is the maintainer's to make.
+- **R285.3 — A `security` entry names an advisory or says why there is none**, in
+  `no_advisory = "<reason>"`. The reason says which kind of case it is: a RustSec advisory in a
+  dependency is not one of freminal's own advisories and never gets such an id.
+- **R285.4 — A version file lists the published advisories it does not fix**, in
+  `unfixed_advisories`, each with a reason. An id that is also in an entry's `advisories`, or that
+  GitHub already shows a patched version for, is an error.
+- **R285.5 — A GitHub App of its own writes the advisories** (maintainer). Not a personal token, which
+  is tied to a person and can expire unnoticed between releases. What it must be is below.
+
+- **R285.6 — An advisory listed as unfixed must say that this version is affected** (Q285.1, ruled
+  2026-12-31). One whose range stops before the version being shipped tells its users that they are safe
+  when they are not, and the release is the moment that becomes false. False security information is
+  worse than a blocked release. The message gives the two ways out: extend the range, or move the id to
+  the entry that fixes it. The check never edits a range (R285.2).
+  - A range that only starts later is right for an unfixed advisory: this version's users are safe.
+  - **For 0.14.0:** `GHSA-p9g4-j987-jq97` has the range `>= 0.1.1, <= 0.13.4`. Task 276.8 is its fix. If
+    that ships in 0.14.0, name the id in its changelog entry and nothing else is needed. If it does not,
+    the id goes in `unfixed_advisories` and the release PR fails until the maintainer extends the range
+    on GitHub to include 0.14.0. The same holds for any of the other four whose fix is held back.
+  - **`GHSA-fmj8-8hwq-32r9` is named nowhere yet.** The fragment for its fix (Task 276.0) must name it.
+  - **The 0.14.0 rehearsal was not a live check.** A 0.14.0 was folded in a scratch copy and `check` ran
+    against a stub `gh` loaded with the ranges and patched versions of the 19 real advisories, as read on
+    2026-12-31. It failed on exactly those two ids, and passed once both were listed as unfixed with
+    their ranges extended. It shows that the rules fit the real data. It says nothing about GitHub's
+    answers, either token or the writes, and the advisories may have changed since.
+  - An advisory that stays open needs its range extended for every release. An open-ended range would
+    avoid that, but the release that fixes it then fails until the range is closed (R285.2).
+
+- **R285.7 — A draft advisory is named by its id** (ruled 2026-12-31). The id exists from the moment the
+  draft is created, so naming it satisfies the guard and the link works once it is published.
+  `no_advisory` is for an entry that has no advisory at all. This replaces the neutral reason text that
+  285.6 first prescribed. The check still refuses an unpublished id, so a draft is published before the
+  release, and a withdrawn one is caught then.
+
+### Task 285: what the GitHub App must be
+
+This is the requirement to audit the App against, not a record of how it was set up. The App is
+created by the maintainer; until then nothing here exists.
+
+| Item                   | Must be                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------- |
+| Installed on           | `fredsystems/freminal` only ("Only select repositories", one entry)                         |
+| Repository permissions | "Repository security advisories": read and write. GitHub adds "Metadata": read to every App |
+| Other permissions      | None: no other repository permission, no organization or account permission                 |
+| Webhook                | Off                                                                                         |
+| Environment            | `security-advisories` on `fredsystems/freminal`, deployments limited to tags matching `v*`  |
+| Environment variable   | `SECURITY_ADVISORIES_CLIENT_ID`, the App's client ID                                        |
+| Environment secret     | `SECURITY_ADVISORIES_APP_PRIVATE_KEY`. Never a repository or organization secret            |
+
+- **How the token is made.** The Deploy job mints an installation token with the pinned
+  `actions/create-github-app-token`, with `owner: fredsystems` and `repositories: freminal`. The token
+  lasts at most an hour and is passed to `gh` as `GH_TOKEN` in the one step that needs it.
+- **The token holds everything the App holds.** With no `permission-*` input set, the action asks for
+  every permission of the installation. The pinned version declares no such input for repository
+  advisories (`permission-security-events` is code scanning). Its source passes an undeclared one
+  through, but that is undocumented, so nothing here relies on it. The App's own permission list is the
+  limit, which is why it must hold nothing else.
+- **A missing credential fails the job.** With an empty client ID, or an empty key and no
+  `id-token: write` permission, the action stops with an error. The job must not be given
+  `id-token: write`.
+- **Check the environment's `v*` rule; do not assume it.** A workflow run that names an environment
+  which does not exist creates it, with no restriction. If a release ran before the maintainer made it,
+  it is there but open to every branch.
+- **The `site-sync` App must not be reused.** Giving it this permission would put it in every token
+  minted from that App without narrowing, and its key is also available to `main`, not only to `v*`
+  tags.
+
+### Task 285 subtasks
+
+- **285.1a — The `no_advisory` field and the released data.** Done (2026-12-31). Scope: `xtask/src/changelog/schema.rs`,
+  `xtask/src/changelog/release.rs`, `changelog/v0.13.0.toml`, `changelog/v0.13.2.toml`,
+  `changelog/v0.13.3.toml`, `changelog/v0.13.4.toml`,
+  `changelog.d/notifications-dbus-unknown-header.toml`, `changelog.d/zbus-advisory.toml`,
+  `CHANGELOG.md` (by `changelog render` only).
+  - `Entry` gains `pub no_advisory: Option<String>` after `advisories`, `#[serde(default)]`.
+  - `entry_problems` reports: `no_advisory` together with a non-empty `advisories`; `no_advisory` on an
+    entry whose kind is not `Security`; a blank `no_advisory`; and the published-text rules on it, as
+    for `details`.
+  - `push_entry` writes it after `advisories`, and its doc comment lists it.
+  - It is not rendered and not exported to `site-data`: it is a note for the check, not for users.
+  - Data: the seven `security` entries without an advisory get a reason (texts below). The symlink
+    entry in `v0.13.4.toml` gets `advisories = ["GHSA-93vx-v3f5-73cq"]`; its kind stays as published.
+  - Verification: `cargo nextest run -p xtask`, clippy, `cargo xtask changelog check`,
+    `cargo xtask site-data --out target/site-data`.
+- **285.1b — The guard.** Done (2026-12-31), once the branch had #799, which names the advisory in
+  `changelog.d/url-detection-freeze.toml`. Scope: `schema.rs` and the changelog fixtures and tests.
+  `entry_problems` reports a `Security` entry with neither field, in a fragment or a version file, and
+  the message names both ways to fix it.
+- **285.2 — `cargo xtask advisories check`, read-only.** Done (2026-12-31), against fakes and a stub `gh`: it
+  makes no request until a release is being prepared, so its first real read is the 0.14.0 release PR.
+  A new `xtask/src/advisories/` module.
+  `ReleasedVersion` gains `unfixed_advisories`, a list of `{ id, reason }`; `changelog check` validates
+  it offline (id pattern, a real reason, no duplicate, no id that an entry of the same file fixes).
+  The online command reads the published advisories through `gh` and fails, naming each id, when:
+  - a published advisory is named by no version file and not listed as unfixed in the newest one;
+  - an id this version names is not published, does not have exactly one vulnerability with the package
+    `freminal`, has a different patched version already, or has a range that is open-ended or contains
+    this version;
+  - an id an earlier version names still has no patched version;
+  - an id listed as unfixed has a patched version, or a range that stops before this version (R285.6);
+  - an id is named by both the newest file and an earlier one;
+  - an id an earlier version names has a patched version that is not a version, or is later than that file;
+  - an id an earlier version names, or that is listed as unfixed, does not have exactly one vulnerability
+    for `freminal`.
+
+  Versions compare by SemVer precedence, and a range that does not parse is an error.
+
+  It applies when the workspace version, without its pre-release part, equals the newest version
+  file's: the changelog is folded, so a release is being prepared, whether or not the version is bumped
+  yet. When the workspace is ahead it makes no request and says that it checked nothing and why; when
+  it is behind, that is an error. It runs as a step of `ci.yml`'s `build-and-check` job, which
+  `ci-success` needs.
+- **285.3 — `cargo xtask advisories apply <VERSION>`.** Done (2026-12-31), against fakes and a stub
+  `gh`; never run against GitHub. VERSION must be exactly the workspace version, and its GitHub release
+  must be published. That one read uses the job's own token (`RELEASE_READ_TOKEN`), which has
+  `contents: read`, so the App needs no "Contents". Runs every rule of 285.2 before the first
+  write. A problem with an id this version names stops everything, with nothing written. Any other
+  problem (an advisory published since the release was prepared, say) does not hold back the patched
+  versions, because the tagged tree can no longer be changed to answer it: the writes are made and the
+  command then fails, naming it. Per id: skip when the patched version is already this one; otherwise
+  send the whole `vulnerabilities` array as it was read, with that one field changed, read the advisory
+  back and compare every other field except `updated_at`. Any difference fails, names the field and
+  stops before the next id. It also prints the advisory as it was before the write, and says that a
+  re-run will not find the damage: the patched version is then already right, so a re-run skips that
+  id and ends green. A person has to restore the field.
+- **285.4 — The Deploy job.** Written (2026-12-31), **not exercised live**. Its own job after `release`, only for `v*` tags, in the
+  `security-advisories` environment, with `permissions: contents: read` and without
+  `continue-on-error`, so a failure turns the run red and the job can be re-run alone once its cause is
+  fixed. It checks out the tag, mints the token and runs `cargo xtask advisories apply` for the tag's
+  version. A missing credential fails the job and never skips it. **Built and tested against a stub
+  only:** the stub proves the logic, not the credential. It has never authenticated, and its first real
+  run is the first release after the App exists; this entry stays marked "not exercised live" until
+  then.
+- **285.5 — Tests against a stub `gh`.** Done (2026-12-31), with 285.3: same value, different value,
+  missing id, closed since the list was read, 403, 404, 422, a write refused between two others and the
+  re-run after it, a lost read-back, a response that drops a credit, a CWE or a field, and a whole run
+  through `gh`'s command line twice, the second writing nothing. What the stub cannot prove:
+  - that the real token is accepted;
+  - that GitHub takes the `vulnerabilities` array exactly as it returns it (an unknown key or a null
+    could be refused with 422, which writes nothing);
+  - that GitHub leaves every other field alone. If it recomputes one, `apply` reports damage and stops
+    after that one advisory;
+  - what it does on a repeated write. `apply` never sends one.
+- **285.6 — The skills.** Done (2026-12-31): `freminal-release` (the step, and what a failure means) and
+  `freminal-changelog` (`no_advisory`, `unfixed_advisories`).
+
+Order: 285.1a, 285.2, 285.3 with 285.5, 285.6, 285.4, 285.1b. The branch can merge before the App
+exists; a release published without the App is still published, and its run ends red.
+
+The reasons 285.1a writes:
+
+| Entry                                       | `no_advisory`                                                                                                                 |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| v0.13.0, malformed color sequences          | `Fixed in freminal's own code; no advisory was published for it.`                                                             |
+| v0.13.2, OSC 52 write past the cap          | `Tightens the existing clipboard limit in freminal's own code; no advisory was published for it.`                             |
+| v0.13.3, config file readable by you        | `Hardens file permissions in freminal's own code; no advisory was published for it.`                                          |
+| v0.13.3, named pipe under a graphics name   | `Fixed in freminal's own code, behind a setting that is off by default; no advisory was published for it.`                    |
+| v0.13.3, content in debug and trace logs    | `Changes what freminal's own debug and trace logs record; no advisory was published for it.`                                  |
+| `notifications-dbus-unknown-header.toml`    | `The flaw is in the zbus dependency and has its own advisory, RUSTSEC-2026-0724; freminal has none for it.`                   |
+| `zbus-advisory.toml`                        | `The flaw is in the zbus dependency and has its own advisory, RUSTSEC-2026-0740; freminal has none for it.`                   |
+
+### Task 285 branch review
+
+One reviewer over the whole branch. No path was found that changes a second field, or that ends green
+after a failed write.
+
+| Finding                                                                | Disposition                                                                |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| R1 `apply` could name a version that is not out                        | Fixed: exact workspace version, and the GitHub release must exist          |
+| R2 a failure at the first id said nothing was written                  | Fixed                                                                      |
+| R3 a write that does not show yet was reported as damage               | Fixed: its own failure, and a re-run is right                              |
+| R4 another package's vulnerability blocked a release                   | Fixed: only the freminal one is judged                                     |
+| R5 no path for an advisory that is still a draft                       | Fixed: R285.7, in `freminal-release`                                       |
+| R6 the check does nothing on a patch release before its bump           | Fixed: the skill runs it after the bump. Deploy already refused such a tag |
+| R7 unrelated PRs fail between the release merge and the beta bump      | Kept, with the way out in the message and the skill                        |
+| R8 an advisory listed as unfixed whose range says this version is safe | Fixed: R285.6                                                              |
+| R9 a failed first read had no test                                     | Fixed                                                                      |
+| R10 the Actions token has never read the list                          | 285.C1                                                                     |
+| R11 one id named by two version files                                  | Fixed: a blocking problem naming both                                      |
+| R12 any text passed as an earlier patched version                      | Fixed: it must be a version, and no later than the file naming it          |
+| R13 a pre-release version file                                         | Fixed: a clear error                                                       |
+| R14 an edit made between the read and the write                        | Documented in the code; GitHub offers no conditional write                 |
+| R15 the advisory from before goes to a public log                      | Fixed: the fields an anonymous reader may not see are left out             |
+| R16 a build cache in the job that holds the token                      | Fixed: removed                                                             |
+| R17–R20 comment, skill coverage, skill wording, a line with no effect  | Fixed                                                                      |
+
+A second pass over those fixes, 285.1b and R285.6 found nothing that blocks. All fixed: the range rule also
+refused a range that starts after the release (S1); the message for an unaccounted advisory left out one
+already fixed by an earlier release (S2); the draft path collided with the guard (S3, settled by R285.7); the release lookup
+relied on a permission the App does not have (S4); and the advice after a write that does not show, the
+fields printed to the public log, and gaps in the skill and in the 285.2 rules above (N1–N5).
+
+### Task 285 cleanup entries
+
+- **285.C1 — The Actions token has never read the advisory list.** Found by the branch review (R10).
+  Impact: if GitHub refused it, the 0.14.0 release PR would be blocked until CI is changed. GitHub
+  documents the request as needing no permission, and it works unauthenticated, so this is unlikely.
+  Approach: if the step fails with 403 or 404, read without a token. Verification: the step in the
+  0.14.0 release PR says how many advisories it checked. Scheduled: the 0.14.0 release PR, where the
+  step first makes a request.
+
+---
+
+## Task 286 — Prune Superseded Build Units
+
+**In v0.14.0** (2027-01-01). Nothing garbage-collects `target/`. Cargo collects the registry and source cache under
+`~/.cargo`, and `cargo clean` is all-or-nothing or `-p` per package, with **no stale-only mode**. Artefacts are keyed by a
+fingerprint of their inputs, and every generation is kept so that returning to a previous input set reuses the cache
+rather than rebuilding. That is defensible when artefacts are small. Freminal's integration test binaries are about
+126 MB each and there are 157 of them in `freminal-terminal-emulator` alone, so nine editing rounds cost over 200 GB in
+one worktree.
+
+Measured on 2027-01-01, before any pruning:
+
+| Worktree       | Stale units    | Stale size | Live units | Live size |
+| -------------- | -------------- | ---------- | ---------- | --------- |
+| `freminal-82`  | 2,293          | 214.4 GB   | 452        | 28.2 GB   |
+| `freminal-262` | 762            | 28.4 GB    | 452        | 28.0 GB   |
+
+An earlier guess that Task 278's `vergen` removal caused the churn was **wrong**: Task 278 is an ancestor of the branch,
+and every unit was created within one day. No bug is needed to explain the number.
+
+### Task 286 rulings
+
+- **`R286.1`** (maintainer, 2026-12-31) "Schedule it." The pruning itself was run by hand to recover the disk; the
+  deliverable is the tool, not the recovery.
+- **`R286.2`** (orchestrator) Liveness is asked of cargo, never guessed. A heuristic on modification times would be the
+  one computation whose mistakes destroy work rather than cost a rebuild.
+
+### Task 286 subtasks
+
+- **286.1 — `cargo xtask prune-target`.** Runs the same commands CI runs with `--message-format=json` and collects every
+  `filenames`, `executable` and `out_dir` under `target/debug/build/<crate>/<hash>/`, then removes the units not in that
+  set. Restricted to first-party crates (`freminal*`, `xtask`, `portable-pty`, `filedescriptor`) so no third-party cache
+  is touched.
+- **286.2 — Refuse to run against a live build.** Deleting units under a running cargo is the one case where a wrong
+  liveness set breaks something. Detect by matching `/nix/store/...` process paths against the worktree, **not** a bare
+  `pgrep`: a bare match caught the orchestrator's own shell and reported two builds that did not exist.
+- **286.3 — A dry mode that reports what it would remove, with sizes.** This is how the hand-run was verified and it is
+  the only way a reviewer can check the liveness computation without losing a day to rebuilds.
+- **286.4 — Never touch a declared-private path.** `target/t276-private/` holds unpublished security material, and
+  `cargo clean` there is forbidden. The tool needs the same prohibition, enforced rather than documented.
+- **286.5 — Verification.** After a real prune, `cargo build -p xtask` must recompile exactly one crate. Hundreds means
+  the liveness computation is wrong. This caught nothing on the hand-run, which is the result wanted.
+- **286.6 — Decide where it is driven from.** Open. The standing rule is that nobody should have to remember a command.
+  Candidates: the existing disk check, a pre-commit stage, or `cargo xtask ci`. It must not run automatically in a
+  worktree it would interrupt, which rules out the unconditional forms of all three.
+
+**Not in scope:** reducing the churn. Nine generations per editing session is cargo working as designed.
+
+---
+
+## Task 287 — A Commit Hook for the Spelling Gate CI Enforces
+
+**In v0.14.0** (2027-01-01). CI runs `typos`. No pre-commit hook does. The spelling hook is **`codespell`**, a different
+tool with a different dictionary and, decisively, a different tokenizer: it reads a long `snake_case` identifier as one
+unknown token and passes it, while catching the same word standing alone. `typos` splits the identifier.
+
+So a misspelling inside a test name passes every commit hook and every check `agents.md` made mandatory, and fails CI.
+That is what happened to Task 285, whose branch was reported verified and then failed `build-and-check` on a single test
+name. The diagnosis was neither "the gate was inert" nor "the file was skipped": `typos` was present and working, and
+`codespell` did examine the file and pass it. The gate that would have caught it was simply never run, because
+`cargo xtask ci` was not among the checks the lane ran and the mandatory list did not require a spelling gate at all.
+
+**Already done, outside this task:** `cargo xtask lint-typos` and `cargo xtask check-docs` are steps 4 and 5 of the
+mandatory verification suite in `agents.md`, with the tokenizer asymmetry written out.
+
+### Task 287 rulings
+
+- **`R287.1`** (orchestrator) A hook that runs `typos` directly, **alongside `codespell` and not replacing it**. The
+  dictionaries differ; each catches words the other misses.
+- **`R287.2`** (orchestrator) **No path exclusions.** `typos` reads 1,769 files including `Documents/` and
+  `CHANGELOG.md`, and covering a docs-only commit is the point.
+- **`R287.3`** (orchestrator) **`lint_typos()` must not be called from the `xtask-check` hook**, which was the first
+  proposal. That hook carries a documented invariant in `flake.nix`: nothing it runs may read a denylisted file, and its
+  denylist must stay identical to `is_safe_path` in `ci.yml`, "so that a test that starts to read one of them would not
+  otherwise be missed in both places". `typos` reads those files. Worse, a docs-only commit skips that hook, so the
+  documents `typos` most needs to cover would be exactly the ones it never saw.
+
+### Task 287 subtasks
+
+- **287.1 — Add the hook.** `typos` 1.53.0 is already in the dev shell, so no new flake input is needed. **Done**
+  (2027-01-01): the hook runs bare `typos` over the whole tree and takes no file names, because the hooks' global
+  `extraExcludes` hides 47 files that CI's run lists, and a path named explicitly ignores `typos.toml`.
+- **287.2 — Verification.** A commit carrying a misspelling inside a `snake_case` identifier must be rejected by the
+  hook, not merely by CI. Task 285's own failure is the obvious case to pin. **Done** (2027-01-01): a commit attempt
+  adding that test name is rejected by `typos` and passed by `codespell`; so is one that touches only `assets/`, which
+  `extraExcludes` hides from hooks that take file names.
+
+---
+
+## Task 288 — The Markdown Gate CI Does Not Run
+
+**In v0.14.0** (2027-01-01). `agents.md` states that a markdown change must pass both the pre-commit hook's config and
+the repository's stricter `.markdownlint-cli2.yaml`, run by `cargo xtask lint-markdown`. **Nothing in CI runs the
+second.** Verified directly:
+
+- No workflow mentions markdownlint or `lint-markdown` at all.
+- The `build-and-check` devShell step runs `changelog check`, `lint-typos`, `vt check` and `test-decoder`.
+- The only markdown gate anywhere in CI is the pre-commit hook, and its `args` point at `precommit-base`'s shared
+  config in the Nix store, which sets `MD033: false` and `MD060: false`.
+
+So **MD033 and MD060 are enforced nowhere in CI**. MD060 is table-column alignment — the rule that makes every plan
+document table row width load-bearing. A row one character too wide reaches `main` with CI fully green, and then fails
+the next person's local `cargo xtask ci`. Roughly thirty such rows were hand-checked while closing v0.14.0, none of it
+machine-enforced.
+
+### Task 288 rulings
+
+- **`R288.1`** (orchestrator) The fix belongs in freminal's CI, not in `precommit-base`. That config is shared across
+  several repositories and its relaxations may be right for them.
+
+### Task 288 subtasks
+
+- **288.1 — CI runs `cargo xtask lint-markdown`.** The config `agents.md` names becomes the config that gates. Expect it
+  to find existing violations; fixing those is part of the subtask, since a gate that has to be landed broken is not
+  landed. **Done** (2027-01-01): `build-and-check`'s devShell step runs it. It found no violations in 87 files, and it
+  rejects a misaligned table row and inline HTML that the shared config passes.
+- **288.2 — Reconcile the two configs, or record why they differ.** Two markdown configs with different rule sets is
+  defensible only if a reader can tell which one applies where. `agents.md` currently tells them to satisfy both, which
+  is the safe instruction and an awkward one. **Done** (2027-01-01): reconciled. `flake.nix` overrides the markdownlint
+  hook to use `.markdownlint-cli2.yaml`, so the hook, `cargo xtask lint-markdown` and CI share one config, and
+  `direnv.MD`, which neither read because of its extension, is now `direnv.md`.
 
 ---
 

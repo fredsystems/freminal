@@ -1833,6 +1833,15 @@ impl TerminalEmulator {
             .buffer()
             .join_below_window(scroll_offset, extra_rows);
         let window_rows = self.snapshot_window_rows(scroll_offset);
+        let rows_of_other_widths: Arc<[usize]> = match window_rows {
+            WindowRows::Whole => Arc::default(),
+            WindowRows::MayBeCut { .. } => self
+                .internal
+                .handler
+                .buffer()
+                .window_rows_of_other_widths(scroll_offset, extra_rows)
+                .collect(),
+        };
 
         // ── Per-row content epochs ───────────────────────────────────────────
         //
@@ -1971,6 +1980,7 @@ impl TerminalEmulator {
             row_joins,
             join_below_window,
             window_rows,
+            rows_of_other_widths,
             resolved_units: self.resolved_units,
             reflow_latest,
             reflow_log,

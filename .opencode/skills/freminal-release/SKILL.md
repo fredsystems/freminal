@@ -111,6 +111,53 @@ integration-branch version, its own plan documents).
    is the reminder, not a bug. Then run `cargo xtask changelog render`:
    `CHANGELOG.md` was rendered with the empty highlights and is stale
    until you do.
+
+   **Account for every published security advisory.** The version file is
+   the only list of what a release fixes. An advisory this version fixes
+   is named in the `advisories` of its entry. One it does not fix goes in
+   the version file, before the first `[[entry]]`, with a true reason:
+
+   ```toml
+   unfixed_advisories = [
+     { id = "GHSA-xxxx-xxxx-xxxx", reason = "Why this version does not fix it." },
+   ]
+   ```
+
+   `cargo xtask advisories check` (run in step 5, after the bump; it only
+   reads, through `gh`) fails until every published advisory is in one of
+   the two places, and CI runs it on the release PR. Check each claim
+   against the code: the command catches a contradiction, not a fixed
+   advisory listed as unfixed in good faith.
+
+   An advisory listed as unfixed must have an affected range that includes
+   this version, or it tells this version's users that they are safe. If
+   the check says its range stops earlier, either the maintainer extends the
+   range on GitHub, or the fix is in this release after all and the id
+   belongs in its entry. Ask the maintainer about the range; never edit an
+   advisory yourself.
+
+   **An advisory that is still a draft is named by its id like any other.**
+   `no_advisory` is only for an entry that has none: a flaw in a dependency
+   with its own RUSTSEC advisory, or a fix that did not warrant one. Do not
+   "fix" a draft id back into a `no_advisory` reason. Naming it is safe:
+   - GitHub gives an advisory its id when the draft is created, and
+     publishing it keeps that id. The link in the changelog starts working
+     when the advisory is published, with no second edit to forget.
+   - Until then nobody outside can open it. The id shows only that an
+     advisory exists, which a `security` entry already suggests. A reason
+     would either say nothing or hint at what is being withheld.
+   - freminal normally publishes an advisory before its fix ships
+     (`.github/SECURITY.md`), so a draft is meant to last hours.
+
+   The check refuses an id that is not published, so a draft must be
+   published before the release PR can pass. Ask the maintainer to do it.
+
+   **If a draft is withdrawn instead of published**, the id named in the
+   changelog never resolves. Nothing notices while it is in a fragment:
+   `changelog check` looks only at the form of an id. `advisories check`
+   catches it at release time, as "not a published advisory". Then remove
+   the id, and give the entry a `no_advisory` if it is still a `security`
+   one.
 3. **Dependency refresh**, if the version needs one (for example so
    `cargo deny check` passes against newly-published advisories).
 4. **Bump the version:** `cargo xtask bump-version X.Y.Z`, then
@@ -118,10 +165,14 @@ integration-branch version, its own plan documents).
    why this is manual).
 5. **Full verification**, from inside the branch's dev shell:
    `cargo xtask test`, `cargo clippy --all-targets --all-features -- -D
-   warnings`, `cargo machete`, `cargo xtask changelog check`, and
-   `cargo deny check`. Before opening the PR, also run
-   `cargo xtask check-windows` per `freminal-windows-crosscheck`, and
-   the "Fuzzing gate" above against the previous release tag.
+   warnings`, `cargo machete`, `cargo xtask changelog check`,
+   `cargo xtask advisories check`, and `cargo deny check`. The advisories
+   check must say how many advisories it checked. "Nothing checked" means
+   the workspace version is not the release's: step 4 was missed.
+   Never run `cargo xtask advisories apply` by hand; Deploy does. Before
+   opening the PR, also run `cargo xtask check-windows` per
+   `freminal-windows-crosscheck`, and the "Fuzzing gate" above against the
+   previous release tag.
 6. **Open the PR** on `release/vX.Y.Z`. It carries the changelog fold,
    the highlights, any dependency refresh, and the version bump. **It
    merges last** -- after every task PR the release depends on is
@@ -150,6 +201,12 @@ integration-branch version, its own plan documents).
      `[[entry]]` table (same keys, placed with its kind), and delete the
      fragment. `changelog release` cannot do this: it refuses a version
      file that already exists.
+   - **Advisories published after the release PR.** From the merge of the
+     release PR until the next beta bump, every pull request fails on a
+     published advisory that no version file accounts for. An id in a
+     `changelog.d/` fragment does not count. Before the tag, move the
+     entry into the version file as above, or list the advisory as
+     unfixed. After the tag, merge the next beta bump first.
    - **The date.** If the expected publication date has slipped since
      step 1, correct `date` in the version file.
    Then `cargo xtask changelog render` and `cargo xtask changelog check`.
@@ -171,6 +228,11 @@ integration-branch version, its own plan documents).
      `freminal-site-data`) and `SHA256SUMS` (the checksum of every other
      asset). Download `SHA256SUMS` and a couple of assets and run
      `sha256sum --check --ignore-missing SHA256SUMS`.
+   - **The advisories have their patched version.** The "Patch the
+     security advisories" job runs after `release` and sets
+     `patched_versions` on every advisory the version file names. The
+     release is not complete until it is green. Open one of the advisories
+     and read it. If the job failed, see "Failure handling".
    - **The binary cache got the build.** Deploy calls `nix-cache.yml`,
      which pushes the `freminal` and `terminfo` packages for all three
      Nix systems and pins them. Check that the `Nix cache` job
@@ -197,6 +259,39 @@ integration-branch version, its own plan documents).
     is tagged, follow `freminal-retire-plan` for that plan document.
 
 ## Failure handling
+
+- **Deploy's "Patch the security advisories" job failed.** The release is
+  published and its assets are fine, but users of an older version are not
+  told where the fix is. Read the message, which names the advisory:
+  - *The token could not be made, or a write was refused (403).* The
+    credential is wrong, not the release. The GitHub App must be exactly
+    what `Documents/PLAN_VERSION_140.md` ("what the GitHub App must be")
+    says. The maintainer fixes it; then re-run only the failed job.
+  - *An advisory has a different patched version, an open-ended range, a
+    range that includes this release, or is not published.* That advisory
+    was not written; the message lists any that were. The maintainer
+    corrects the advisory on GitHub, then re-run the job. Never widen the
+    job to change a range: which versions are vulnerable is a person's
+    claim.
+  - *The release is not known to be published.* Nothing was written. Check
+    that the GitHub release exists and is not a draft, then re-run the job.
+  - *An advisory is named by two version files.* Nothing was written, and
+    the tag's tree cannot be changed. The maintainer sets the patched
+    version by hand; a PR on `main` removes the wrong one of the two.
+  - *Re-running cannot fix it.* The maintainer sets `patched_versions` by
+    hand on each advisory the message lists as not written, and nothing
+    else. The next release's check confirms that it was done.
+  - *A write is accepted but does not show.* Nothing is known to be
+    damaged. Re-run the job; it checks again and writes if it has to.
+  - *A field changed that should not have.* **Do not re-run first.** A
+    re-run sees the right patched version, skips that advisory and ends
+    green over the damage. The log holds the advisory as it was before the
+    write: the maintainer restores the field by hand, then re-run the job
+    for the advisories it had not reached.
+  - *An advisory the version file does not account for.* It was published
+    after the release PR. The patched versions were written and the job
+    fails to report it. A re-run fails the same way; account for it in the
+    next version file.
 
 - **Deploy failed at "Build the site-data bundle".** The tag's tree
   does not generate (published text with an internal reference, invalid
@@ -229,6 +324,9 @@ integration-branch version, its own plan documents).
   `freminal-plan-status-lifecycle` tracks it. Reconcile that first, or
   ask, rather than cutting the release branch against a plan that
   still looks open.
+- `cargo xtask advisories check` names an advisory and you cannot show from
+  the code whether this version fixes it. Don't list it as unfixed to get
+  past the check.
 - `cargo xtask changelog check` fails for a reason other than empty
   `highlights` (a bad date, an internal reference, a validation error).
   That is a real defect in the fold or a fragment; fix the content, not

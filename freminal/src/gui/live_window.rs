@@ -10,7 +10,9 @@
 //! so a wiring mistake there passes these tests. It has no pane-border sensors
 //! and no pane title bars, and does not act on the consent prompts' answers.
 
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use egui::{Event, Key, Modifiers, Pos2, Rect};
@@ -42,9 +44,11 @@ use super::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
 use super::preset_picker::PresetPickerOutcome;
 use super::program_status_watch::{ProgramStatusLook, refresh_program_status};
 use super::renderer::gpu::WindowFill;
+use super::select_list::ListInput;
 use super::tab_bar_bench::sample_tab_bar;
 use super::terminal::SplitBorderHover;
 use super::terminal::input::deliver_pending_raw_keys;
+use super::terminal::input::{BroadcastTarget, broadcast_targets};
 use super::test_support::{
     ShowHarness, WindowPanes, gui_with_layout_library, pane_with_input_rx, tap,
 };
@@ -250,6 +254,12 @@ pub(super) struct Ran {
     pub(super) consent: ConsentOutcome,
     /// Every text painted, and where its middle is.
     pub(super) texts: Vec<(String, Pos2)>,
+    /// The addresses a pane asked to have opened. Nothing opens them here.
+    pub(super) opened: Vec<String>,
+    /// What was put on the clipboard, which is egui's output only.
+    pub(super) copied: Vec<String>,
+    /// The pointer's shape.
+    pub(super) cursor: egui::CursorIcon,
 }
 
 impl Ran {
@@ -284,12 +294,32 @@ pub(super) struct Live {
     time: f64,
     /// The app's layout library, so that saving a layout writes nowhere else.
     layout_library: tempfile::TempDir,
+    /// The addresses the window's opener has been asked to open since the
+    /// last frame reported them.
+    opened: Rc<RefCell<Vec<String>>>,
+}
+
+/// Have `win` open nothing, and record what it is asked to.
+fn record_opens(win: &mut PerWindowState) -> Rc<RefCell<Vec<String>>> {
+    let opened: Rc<RefCell<Vec<String>>> = Rc::default();
+    let record = Rc::clone(&opened);
+    win.terminal_widget
+        .links
+        .set_opener(Box::new(move |address, _| {
+            record.borrow_mut().push(address);
+            Ok(())
+        }));
+    opened
 }
 
 impl Live {
     pub(super) fn new(tabs: u64) -> Self {
-        let (mut gui, mut panes, layout_library) =
-            gui_with_layout_library(&Config::default(), &[tabs]);
+        Self::configured(tabs, &Config::default())
+    }
+
+    /// [`Self::new`] with the app started on `config`.
+    pub(super) fn configured(tabs: u64, config: &Config) -> Self {
+        let (mut gui, mut panes, layout_library) = gui_with_layout_library(config, &[tabs]);
         let _ = gui.welcome.dismiss();
         let mut win = gui.windows.remove(&window_id()).expect("window 1 exists");
         for (tab, title) in win.tabs.iter_mut().zip(["tab-a", "tab-b", "tab-c"]) {
@@ -298,7 +328,9 @@ impl Live {
         }
         // The fixture leaves the last tab added active.
         win.tabs.switch_to(0).expect("there is a first tab");
+        let opened = record_opens(&mut win);
         let mut live = Self {
+            opened,
             ctx: egui::Context::default(),
             gui,
             win,
@@ -317,22 +349,29 @@ impl Live {
     /// A window of one tab split into two panes, the first focused.
     pub(super) fn split() -> Self {
         let mut live = Self::new(1);
+        live.split_in_two();
+        live
+    }
+
+    /// Split the focused pane, which stays focused.
+    fn split_in_two(&mut self) {
         let id = PaneIdGenerator::new(100).next_id();
         let (pane, rx) = pane_with_input_rx(id, TerminalSnapshot::empty());
-        let tab = live.win.tabs.active_tab_mut();
+        let tab = self.win.tabs.active_tab_mut();
         tab.pane_tree
             .split_with_id(tab.active_pane, SplitDirection::Horizontal, pane)
             .expect("the split succeeds");
-        live.panes.push((id, rx));
-        live.settle();
-        live
+        self.panes.push((id, rx));
+        self.settle();
     }
 
     /// The window `win` of an app a test has already set up, drawn from here
     /// on. `win` is out of `gui.windows`, as it is during its own frame.
-    pub(super) fn over(mut gui: FreminalGui, win: PerWindowState) -> Self {
+    pub(super) fn over(mut gui: FreminalGui, mut win: PerWindowState) -> Self {
         let _ = gui.welcome.dismiss();
+        let opened = record_opens(&mut win);
         Self {
+            opened,
             ctx: egui::Context::default(),
             gui,
             win,
@@ -446,37 +485,31 @@ impl Live {
                         drag,
                     },
                 );
-                let terminal_hold = gui.hold_terminals(win, keyboard, at_start);
+                let terminal_hold = gui.ready_terminals(win, keyboard, at_start);
                 deferred.extend(draw_panes(ui, gui, win, keyboard, terminal_hold));
             });
             if let Some(name) = confirmed_layout_name {
                 gui.save_layout_to_library(&name, win);
             }
-            for action in std::mem::take(&mut deferred) {
-                gui.apply_deferred_action(action, win, window_id());
-            }
-            if win.take_pending_close_pane() == PendingClosePane::Pending {
-                gui.guarded_close_pane(ui, win);
-            }
-            if let Some(direction) = win.take_pending_focus_direction() {
-                FreminalGui::focus_pane_in_direction(direction, area, win);
-            }
-            draw_toasts(ui.ctx(), gui, win);
+            apply_after_panels(ui, gui, win, std::mem::take(&mut deferred), area);
             gui.raise_keyboard_owner(ui.ctx(), win, menu, popup, drag.drawn);
         });
-        let texts = painted_texts(&mut output);
         *paste_requests += output
             .viewport_output
             .values()
             .flat_map(|viewport| &viewport.commands)
             .filter(|command| matches!(command, egui::ViewportCommand::RequestPaste))
             .count();
+        let seen = seen_in(&mut output);
         output.drop_without_applying_deltas();
         Ran {
             queued,
             preset,
             consent,
-            texts,
+            texts: seen.texts,
+            opened: std::mem::take(&mut *self.opened.borrow_mut()),
+            copied: seen.copied,
+            cursor: seen.cursor,
         }
     }
 
@@ -644,6 +677,71 @@ fn painted_texts(output: &mut egui::FullOutput) -> Vec<(String, Pos2)> {
         .collect()
 }
 
+/// What `App::update` does with the actions and requests of a frame once its
+/// central panel is drawn, and then the toasts.
+fn apply_after_panels(
+    ui: &egui::Ui,
+    gui: &mut FreminalGui,
+    win: &mut PerWindowState,
+    deferred: Vec<KeyAction>,
+    area: Rect,
+) {
+    for action in deferred {
+        gui.apply_deferred_action(action, win, window_id());
+    }
+    if win.take_pending_close_pane() == PendingClosePane::Pending {
+        gui.guarded_close_pane(ui, win);
+    }
+    if let Some(direction) = win.take_pending_focus_direction() {
+        FreminalGui::focus_pane_in_direction(direction, area, win);
+    }
+    draw_toasts(ui.ctx(), gui, win);
+}
+
+/// What a frame's output shows of it.
+struct Seen {
+    texts: Vec<(String, Pos2)>,
+    copied: Vec<String>,
+    cursor: egui::CursorIcon,
+}
+
+fn seen_in(output: &mut egui::FullOutput) -> Seen {
+    Seen {
+        copied: copied_texts(output),
+        cursor: output.platform_output.cursor_icon,
+        texts: painted_texts(output),
+    }
+}
+
+/// What a frame put on the clipboard.
+fn copied_texts(output: &egui::FullOutput) -> Vec<String> {
+    output
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The panes the keys typed in pane `id` are broadcast to.
+fn peers(
+    broadcast: &[(PaneId, BroadcastTarget)],
+    id: PaneId,
+    active: PaneId,
+) -> Vec<BroadcastTarget> {
+    if id != active {
+        return Vec::new();
+    }
+    broadcast
+        .iter()
+        .filter(|(other, _)| *other != id)
+        .map(|(_, target)| target.clone())
+        .collect()
+}
+
 /// The panes of the active tab, laid out as the app lays them out but for the
 /// row a title bar takes from each pane of a split tab: each one's terminal,
 /// which draws its search bar, then its history list. Returns what the
@@ -661,13 +759,9 @@ fn draw_panes(
         win.tabs.active_tab(),
         geometry_interop::rect_from_egui(area),
     );
-    let seed = vec!["ls".to_owned()];
-    let (recent, texts) = (
-        std::collections::VecDeque::new(),
-        std::collections::HashMap::new(),
-    );
     let present = std::sync::Arc::default();
     let mut deferred = Vec::new();
+    let broadcast = broadcast_targets(win.tabs.active_tab());
     for (id, rect) in layout.panes {
         let rect = geometry_interop::rect_to_egui(rect);
         let pane = win
@@ -678,6 +772,7 @@ fn draw_panes(
             .expect("the pane is in the tree");
         let snap = pane.arc_swap.load_full();
         let ligatures = gui.pane_ligatures(pane);
+        let other_panes = peers(&broadcast, id, active);
         let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             win.terminal_widget.show(
                 ui,
@@ -704,50 +799,73 @@ fn draw_panes(
                 WindowFocus::Focused,
                 id,
                 None,
-                &[],
+                &other_panes,
                 &present,
                 SplitBorderHover::Clear,
                 &mut pane.life,
-                keyboard.input_of(id, PaneSurface::SearchBar),
+                keyboard,
             )
         });
-        deferred.extend(shown.inner.deferred_actions);
+        let mut outcome = shown.inner;
+        gui.handle_pane_requests(
+            window_id(),
+            id,
+            &mut outcome,
+            &win.terminal_widget.links,
+            &win.repaint_handle,
+            &mut deferred,
+        );
         if id == active && !win.pending_raw_keys.is_empty() {
             let _ = deliver_pending_raw_keys(
                 win.terminal_widget.raw_key_queue(&mut win.pending_raw_keys),
                 pane.render_cache.raw_key_suppression(&pane.view_state),
                 &pane.input_tx,
                 &snap,
-                &[],
+                &other_panes,
                 gui.config.keyboard.macos_option_as_alt,
                 &mut pane.life,
             );
         }
         if pane.view_state.command_history.is_open {
-            let action = show_command_history_palette(
+            draw_history_list(
                 ui,
-                &mut pane.view_state.command_history,
+                pane,
                 rect,
-                id,
                 keyboard.input_of(id, PaneSurface::CommandHistory),
-                HistorySources {
-                    seed: Some(&seed),
-                    recent: &recent,
-                    texts: &texts,
-                },
             );
-            match action {
-                PaletteAction::None => {}
-                PaletteAction::Close => pane.view_state.command_history.close(),
-                PaletteAction::Submit(text) => {
-                    let _ = submit_command_text(pane, &text);
-                    pane.view_state.command_history.close();
-                }
-            }
         }
         focus_pressed_surface(ui.ctx(), win, id);
     }
     deferred
+}
+
+/// The history list of `pane`, and what was chosen from it.
+fn draw_history_list(ui: &egui::Ui, pane: &mut Pane, rect: Rect, input: ListInput) {
+    let seed = vec!["ls".to_owned()];
+    let (recent, texts) = (
+        std::collections::VecDeque::new(),
+        std::collections::HashMap::new(),
+    );
+    let action = show_command_history_palette(
+        ui,
+        &mut pane.view_state.command_history,
+        rect,
+        pane.id,
+        input,
+        HistorySources {
+            seed: Some(&seed),
+            recent: &recent,
+            texts: &texts,
+        },
+    );
+    match action {
+        PaletteAction::None => {}
+        PaletteAction::Close => pane.view_state.command_history.close(),
+        PaletteAction::Submit(text) => {
+            let _ = submit_command_text(pane, &text);
+            pane.view_state.command_history.close();
+        }
+    }
 }
 
 /// The toast stack, as `App::update` draws it after the panes.
@@ -961,10 +1079,8 @@ mod tests {
                 live.settle();
             }
             let zoom = |live: &Live| {
-                let pane = live.win.tabs.active_tab().active_pane();
-                pane.expect("the tab has an active pane")
-                    .view_state
-                    .zoom_delta
+                let base = live.gui.config.font.size;
+                live.win.tabs.active_tab().font_zoom.effective_size(base) - base
             };
             live.frame(vec![ctrl_wheel_up()]);
             assert!(zoom(&live) > 0.0, "setup: Ctrl+wheel zooms: {surface:?}");
@@ -995,9 +1111,10 @@ mod tests {
     const GROUP: Surface = Surface::Action(KeyAction::AddTabToNewGroup);
     const SEARCH: Surface = Surface::Pane(PaneSurface::SearchBar);
     const HISTORY: Surface = Surface::Pane(PaneSurface::CommandHistory);
+    const HINTS: Surface = Surface::Pane(PaneSurface::Hints);
 
     /// Every surface `Escape` closes.
-    const ESCAPE_CLOSES: [Surface; 8] = [
+    const ESCAPE_CLOSES: [Surface; 9] = [
         PALETTE,
         PRESETS,
         LAYOUTS,
@@ -1006,9 +1123,11 @@ mod tests {
         GROUP,
         SEARCH,
         HISTORY,
+        HINTS,
     ];
 
-    /// Every surface `Enter` closes.
+    /// Every surface `Enter` closes as soon as it is open. Hints mode closes on
+    /// it only while it asks about an address, which its own tests cover.
     const ENTER_CLOSES: [Surface; 5] = [PALETTE, PRESETS, RENAME, GROUP, HISTORY];
 
     /// No event types, and every key as an escape code with event types.
@@ -1017,7 +1136,10 @@ mod tests {
     fn is_open(live: &Live) -> bool {
         let tab = live.win.tabs.active_tab();
         let view = &tab.active_pane().expect("an active pane").view_state;
-        live.gui.modal_open(&live.win) || view.search_state.is_open || view.command_history.is_open
+        live.gui.modal_open(&live.win)
+            || view.search_state.is_open
+            || view.command_history.is_open
+            || view.hints.is_open()
     }
 
     /// A window whose program printed `output`, with `surface` open.
@@ -1208,9 +1330,10 @@ mod tests {
         live
     }
 
+    /// The points the active tab's zoom adds to the configured font size.
     fn zoom(live: &Live) -> f32 {
-        let pane = live.win.tabs.active_tab().active_pane();
-        pane.expect("an active pane").view_state.zoom_delta
+        let base = live.gui.config.font.size;
+        live.win.tabs.active_tab().font_zoom.effective_size(base) - base
     }
 
     #[test]
@@ -1943,6 +2066,26 @@ mod tests {
                 repeat: stroke == KeyStroke::Repeat,
                 modifiers,
             });
+            self.records.push(record);
+            self
+        }
+
+        /// A press of `letter` with Shift held, which types it in capitals.
+        fn shifted(mut self, letter: char) -> Self {
+            let at = self.events.len();
+            let mut record =
+                TestKey::letter(letter).push_events(KeyStroke::Press, &mut self.events);
+            record.sides.shift = freminal_windowing::ModifierSide::Left;
+            let typed = letter.to_ascii_uppercase().to_string();
+            record.text = Some(SmolStr::new(&typed));
+            record.text_with_all_modifiers = record.text.clone();
+            record.logical_key = WinitKey::Character(SmolStr::new(&typed));
+            if let Some(Event::Key { modifiers, .. }) = self.events.get_mut(at) {
+                *modifiers = Modifiers::SHIFT;
+            }
+            if let Some(Event::Text(text)) = self.events.last_mut() {
+                *text = typed;
+            }
             self.records.push(record);
             self
         }
@@ -4413,31 +4556,59 @@ mod tests {
             assert!(!context_menu_open(live), "afterwards: {context}");
         }
 
-        #[test]
-        fn a_prompt_over_a_focused_menu_entry_leaves_it_alone() {
+        /// Every time and key for one focused entry under one cover.
+        fn a_prompt_leaves_the_focused_entry_alone(entry: Entry, cover: Cover) {
             let mut failures = Vec::new();
-            for entry in ENTRIES {
-                for cover in COVERS {
-                    for when in WHENS {
-                        for (key, modifiers) in KEYS {
-                            let context = format!(
-                                "{entry:?} under {cover:?} {when:?}: {key:?} {modifiers:?}"
-                            );
-                            let mut live = with_context_menu();
-                            focus_entry(&mut live, entry.label());
-                            live.keys_sent();
-                            under_prompt(&mut live, cover, when, key_events(key, modifiers));
-                            assert_eq!(per_pane(&live), nothing(), "{context}");
-                            if done(&live) == NOTHING_DONE {
-                                then_the_entry_works(&mut live, entry, &context);
-                            } else {
-                                failures.push(format!("{context}: {:?}", done(&live)));
-                            }
-                        }
+            for when in WHENS {
+                for (key, modifiers) in KEYS {
+                    let context =
+                        format!("{entry:?} under {cover:?} {when:?}: {key:?} {modifiers:?}");
+                    let mut live = with_context_menu();
+                    focus_entry(&mut live, entry.label());
+                    live.keys_sent();
+                    under_prompt(&mut live, cover, when, key_events(key, modifiers));
+                    assert_eq!(per_pane(&live), nothing(), "{context}");
+                    if done(&live) == NOTHING_DONE {
+                        then_the_entry_works(&mut live, entry, &context);
+                    } else {
+                        failures.push(format!("{context}: {:?}", done(&live)));
                     }
                 }
             }
             assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        /// One test per entry and cover, so that they run in parallel. The
+        /// same list builds a `match` over every pair, so a new entry or cover
+        /// does not compile until it has a test here.
+        macro_rules! a_test_per_entry_and_cover {
+            ($($name:ident: $entry:ident under $cover:ident;)+) => {
+                $(
+                    #[test]
+                    fn $name() {
+                        a_prompt_leaves_the_focused_entry_alone(Entry::$entry, Cover::$cover);
+                    }
+                )+
+
+                const _: fn(Entry, Cover) -> &'static str = |entry, cover| match (entry, cover) {
+                    $((Entry::$entry, Cover::$cover) => stringify!($name),)+
+                };
+            };
+        }
+
+        a_test_per_entry_and_cover! {
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_select_all_close:
+                SelectAll under Close;
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_select_all_paste:
+                SelectAll under Paste;
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_select_all_broadcast:
+                SelectAll under Broadcast;
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_paste_close:
+                Paste under Close;
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_paste_paste:
+                Paste under Paste;
+            a_prompt_over_a_focused_menu_entry_leaves_it_alone_paste_broadcast:
+                Paste under Broadcast;
         }
 
         #[test]
@@ -4916,5 +5087,588 @@ mod tests {
                 assert_eq!(per_pane(&live), only(shell, "abc"), "{list:?}");
             }
         }
+    }
+
+    // ── Hints mode, from key presses to what is copied or opened ────
+
+    use crate::gui::frame_wake::FrameRequest;
+    use crate::gui::link_open::{LinkFailure, LinkReport};
+    use crate::gui::panes::copy_request::CopyNotice;
+    use crate::gui::terminal::input::ResetRefusal;
+    use crate::gui::terminal::middle_click::MiddleClickPasteRequest;
+    use crate::gui::terminal::widget::PaneShowOutcome;
+    use crate::gui::toast::{ToastKind, ToastPlacement};
+
+    const ADDRESS: &str = "https://a.example/";
+
+    /// The app's configuration as the loader reads it from a file whose
+    /// `[keybindings]` hold `bindings`.
+    fn loaded(bindings: &str) -> Config {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, format!("[keybindings]\n{bindings}\n")).expect("written");
+        freminal_common::config::load_config(Some(&path)).expect("the config loads")
+    }
+
+    /// Two panes with every key broadcast to both, the focused one running a
+    /// program that printed `program` and a link.
+    fn showing_a_link(config: &Config, program: &[u8]) -> Live {
+        let mut live = Live::configured(1, config);
+        live.split_in_two();
+        let link = format!("\x1b]8;;{ADDRESS}\x1b\\{ADDRESS}\x1b]8;;\x1b\\");
+        live.program_prints([program, link.as_bytes()].concat().as_slice());
+        live.win.tabs.active_tab_mut().broadcast_input = true;
+        live.settle();
+        live.keys_sent();
+        live
+    }
+
+    /// What some frames asked to have copied and opened.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Picked {
+        copied: Vec<String>,
+        opened: Vec<String>,
+    }
+
+    impl Picked {
+        fn add(&mut self, ran: Ran) {
+            self.copied.extend(ran.copied);
+            self.opened.extend(ran.opened);
+        }
+
+        fn copy() -> Self {
+            Self {
+                copied: vec![ADDRESS.to_owned()],
+                opened: Vec::new(),
+            }
+        }
+
+        fn open() -> Self {
+            Self {
+                copied: Vec::new(),
+                opened: vec![ADDRESS.to_owned()],
+            }
+        }
+    }
+
+    /// How the second letter of a tag is typed.
+    #[derive(Debug, Clone, Copy)]
+    enum Second {
+        Plain,
+        Shifted,
+    }
+
+    impl Second {
+        fn picks(self) -> Picked {
+            match self {
+                Self::Plain => Picked::copy(),
+                Self::Shifted => Picked::open(),
+            }
+        }
+
+        fn press(self, keys: OneFrame) -> OneFrame {
+            match self {
+                Self::Plain => keys.press(TestKey::letter('a')),
+                Self::Shifted => keys.shifted('a'),
+            }
+        }
+    }
+
+    /// Press and release Control+Shift and `letter`, each in a frame.
+    fn type_chord(live: &mut Live, letter: char) {
+        for stroke in [KeyStroke::Press, KeyStroke::Release] {
+            frame()
+                .chord(TestKey::letter(letter), stroke, CTRL_SHIFT)
+                .run(live);
+        }
+    }
+
+    /// Type the tag `aa`, a letter to a frame, and see the frames out.
+    fn type_tag(live: &mut Live, second: Second) -> Picked {
+        let a = TestKey::letter('a');
+        let mut picked = Picked::default();
+        picked.add(frame().press(a).release(a).run(live));
+        picked.add(second.press(frame()).run(live));
+        picked.add(frame().release(a).run(live));
+        picked.add(live.frame(Vec::new()));
+        if matches!(second, Second::Shifted) {
+            assert_eq!(picked, Picked::default(), "nothing opens before Enter");
+            return answer(live);
+        }
+        picked
+    }
+
+    /// See the question about [`ADDRESS`], then press and release Enter.
+    #[track_caller]
+    fn answer(live: &mut Live) -> Picked {
+        let mut picked = Picked::default();
+        let ran = live.settle();
+        assert!(
+            ran.texts
+                .iter()
+                .any(|(t, _)| t.contains(ADDRESS) && t.contains("Enter opens it.")),
+            "setup: asked"
+        );
+        picked.add(ran);
+        assert_eq!(picked, Picked::default(), "nothing opens before Enter");
+        for stroke in [KeyStroke::Press, KeyStroke::Release] {
+            picked.add(frame().stroke(TestKey::ENTER, stroke).run(live));
+        }
+        picked
+    }
+
+    /// No pane has been sent anything, and a key typed now is.
+    fn assert_the_programs_got_only_what_is_typed_now(live: &mut Live, context: &str) {
+        assert_eq!(per_pane(live), [], "{context}");
+        frame().press(TestKey::letter('q')).run(live);
+        assert_eq!(per_pane(live).len(), 2, "a key arrives again: {context}");
+    }
+
+    #[test]
+    fn a_shortcut_from_a_config_file_picks_a_link() {
+        // One shortcut, and a list that keeps the default.
+        for (setting, shortcuts) in [
+            (r#"enter_hints_mode = "Ctrl+Shift+J""#, &['j'][..]),
+            (
+                r#"enter_hints_mode = ["Ctrl+Shift+E", "Ctrl+Shift+J"]"#,
+                &['j', 'e'],
+            ),
+        ] {
+            let config = loaded(setting);
+            for program in PROGRAMS {
+                for &shortcut in shortcuts {
+                    for second in [Second::Plain, Second::Shifted] {
+                        let context = format!("{setting}, {program:?}, {shortcut}, {second:?}");
+                        let mut live = showing_a_link(&config, program);
+                        type_chord(&mut live, shortcut);
+                        assert_eq!(type_tag(&mut live, second), second.picks(), "{context}");
+                        assert_the_programs_got_only_what_is_typed_now(&mut live, &context);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_shortcut_reaches_the_programs_once_another_replaces_it() {
+        let config = loaded(r#"enter_hints_mode = "Ctrl+Shift+J""#);
+        for program in PROGRAMS {
+            let mut live = showing_a_link(&config, program);
+            assert_eq!(per_pane(&live), [], "setup: {program:?}");
+            type_chord(&mut live, 'e');
+            assert_eq!(per_pane(&live).len(), 2, "{program:?}");
+            let picked = type_tag(&mut live, Second::Plain);
+            assert_eq!(picked, Picked::default(), "{program:?}");
+        }
+    }
+
+    #[test]
+    fn hints_mode_is_picked_from_the_palette_with_nothing_bound_to_it() {
+        let config = loaded(r#"enter_hints_mode = "none""#);
+        for program in PROGRAMS {
+            for second in [Second::Plain, Second::Shifted] {
+                let context = format!("{program:?}, {second:?}");
+                let mut live = showing_a_link(&config, program);
+                assert_eq!(
+                    live.gui.binding_map.combo_for(KeyAction::EnterHintsMode),
+                    None,
+                    "setup"
+                );
+                type_chord(&mut live, 'p');
+                frame().event(text("hints")).run(&mut live);
+                for stroke in [KeyStroke::Press, KeyStroke::Release] {
+                    frame().stroke(TestKey::ENTER, stroke).run(&mut live);
+                }
+                assert_eq!(type_tag(&mut live, second), second.picks(), "{context}");
+                assert_the_programs_got_only_what_is_typed_now(&mut live, &context);
+            }
+        }
+    }
+
+    // Shift is not carried out of the frame of the shortcut, so a link typed
+    // ahead is copied and never opened.
+    #[test]
+    fn a_tag_typed_in_the_frame_of_the_shortcut_copies_its_target() {
+        let a = TestKey::letter('a');
+        let e = TestKey::letter('e');
+        for program in PROGRAMS {
+            for second in [Second::Plain, Second::Shifted] {
+                let context = format!("{program:?}, {second:?}");
+                let mut live = showing_a_link(&Config::default(), program);
+                let keys = frame()
+                    .chord(e, KeyStroke::Press, CTRL_SHIFT)
+                    .chord(e, KeyStroke::Release, CTRL_SHIFT)
+                    .press(a)
+                    .release(a);
+                let mut picked = Picked::default();
+                picked.add(second.press(keys).release(a).run(&mut live));
+                picked.add(live.frame(Vec::new()));
+                picked.add(live.frame(Vec::new()));
+                assert_eq!(picked, Picked::copy(), "{context}");
+                assert_the_programs_got_only_what_is_typed_now(&mut live, &context);
+            }
+        }
+    }
+
+    #[test]
+    fn a_letter_typed_before_the_shortcut_is_the_programs_and_no_part_of_a_tag() {
+        let a = TestKey::letter('a');
+        let e = TestKey::letter('e');
+        let mut live = showing_a_link(&Config::default(), b"");
+        let mut picked = Picked::default();
+        let keys = frame()
+            .press(a)
+            .release(a)
+            .chord(e, KeyStroke::Press, CTRL_SHIFT)
+            .chord(e, KeyStroke::Release, CTRL_SHIFT)
+            .press(a)
+            .release(a);
+        picked.add(keys.run(&mut live));
+        picked.add(live.frame(Vec::new()));
+        assert_eq!(picked, Picked::default(), "one letter of the tag");
+        let sent: Vec<String> = per_pane(&live).into_iter().map(|(_, sent)| sent).collect();
+        assert_eq!(sent, ["a", "a"], "the first, to both panes");
+    }
+
+    // ── Shift before the tags have been seen ────────────────────────
+
+    /// Press and release `a` and then Shift and `a`: the tag `aa`, asking for
+    /// its link to be opened.
+    fn shifted_tag(keys: OneFrame) -> OneFrame {
+        let a = TestKey::letter('a');
+        keys.press(a).release(a).shifted('a').release(a)
+    }
+
+    #[test]
+    fn a_link_typed_in_the_first_frame_after_the_shortcut_is_copied() {
+        for program in PROGRAMS {
+            // Nothing is drawn between the shortcut and the tag.
+            let mut live = showing_a_link(&Config::default(), program);
+            let e = TestKey::letter('e');
+            let ran = frame()
+                .chord(e, KeyStroke::Press, CTRL_SHIFT)
+                .run(&mut live);
+            assert_eq!(
+                ran.texts.iter().filter(|(t, _)| t == "aa").count(),
+                0,
+                "setup"
+            );
+            let ran = shifted_tag(frame()).run(&mut live);
+            let mut picked = Picked::default();
+            picked.add(ran);
+            picked.add(live.frame(Vec::new()));
+            assert_eq!(picked, Picked::copy(), "{program:?}");
+            assert_the_programs_got_only_what_is_typed_now(&mut live, "ahead of the tags");
+        }
+    }
+
+    #[test]
+    fn tags_seen_before_a_dialog_hid_them_still_count_as_seen() {
+        let mut live = showing_a_link(&Config::default(), b"");
+        type_chord(&mut live, 'e');
+        live.settle();
+        live.gui.about_window_open = true;
+        let ran = live.settle();
+        assert_eq!(
+            ran.texts.iter().filter(|(t, _)| t == "aa").count(),
+            0,
+            "setup: hidden"
+        );
+        live.gui.about_window_open = false;
+        // The first frame the mode has the keyboard again holds the tag.
+        let mut picked = Picked::default();
+        picked.add(shifted_tag(frame()).run(&mut live));
+        assert_eq!(picked, Picked::default());
+        assert_eq!(answer(&mut live), Picked::open());
+    }
+
+    // ── A mode asked for in a pane that left the screen ─────────────
+
+    /// Two tabs, the first focused, with keys bound to switch and to hint.
+    fn two_tabs() -> Live {
+        let mut live = Live::configured(2, &loaded(r#"next_tab = "Ctrl+Shift+J""#));
+        live.program_prints(b"1234");
+        for tab in [1, 0] {
+            live.win.tabs.switch_to(tab).expect("there are two tabs");
+            live.settle();
+        }
+        live.keys_sent();
+        live
+    }
+
+    /// The panes, of every tab, that are in hints mode.
+    fn hinting_panes(live: &Live) -> Vec<PaneId> {
+        live.win
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.pane_tree.iter_panes().expect("the tree has panes"))
+            .filter(|pane| pane.view_state.hints.is_open())
+            .map(|pane| pane.id)
+            .collect()
+    }
+
+    fn pressed_and_released(keys: OneFrame, letter: char) -> OneFrame {
+        let key = TestKey::letter(letter);
+        keys.chord(key, KeyStroke::Press, CTRL_SHIFT)
+            .chord(key, KeyStroke::Release, CTRL_SHIFT)
+    }
+
+    /// Back to the first tab: nothing is in the mode, and a key typed is the
+    /// program's.
+    #[track_caller]
+    fn assert_nothing_waits_in_the_first_tab(live: &mut Live) {
+        live.win.tabs.switch_to(0).expect("the first tab");
+        live.settle();
+        assert_eq!(hinting_panes(live), []);
+        live.keys_sent();
+        frame().press(TestKey::letter('q')).run(live);
+        assert_eq!(live.keys_sent(), [typed(b"q")]);
+    }
+
+    #[test]
+    fn a_switch_after_the_shortcut_in_its_frame_leaves_no_mode_behind() {
+        // Only one shortcut of a frame runs, so the first comes from the menu,
+        // which is applied ahead of what the pane reads.
+        let mut live = two_tabs();
+        live.win
+            .pending_menu_actions
+            .push(KeyAction::EnterHintsMode);
+        pressed_and_released(frame(), 'j').run(&mut live);
+        assert_eq!(live.win.tabs.active_index(), 1, "setup: switched");
+        live.settle();
+        assert_nothing_waits_in_the_first_tab(&mut live);
+    }
+
+    #[test]
+    fn a_switch_and_then_the_shortcut_in_one_frame_open_the_mode_where_they_land() {
+        let mut live = two_tabs();
+        live.win.pending_menu_actions.push(KeyAction::NextTab);
+        pressed_and_released(frame(), 'e').run(&mut live);
+        assert_eq!(live.win.tabs.active_index(), 1, "setup: switched");
+        let ran = live.settle();
+        assert_eq!(hinting_panes(&live), [live.focused()]);
+        assert!(ran.texts.iter().any(|(t, _)| t.contains("Esc leaves")));
+    }
+
+    #[test]
+    fn the_second_of_two_shortcuts_typed_in_one_frame_does_not_run() {
+        // Hints mode first: it opens here, and the tab is not switched.
+        let mut live = two_tabs();
+        pressed_and_released(pressed_and_released(frame(), 'e'), 'j').run(&mut live);
+        live.settle();
+        assert_eq!(live.win.tabs.active_index(), 0);
+        assert_eq!(hinting_panes(&live), [live.focused()]);
+
+        // The switch first: no mode anywhere.
+        let mut live = two_tabs();
+        pressed_and_released(pressed_and_released(frame(), 'j'), 'e').run(&mut live);
+        live.settle();
+        assert_eq!(live.win.tabs.active_index(), 1);
+        assert_eq!(hinting_panes(&live), []);
+    }
+
+    #[test]
+    fn a_tab_switched_before_the_pane_is_drawn_drops_the_request() {
+        let mut live = two_tabs();
+        let first = live.focused();
+        pressed_and_released(frame(), 'e').run(&mut live);
+        assert_eq!(hinting_panes(&live), [first], "setup: asked for");
+        // As a press on the tab bar does, ahead of the panes.
+        live.win.tabs.switch_to(1).expect("a second tab");
+        live.settle();
+        assert_nothing_waits_in_the_first_tab(&mut live);
+    }
+
+    #[test]
+    fn a_pane_hidden_behind_a_zoomed_neighbour_drops_the_request() {
+        let mut live = Live::split();
+        live.program_prints(b"1234");
+        let first = live.focused();
+        let other = live.panes[1].0;
+        live.win.tabs.active_tab_mut().zoomed_pane = Some(first);
+        live.settle();
+        pressed_and_released(frame(), 'e').run(&mut live);
+        assert_eq!(hinting_panes(&live), [first], "setup: asked for");
+        let tab = live.win.tabs.active_tab_mut();
+        tab.active_pane = other;
+        tab.zoomed_pane = Some(other);
+        live.settle();
+        let tab = live.win.tabs.active_tab_mut();
+        tab.active_pane = first;
+        tab.zoomed_pane = None;
+        live.settle();
+        assert_eq!(hinting_panes(&live), []);
+    }
+
+    #[test]
+    fn a_switch_to_a_zoomed_tab_and_the_shortcut_open_its_focused_pane() {
+        let mut live = two_tabs();
+        live.win.tabs.switch_to(1).expect("a second tab");
+        live.split_in_two();
+        let focused = live.focused();
+        live.win.tabs.active_tab_mut().zoomed_pane = Some(focused);
+        live.win.tabs.switch_to(0).expect("the first tab");
+        live.settle();
+        live.win.pending_menu_actions.push(KeyAction::NextTab);
+        pressed_and_released(frame(), 'e').run(&mut live);
+        live.settle();
+        assert_eq!(hinting_panes(&live), [focused]);
+    }
+
+    // ── A link that is refused only by the file itself ──────────────
+
+    /// Open a tag's link with the route's real worker and `system` as the
+    /// platform opener, and return what the toast then says.
+    #[cfg(unix)]
+    fn toast_after_opening(
+        address: &str,
+        system: fn(&str) -> std::io::Result<()>,
+    ) -> Option<(String, Option<String>)> {
+        use crate::gui::link_open::{LinkReport, open_link_using};
+
+        let mut live = Live::new(1);
+        let (finished, done) = std::sync::mpsc::channel();
+        live.win
+            .terminal_widget
+            .links
+            .set_opener(Box::new(move |target, report: LinkReport| {
+                let finished = finished.clone();
+                open_link_using(
+                    target,
+                    move |failure| {
+                        report(failure);
+                        let _ = finished.send(());
+                    },
+                    system,
+                )
+            }));
+        live.program_prints(format!("\x1b]8;;{address}\x1b\\{address}\x1b]8;;\x1b\\").as_bytes());
+        type_chord(&mut live, 'e');
+        live.settle();
+        shifted_tag(frame()).run(&mut live);
+        live.settle();
+        for stroke in [KeyStroke::Press, KeyStroke::Release] {
+            frame().stroke(TestKey::ENTER, stroke).run(&mut live);
+        }
+        assert!(
+            !hinting_panes(&live).contains(&live.focused()),
+            "setup: opened"
+        );
+        done.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the worker reports");
+        live.frame(Vec::new());
+        live.gui
+            .toasts
+            .borrow()
+            .last_text()
+            .map(|(title, detail)| (title.to_owned(), detail.map(str::to_owned)))
+    }
+
+    #[cfg(unix)]
+    fn not_opened(why: &str) -> (String, Option<String>) {
+        (
+            "Link not opened".to_owned(),
+            Some(format!("Not opened: {why}.")),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_would_run_is_said_not_to_have_been_opened() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = freminal_common::test_temp::tempdir().expect("a temporary directory");
+        let file = dir.path().join("tool");
+        std::fs::write(&file, b"#!/bin/sh\n").expect("written");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let address = format!("file://{}", file.display());
+        // The system is never asked.
+        let told = toast_after_opening(&address, |_| Ok(()));
+        assert_eq!(told, Some(not_opened("opening it could run a program")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_opener_that_fails_is_said_without_the_address() {
+        let told = toast_after_opening("https://a.example/", |_| {
+            Err(std::io::Error::other("no opener"))
+        });
+        assert_eq!(told, Some(not_opened("the system could not open it")));
+    }
+
+    // ── A failure found later ───────────────────────────────────────
+
+    /// The windows that have been asked for a frame.
+    #[derive(Clone, Default)]
+    struct AskedFrames(Arc<std::sync::Mutex<Vec<WindowId>>>);
+
+    impl FrameRequest for AskedFrames {
+        fn request_frame(&self, window: WindowId) {
+            self.0.lock().expect("not poisoned").push(window);
+        }
+    }
+
+    impl AskedFrames {
+        fn taken(&self) -> Vec<WindowId> {
+            std::mem::take(&mut *self.0.lock().expect("not poisoned"))
+        }
+    }
+
+    #[test]
+    fn a_failure_a_worker_finds_wakes_and_is_shown_on_the_window_that_asked() {
+        let mut live = Live::split();
+        // Where a worker would say why, kept for the test to say it.
+        let reports: Rc<RefCell<Vec<LinkReport>>> = Rc::default();
+        let kept = Rc::clone(&reports);
+        live.win
+            .terminal_widget
+            .links
+            .set_opener(Box::new(move |_, report| {
+                kept.borrow_mut().push(report);
+                Ok(())
+            }));
+        let frames = AskedFrames::default();
+        let handle = Arc::new(std::sync::OnceLock::new());
+        assert!(handle.set((frames.clone(), window_id())).is_ok(), "setup");
+        let (pane, other) = (live.panes[1].0, live.panes[0].0);
+        let request = |live: &Live, pane, open_address| {
+            let mut outcome = PaneShowOutcome {
+                left_clicked: false,
+                middle_click_paste: MiddleClickPasteRequest::NotRequested,
+                copy_notice: CopyNotice::None,
+                deferred_actions: Vec::new(),
+                reset_refused: ResetRefusal::NotRefused,
+                open_address,
+            };
+            live.gui.handle_pane_requests(
+                window_id(),
+                pane,
+                &mut outcome,
+                &live.win.terminal_widget.links,
+                &handle,
+                &mut Vec::new(),
+            );
+        };
+
+        request(&live, pane, Some(ADDRESS.to_owned()));
+        assert_eq!(frames.taken(), [], "nothing has failed");
+        let report = reports.borrow_mut().pop().expect("setup: asked to open");
+        std::thread::spawn(move || report(LinkFailure::Opener))
+            .join()
+            .expect("the worker ends");
+        assert_eq!(frames.taken(), [window_id()]);
+        assert!(live.gui.toasts.borrow().is_empty(), "not said yet");
+
+        // The frame that was asked for, in which the other pane may be first.
+        request(&live, other, None);
+        let toasts = live.gui.toasts.borrow();
+        assert_eq!(toasts.last_kind(), Some(ToastKind::Error));
+        assert_eq!(
+            toasts.last_placement(),
+            Some(ToastPlacement::pane_centered_in_origin_window(
+                window_id(),
+                pane
+            ))
+        );
     }
 }

@@ -268,6 +268,7 @@ Hardcoded shortcuts outside `BindingMap` are forbidden.
 | `cargo nextest run --all`                                              | Quick test run while iterating (does NOT run doctests)                                 |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | Lint with strict warnings                                                              |
 | `cargo machete`                                                        | Detect unused dependencies                                                             |
+| `cargo xtask lint-typos`                                               | Spelling, including inside `snake_case` names (the `typos` commit hook runs the same)  |
 | `cargo bench --all`                                                    | Run all benchmarks (Criterion)                                                         |
 | `cargo bench --no-run --all`                                           | Compile benchmarks without running                                                     |
 | `cargo xtask coverage`                                                 | Generate coverage report (lcov)                                                        |
@@ -286,22 +287,53 @@ Hardcoded shortcuts outside `BindingMap` are forbidden.
 Fuzzing procedures (targets, corpus policy, sandbox, triage) are in
 `fuzz/README.md`.
 
-The repo's `.markdownlint-cli2.yaml` (run by `cargo xtask lint-markdown`) is
-stricter than the markdownlint config the pre-commit hook uses: it leaves
-MD033 and MD060 enabled, and the hook disables both. A markdown change must
-pass both.
+One markdownlint config applies here: `.markdownlint-cli2.yaml`, used by the
+pre-commit hook, `cargo xtask lint-markdown` and CI alike. It is stricter than
+the shared `precommit-base` config, which `flake.nix` overrides: MD033 (inline
+HTML) and MD060 (table column alignment) are enabled, so a table row one
+character too wide is rejected at commit.
 
 ### Verification suite (mandatory before "done")
 
 1. `cargo xtask test`
 2. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 3. `cargo machete`
+4. `cargo xtask lint-typos`
+5. `cargo xtask check-docs`
+
+Steps 4 and 5 are gates CI enforces that **steps 1–3 do not reach**.
+Neither clippy nor the tests run rustdoc, so a broken or private doc
+link passes steps 1–3 and fails CI. `cargo xtask ci` and `lint` run
+both; the list above does not, which is the whole reason they are
+named.
+
+Step 4 is there because **`codespell` misses a misspelling inside a
+`snake_case` name**: it reads a long `snake_case` identifier as one
+unknown token and passes it, though it catches the same word on its
+own. `typos` splits the identifier and catches the misspelling inside.
+It is a commit hook beside `codespell` and a CI step, and all three
+(the hook, the CI step and `cargo xtask lint-typos`) make the same run
+over the whole tree, with `typos.toml` as the only exclusion list. (That
+includes your untracked files unless git ignores them, so a stray local
+file can stop a commit.) The
+step stays in this list because a checkout whose dev shell was last
+entered before the hook existed does not have it. Without step 4 a
+change could satisfy every mandatory check here and still fail CI,
+which is what happened to Task 285: a misspelled word inside a long
+test name.
 
 Additionally, **before opening a PR** — especially for changes touching
 `#[cfg(windows)]` code, `portable-pty`, cross-platform paths, or
 threads/closures — run `cargo xtask check-windows` from the `default`
 dev shell to catch Windows-only compile errors and lints locally. See
 the `freminal-windows-crosscheck` skill.
+
+**`fuzz/` is excluded from the workspace**, so `--workspace` and `--all`
+never see it: its formatting, clippy, unit tests, scaling tests and seed
+replays are reached only by `cargo xtask fuzz-replay`, which is not in
+the list above because a cold run costs about an hour of processor time.
+Run it before opening a PR that changes anything under `fuzz/`, or that
+changes an API or a behaviour its targets exercise.
 
 If any step fails, fix it. Don't ship around it. The `testing-mandate`
 skill expands the "what done means" definition.

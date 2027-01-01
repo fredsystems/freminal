@@ -1,5 +1,6 @@
 kind = "changed"
 area = "terminal"
+prs = [769]
 summary = "Plain-text URLs longer than 8192 bytes are no longer made clickable."
 details = """
 Text is also not searched for URLs when one row holds more than 8192 bytes. A wrapped line of more than 65,536

@@ -323,6 +323,7 @@ mod tests {
             date: date.to_owned(),
             roadmap: Vec::new(),
             highlights: "A release.".to_owned(),
+            unfixed_advisories: Vec::new(),
             entry: entries,
         }
     }

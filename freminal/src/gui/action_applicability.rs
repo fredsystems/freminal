@@ -256,11 +256,9 @@ impl FreminalGui {
                 in_active_pane(win, PaneDecidedAction::CopyCommandOutputAtCursor)
             }
             // They change the focused pane, so they need one.
-            KeyAction::SwitchPreset | KeyAction::ToggleLigatures => {
+            KeyAction::SwitchPreset | KeyAction::ToggleLigatures | KeyAction::EnterHintsMode => {
                 ActionApplicability::when(tabs.active_tab().active_pane().is_some())
             }
-            // This has no behaviour yet.
-            KeyAction::EnterHintsMode => ActionApplicability::DoesNothing,
             KeyAction::NewTab
             | KeyAction::NewTabWithPreset
             | KeyAction::AddTabToNewGroup
@@ -499,10 +497,12 @@ mod tests {
     fn a_pane_action_reads_the_active_pane_and_needs_one() {
         let (gui, mut win) = app(1);
         assert_all(&gui, &win, &[KeyAction::ResetTerminal], Applies);
+        assert_all(&gui, &win, &[KeyAction::EnterHintsMode], Applies);
         win.tabs.active_tab_mut().active_pane = PaneIdGenerator::new(100).next_id();
         assert_all(&gui, &win, &[KeyAction::ResetTerminal], DoesNothing);
         assert_all(&gui, &win, &[KeyAction::SwitchPreset], DoesNothing);
         assert_all(&gui, &win, &[KeyAction::ToggleLigatures], DoesNothing);
+        assert_all(&gui, &win, &[KeyAction::EnterHintsMode], DoesNothing);
     }
 
     #[test]
@@ -617,6 +617,7 @@ mod tests {
                 KeyAction::ToggleRecording,
                 KeyAction::ShowCommandHistory,
                 KeyAction::OpenCommandPalette,
+                KeyAction::EnterHintsMode,
                 KeyAction::ToggleLigatures,
                 KeyAction::SplitVertical,
                 KeyAction::SplitHorizontal,
@@ -656,8 +657,8 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_does_not_apply_under_the_focused_panes_search_bar_or_history() {
-        for surface in [PaneSurface::SearchBar, PaneSurface::CommandHistory] {
+    fn the_palette_does_not_apply_under_a_surface_of_the_focused_pane() {
+        for surface in PaneSurface::ALL {
             let (gui, mut win) = app(1);
             let pane = win
                 .tabs

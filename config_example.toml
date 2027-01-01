@@ -878,12 +878,42 @@ limit = 10000
 ## ##############################################################################
 # KEY BINDINGS
 ## ##############################################################################
-# Override the default key bindings. Each key is an action name, and the value
-# is the key combo string (e.g. "Ctrl+Shift+C"). Set to "none" to disable an
-# action's binding.
+# Set your own shortcuts. Each key is an action name, and the value is a key
+# combination ("Ctrl+Shift+C"), a list of them (["Ctrl+Shift+C", "Ctrl+Insert"]),
+# or "none" for no shortcut. Modifier names: Ctrl, Shift, Alt (also: Command,
+# Option as aliases).
 #
-# Only overridden actions need to be listed — omitted actions keep their
-# defaults. Modifier names: Ctrl, Shift, Alt (also: Command, Option as aliases).
+# What you set REPLACES the action's default. To keep the default and add your
+# own, list both:
+#
+#   copy = "Ctrl+Insert"                      only Ctrl+Insert copies
+#   copy = ["Ctrl+Shift+C", "Ctrl+Insert"]    both copy
+#
+# Actions you leave out keep their defaults. zoom_in has two defaults, and
+# setting it replaces both.
+#
+# A combination does one thing. When two actions want the same one:
+#
+#   - One you set wins over another action's default. The other action loses only
+#     that combination.
+#   - If you set it for two actions, the action whose name comes first in the
+#     alphabet gets it, wherever the lines are in the file. With
+#
+#         paste = "Ctrl+Alt+X"
+#         copy  = "Ctrl+Alt+X"
+#
+#     Ctrl+Alt+X copies, because "copy" comes before "paste". paste then has no
+#     shortcut at all: it does not go back to its default.
+#
+# The Settings window shows the shortcuts each action really has.
+#
+# A combination that no action has goes to the running program. If you move copy
+# away from Ctrl+Shift+C and press it anyway, nothing is copied: the program gets
+# the key, and a shell that does not know it may print a few characters, such as
+# "9;6u", on the command line.
+#
+# The exception: Cmd+V and Cmd+Alt+V on macOS, and Shift+Insert on Windows,
+# paste unless a shortcut uses them, even with paste = "none".
 #
 # Available actions (with their defaults):
 #
@@ -923,6 +953,7 @@ limit = 10000
 #     (0x16, or CSI 118;5u under the kitty keyboard protocol flags), where vim's
 #     visual-block mode and readline's quoted-insert use it. The keyboard's
 #     Paste key and, on macOS, Cmd+V also paste (Cmd+Alt+V skips the guard).
+#     A shortcut you set on Cmd+V comes first.
 #
 #   Search:
 #     open_search     = "Ctrl+Shift+F"
@@ -998,6 +1029,13 @@ limit = 10000
 #   Command palette:
 #     open_command_palette = "Ctrl+Shift+P"  (search the actions and run one;
 #                                             Enter runs it, Escape closes)
+#
+#   Hints mode:
+#     enter_hints_mode = "Ctrl+Shift+E"      (label the links, IP addresses,
+#                                             hashes and numbers on screen;
+#                                             type a label to copy it; Shift on the
+#                                             second letter shows a link's address
+#                                             and Enter opens it; Escape leaves)
 #
 #   Pane management:
 #     split_vertical   = "Ctrl+Shift+Pipe"   (split focused pane left | right)

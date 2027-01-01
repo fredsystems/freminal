@@ -1,5 +1,6 @@
 kind = "changed"
 area = "fonts"
+prs = [748]
 summary = "Menus, tabs, dialogs and Settings in the `modern` interface style are now drawn in IBM Plex Sans, which is built in."
 details = """
 Terminal text is not affected. Tab titles and menus can now also show Nerd Font icons, braille

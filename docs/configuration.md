@@ -88,7 +88,8 @@ file can set a default `[font]` and your user file can set only `[theme]`. When 
 contain the same section, the later file's section replaces the earlier one completely: keys the
 later file leaves out go back to their defaults rather than keeping the earlier file's value.
 `[keybindings]` is the exception. It merges action by action, so a later layer replaces only the
-actions it names.
+actions it names. See [Change a keyboard shortcut](#change-a-keyboard-shortcut) for how your shortcuts
+and the defaults combine.
 
 Passing `--config` replaces steps 2 to 4 with that one file.
 
@@ -155,6 +156,39 @@ above. A reload re-reads the config files only. `--shell` stays in force for as 
 runs, so a changed `[shell] path` reaches panes opened after the reload only if you started
 freminal without it. `--hide-menu-bar` no longer applies after a reload.
 
+## Change a keyboard shortcut
+
+Set a shortcut on the Keybindings tab of the Settings window, or under `[keybindings]` in your config
+file. The value is a key combination, a list of them, or `"none"` for no shortcut:
+
+```toml
+[keybindings]
+copy = ["Ctrl+Shift+C", "Ctrl+Insert"]
+new_tab = "Ctrl+Alt+N"
+quit_all = "none"
+```
+
+What you set replaces the default. Here `Ctrl+Shift+T` no longer opens a tab. To keep a default and add
+your own, list both, as `copy` does. Actions you leave out keep their defaults. Recording a shortcut in
+the Settings window replaces everything the action had, so to give an action several, edit the file.
+
+A combination runs one action. When two actions want the same one:
+
+- One that you set wins over another action's default. The other action loses only that combination.
+- If you set it for two actions, the one whose name comes first in the alphabet gets it, wherever the
+  lines are and whichever file they are in. The other does not go back to its default. For example, if
+  `paste` and `copy` are both `"Ctrl+Alt+X"`, it copies, and `paste` has no shortcut.
+
+The Settings window shows the shortcuts each action really has, so look there if one does not work.
+
+A combination that no action has goes to the program in the terminal. If you move `copy` away from
+`Ctrl+Shift+C` and press it out of habit, nothing is copied: the program receives the key, and a shell
+that does not know it may print a few characters, such as `9;6u`, on the command line. Delete them and
+carry on.
+
+The exception: Cmd+V and Cmd+Alt+V on macOS, and Shift+Insert on Windows, paste unless a shortcut
+uses them, even with `paste = "none"`.
+
 ## Find and run an action by name
 
 The command palette is a searchable list of the things freminal can do, each with its shortcut if
@@ -184,6 +218,58 @@ To use another shortcut, bind the `open_command_palette` action:
 [keybindings]
 open_command_palette = "Ctrl+Alt+P"
 ```
+
+## Copy or open something on screen with the keyboard
+
+Hints mode puts a two-letter tag on everything in the focused pane that you may want to pick:
+
+- links, both the ones a program marks as links and web addresses in plain text
+- IPv4 and IPv6 addresses
+- hashes, such as Git commit names, of 7 to 64 characters
+- numbers of 4 to 64 digits
+
+Press `Ctrl+Shift+E` (`Cmd+Shift+E` on macOS), or run Hints Mode from the command palette. Then:
+
+- **To copy,** type the two letters of a tag.
+- **To open a link,** hold Shift while you type the second letter. Freminal shows you the address. Press
+  Enter to open it, or Escape to leave without opening it. With anything that is not a link, Shift makes
+  no difference and the tag copies.
+- **To take back the first letter,** press Backspace.
+- **To leave,** press Escape, click in the pane, turn the mouse wheel over it or move to another pane.
+
+Always look at the address before you press Enter. The text of a link can say something else than
+where it goes, and a program can hide part of it. Characters outside plain English letters, digits
+and punctuation are shown as codes such as `%D0%B0`, so that an address cannot pass for another one.
+Copying gives you the address as it is. Only the main Enter key opens a link, not the one on the
+number pad.
+
+Some links are never opened, such as one to a file that would run as a program, or one where the
+part of the address that says where it goes is over 512 characters long as shown. Freminal tells you
+why.
+
+What you type goes to hints mode until you leave it, and not to your shell. Output does not end the
+mode. If a target is overwritten or scrolls away, its tag goes and the others keep theirs. New output
+gets no tags; leave the mode and enter it again to tag it.
+
+Something you can see may have no tag:
+
+- It starts above the top of the pane or goes on below the bottom. You would copy only a part of it.
+- It is inside a folded command block.
+- It is a file path. Hints mode does not pick those.
+- It is an abbreviated hash with no digit in it, or an IPv6 address with no decimal digit, such as
+  `dead::beef`. These look too much like ordinary words and code.
+- It is in a very long line, or the pane holds more text than hints mode searches at once. It searches
+  from the bottom up.
+- There are more than 676 targets. The ones nearest the bottom get the tags.
+
+To use another shortcut, bind the `enter_hints_mode` action:
+
+```toml
+[keybindings]
+enter_hints_mode = "Ctrl+Alt+E"
+```
+
+To have no shortcut, set `enter_hints_mode = "none"`. Hints Mode is then still in the command palette.
 
 ## Turn ligatures on or off in one pane
 

@@ -432,19 +432,20 @@ pub fn margin_columns(arg: u8, columns: usize) -> (usize, usize) {
     (left + 1, left + width)
 }
 
-/// Append what one operation sends to `bytes`, up to the expansion left.
-/// `columns` is the width of the grid the bytes are applied to.
-fn expand(
+/// Append what one operation sends to `bytes`, up to the expansion left under
+/// `cap`. `columns` is the width of the grid the bytes are applied to.
+pub(crate) fn expand(
     token: u8,
     count: usize,
     arg: u8,
     columns: usize,
     bytes: &mut Vec<u8>,
     expanded: &mut usize,
+    cap: usize,
 ) {
     let mut push = |unit: Unit| {
         let total = expanded.saturating_add(unit.expanded);
-        if total > EXPANDED_CAP {
+        if total > cap {
             return false;
         }
         *expanded = total;
@@ -505,7 +506,15 @@ pub fn decode(data: &[u8]) -> Option<Plan> {
                     break;
                 }
             }
-            None => expand(token, count, arg, width, &mut bytes, &mut expanded),
+            None => expand(
+                token,
+                count,
+                arg,
+                width,
+                &mut bytes,
+                &mut expanded,
+                EXPANDED_CAP,
+            ),
         }
     }
     if steps.len() < MAX_STEPS && (!bytes.is_empty() || steps.is_empty()) {

@@ -1,3 +1,4 @@
 kind = "fixed"
 area = "tabs-and-panes"
+prs = [770]
 summary = "The first key typed after returning to a tab or pane is no longer lost when a dialog was open as you left it."

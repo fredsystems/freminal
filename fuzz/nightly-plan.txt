@@ -27,8 +27,9 @@
 # Sits on the trust boundary (terminal output), grew every night, gained 1,030
 # edges on the first night with the newest code, and is the slowest per input.
 # Still the largest entry, trimmed to make room for the session targets, which
-# reach the protocols it cannot (their capabilities are closed here).
-terminal_state 28
+# reach the protocols it cannot (their capabilities are closed here), and for
+# the hint target.
+terminal_state 25
 # The GUI's shaping and search over the emulator's state: each input is fed,
 # shaped twice and searched at every step, so it is far slower than the parser
 # targets, and it is new. Its minutes must cover loading its corpus first: a
@@ -40,6 +41,12 @@ terminal_state 28
 # loading takes as long as ever, so below about half its minutes (a start after
 # about 06:00 UTC) this target mostly loads.
 consumer_work 20
+# What hints mode finds on a screen and follows to later ones, with a second
+# reading of every snapshot as the oracle. A 300 s run does 16 to 28 exec/s on
+# a busy machine (load 40 to 140) and was still gaining coverage from one run
+# to the next (cov 12,911 to 13,605, ft 50,248 to 56,154), so it takes three
+# minutes from terminal_state, which reaches neither call.
+hint_targets 3
 # The host-media paths of terminal_state, against a private fixture, and now
 # whole image-consent sessions under the `ask` policy against a fake GUI (every
 # answer, late and stale answers, lapses, policy changes, resets, the program

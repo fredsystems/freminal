@@ -142,6 +142,8 @@ listed_enum! {
         SearchBar,
         /// The command-history list.
         CommandHistory,
+        /// Hints mode. It is drawn in the pane's own layer.
+        Hints,
     }
 }
 
@@ -152,6 +154,7 @@ impl PaneSurface {
         match self {
             Self::SearchBar => view.search_state.is_open = true,
             Self::CommandHistory => view.command_history.open(),
+            Self::Hints => view.hints.open(),
         }
         view.last_opened_surface = self;
     }
@@ -161,6 +164,7 @@ impl PaneSurface {
         OverlayState::from_open(match self {
             Self::SearchBar => view.search_state.is_open,
             Self::CommandHistory => view.command_history.is_open,
+            Self::Hints => view.hints.is_open(),
         })
     }
 
@@ -177,6 +181,8 @@ impl PaneSurface {
         egui::Id::unique(match self {
             Self::SearchBar => "search_overlay",
             Self::CommandHistory => "command_history_overlay",
+            // No area has this identity, so nothing is found over it.
+            Self::Hints => "hints_overlay",
         })
         .with(pane)
     }
@@ -214,6 +220,26 @@ pub(super) enum KeyboardOwner {
     Pane(PaneId, PaneSurface),
     /// The terminal of the focused pane.
     Terminal(PaneId),
+}
+
+/// Forget hints mode in every pane of `win` but the focused one of the active
+/// tab, where it has not been drawn yet. Kept, it would open whenever the pane
+/// came back and take the keys typed then. A tab switch and then the shortcut,
+/// in one frame, asks for it in the pane that is now focused, so that one is
+/// left alone.
+fn drop_unseen_hint_requests(win: &mut PerWindowState) {
+    let active_tab = win.tabs.active_index();
+    for (index, tab) in win.tabs.iter_mut().enumerate() {
+        let focused = (index == active_tab).then_some(tab.active_pane);
+        let Ok(panes) = tab.pane_tree.iter_panes_mut() else {
+            continue;
+        };
+        for pane in panes {
+            if Some(pane.id) != focused {
+                pane.view_state.hints.drop_request();
+            }
+        }
+    }
 }
 
 impl KeyboardOwner {
@@ -677,6 +703,20 @@ impl FreminalGui {
     /// [`Self::hold_terminals`]. Sample it before any of them draws.
     pub(super) fn overlays_as_frame_begins(&self, win: &PerWindowState) -> OverlayState {
         OverlayState::from_open(self.modal_open(win))
+    }
+
+    /// Make ready for the panes of `win` to be drawn, once everything drawn
+    /// before them has acted: forget hints mode where it was asked for in a
+    /// pane that has left the screen since, and say how every terminal is held
+    /// back ([`Self::hold_terminals`]).
+    pub(super) fn ready_terminals(
+        &self,
+        win: &mut PerWindowState,
+        keyboard: KeyboardOwner,
+        at_start: OverlayState,
+    ) -> TerminalHold {
+        drop_unseen_hint_requests(win);
+        self.hold_terminals(win, keyboard, at_start)
     }
 
     /// How every terminal of `win` is held back in this frame, asked once
@@ -1553,6 +1593,11 @@ mod tests {
         vec![egui::Event::Text(typed.to_owned())]
     }
 
+    /// The surfaces drawn in an egui area of their own, with a text field, which
+    /// this harness draws. Hints mode reads its keys in the terminal widget, so
+    /// it is tested where whole windows are drawn.
+    const DRAWN_IN_AREAS: [PaneSurface; 2] = [PaneSurface::SearchBar, PaneSurface::CommandHistory];
+
     fn button(pos: Pos2, pressed: bool) -> egui::Event {
         egui::Event::PointerButton {
             pos,
@@ -1707,6 +1752,8 @@ mod tests {
                         match surface {
                             PaneSurface::SearchBar => state.search_state.is_open = open,
                             PaneSurface::CommandHistory => state.command_history.is_open = open,
+                            PaneSurface::Hints if open => state.hints.open(),
+                            PaneSurface::Hints => state.hints.close(),
                         }
                     }
                     for (focused, other) in [(left, right), (right, left)] {
@@ -1828,7 +1875,7 @@ mod tests {
 
     #[test]
     fn the_enter_that_answers_a_prompt_reaches_neither_surface() {
-        for surface in PaneSurface::ALL {
+        for surface in DRAWN_IN_AREAS {
             let mut app = app(1);
             let pane = app.active();
             surface.open(view(&mut app.win, pane));
@@ -1852,7 +1899,7 @@ mod tests {
 
     #[test]
     fn the_escape_that_cancels_a_prompt_closes_neither_surface() {
-        for surface in PaneSurface::ALL {
+        for surface in DRAWN_IN_AREAS {
             let mut app = app(1);
             let pane = app.active();
             surface.open(view(&mut app.win, pane));
@@ -1905,7 +1952,7 @@ mod tests {
 
     #[test]
     fn the_escape_that_cancels_a_drag_closes_neither_surface() {
-        for surface in PaneSurface::ALL {
+        for surface in DRAWN_IN_AREAS {
             let mut app = app(3);
             let pane = app.active();
             surface.open(view(&mut app.win, pane));
@@ -2056,7 +2103,7 @@ mod tests {
             TakenBy::OtherPanesTerminal,
             TakenBy::Prompt,
         ];
-        for loser in PaneSurface::ALL {
+        for loser in DRAWN_IN_AREAS {
             for taker in takers {
                 // The left pane is drawn first, so nothing has taken the
                 // focus from its field when it draws.
@@ -2088,7 +2135,7 @@ mod tests {
     /// the surface without the keyboard.
     #[test]
     fn a_click_on_a_field_without_the_keyboard_lets_no_text_into_it() {
-        for surface in PaneSurface::ALL {
+        for surface in DRAWN_IN_AREAS {
             let (mut app, left, _right) = split_app();
             surface.open(view(&mut app.win, left));
             let at = app.settle().label(hint(surface));
@@ -2138,6 +2185,7 @@ mod tests {
         match surface {
             PaneSurface::SearchBar => "Search\u{2026}",
             PaneSurface::CommandHistory => "Filter\u{2026}",
+            PaneSurface::Hints => unreachable!("hints mode has no field"),
         }
     }
 
@@ -2150,7 +2198,7 @@ mod tests {
 
     #[test]
     fn a_press_is_on_the_surface_under_it() {
-        for surface in PaneSurface::ALL {
+        for surface in DRAWN_IN_AREAS {
             let (mut app, pane, _) = unfocused(surface, Side::Left);
             let at = app.settle().label(hint(surface));
             let hover = vec![egui::Event::PointerMoved(at)];
@@ -2171,7 +2219,7 @@ mod tests {
 
     #[test]
     fn a_press_on_a_picker_over_a_surface_is_not_on_the_surface() {
-        for surface in PaneSurface::ALL {
+        for surface in DRAWN_IN_AREAS {
             let (mut app, left, right) = picker_over(surface);
             let at = surface_rect(&app, surface, left)
                 .intersect(area_rect(&app, picker_id()))
@@ -2185,7 +2233,7 @@ mod tests {
 
     #[test]
     fn a_click_on_an_unfocused_surface_gives_it_the_keyboard() {
-        for surface in PaneSurface::ALL {
+        for surface in DRAWN_IN_AREAS {
             for side in [Side::Left, Side::Right] {
                 let (mut app, pane, neighbour) = unfocused(surface, side);
                 let field = app.settle().label(hint(surface));
@@ -2219,7 +2267,7 @@ mod tests {
     /// Text typed at once: in the first frame the surface has the keyboard.
     #[test]
     fn text_in_the_frame_after_the_press_reaches_the_clicked_field() {
-        for surface in PaneSurface::ALL {
+        for surface in DRAWN_IN_AREAS {
             let (mut app, pane, _) = unfocused(surface, Side::Left);
             let at = app.settle().label(hint(surface));
             app.frame(vec![egui::Event::PointerMoved(at)]);
@@ -2317,6 +2365,7 @@ mod tests {
             app.action(match surface {
                 PaneSurface::SearchBar => KeyAction::OpenSearch,
                 PaneSurface::CommandHistory => KeyAction::ShowCommandHistory,
+                PaneSurface::Hints => KeyAction::EnterHintsMode,
             });
         }
         (app, pane)
@@ -2327,6 +2376,7 @@ mod tests {
         match surface {
             PaneSurface::SearchBar => state.search_state.query.clone(),
             PaneSurface::CommandHistory => state.command_history.list.query.clone(),
+            PaneSurface::Hints => unreachable!("hints mode has no query"),
         }
     }
 
@@ -2344,6 +2394,7 @@ mod tests {
             let (lists, bars) = match last {
                 SearchBar => (vec![], vec![(pane, SearchBarAction::Next)]),
                 CommandHistory => (vec![(pane, inserted())], vec![]),
+                PaneSurface::Hints => unreachable!("not one of the two above"),
             };
             assert_eq!(got.list_actions(), lists, "{last:?}");
             assert_eq!(got.bar_actions(), bars, "{last:?}");
@@ -2381,6 +2432,7 @@ mod tests {
             app.action(match first {
                 SearchBar => KeyAction::OpenSearch,
                 CommandHistory => KeyAction::ShowCommandHistory,
+                PaneSurface::Hints => unreachable!("not one of the two above"),
             });
             app.frame(text("l"));
             assert_eq!(query(&mut app, pane, first), "l", "{first:?} again");
@@ -2490,7 +2542,7 @@ mod tests {
 
     #[test]
     fn a_picker_is_drawn_above_another_panes_surfaces() {
-        for surface in PaneSurface::ALL {
+        for surface in DRAWN_IN_AREAS {
             let (app, left, _right) = picker_over(surface);
             let both = surface_rect(&app, surface, left).intersect(area_rect(&app, picker_id()));
             assert!(
@@ -2540,8 +2592,8 @@ mod tests {
 
     #[test]
     fn the_focused_panes_surface_is_drawn_above_the_others() {
-        for on_left in PaneSurface::ALL {
-            for on_right in PaneSurface::ALL {
+        for on_left in DRAWN_IN_AREAS {
+            for on_right in DRAWN_IN_AREAS {
                 let (mut app, left, right, at) = overlapping(on_left, on_right);
                 for (focused, surface) in [(left, on_left), (right, on_right), (left, on_left)] {
                     focus(&mut app, focused);
@@ -2731,7 +2783,7 @@ mod tests {
     #[test]
     fn every_dialog_is_drawn_above_a_panes_surfaces_and_takes_their_clicks() {
         for overlay in WindowOverlay::ALL {
-            for surface in PaneSurface::ALL {
+            for surface in DRAWN_IN_AREAS {
                 for place in [Where::Focused, Where::Other] {
                     // A filterable list is hidden while the focused pane has a
                     // surface open, and the rename editor is in the tab bar.

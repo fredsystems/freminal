@@ -415,10 +415,7 @@ mod tests {
                 assert_eq!(ran.queued, [action], "{action:?}");
             }
         }
-        assert!(
-            unreached.contains(&KeyAction::EnterHintsMode),
-            "{unreached:?}"
-        );
+        assert!(unreached.contains(&KeyAction::MoveTabLeft), "{unreached:?}");
         assert!(
             !unreached.contains(&KeyAction::ToggleLigatures),
             "{unreached:?}"

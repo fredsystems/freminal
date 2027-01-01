@@ -3439,9 +3439,11 @@ GUI-side.
 - **Startup sizing waits for a stable layout.** Chrome heights are known only after the first frame,
   so hidden tabs are sized on the first frame whose geometry equals the previous one (normally frame
   2), with a settle fallback if it never stabilises.
-- **Per-tab zoom.** A hidden tab is measured at its active pane's font size through
-  `FontManager::cell_size_at` (memoised, no atlas work), and the cell size is stored per tab: per
-  target cost +10%.
+- **Per-tab zoom.** A tab has one font zoom (`FontZoom`) for all its panes. A window has one font
+  manager, so it draws every pane at one size: a zoom per pane made each focus change resize and
+  reflow every pane, and a split or a closed pane lose the zoom. A hidden tab is measured at its
+  zoom through `FontManager::cell_size_at` (memoised, no atlas work), and the cell size is stored
+  per tab: per target cost +10%.
 - **A steady frame allocates nothing.** The check walks the layout with visitors and compares to
   the stored key; grids are computed rather than keyed on pane id, because split ratios have no
   generation counter.
@@ -3707,9 +3709,9 @@ A font-size change stalled about 230 ms, once for the Settings preview and once 
   the font sample shows the draft. The refresh has to wake the window itself: a settled preview
   repaints only the terminal windows.
 - Tests of fonts do not scan the host's fonts (about 0.8 s and host-dependent): they construct the
-  font manager on an empty database, and one named test keeps the real constructor. The shared
-  `gui_with_windows` fixture is the exception: it builds the widget as production does. Benches keep the scan
-  in untimed setup.
+  font manager on an empty database, and two named tests keep the real constructors. In a test build
+  the GUI's own window and Settings-window setup does the same, so the shared `gui_with_windows` fixture
+  and every window a test opens are covered too. Benches keep the scan in untimed setup.
 
 ---
 
@@ -7956,8 +7958,13 @@ by unsetting `__NIXOS_SET_ENVIRONMENT_DONE` and its siblings. zsh reads `/etc/zs
 `typos` had stopped `cargo xtask ci` on `main` with nobody noticing: the pre-commit bundle runs
 codespell, not typos, and no CI job ran `cargo xtask lint`, so `typos.toml` was read only by a
 local `ci`, `lint` or `lint-typos`. CI's `build-and-check` job now runs `cargo xtask lint-typos`
-inside its dev-shell step, so CI uses the same invocation and `typos.toml` as `cargo xtask lint`;
-a repo-local typos pre-commit hook was the rejected alternative.
+inside its dev-shell step, so CI uses the same invocation and `typos.toml` as `cargo xtask lint`.
+
+A repo-local typos pre-commit hook was rejected then and added later (Task 287), after a
+misspelling inside a test name passed every hook and failed CI. It runs beside codespell and takes
+no file names: the hooks' global exclusion list hides files that CI's run reads, and a path given
+to `typos` explicitly ignores `typos.toml`, so only the same bare run over the whole tree is certain
+to agree with CI.
 
 Deliberate exceptions are allowed narrowly rather than ignored wholesale: the DECID mnemonic is
 the allowed word `decid`, a clipboard test's `\x1b[31m` running into "app" is the ignored regex

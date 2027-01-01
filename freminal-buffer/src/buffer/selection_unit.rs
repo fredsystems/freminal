@@ -230,6 +230,25 @@ impl Buffer {
             .map(|row| row.join)
     }
 
+    /// The window rows, indexed as in [`Self::window_row_joins`] and ascending,
+    /// that are not laid out for the screen's width: wider, so that the window
+    /// shows only their start, narrower, or split short of the width. Reads no
+    /// cell.
+    pub fn window_rows_of_other_widths(
+        &self,
+        scroll_offset: usize,
+        extra_rows: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
+        let (start, end) = self.visible_window_bounds(scroll_offset, extra_rows);
+        self.rows
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.max_width() != self.width || row.wraps_short())
+            .map(|(index, _)| index)
+    }
+
     /// Whether the window's row joins (see [`Self::window_row_joins`]) are
     /// exactly `joins`: the same length and the same value for every row.
     /// Allocates nothing.

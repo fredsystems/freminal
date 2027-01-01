@@ -1,5 +1,6 @@
 kind = "changed"
 area = "terminal"
+prs = [772]
 summary = "Hyperlinks (OSC 8) longer than 8192 bytes are no longer made clickable."
 details = """
 The text is still shown, without a link. A link's `id` longer than 250 bytes is ignored, and the link still works.
