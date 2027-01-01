@@ -5,7 +5,7 @@
 
 //! The cargo commands whose units count as live.
 //!
-//! They are the debug builds of the CI jobs, plus a plain build of the
+//! They are most of the debug builds of the CI jobs, plus a plain build of the
 //! application. Each test command is given `--no-run`: only its build matters
 //! here.
 //!

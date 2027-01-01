@@ -284,7 +284,7 @@ enum Command {
 
     /// Report, or with `--delete` remove, superseded build units in `target/debug`
     ///
-    /// Runs the builds the CI jobs run and compares the units they name with the ones
+    /// Runs the builds most CI jobs run and compares the units they name with the ones
     /// on disk. A unit of a workspace crate is superseded when cargo named a
     /// different unit of the same kind; everything else is kept. Without
     /// `--delete` nothing is deleted, but the builds still write to `target/`:

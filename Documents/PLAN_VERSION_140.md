@@ -10735,8 +10735,8 @@ knowing.
   deliverable is the tool, not the recovery.
 - **`R286.2`** (orchestrator) Liveness is asked of cargo, never guessed. A heuristic on modification times would be the
   one computation whose mistakes destroy work rather than cost a rebuild.
-- **`R286.3`** (orchestrator, 2027-01-01) Reporting is the default and `--delete` acts. Both modes run the same builds CI
-  runs, so both write whatever cargo writes to `target/`, lock files and timestamps included: stable cargo has no option
+- **`R286.3`** (orchestrator, 2027-01-01) Reporting is the default and `--delete` acts. Both modes run most of the
+  builds CI runs, so both write whatever cargo writes to `target/`, lock files and timestamps included: stable cargo has no option
   that reports the live units without building. The code says so, so that nobody later takes it for an oversight. The
   live-build check runs first, and a failing cargo command stops the run.
 - **`R286.4`** (orchestrator, 2027-01-01) Keep by default; delete only what is provably superseded. A unit may be deleted
@@ -10756,7 +10756,8 @@ knowing.
   at the first crate it has to compile, because checking after the builds would be too late. A run that declines says so
   and why, and cannot report the superseded units, because the live set is then incomplete. Done in this task. On the
   copy used for 286.5 a cold run was stopped inside clippy after 2 s with no build process left, and a warm one deleted
-  678 units in 3 s: the same units as the first version of the tool.
+  678 units in 3 s: the same units as the first version of the tool, which also deleted the nine from the plain clippy
+  run described under 286.5.
 - **`R286.8`** (orchestrator, 2027-01-01) Paths follow the same principle as units: only
   `target/debug/build/<first-party crate>/<hash>/` is in scope, and every other path under `target/` is left alone
   without being listed. This replaced a check for one directory by name, which protected nothing once that directory
@@ -10781,7 +10782,7 @@ knowing.
 
 ### Task 286 subtasks
 
-- **286.1 — `cargo xtask prune-target`.** **Done.** Runs the commands of `R286.5` with `--message-format=json`, collects
+- **286.1 — `cargo xtask prune-target`.** **Done.** Runs the commands of `R286.5` with cargo's JSON output, collects
   the units under `target/debug/build/<crate>/<hash>/` they name, and reports or deletes the superseded ones by
   `R286.4`. Restricted to first-party crates (`freminal*`, `xtask`, `portable-pty`, `filedescriptor`) so no third-party
   cache is touched.
@@ -10789,7 +10790,7 @@ knowing.
   wrong liveness set breaks something. A process counts when the program file it runs is cargo, a cargo subcommand or a
   compiler and it works in the worktree, **not** by a bare `pgrep`: a bare match caught the orchestrator's own shell and
   reported two builds that did not exist. The deletion also holds cargo's own lock files, so no build can start during it.
-- **286.3 — Reporting, with sizes, is the default.** **Done.** It runs the same builds CI runs and deletes nothing. It is
+- **286.3 — Reporting, with sizes, is the default.** **Done.** It runs most of the builds CI runs and deletes nothing. It is
   how a reviewer checks the liveness computation without losing a day to rebuilds. The eight commands took 4 min 51 s on
   an empty `target/` and about 2 s on one just built, so on a tree in use it is nearly free.
 - **286.4 — Never touch anything that is not a build unit.** **Done.** The scan reads only

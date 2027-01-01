@@ -10,7 +10,7 @@
 //! `cargo clean` cannot remove only the old ones.
 //!
 //! **Without `--delete` this still writes to `target/`.** It runs the same
-//! builds the CI jobs run and deletes nothing, so it writes whatever cargo writes: lock
+//! builds most CI jobs run and deletes nothing, so it writes whatever cargo writes: lock
 //! files, timestamps, and on an out-of-date tree the units themselves. That is
 //! not an oversight. Stable cargo has no option that reports the live units
 //! without building them, and guessing them from modification times would delete
@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use cargo_metadata::MetadataCommand;
 use clap::Args;
 use color_eyre::{
-    eyre::{ensure, Context},
+    eyre::{ensure, eyre, Context},
     Result,
 };
 use duct::cmd;
@@ -127,6 +127,11 @@ impl Outcome {
 
 /// Run `cargo xtask prune-target`.
 pub fn run(args: &PruneTargetArgs) -> Result<()> {
+    // `main` prints only the outermost message, which would hide the cause.
+    prune(args).map_err(|error| eyre!("{error:#}"))
+}
+
+fn prune(args: &PruneTargetArgs) -> Result<()> {
     let mode = if args.delete {
         Mode::Delete
     } else {
@@ -149,20 +154,21 @@ pub fn run(args: &PruneTargetArgs) -> Result<()> {
 
     let run_command = |command: &LiveCommand| run_cargo(command, &root, cold_tree);
     let outcome = match named_by(&commands, &target, run_command)? {
-        Live::Declined(outcome) => outcome,
+        Live::Declined { command, compiled } => Outcome::Declined { command, compiled },
         Live::Known(named) => {
             if cold_tree == ColdTree::Decline {
                 println!("The tree is up to date: cargo compiled nothing.\n");
             }
-            if mode == Mode::Delete {
-                // A build may have started, or finished, during the commands above.
+            // A build may have started, or finished, during the commands above.
+            let still_valid = || {
                 ensure_no_live_build(&root)?;
                 ensure!(
                     fs::read(&lockfile)? == dependencies,
                     "nothing was deleted: Cargo.lock changed during the run"
                 );
-            }
-            finish(&target, &named, mode)?
+                Ok(())
+            };
+            finish(&target, &named, mode, still_valid)?
         }
     };
     println!("{}", outcome.message());
@@ -173,8 +179,11 @@ pub fn run(args: &PruneTargetArgs) -> Result<()> {
 #[derive(Debug)]
 enum Live {
     Known(NamedUnits),
-    /// Always [`Outcome::Declined`].
-    Declined(Outcome),
+    /// A command was stopped; see [`CargoRun::Stopped`].
+    Declined {
+        command: String,
+        compiled: String,
+    },
 }
 
 /// Run every command with `run` and collect the units they name. The first
@@ -192,10 +201,10 @@ fn named_by(
         match result {
             CargoRun::Finished(json) => named.record(target, &json)?,
             CargoRun::Stopped { compiled } => {
-                return Ok(Live::Declined(Outcome::Declined {
+                return Ok(Live::Declined {
                     command: command.describe(),
                     compiled,
-                }))
+                })
             }
         }
     }
@@ -203,11 +212,23 @@ fn named_by(
 }
 
 /// Report the units and, in [`Mode::Delete`], delete the superseded ones.
-fn finish(target: &Path, named: &NamedUnits, mode: Mode) -> Result<Outcome> {
+///
+/// `still_valid` is asked before a deletion, once no build can start any more,
+/// whether `named` still describes the tree.
+fn finish(
+    target: &Path,
+    named: &NamedUnits,
+    mode: Mode,
+    still_valid: impl FnOnce() -> Result<()>,
+) -> Result<Outcome> {
     // Held until the deletion is done, so that no build can start during it.
     let _lock = match mode {
         Mode::Report => None,
-        Mode::Delete => Some(BuildLock::take(&target.join("debug"))?),
+        Mode::Delete => {
+            let lock = BuildLock::take(&target.join("debug"))?;
+            still_valid()?;
+            Some(lock)
+        }
     };
     let units = scan(target)?;
     let verdicts = classify(&units, named);
@@ -296,14 +317,17 @@ fn run_until_compiled(expression: &duct::Expression) -> Result<CargoRun> {
             Ok(())
         })
         .reader()?;
-    let result = read_until_compiled(BufReader::new(&reader))?;
-    if matches!(result, CargoRun::Stopped { .. }) {
+    let result = read_until_compiled(BufReader::new(&reader));
+    // Whatever ended the reading, an error included, leaves no build behind. A
+    // process that has already been waited for is not signalled: its id may
+    // belong to another one by now.
+    if !matches!(result, Ok(CargoRun::Finished(_))) && matches!(reader.try_wait(), Ok(None)) {
         for pid in reader.pids() {
             kill_process_group(pid);
         }
         reader.kill()?;
     }
-    Ok(result)
+    result
 }
 
 /// Read cargo's JSON up to its end, or up to the first artefact that was not
@@ -492,7 +516,7 @@ mod tests {
     #[test]
     fn reporting_deletes_nothing() {
         let (_dir, target, units, named) = two_generations();
-        let outcome = finish(&target, &named, Mode::Report).unwrap();
+        let outcome = finish(&target, &named, Mode::Report, || Ok(())).unwrap();
         assert_eq!(outcome, Outcome::Reported);
         assert!(units.iter().all(|unit| unit.exists()));
     }
@@ -500,12 +524,12 @@ mod tests {
     #[test]
     fn deleting_removes_only_the_superseded_unit() {
         let (_dir, target, [live, old], named) = two_generations();
-        let outcome = finish(&target, &named, Mode::Delete).unwrap();
+        let outcome = finish(&target, &named, Mode::Delete, || Ok(())).unwrap();
         assert_eq!(outcome, Outcome::Deleted(1));
         assert!(live.join("out/xtask").exists());
         assert!(!old.exists());
         // Again, with nothing left to delete.
-        let outcome = finish(&target, &named, Mode::Delete).unwrap();
+        let outcome = finish(&target, &named, Mode::Delete, || Ok(())).unwrap();
         assert_eq!(outcome, Outcome::NothingToDelete);
     }
 
@@ -524,7 +548,7 @@ mod tests {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, "keep").unwrap();
         }
-        finish(&target, &named, Mode::Delete).unwrap();
+        finish(&target, &named, Mode::Delete, || Ok(())).unwrap();
         assert!(!old.exists(), "the superseded unit is deleted");
         for file in &kept {
             assert_eq!(fs::read_to_string(file).unwrap(), "keep");
@@ -536,7 +560,17 @@ mod tests {
         let (_dir, target, units, named) = two_generations();
         let build = fs::File::open(target.join("debug/.cargo-lock")).unwrap();
         build.lock().unwrap();
-        assert!(finish(&target, &named, Mode::Delete).is_err());
+        assert!(finish(&target, &named, Mode::Delete, || Ok(())).is_err());
+        assert!(units.iter().all(|unit| unit.exists()));
+    }
+
+    #[test]
+    fn nothing_is_deleted_when_the_tree_changed_meanwhile() {
+        let (_dir, target, units, named) = two_generations();
+        let result = finish(&target, &named, Mode::Delete, || {
+            color_eyre::eyre::bail!("Cargo.lock changed")
+        });
+        assert!(result.is_err());
         assert!(units.iter().all(|unit| unit.exists()));
     }
 
@@ -574,8 +608,8 @@ mod tests {
         })
         .unwrap()
         {
-            Live::Known(named) => finish(target, &named, Mode::Delete).unwrap(),
-            Live::Declined(outcome) => outcome,
+            Live::Known(named) => finish(target, &named, Mode::Delete, || Ok(())).unwrap(),
+            Live::Declined { command, compiled } => Outcome::Declined { command, compiled },
         }
     }
 
@@ -631,28 +665,38 @@ mod tests {
         assert!(!nothing.contains("Declined"), "{nothing}");
     }
 
-    /// A command that reports a compiled crate and then keeps running, through
-    /// a second process, is stopped at once, and so is that process.
+    /// A command that prints `line` and then keeps running, through a second
+    /// process, is stopped at once, and so is that process.
+    ///
+    /// The second process holds the write end of a pipe, so the pipe ends when
+    /// it does. That needs neither its id nor anyone to reap it.
+    #[cfg(unix)]
+    fn assert_stopped_with_everything_it_started(line: &str) -> Result<CargoRun> {
+        use std::io::Read as _;
+        let (mut pipe, held) = std::io::pipe().unwrap();
+        let script = r#"sleep 60 & printf '%s\n' "$1"; wait"#;
+        let started = std::time::Instant::now();
+        let expression = cmd!("sh", "-c", script, "sh", line).stderr_file(held);
+        let result = run_until_compiled(&expression);
+        // It holds the write end as well.
+        drop(expression);
+        pipe.read_to_end(&mut Vec::new()).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(50));
+        result
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_command_is_stopped_with_everything_it_started() {
-        let dir = freminal_common::test_temp::tempdir().unwrap();
-        let pid_file = dir.path().join("pid");
-        let script = r#"sleep 600 & echo $! > "$1"; printf '%s' "$2"; wait"#;
         let line = artefact(Path::new("/a"), false);
-        let expression = cmd!("sh", "-c", script, "sh", &pid_file, line);
-        let result = run_until_compiled(&expression).unwrap();
+        let result = assert_stopped_with_everything_it_started(line.trim_end()).unwrap();
         assert!(matches!(result, CargoRun::Stopped { .. }));
-        let pid = fs::read_to_string(&pid_file).unwrap();
-        // `kill -0` keeps succeeding until the killed process has been reaped.
-        let gone = (0..500).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            cmd!("sh", "-c", "kill -0 \"$1\"", "sh", pid.trim())
-                .stderr_null()
-                .run()
-                .is_err()
-        });
-        assert!(gone, "the second process is still running");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_whose_output_is_not_understood_is_stopped_too() {
+        assert!(assert_stopped_with_everything_it_started("{broken").is_err());
     }
 
     #[test]
