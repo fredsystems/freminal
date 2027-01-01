@@ -110,7 +110,7 @@ in this version is withheld pending the maintainer's approval.
 | 273 | Held-Writer Recording Test Hang      | Small  | Complete      | Task 259 (its tests)  |
 | 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
 | 275 | Pane Freeze When a Program Ends      | Medium | Complete      | Task 274              |
-| 276 | Copy and Resize Packed Scrollback    | Small  | Stub          | Task 269 (its tests)  |
+| 276 | Copy and Resize Packed Scrollback    | Small  | Complete      | Task 269 (its tests)  |
 | 208 | Nix Binary Cache (Cachix)            | Medium | Complete      | None                  |
 | 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
 | 278 | Build Script Churn and `vergen`      | Medium | Complete      | None                  |

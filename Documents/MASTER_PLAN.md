@@ -393,7 +393,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 273 | Held-Writer Recording Test Hang (macOS)     | `PLAN_VERSION_140.md` (Task 273)              | Complete    | Task 259 (its tests)          |
 | 274 | A Time Limit for a Batch of Output          | `PLAN_VERSION_140.md` (Task 274)              | Complete    | None (from Task 271)          |
 | 275 | Pane Freeze When a Program Ends in a Flood  | `PLAN_VERSION_140.md` (Task 275)              | Complete    | Task 274                      |
-| 276 | Copy and Resize of Compressed Scrollback    | `PLAN_VERSION_140.md` (Task 276)              | Stub        | Task 269 (its scaling tests)  |
+| 276 | Copy and Resize of Compressed Scrollback    | `PLAN_VERSION_140.md` (Task 276)              | Complete    | Task 269 (its scaling tests)  |
 | 277 | Documentation Filter for `xtask-check`      | `PLAN_VERSION_140.md` (Task 277)              | Complete    | None (from the PCC audit)     |
 | 278 | Build Script Churn and `vergen`             | `PLAN_VERSION_140.md` (Task 278)              | Complete    | None (absorbs B.145)          |
 | 279 | Docs-Only PRs Skip the Clippy Hook          | `PLAN_VERSION_140.md` (Task 279)              | Complete    | None (from the PCC audit)     |
@@ -1172,6 +1172,7 @@ Update this section as tasks complete:
 | 287  | 2027-01-01 | 2027-01-01 | a typos commit hook beside codespell; the whole tree, no filenames; PR #823                               |
 | 288  | 2027-01-01 | 2027-01-01 | CI runs the repository markdown config, and so does the hook; MD060 back; PR #823                         |
 | 289  | 2027-01-01 | 2027-01-01 | a reported directory is refused over 4096 bytes and shared; 2.69 GiB -> 9.6 MiB; PR #827                  |
+| 276  | 2026-12-31 | 2027-01-01 | every reader of the history copes with several widths; 8 faults a fresh reviewer found; PR #826           |
 
 ---
 
