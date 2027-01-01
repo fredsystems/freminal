@@ -20,6 +20,10 @@
 //! ([`InputEvent::ResolveSelectionUnit`]) and widens the selection when the
 //! answer arrives in a later snapshot ([`apply_resolved_unit`]).
 //!
+//! While a column switch has left rows that the window may not show whole
+//! ([`TerminalSnapshot::window_rows`]), the window cannot tell where a unit
+//! ends, so every unit is asked about.
+//!
 //! The start of a line is column 0 of its first row, so indentation is kept
 //! (xterm: `cutToBeginningOfLine`). The end of a line is freminal's own rule,
 //! built on kitty's per-row trim in `screen_selection_range_for_line_`: the
@@ -44,7 +48,7 @@ use crossbeam_channel::Sender;
 use freminal_terminal_emulator::{
     MappedCell, ReflowSince, RowJoin, UnitCell, UnitText,
     io::{InputEvent, SelectionUnitKind, UnitRequestId, UnitRequestSlot},
-    snapshot::{ResolvedSelectionUnit, TerminalSnapshot, UnitResolution},
+    snapshot::{ResolvedSelectionUnit, TerminalSnapshot, UnitResolution, WindowRows},
 };
 
 use freminal_common::buffer_states::{tchar::TChar, word_characters::WordScan};
@@ -121,6 +125,16 @@ const fn text_of_cell(cell: TChar) -> UnitText {
 }
 
 impl WindowReach {
+    /// The reach of a unit found in `snap`'s window, running past its edges as
+    /// `above` and `below` say. A window that may cut rows cannot say where a
+    /// unit ends, so one found there may reach anywhere and is asked about.
+    const fn of_unit(snap: &TerminalSnapshot, above: bool, below: bool) -> Self {
+        match snap.window_rows {
+            WindowRows::Whole => Self::from_edges(above, below),
+            WindowRows::MayBeCut { .. } => Self::PastBoth,
+        }
+    }
+
     /// The reach of a unit that continues above the window, below it, both or
     /// neither.
     const fn from_edges(above: bool, below: bool) -> Self {
@@ -321,7 +335,7 @@ impl WindowUnit {
             end_row,
             end_col,
             probe: (snap_row, cells[hit].0),
-            reach: WindowReach::from_edges(above, below),
+            reach: WindowReach::of_unit(snap, above, below),
             text: UnitText::Present,
         }
     }
@@ -349,12 +363,7 @@ impl WindowUnit {
         let below = window_rows > 0
             && last_row == window_rows - 1
             && snap.join_below_window == RowJoin::ContinueLogicalLine;
-        let reach = match (above, below) {
-            (false, false) => WindowReach::Within,
-            (true, false) => WindowReach::PastTop,
-            (false, true) => WindowReach::PastBottom,
-            (true, true) => WindowReach::PastBoth,
-        };
+        let reach = WindowReach::of_unit(snap, above, below);
 
         // The last non-blank cell, scanning from the last row backward.
         let last_text = (first_row..=last_row).rev().find_map(|row| {
@@ -564,7 +573,7 @@ fn follow_to_snapshot(
         ReflowSince::Gap => return None,
     };
     Some(LogicalCell {
-        col: col.min(snap.term_width.saturating_sub(1)),
+        col: col.min(snap.last_column_of_a_row()),
         row,
     })
 }

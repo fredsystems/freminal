@@ -36,6 +36,9 @@
 //! (e.g. an OSC 8 hyperlink), auto-detected URLs are suppressed within that
 //! range — OSC 8 always wins.
 
+mod edge_cut;
+
+use edge_cut::{CutWindow, cut_window};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -64,6 +67,7 @@ use crate::placement_store::{
 use crate::row::{LineWidth, Row, RowBlocks, RowJoin};
 use crate::url_detect;
 
+use super::compression::RowReader;
 use super::images::resolved_touched_rows;
 use super::row_store::RowCacheSlot;
 use super::selection_unit::wrapped_head_of;
@@ -1160,6 +1164,14 @@ pub type ArcFlattenResult = (
     Arc<Vec<u8>>,
 );
 
+/// How a window of rows is to be read.
+#[derive(Debug, Clone, Copy)]
+struct WindowRead {
+    detection: UrlDetection,
+    /// The screen's width, which a history row can be wider than.
+    width: usize,
+}
+
 impl Buffer {
     /// Convert the currently visible rows into a flat `(Vec<TChar>, Vec<FormatTag>)` pair
     /// Convert visible rows (with the given `scroll_offset`) into flat
@@ -1291,6 +1303,7 @@ impl Buffer {
             placements: self.placement_basis(visible_start, visible_end),
         };
 
+        let width = self.width;
         let (rows, cache, _) = self.rows.split_mut();
         let rows_slice = &mut rows[visible_start..visible_end];
         let cache_slice = &mut cache[visible_start..visible_end];
@@ -1301,7 +1314,7 @@ impl Buffer {
             rows_slice,
             cache_slice,
             &self.clusters,
-            detection,
+            WindowRead { detection, width },
             window,
             merge_cache,
             epoch_counter,
@@ -1541,6 +1554,7 @@ impl Buffer {
             for (col, cell) in row.characters().iter().enumerate() {
                 if let Some(geometry) = cell.multicell()
                     && geometry.dx() == 0
+                    && col + geometry.columns() <= self.width
                 {
                     spans.push(RowMulticell::of(0, col, geometry, *cell.tchar()).on_row(number));
                 }
@@ -1748,7 +1762,7 @@ impl Buffer {
         rows: &mut [Row],
         cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
-        detection: UrlDetection,
+        WindowRead { detection, width }: WindowRead,
         window: MergeWindow,
         merge_cache: &mut Option<MergeCache>,
         epoch_counter: &mut u64,
@@ -1776,6 +1790,11 @@ impl Buffer {
             (None, None) => None,
         };
 
+        // What the merge reads: the rows' own entries, or copies cut at the
+        // screen's edge when a row is wider than the screen. URL detection has
+        // run on the whole rows.
+        let cut = cut_window(rows, cache, &refined_auto_urls, width);
+
         // A change to the placements dirties no row, yet it changes the
         // per-row render basis, so the previous merge is not reusable verbatim.
         let placements_unchanged = window.placements.unchanged_since(merge_cache.as_ref());
@@ -1797,7 +1816,7 @@ impl Buffer {
                 rows,
                 cache,
                 clusters,
-                detection,
+                WindowRead { detection, width },
                 cached.as_slices(),
                 "no-op incremental merge",
             );
@@ -1834,9 +1853,13 @@ impl Buffer {
             let (mut chars, mut widths, mut tags, mut row_offsets) =
                 Self::build_reused_prefix(cached, boundary);
 
+            let (merged_from, urls) = match &cut {
+                Some(CutWindow { cache, refined }) => (cache.as_slice(), refined.as_slice()),
+                None => (&*cache, refined_auto_urls.as_slice()),
+            };
             Self::merge_rows_range(
-                cache,
-                &refined_auto_urls,
+                merged_from,
+                urls,
                 boundary,
                 &mut chars,
                 &mut widths,
@@ -1857,7 +1880,7 @@ impl Buffer {
                 rows,
                 cache,
                 clusters,
-                detection,
+                WindowRead { detection, width },
                 (&chars, &tags, &row_offsets, &url_tag_indices, &widths),
                 "incremental fast-path merge",
             );
@@ -1867,7 +1890,7 @@ impl Buffer {
             // carry forward unconditionally.
             return Self::store_merge(
                 merge_cache,
-                cache,
+                cut.as_ref().map_or(&*cache, |cut| cut.cache.as_slice()),
                 window,
                 (chars, tags, row_offsets, url_tag_indices, widths),
                 boundary,
@@ -1898,7 +1921,12 @@ impl Buffer {
             refined_auto_urls
         };
 
-        let merged = Self::merge_row_caches_full(cache, &full_refined_auto_urls);
+        let cut = cut_window(rows, cache, &full_refined_auto_urls, width);
+        let (cache, urls) = match &cut {
+            Some(CutWindow { cache, refined }) => (cache.as_slice(), refined.as_slice()),
+            None => (&*cache, full_refined_auto_urls.as_slice()),
+        };
+        let merged = Self::merge_row_caches_full(cache, urls);
 
         // No prefix was reused, so no row's epoch carries forward for free —
         // every one is decided by the content comparison.
@@ -2045,13 +2073,18 @@ impl Buffer {
         rows: &mut [Row],
         cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
-        detection: UrlDetection,
+        read: WindowRead,
         actual: MergedSlices<'_>,
         context: &str,
     ) {
+        let WindowRead { detection, width } = read;
         let (oracle_refined, _) =
             Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, clusters, detection, None);
-        let oracle = Self::merge_row_caches_full(cache, &oracle_refined);
+        let cut = cut_window(rows, cache, &oracle_refined, width);
+        let oracle = cut.as_ref().map_or_else(
+            || Self::merge_row_caches_full(cache, &oracle_refined),
+            |cut| Self::merge_row_caches_full(&cut.cache, &cut.refined),
+        );
         assert_eq!(
             actual,
             (
@@ -2071,7 +2104,7 @@ impl Buffer {
         _rows: &mut [Row],
         _cache: &mut [RowCacheSlot],
         _clusters: &ClusterTable,
-        _detection: UrlDetection,
+        _read: WindowRead,
         _actual: MergedSlices<'_>,
         _context: &str,
     ) {
@@ -2964,8 +2997,61 @@ impl Buffer {
         end_row: RowNumber,
         end_col: usize,
     ) -> String {
+        // Copying only reads: a row in a compressed block is not restored. One
+        // reader serves the whole walk, so each block is decompressed once.
+        let mut reader = RowReader::new(self);
+        self.extract_text_with(
+            &mut reader,
+            (start_row, start_col),
+            (end_row, end_col),
+            usize::MAX,
+            &mut 0,
+        )
+        .unwrap_or_default()
+    }
+
+    /// [`Self::extract_text`] without decompressing anything: `None` if it
+    /// would read a row held in a compressed block, which includes the top row
+    /// of a text sizing block that reaches down into the range. `None` too once
+    /// the rows hold more than `max_bytes` bytes, counted before a row's
+    /// trailing blanks are trimmed. Nothing past the cell that decides either
+    /// is read.
+    ///
+    /// With it, the bytes of text built, which is what the call cost whether or
+    /// not there is a text: at most `max_bytes` and one cell's more.
+    #[must_use]
+    pub fn extract_text_unpacked(
+        &self,
+        start_row: RowNumber,
+        start_col: usize,
+        end_row: RowNumber,
+        end_col: usize,
+        max_bytes: usize,
+    ) -> (Option<String>, usize) {
+        let mut reader = RowReader::refusing_packed(self);
+        let mut built = 0;
+        let text = self.extract_text_with(
+            &mut reader,
+            (start_row, start_col),
+            (end_row, end_col),
+            max_bytes,
+            &mut built,
+        );
+        (text, built)
+    }
+
+    /// The walk behind [`Self::extract_text`] and
+    /// [`Self::extract_text_unpacked`], reading rows through `reader`.
+    fn extract_text_with(
+        &self,
+        reader: &mut RowReader<'_>,
+        (start_row, start_col): (RowNumber, usize),
+        (end_row, end_col): (RowNumber, usize),
+        max_bytes: usize,
+        built: &mut usize,
+    ) -> Option<String> {
         let Some(range) = self.resolve_extract_range(start_row, end_row) else {
-            return String::new();
+            return Some(String::new());
         };
         let (start_row, end_row) = (range.start, range.end);
         let start_col = match range.start_edge {
@@ -2977,11 +3063,7 @@ impl Buffer {
         let mut copied_blocks = CopiedBlocks::new();
 
         for row_idx in start_row..=end_row {
-            // `extract_text` takes `&self`, so it cannot call
-            // `ensure_decompressed` (which needs `&mut self`). A row
-            // evicted to a compressed block is resolved via a transient,
-            // non-mutating peek instead — see `row_cells_for_read`.
-            let cells = self.row_cells_for_read(row_idx);
+            let cells = reader.cells(row_idx);
 
             let col_begin = if row_idx == start_row { start_col } else { 0 };
             let col_end = if row_idx == end_row {
@@ -2993,22 +3075,29 @@ impl Buffer {
                 cells.len().saturating_sub(1)
             };
 
-            let mut row_text = String::new();
-            self.write_selected_cells(
-                &mut row_text,
+            // One cell can hold kilobytes, so the limit is applied cell by
+            // cell.
+            let selected = SelectedCells {
                 row_idx,
-                &cells,
-                (col_begin, col_end),
-                &mut copied_blocks,
-            );
+                col_begin,
+                col_end,
+                most_bytes: max_bytes.saturating_sub(result.len()),
+            };
+            let mut row_text = String::new();
+            self.write_selected_cells(reader, &mut row_text, &cells, selected, &mut copied_blocks);
+            *built = built.saturating_add(row_text.len());
+            if row_text.len() > selected.most_bytes {
+                return None;
+            }
 
             // Only a hard line end (the end of the range, or a row followed
             // by the start of a new logical line) trims and breaks the line.
             // A row that wraps onto the next is kept whole, padded out to the
             // wrap column where its stored cells stop short.
             if row_idx < end_row && self.row_continues_on_next(row_idx) {
-                let padding = self.wrapped_row_padding(row_idx, &cells, col_begin);
+                let padding = self.wrapped_row_padding(reader, row_idx, &cells, col_begin);
                 row_text.extend(std::iter::repeat_n(' ', padding));
+                *built = built.saturating_add(padding);
                 result.push_str(&row_text);
             } else {
                 result.push_str(row_text.trim_end());
@@ -3016,9 +3105,12 @@ impl Buffer {
                     result.push('\n');
                 }
             }
+            if result.len() > max_bytes || reader.refused_a_row() {
+                return None;
+            }
         }
 
-        result
+        Some(result)
     }
 
     /// Whether the row after `row_idx` is a soft-wrap continuation of it.
@@ -3036,12 +3128,11 @@ impl Buffer {
     /// which soft-wraps onto the next row.
     ///
     /// Text only wraps once the row is full, so a wrapping row fills its wrap
-    /// column: the row's own width, halved on a double-width or double-height
-    /// row. Stored cells stop short of it when trailing blanks were erased
-    /// (stored rows are sparse); those columns are real blanks of the line and
-    /// are copied as spaces, but only those inside the selection (`col_begin`
-    /// onward; a row that wraps is never the last row of the range, so there
-    /// is no end column to respect).
+    /// column ([`Row::wrap_end`]). Stored cells stop short of it when trailing
+    /// blanks were erased (stored rows are sparse); those columns are real
+    /// blanks of the line and are copied as spaces, but only those inside the
+    /// selection (`col_begin` onward; a row that wraps is never the last row of
+    /// the range, so there is no end column to respect).
     ///
     /// The one other way a wrapping row is short: a wide glyph or a text sizing
     /// block did not fit in the columns left, and moved whole to the next row.
@@ -3049,21 +3140,23 @@ impl Buffer {
     /// short by fewer columns than the next row's first entry needs and nothing
     /// is added then ([`wrap_gap_joins`]). (Such an entry never wraps while it
     /// fits, so there is no "wrapped although it fit" case.)
-    fn wrapped_row_padding(&self, row_idx: usize, cells: &[Cell], col_begin: usize) -> usize {
+    fn wrapped_row_padding(
+        &self,
+        reader: &mut RowReader<'_>,
+        row_idx: usize,
+        cells: &[Cell],
+        col_begin: usize,
+    ) -> usize {
         let Some(row) = self.rows.get(row_idx) else {
             return 0;
         };
-        let wrap_width = if row.line_width.is_double_width() {
-            (row.width() / 2).max(1)
-        } else {
-            row.width()
-        };
+        let wrap_width = row.wrap_end();
         let stored = cells.len();
         if stored >= wrap_width {
             return 0;
         }
-        let head = self
-            .row_cells_for_read(row_idx.saturating_add(1))
+        let head = reader
+            .cells(row_idx.saturating_add(1))
             .first()
             .map_or(WrappedHead::Ordinary, |cell| wrapped_head_of(cell.role()));
         if wrap_gap_joins(wrap_width - stored, head) {
@@ -3104,19 +3197,23 @@ impl Buffer {
 
         let mut result = String::new();
         let mut copied_blocks = CopiedBlocks::new();
+        let mut reader = RowReader::new(self);
 
         for row_idx in start_row..=end_row {
-            // See the matching comment in `extract_text` — this
-            // also takes `&self` and must resolve an evicted row without
-            // mutating `Buffer` state.
-            let cells = self.row_cells_for_read(row_idx);
+            let cells = reader.cells(row_idx);
 
             let mut row_text = String::new();
-            self.write_selected_cells(
-                &mut row_text,
+            let selected = SelectedCells {
                 row_idx,
+                col_begin: col_min,
+                col_end: col_max,
+                most_bytes: usize::MAX,
+            };
+            self.write_selected_cells(
+                &mut reader,
+                &mut row_text,
                 &cells,
-                (col_min, col_max),
+                selected,
                 &mut copied_blocks,
             );
 
@@ -3132,7 +3229,8 @@ impl Buffer {
     }
 
     /// Append to `out` the text of the selected columns `(first, last)`
-    /// (inclusive) of row `row_idx`, whose cells are `cells`.
+    /// (inclusive) of a row, whose cells are `cells`, stopping once `out` holds
+    /// more than [`SelectedCells::most_bytes`].
     ///
     /// A cell of a text sizing block copies the block's text, once, where the
     /// selection first reaches the block: at its top-left cell when that cell
@@ -3141,27 +3239,28 @@ impl Buffer {
     /// text an earlier row of the same selection already copied.
     fn write_selected_cells(
         &self,
+        reader: &mut RowReader<'_>,
         out: &mut String,
-        row_idx: usize,
         cells: &[Cell],
-        (col_begin, col_end): (usize, usize),
+        selected: SelectedCells,
         copied: &mut CopiedBlocks,
     ) {
         use std::fmt::Write as _;
 
+        let SelectedCells {
+            row_idx,
+            col_begin,
+            col_end,
+            most_bytes,
+        } = selected;
+
         // A row that never held a block is copied cell by cell, as ever.
         if self.rows[row_idx].blocks() != RowBlocks::Absent {
-            self.write_selected_cells_with_blocks(
-                out,
-                row_idx,
-                cells,
-                (col_begin, col_end),
-                copied,
-            );
+            self.write_selected_cells_with_blocks(reader, out, cells, selected, copied);
             return;
         }
         for col in col_begin..=col_end {
-            if col >= cells.len() {
+            if col >= cells.len() || out.len() > most_bytes {
                 break;
             }
             let cell = &cells[col];
@@ -3181,15 +3280,25 @@ impl Buffer {
     #[cold]
     fn write_selected_cells_with_blocks(
         &self,
+        reader: &mut RowReader<'_>,
         out: &mut String,
-        row_idx: usize,
         cells: &[Cell],
-        (col_begin, col_end): (usize, usize),
+        selected: SelectedCells,
         copied: &mut CopiedBlocks,
     ) {
         use std::fmt::Write as _;
 
+        let SelectedCells {
+            row_idx,
+            col_begin,
+            col_end,
+            most_bytes,
+        } = selected;
+
         for col in col_begin..=col_end {
+            if out.len() > most_bytes {
+                break;
+            }
             let Some(cell) = cells.get(col) else {
                 break;
             };
@@ -3197,7 +3306,7 @@ impl Buffer {
                 continue;
             }
             if let Some(geometry) = cell.multicell() {
-                self.write_block_once(out, cells, (row_idx, col), geometry, copied);
+                self.write_block_once(reader, out, cells, (row_idx, col), geometry, copied);
                 continue;
             }
             let tc = cell.tchar();
@@ -3223,6 +3332,7 @@ impl Buffer {
     /// that is the block's top row, and none is read more than once.
     fn write_block_once(
         &self,
+        reader: &mut RowReader<'_>,
         out: &mut String,
         cells: &[Cell],
         at: (usize, usize),
@@ -3245,7 +3355,7 @@ impl Buffer {
         let origin_cells = if origin_row == row_idx {
             cells
         } else {
-            top_row = self.row_cells_for_read(origin_row);
+            top_row = reader.cells(origin_row);
             &top_row[..]
         };
         let holds_row = |held: &[Cell], dy: u8| {
@@ -3260,13 +3370,26 @@ impl Buffer {
                 if row == row_idx {
                     holds_row(cells, dy)
                 } else {
-                    holds_row(&self.row_cells_for_read(row), dy)
+                    holds_row(&reader.cells(row), dy)
                 }
             })
         {
             write!(out, "{}", top_left.tchar().display_with(&self.clusters)).unwrap_or_default();
         }
     }
+}
+
+/// The part of one row that a copy takes.
+#[derive(Debug, Clone, Copy)]
+struct SelectedCells {
+    /// Retained index of the row.
+    row_idx: usize,
+    /// First column taken.
+    col_begin: usize,
+    /// Last column taken (inclusive).
+    col_end: usize,
+    /// No cell is read once the row's text is longer than this.
+    most_bytes: usize,
 }
 
 /// The top-left cell of a text sizing block, as `(row index, column)` in the
@@ -5219,7 +5342,7 @@ mod incremental_merge_tests {
 
         // Belt-and-suspenders: independently verify the visible window's
         // content directly via `Buffer::extract_text`, which reads
-        // `self.rows` / `row_cells_for_read` directly and goes through
+        // `self.rows` / a `RowReader` directly and goes through
         // NEITHER `row_cache` NOR `merge_cache` — a completely separate
         // code path from the one exercised (and cross-checked against the
         // oracle) above.

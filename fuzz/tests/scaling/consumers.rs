@@ -30,11 +30,87 @@ const fn hint_limit(call: Call) -> Limit {
     limit(bound.fixed, bound.per_item)
 }
 
+/// Cursor home, then one character: a chunk that lands where the top screen row
+/// may continue the last scrollback row.
+const WRITE_AT_TOP: &[u8] = b"\x1b[HA";
+
+/// A program's column switches, on the primary screen and around a visit to the
+/// alternate one, so that the primary screen returns wider and narrower. A line
+/// longer than 80 columns is on that screen each time it returns narrower, so
+/// that the return wraps it and renumbers rows.
+const COLUMN_SWITCHES: &[u8] = b"\x1b[?3h\x1b[?3l\x1b[?3h\
+pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\
+pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\
+\x1b[?1049h\x1b[?3l\x1b[?1049l\x1b[?1049h\x1b[?3h\x1b[?1049l\x1b[?1049h\x1b[?3l\x1b[?1049l";
+
+/// How many times [`Operation::SwitchColumns`] sends [`COLUMN_SWITCHES`],
+/// whatever is held.
+const COLUMN_SWITCH_ROUNDS: usize = 16;
+
+/// A visit to the alternate screen that writes a shell-integration mark there,
+/// which leaving it drops again.
+const ALTERNATE_MARK_VISIT: &[u8] = b"\x1b[?1049h\x1b]133;A\x07\x1b[?1049l";
+
+/// How many times [`Operation::MarkAlternate`] makes [`ALTERNATE_MARK_VISIT`],
+/// whatever is held.
+const ALTERNATE_MARK_VISITS: usize = 64;
+
+/// A command whose rows are the whole screen and blank: its marks at the top
+/// and the bottom, with nothing between them.
+const BLANK_COMMAND: &[u8] =
+    b"\x1b[H\x1b]133;A\x07\x1b]133;B\x07\x1b[23B\x1b]133;C\x07\x1b]133;D;0\x07";
+
+/// What follows each of [`COLUMN_SWITCH_ROUNDS`] column switches each way.
+#[derive(Clone, Copy, Debug)]
+pub enum Then {
+    /// Bytes the program sends.
+    Send(&'static [u8]),
+    Snapshot,
+    Search,
+    Copy,
+}
+
+impl Then {
+    fn run(self, emulator: &mut TerminalEmulator) {
+        match self {
+            Self::Send(bytes) => emulator.handle_incoming_data(bytes),
+            Self::Snapshot => {
+                black_box(emulator.build_snapshot());
+            }
+            Self::Search => {
+                black_box(emulator.internal.handler.buffer().search_text_corpus());
+            }
+            Self::Copy => {
+                let rows = emulator.internal.handler.buffer().rows().len();
+                black_box(emulator.extract_selection_text(
+                    row_number(0),
+                    0,
+                    row_number(rows.saturating_sub(1)),
+                    COLUMNS - 1,
+                    SelectionShape::Linear,
+                ));
+            }
+        }
+    }
+}
+
+/// The `N` there is one write for.
+const SIZE_PER_WRITE: usize = 8;
+
 /// Which state a consumer reads, and so what its work is measured against.
 #[derive(Clone, Copy, Debug)]
 pub enum Reads {
     /// The bytes it is given.
     Input,
+    /// The bytes [`Operation::WriteAtTop`] sends, whatever is held.
+    Writes,
+    /// The bytes of the commands [`Operation::CommandTexts`] reads, whatever is
+    /// held.
+    Commands,
+    /// The bytes [`Operation::SwitchColumns`] sends, whatever is held.
+    Switches,
+    /// The bytes [`Operation::MarkAlternate`] sends, whatever is held.
+    Visits,
     /// Everything held.
     All,
     /// The window's rows, and nothing of a line that runs past them.
@@ -64,12 +140,28 @@ pub enum Prepared {
 #[derive(Clone, Copy, Debug)]
 pub enum Operation {
     Parse,
+    /// Writes to the first column of the screen, one for every
+    /// [`SIZE_PER_WRITE`] of `N`, each a chunk of its own.
+    WriteAtTop,
+    /// A fixed number of column switches.
+    SwitchColumns,
+    /// A fixed number of visits to the alternate screen, each writing a mark.
+    MarkAlternate,
+    /// A fixed number of column switches, each followed by something.
+    SwitchThen(Then),
+    /// The wrap of a history a column switch left at another width.
+    WrapHistory,
+    /// [`Self::WrapHistory`] of a primary screen behind the alternate one.
+    WrapParkedHistory,
     Snapshot,
     SnapshotAtTop,
     Extract(SelectionShape, Extent),
     Word,
     Line,
     Search,
+    /// The texts of one batch of [`BLANK_COMMAND`]s, one for every
+    /// [`SIZE_PER_WRITE`] of `N`.
+    CommandTexts,
     Compact,
     Compress,
     Resize,
@@ -98,6 +190,20 @@ pub struct Consumer {
 }
 
 impl Consumer {
+    /// The three sizes this consumer runs `shape` at.
+    ///
+    /// A search or a copy after a column switch works through the history and
+    /// not the screen's rows. Of one long line at the shape's own sizes the
+    /// screen holds so much that the work of the smallest grows more than
+    /// twice to the next, so these start at twice the size.
+    pub fn sizes(&self, shape: &Shape) -> [usize; 3] {
+        let from = match (self.operation, shape.layout) {
+            (Operation::SwitchThen(Then::Search | Then::Copy), Layout::OneLine) => 2,
+            _ => 1,
+        };
+        [1, 2, 4].map(|times| shape.base * from * times)
+    }
+
     /// Why this consumer is not run over `shape`, if it is not.
     pub fn skips(&self, shape: &Shape) -> Option<&'static str> {
         (matches!(
@@ -118,13 +224,120 @@ const fn limit(fixed: u64, per_item: u64) -> Limit {
 /// measured to run over every shape: `fixed` covers what it does however little
 /// it reads, and `per_item` what it does for one item. So these catch work
 /// repeated for each item, not a consumer that merely became somewhat slower.
+///
+/// Reading or resizing packed scrollback is decoding the rows and then the work
+/// of the unpacked consumer, so those two are held to what packing the same rows
+/// costs, not to what they were measured to run.
 pub const CONSUMERS: &[Consumer] = &[
+    // Commands that yield no text still have their rows read, up to a limit.
+    Consumer {
+        name: "command texts of blank rows",
+        prepared: Prepared::Fed,
+        operation: Operation::CommandTexts,
+        reads: Reads::Commands,
+        limit: limit(400_000, 10),
+    },
     Consumer {
         name: "parse and handle",
         prepared: Prepared::Empty,
         operation: Operation::Parse,
         reads: Reads::Input,
         limit: limit(200_000, 150),
+    },
+    // A lookup for every printed chunk must not unpack a block each time.
+    Consumer {
+        name: "writes where packed scrollback wraps onto the screen",
+        prepared: Prepared::Packed,
+        operation: Operation::WriteAtTop,
+        reads: Reads::Writes,
+        limit: limit(1_000_000, 400),
+    },
+    // A column switch costs what the screen costs, not what the history does.
+    Consumer {
+        name: "column switches over scrollback",
+        prepared: Prepared::Fed,
+        operation: Operation::SwitchColumns,
+        reads: Reads::Switches,
+        limit: limit(2_000_000, 1_000),
+    },
+    Consumer {
+        name: "column switches over packed scrollback",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchColumns,
+        reads: Reads::Switches,
+        limit: limit(2_000_000, 1_000),
+    },
+    // Leaving the alternate screen drops the marks made there, and visits no
+    // mark or command block made before.
+    Consumer {
+        name: "marks on the alternate screen",
+        prepared: Prepared::Fed,
+        operation: Operation::MarkAlternate,
+        reads: Reads::Visits,
+        limit: limit(1_000_000, 1_000),
+    },
+    Consumer {
+        name: "column switches with unscrolling",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Send(b"\x1b[+T")),
+        reads: Reads::Switches,
+        limit: limit(4_000_000, 2_000),
+    },
+    Consumer {
+        name: "column switches with printing at the top",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Send(b"\x1b[Hz")),
+        reads: Reads::Switches,
+        limit: limit(2_000_000, 1_000),
+    },
+    Consumer {
+        name: "column switches with XTSAVE and XTRESTORE",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Send(b"\x1b[?3s\x1b[?3l\x1b[?3r")),
+        reads: Reads::Switches,
+        limit: limit(3_000_000, 1_500),
+    },
+    Consumer {
+        name: "column switches with snapshots",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Snapshot),
+        reads: Reads::Switches,
+        limit: limit(8_000_000, 4_000),
+    },
+    Consumer {
+        name: "column switches with searches",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Search),
+        reads: Reads::All,
+        limit: limit(2_000_000, 4_000),
+    },
+    Consumer {
+        name: "column switches with copies",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Copy),
+        reads: Reads::All,
+        limit: limit(2_000_000, 4_000),
+    },
+    Consumer {
+        name: "the wrap after a column switch",
+        prepared: Prepared::Fed,
+        operation: Operation::WrapHistory,
+        reads: Reads::All,
+        limit: limit(100_000, 60),
+    },
+    Consumer {
+        name: "the wrap of packed scrollback",
+        prepared: Prepared::Packed,
+        operation: Operation::WrapHistory,
+        reads: Reads::All,
+        limit: limit(500_000, 200),
+    },
+    Consumer {
+        name: "the wrap of a parked primary screen",
+        prepared: Prepared::Fed,
+        operation: Operation::WrapParkedHistory,
+        reads: Reads::All,
+        limit: limit(100_000, 60),
     },
     Consumer {
         name: "build_snapshot",
@@ -192,6 +405,13 @@ pub const CONSUMERS: &[Consumer] = &[
         limit: limit(100_000, 30),
     },
     Consumer {
+        name: "selection text of packed scrollback",
+        prepared: Prepared::Packed,
+        operation: Operation::Extract(SelectionShape::Linear, Extent::Everything),
+        reads: Reads::All,
+        limit: limit(500_000, 200),
+    },
+    Consumer {
         name: "resolve_word_around",
         prepared: Prepared::Fed,
         operation: Operation::Word,
@@ -254,12 +474,23 @@ pub const CONSUMERS: &[Consumer] = &[
         reads: Reads::All,
         limit: hint_limit(Call::Presences),
     },
+    Consumer {
+        name: "resize of packed scrollback",
+        prepared: Prepared::Packed,
+        operation: Operation::Resize,
+        reads: Reads::All,
+        limit: limit(500_000, 200),
+    },
 ];
 
 /// The items each kind of reading covers, taken from a freshly fed terminal.
 #[derive(Clone, Copy, Debug)]
 struct Held {
     input: usize,
+    writes: usize,
+    commands: usize,
+    switches: usize,
+    visits: usize,
     all: usize,
     window: usize,
 }
@@ -281,6 +512,10 @@ fn held(shape: &Shape, size: usize, input: usize, buffer: &Buffer) -> Held {
     let extra = rows + (shape.link_bytes)(size);
     Held {
         input,
+        writes: (size / SIZE_PER_WRITE) * WRITE_AT_TOP.len(),
+        commands: (size / SIZE_PER_WRITE) * BLANK_COMMAND.len(),
+        switches: COLUMN_SWITCH_ROUNDS * COLUMN_SWITCHES.len(),
+        visits: ALTERNATE_MARK_VISITS * ALTERNATE_MARK_VISIT.len(),
         all: content(buffer, 0) + extra,
         window: content(buffer, rows.saturating_sub(ROWS)) + extra,
     }
@@ -290,6 +525,10 @@ impl Held {
     const fn read_by(self, reads: Reads, layout: Layout) -> usize {
         match (reads, layout) {
             (Reads::Input, _) => self.input,
+            (Reads::Writes, _) => self.writes,
+            (Reads::Commands, _) => self.commands,
+            (Reads::Switches, _) => self.switches,
+            (Reads::Visits, _) => self.visits,
             (Reads::All, _) | (Reads::Line, Layout::OneLine) => self.all,
             (Reads::Window, _) | (Reads::Line, Layout::ManyLines) => self.window,
         }
@@ -347,6 +586,7 @@ fn count_presences(counter: &mut WorkCounter, emulator: &mut TerminalEmulator) -
 fn count(
     counter: &mut WorkCounter,
     operation: Operation,
+    size: usize,
     input: &[u8],
     emulator: &mut TerminalEmulator,
 ) -> u64 {
@@ -355,6 +595,42 @@ fn count(
     let middle = row_number(rows / 2);
     let measured = match operation {
         Operation::Parse => counter.measure(|| emulator.handle_incoming_data(input)),
+        Operation::WriteAtTop => {
+            let writes = WRITE_AT_TOP.repeat(size / SIZE_PER_WRITE);
+            counter.measure(|| emulator.handle_incoming_data(&writes))
+        }
+        Operation::SwitchColumns => {
+            emulator.handle_incoming_data(b"\x1b[?40h");
+            let switches = COLUMN_SWITCHES.repeat(COLUMN_SWITCH_ROUNDS);
+            counter.measure(|| emulator.handle_incoming_data(&switches))
+        }
+        Operation::MarkAlternate => {
+            let visits = ALTERNATE_MARK_VISIT.repeat(ALTERNATE_MARK_VISITS);
+            counter.measure(|| emulator.handle_incoming_data(&visits))
+        }
+        Operation::WrapHistory => {
+            emulator.handle_incoming_data(b"\x1b[?40h\x1b[?3h");
+            counter.measure(|| {
+                black_box(emulator.wrap_pending_history());
+            })
+        }
+        Operation::WrapParkedHistory => {
+            emulator.handle_incoming_data(b"\x1b[?40h\x1b[?1049h\x1b[?3h");
+            counter.measure(|| {
+                black_box(emulator.wrap_pending_history());
+            })
+        }
+        Operation::SwitchThen(then) => {
+            emulator.handle_incoming_data(b"\x1b[?40h");
+            counter.measure(|| {
+                for _ in 0..COLUMN_SWITCH_ROUNDS {
+                    for switch in [b"\x1b[?3h", b"\x1b[?3l"] {
+                        emulator.handle_incoming_data(switch);
+                        then.run(emulator);
+                    }
+                }
+            })
+        }
         Operation::Snapshot => counter.measure(|| {
             black_box(emulator.build_snapshot());
         }),
@@ -384,6 +660,16 @@ fn count(
         Operation::Search => counter.measure(|| {
             black_box(emulator.internal.handler.buffer().search_text_corpus());
         }),
+        Operation::CommandTexts => {
+            emulator.handle_incoming_data(b"\x1b[2J");
+            black_box(emulator.internal.handler.drain_command_events());
+            emulator.handle_incoming_data(&BLANK_COMMAND.repeat(size / SIZE_PER_WRITE));
+            let blocks = emulator.internal.handler.drain_command_events();
+            assert_eq!(blocks.len(), size / SIZE_PER_WRITE, "setup");
+            counter.measure(|| {
+                black_box(emulator.command_texts(&blocks, usize::MAX, usize::MAX));
+            })
+        }
         Operation::Compact => counter.measure(|| {
             let buffer = emulator.internal.handler.buffer_mut();
             black_box(buffer.compact_idle_scrollback(usize::MAX));
@@ -435,7 +721,7 @@ pub fn sample(
         let (work, items) = count_presences(counter, &mut emulator);
         return Sample { size, work, items };
     }
-    let work = count(counter, consumer.operation, &input, &mut emulator);
+    let work = count(counter, consumer.operation, size, &input, &mut emulator);
     let Ok(items) = u64::try_from(held.read_by(consumer.reads, shape.layout)) else {
         panic!("the items held do not fit a count");
     };

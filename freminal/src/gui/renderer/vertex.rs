@@ -1131,9 +1131,14 @@ fn build_instances<P: ListedPolicy>(
             }
             let cw = gl_f32_u32(cell_width);
             let ch = gl_f32_u32(cell_height);
-            let row_scale = x_scale(shaped_lines[m.row].line_width);
+            let line_width = shaped_lines[m.row].line_width;
+            let last = last_column_shown(term_width_cols, line_width);
+            if m.col_start > last {
+                continue;
+            }
+            let row_scale = x_scale(line_width);
             let x0 = gl_f32(m.col_start) * cw * row_scale;
-            let x1 = gl_f32(m.col_end + 1) * cw * row_scale;
+            let x1 = gl_f32(m.col_end.min(last) + 1) * cw * row_scale;
             let y0 = gl_f32(m.row) * ch;
             let y1 = y0 + ch;
             let color = if m.is_current {
@@ -1214,6 +1219,7 @@ fn build_instances<P: ListedPolicy>(
                 (begin, end)
             };
 
+            let col_end = col_end.min(last_column_shown(term_width_cols, line.line_width));
             if col_end < col_begin {
                 continue;
             }
@@ -1237,6 +1243,25 @@ fn build_instances<P: ListedPolicy>(
             len: deco.len().saturating_sub(start),
         },
         listed_floats,
+    }
+}
+
+/// The last column a row of a `term_width_cols` wide pane shows. A history row
+/// a column switch left wider holds matches and selection anchors past it.
+///
+/// A width of zero is an unset one, which limits nothing.
+const fn last_column_shown(term_width_cols: usize, line_width: LineWidth) -> usize {
+    let columns = if line_width.is_double_width() {
+        term_width_cols / 2
+    } else {
+        term_width_cols
+    };
+    if term_width_cols == 0 {
+        usize::MAX
+    } else if columns == 0 {
+        0
+    } else {
+        columns - 1
     }
 }
 
@@ -2571,6 +2596,61 @@ mod tests {
             &mut deco,
         );
         (instances, deco)
+    }
+
+    /// The rightmost x of the quads a highlight or selection adds in a pane
+    /// ten columns of 8 pixels wide.
+    fn right_edge(
+        selection: Option<(usize, usize, usize, usize)>,
+        matches: &[MatchHighlight],
+    ) -> f32 {
+        let lines = vec![Arc::new(ShapedLine {
+            runs: Vec::new(),
+            line_width: LineWidth::Normal,
+        })];
+        let mut instances = Vec::new();
+        let mut deco = Vec::new();
+        let _ = build_background_instances(
+            &BackgroundFrame {
+                shaped_lines: &lines,
+                cell_width: 8,
+                cell_height: 16,
+                ascent: 14.0,
+                underline_offset: 13.0,
+                strikeout_offset: 8.0,
+                stroke_size: 1.0,
+                cursor: &hidden_cursor(),
+                selection,
+                selection_shape: SelectionShape::Block,
+                selected_blocks: &[],
+                match_highlights: matches,
+                command_block_hover_rows: None,
+                term_width_cols: 10,
+                colors: &mocha_colors(),
+                screen_inversion: ScreenInversion::Normal,
+            },
+            &mut instances,
+            &mut deco,
+        );
+        deco.as_chunks::<6>()
+            .0
+            .iter()
+            .map(|vertex| vertex[0])
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn highlights_and_selection_stop_at_the_pane_edge() {
+        let found = |col_start, col_end| MatchHighlight {
+            row: 0,
+            col_start,
+            col_end,
+            is_current: true,
+        };
+        assert!((right_edge(None, &[found(8, 30)]) - 80.0).abs() < f32::EPSILON);
+        assert!(right_edge(None, &[found(20, 30)]).abs() < f32::EPSILON);
+        assert!((right_edge(Some((4, 0, 30, 0)), &[]) - 80.0).abs() < f32::EPSILON);
+        assert!(right_edge(Some((20, 0, 30, 0)), &[]).abs() < f32::EPSILON);
     }
 
     // -----------------------------------------------------------------------
@@ -6727,6 +6807,16 @@ mod tests {
         shape: SelectionShape,
         blocks: &[SelectedBlockRow],
     ) -> Vec<[f32; 4]> {
+        selection_quads_in(0, selection, shape, blocks)
+    }
+
+    /// [`selection_quads`] in a pane `term_width_cols` wide, 0 for unset.
+    fn selection_quads_in(
+        term_width_cols: usize,
+        selection: Option<(usize, usize, usize, usize)>,
+        shape: SelectionShape,
+        blocks: &[SelectedBlockRow],
+    ) -> Vec<[f32; 4]> {
         let line = Arc::new(ShapedLine {
             runs: Vec::new(),
             line_width: LineWidth::Normal,
@@ -6749,7 +6839,7 @@ mod tests {
                 selected_blocks: blocks,
                 match_highlights: &[],
                 command_block_hover_rows: None,
-                term_width_cols: 0,
+                term_width_cols,
                 colors: &mocha_colors(),
                 screen_inversion: ScreenInversion::Normal,
             },
@@ -6774,6 +6864,25 @@ mod tests {
             bits(expected),
             "got {got:?}, expected {expected:?}"
         );
+    }
+
+    /// A history row a column switch left wider holds selection ends past the
+    /// screen's edge.
+    #[test]
+    fn a_selection_with_ends_past_the_panes_edge_is_drawn_inside_it() {
+        // From column 2 of the first row to column 90 of the last, ten wide.
+        let got = selection_quads_in(10, Some((2, 0, 90, 2)), SelectionShape::Linear, &[]);
+        assert_eq!(got.last(), Some(&[0.0, 32.0, 80.0, 48.0]));
+        assert!(got.iter().all(|rect| rect[2] <= 80.0), "{got:?}");
+
+        // Starting past the edge, nothing of the first row is drawn.
+        let got = selection_quads_in(
+            10,
+            Some((90, 0, usize::MAX, 0)),
+            SelectionShape::Linear,
+            &[],
+        );
+        assert_same_rects(&got, &[]);
     }
 
     #[test]

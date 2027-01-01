@@ -159,7 +159,8 @@ pub struct HintTargets {
 /// A cell belongs to one target. A detected match that shares a cell with a
 /// link is part of the link, and one that shares a cell with an earlier match
 /// is left out. A target that may continue past the top or the bottom of the
-/// window is left out, so that part of something is never picked; a link whose
+/// window, or beyond what is shown of a row of another width than the screen,
+/// is left out, so that part of something is never picked; a link whose
 /// text is not its address is kept, because its address is whole. The target
 /// of a link begins and ends with text: the blank cells at either end of a
 /// link are no part of it.
@@ -452,23 +453,59 @@ impl<'a> Window<'a> {
         self.snapshot.row_joins.get(row) == Some(&RowJoin::ContinueLogicalLine)
     }
 
+    /// Whether `row` is of another width than the screen, so that the window
+    /// does not show where its text goes on.
+    fn is_of_another_width(&self, row: usize) -> bool {
+        self.snapshot
+            .rows_of_other_widths
+            .binary_search(&row)
+            .is_ok()
+    }
+
+    /// Whether the text of `row` follows on from the text shown above it.
+    fn joins_above(&self, row: usize) -> bool {
+        self.continues_above(row) && !(row > 0 && self.is_of_another_width(row - 1))
+    }
+
+    /// Whether the text of `row` fills it to the edge of the screen.
+    fn reaches_the_edge(&self, row: usize) -> bool {
+        let width = match self.snapshot.visible_line_widths.get(row) {
+            Some(line) if line.is_double_width() => (self.snapshot.term_width / 2).max(1),
+            _ => self.snapshot.term_width,
+        };
+        self.cells(row)
+            .last()
+            .is_some_and(|cell| cell.column + cell.width >= width)
+    }
+
     /// The first row of the line that `row` is on, within the window.
     fn line_start(&self, mut row: usize) -> usize {
-        while row > 0 && self.continues_above(row) {
+        while row > 0 && self.joins_above(row) {
             row -= 1;
         }
         row
     }
 
     fn ends(&self, line: &Range<usize>) -> LineEnds {
-        let above = if line.start == 0 && self.continues_above(0) {
+        // A line starts at a continuation row only at the top of the window,
+        // or below a row of another width.
+        let above = if self.continues_above(line.start) {
             LineEnd::CutOff
         } else {
             LineEnd::Whole
         };
-        let below = if line.end == self.rows()
-            && self.snapshot.join_below_window == RowJoin::ContinueLogicalLine
-        {
+        let continued = if line.end == self.rows() {
+            self.snapshot.join_below_window == RowJoin::ContinueLogicalLine
+        } else {
+            self.continues_above(line.end)
+        };
+        // A row wider than the screen can go on past its edge without
+        // wrapping.
+        let cut = line
+            .end
+            .checked_sub(1)
+            .is_some_and(|last| self.is_of_another_width(last) && self.reaches_the_edge(last));
+        let below = if continued || cut {
             LineEnd::CutOff
         } else {
             LineEnd::Whole

@@ -720,3 +720,54 @@ fn a_link_is_asked_about_at_the_limit_and_refused_one_over() {
         assert_eq!(state.refusal(), refused, "{over} over, as its text");
     }
 }
+
+/// A history printed at 132 columns with an address at its top, shown again at
+/// 80 and scrolled to the top, not yet wrapped.
+fn waiting_to_be_wrapped() -> (TerminalEmulator, TerminalSnapshot) {
+    let mut emu = emulator(80, 4, "\x1b[?40h\x1b[?3h");
+    emu.handle_incoming_data(format!("10.0.0.1{}", "\r\n".repeat(8)).as_bytes());
+    emu.handle_incoming_data(b"\x1b[?3l");
+    emu.set_requested_scroll_offset(usize::MAX);
+    let snapshot = emu.build_snapshot();
+    (emu, snapshot)
+}
+
+#[test]
+fn tags_held_while_the_history_is_wrapped_are_dropped() {
+    let (mut emu, snapshot) = waiting_to_be_wrapped();
+    let mut state = open(&snapshot);
+    assert_eq!(state.tagged().len(), 1, "setup");
+
+    let _ = emu.wrap_pending_history();
+    let wrapped = emu.build_snapshot();
+    assert!(
+        wrapped.reflow_latest > snapshot.reflow_latest,
+        "setup: wrapped"
+    );
+    state.follow(&wrapped);
+
+    assert_eq!(state.tagged(), []);
+}
+
+/// A column switch renumbers nothing, so a tag stays for what is still whole
+/// and goes for what the narrower screen cuts.
+#[test]
+fn a_tag_whose_target_a_column_switch_cuts_is_dropped() {
+    let mut emu = emulator(80, 4, "\x1b[?40h\x1b[?3h");
+    let line = format!("10.0.0.1{}10.0.0.123", " ".repeat(63));
+    emu.handle_incoming_data(format!("{line}{}", "\r\n".repeat(8)).as_bytes());
+    emu.set_requested_scroll_offset(usize::MAX);
+    let mut state = open(&emu.build_snapshot());
+    assert_eq!(state.tagged().len(), 2, "setup");
+
+    emu.handle_incoming_data(b"\x1b[?3l");
+    emu.set_requested_scroll_offset(usize::MAX);
+    state.follow(&emu.build_snapshot());
+
+    let shown: Vec<&str> = state
+        .tagged()
+        .iter()
+        .map(|t| t.target.shown.as_str())
+        .collect();
+    assert_eq!(shown, ["10.0.0.1"]);
+}

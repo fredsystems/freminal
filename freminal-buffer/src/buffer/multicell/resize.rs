@@ -14,12 +14,16 @@
 //! than the screen in either dimension goes whatever the resize.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use freminal_common::buffer_states::{format_tag::FormatTag, text_sizing::MulticellGeometry};
 
 use crate::row::{Row, RowBlocks};
 
 use super::super::Buffer;
+
+/// The rows of the tallest block there is: the largest scale.
+const MAX_BLOCK_ROWS: usize = 7;
 
 /// What a resize may keep of a block: the size of the screen it must fit.
 #[derive(Clone, Copy, Debug)]
@@ -77,7 +81,8 @@ fn block_runs(row_idx: usize, row: &Row, runs: &mut Vec<BlockRun>) {
 }
 
 /// Blank `run` and, when it starts at its block's left edge, the block's
-/// other rows that still hold it. Rows are the whole of the grid, scrollback
+/// other rows that still hold it, including when its top rows were evicted.
+/// Rows are the whole of the grid, scrollback
 /// included: a resize leaves no torn block anywhere.
 ///
 /// A row of the block's span with no block mark holds no block cell, so there
@@ -90,11 +95,12 @@ fn blank_run_and_block(rows: &mut [Row], run: BlockRun, tag: &FormatTag) {
     if run.first.dx() != 0 {
         return;
     }
-    let Some(top) = run.row.checked_sub(usize::from(run.first.dy())) else {
-        return;
-    };
+    let dy = usize::from(run.first.dy());
     for offset in 0..run.first.rows() {
-        let row_idx = top + offset;
+        // A row above the first one held was evicted.
+        let Some(row_idx) = (run.row + offset).checked_sub(dy) else {
+            continue;
+        };
         if row_idx == run.row {
             continue;
         }
@@ -278,8 +284,43 @@ impl Buffer {
         }
     }
 
+    /// Erase, whole, every block of the rows at `range` that reaches past
+    /// column `width`, before those rows are cut there.
+    ///
+    /// The rows of `range` must not be compressed.
+    pub(in crate::buffer) fn erase_blocks_cut_at(&mut self, range: Range<usize>, width: usize) {
+        if self.rows[range.clone()]
+            .iter()
+            .all(|row| row.blocks() == RowBlocks::Absent)
+        {
+            return;
+        }
+        // Erasing a block writes the rows it covers around the range too.
+        let reach = range.start.saturating_sub(MAX_BLOCK_ROWS)
+            ..range
+                .end
+                .saturating_add(MAX_BLOCK_ROWS)
+                .min(self.rows.len());
+        self.ensure_decompressed(reach.clone());
+        let (rows, cache, _) = self.rows.split_mut();
+        let mut runs = Vec::new();
+        for row_idx in range {
+            block_runs(row_idx, &rows[row_idx], &mut runs);
+        }
+        let tag = FormatTag::default();
+        for run in runs {
+            if run.start + run.len > width {
+                blank_run_and_block(rows, run, &tag);
+            }
+        }
+        for entry in &mut cache[reach] {
+            *entry = None;
+        }
+    }
+
     /// Erase every block that continues into row `row_idx` from the row above:
-    /// the blocks a cut just above that row would tear.
+    /// the blocks a cut just above that row would tear. The block goes on every
+    /// row it covers, and those rows are restored first, compressed or not.
     pub(in crate::buffer) fn erase_blocks_continuing_into_row(&mut self, row_idx: usize) {
         if self
             .rows
@@ -289,14 +330,23 @@ impl Buffer {
             return;
         }
         self.ensure_decompressed(row_idx..row_idx + 1);
-        let (rows, cache, _) = self.rows.split_mut();
         let mut runs = Vec::new();
-        block_runs(row_idx, &rows[row_idx], &mut runs);
+        block_runs(row_idx, &self.rows[row_idx], &mut runs);
+        runs.retain(|run| run.first.dy() > 0);
+        if runs.is_empty() {
+            return;
+        }
+        let reach = row_idx.saturating_sub(MAX_BLOCK_ROWS)
+            ..row_idx.saturating_add(MAX_BLOCK_ROWS).min(self.rows.len());
+        self.ensure_decompressed(reach.clone());
+        let (rows, cache, _) = self.rows.split_mut();
         let tag = FormatTag::default();
-        for run in runs.into_iter().filter(|run| run.first.dy() > 0) {
+        for run in runs {
             blank_run_and_block(rows, run, &tag);
         }
-        cache[row_idx] = None;
+        for entry in &mut cache[reach] {
+            *entry = None;
+        }
     }
 }
 

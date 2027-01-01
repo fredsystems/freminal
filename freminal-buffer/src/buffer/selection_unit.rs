@@ -230,6 +230,25 @@ impl Buffer {
             .map(|row| row.join)
     }
 
+    /// The window rows, indexed as in [`Self::window_row_joins`] and ascending,
+    /// that are not laid out for the screen's width: wider, so that the window
+    /// shows only their start, narrower, or split short of the width. Reads no
+    /// cell.
+    pub fn window_rows_of_other_widths(
+        &self,
+        scroll_offset: usize,
+        extra_rows: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
+        let (start, end) = self.visible_window_bounds(scroll_offset, extra_rows);
+        self.rows
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.max_width() != self.width || row.wraps_short())
+            .map(|(index, _)| index)
+    }
+
     /// Whether the window's row joins (see [`Self::window_row_joins`]) are
     /// exactly `joins`: the same length and the same value for every row.
     /// Allocates nothing.
@@ -429,20 +448,14 @@ impl Buffer {
         })
     }
 
-    /// The column a text write wraps at on the row at retained index `idx`:
-    /// the row's own width, halved on a double-width or double-height row.
+    /// The column a text write wraps at on the row at retained index `idx`
+    /// ([`Row::wrap_end`]).
     ///
     /// The same width the text extraction pads a wrapping row to
     /// (`wrapped_row_padding`), so a word stops where a copy would insert
     /// blanks.
     fn wrap_width(&self, idx: usize) -> usize {
-        self.rows.get(idx).map_or(0, |row| {
-            if row.line_width.is_double_width() {
-                (row.width() / 2).max(1)
-            } else {
-                row.width()
-            }
-        })
+        self.rows.get(idx).map_or(0, Row::wrap_end)
     }
 
     /// Whether the row at retained index `idx` exists and continues the row

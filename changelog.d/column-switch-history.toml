@@ -1,0 +1,9 @@
+kind = "security"
+area = "scrollback"
+advisories = ["GHSA-p9g4-j987-jq97"]
+summary = "Switching repeatedly between 80 and 132 columns no longer re-wraps the whole scrollback each time, which could freeze a pane."
+details = """
+A program, or a file shown with `cat`, could freeze a pane with a long scrollback by switching the column count many
+times. A switch now leaves the scrollback alone; it is re-wrapped once, when the output pauses. A switch also no longer
+loses scrollback lines when the screen widens.
+"""

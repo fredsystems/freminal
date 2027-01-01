@@ -499,14 +499,19 @@ impl RowStore {
         rows: impl IntoIterator<Item = Row>,
     ) {
         debug_assert!(at <= self.len(), "insert_rows past the end of the store");
+        // Appended and rotated into place. `Vec::splice` does the same, but
+        // what it costs for one row, the usual case, depends on whether the
+        // compiler inlines it.
         let physical = self.head + at.min(self.len());
-        let rows: Vec<Row> = rows.into_iter().collect();
-        let count = rows.len();
-        self.rows.splice(physical..physical, rows);
-        self.cache
-            .splice(physical..physical, (0..count).map(|_| None));
-        self.blocks
-            .splice(physical..physical, (0..count).map(|_| None));
+        let before = self.rows.len();
+        self.rows.extend(rows);
+        let stored = self.rows.len();
+        let count = stored - before;
+        self.rows[physical..].rotate_right(count);
+        self.cache.resize_with(stored, || None);
+        self.cache[physical..].rotate_right(count);
+        self.blocks.resize_with(stored, || None);
+        self.blocks[physical..].rotate_right(count);
     }
 
     /// Remove the live rows `[at, at + count)` (clamped to the rows stored)

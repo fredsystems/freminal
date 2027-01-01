@@ -19,10 +19,10 @@
 //! and every mutation is one of the explicit methods below, each of which
 //! advances the generation. Adding a mutator that forgets to do so is the one
 //! way to break the cache, which is why the surface is deliberately small.
-//! It would also break `Buffer::drop_alternate_marks`, which skips its scan
-//! for alternate-screen marks while the generation is unchanged since its
-//! [`CommandBlockLog::checkpoint`]: such a mutator could leave alternate marks
-//! behind on the primary screen (caught only by a debug assertion).
+//! A mutator must also keep the log's `reach` bounds, from which
+//! `Buffer::drop_alternate_marks` finds the blocks that may hold an
+//! alternate-screen mark: one that does not could leave such a mark behind on
+//! the primary screen (caught only by a debug assertion).
 
 use std::collections::VecDeque;
 use std::ops::Deref;
@@ -90,9 +90,6 @@ impl CommandBlocksGeneration {
 pub(in crate::buffer) struct CommandBlockLog {
     blocks: VecDeque<CommandBlock>,
     generation: CommandBlocksGeneration,
-    /// The generation at which the owner last vouched for some property of
-    /// the contents (see [`Self::checkpoint`]). `None` until it has.
-    checkpoint: Option<CommandBlocksGeneration>,
     /// How many of `blocks` are open (not finished). Maintained by every mutator.
     open_count: usize,
     /// Index-parallel to `blocks`: an upper bound on the highest row number
@@ -113,7 +110,6 @@ impl CommandBlockLog {
         Self {
             blocks: VecDeque::new(),
             generation: CommandBlocksGeneration::next(),
-            checkpoint: None,
             open_count: 0,
             reach: VecDeque::new(),
         }
@@ -142,28 +138,18 @@ impl CommandBlockLog {
         }
     }
 
+    /// Recompute the bounds from the first block that may name a row at or
+    /// after `floor`. A removed block leaves its bound behind (see
+    /// [`Self::pop_front`]), which can stand above every block left and would
+    /// have each remap from there visit them again.
+    pub(in crate::buffer) fn tighten_reach_from(&mut self, floor: RowNumber) {
+        let first = self.reach.partition_point(|&top| top < floor);
+        self.rebuild_reach_from(first);
+    }
+
     /// The generation of the current contents.
     pub(in crate::buffer) const fn generation(&self) -> CommandBlocksGeneration {
         self.generation
-    }
-
-    /// Record that the current contents are known to have some property the
-    /// caller cares about (for the buffer: no block holds an alternate-screen
-    /// row number). The log does not know what the property is.
-    ///
-    /// Any later mutation advances the generation, so
-    /// [`Self::changed_since_checkpoint`] reports it and the caller must
-    /// re-establish the property by inspection. This makes "has anything
-    /// changed since I last checked" an O(1) question, which the mutators'
-    /// generation stamp already answers.
-    pub(in crate::buffer) const fn checkpoint(&mut self) {
-        self.checkpoint = Some(self.generation);
-    }
-
-    /// Whether the contents differ from those at the last
-    /// [`Self::checkpoint`]. `true` if there has never been one.
-    pub(in crate::buffer) fn changed_since_checkpoint(&self) -> bool {
-        self.checkpoint != Some(self.generation)
     }
 
     fn touch(&mut self) {
@@ -261,9 +247,10 @@ impl CommandBlockLog {
     /// without visiting the ones that cannot: `remap_block` edits a block's
     /// row fields in place and says whether the block stays.
     ///
-    /// A block none of whose fields reaches `floor` is not visited, so
-    /// `remap_block` must leave a row below `floor` as it is (a splice that
-    /// starts at `floor` does). The cost is O(log blocks) to find the first
+    /// The blocks before the first with a field reaching `floor` are not
+    /// visited, and every block from that one on is, so `remap_block` must
+    /// leave a row below `floor` as it is (a splice that starts at `floor`
+    /// does). The cost is O(log blocks) to find the first
     /// block that may be affected plus O(blocks from there on). The generation
     /// advances only if a block was dropped or a row field changed, because a
     /// change makes the snapshot rebuild its copy of every block and this
@@ -573,50 +560,20 @@ mod tests {
     }
 
     #[test]
-    fn a_log_has_changed_since_checkpoint_until_one_is_taken() {
+    fn tightening_drops_a_bound_a_removed_block_left_behind() {
         let mut log = CommandBlockLog::new();
-        assert!(log.changed_since_checkpoint(), "no checkpoint yet");
-        log.checkpoint();
-        assert!(!log.changed_since_checkpoint());
-    }
-
-    #[test]
-    fn every_mutation_invalidates_the_checkpoint() {
-        let mut log = CommandBlockLog::new();
-        log.push_back(block("a"));
-
-        log.checkpoint();
+        let floor = RowNumber::ALTERNATE_BASE;
+        let mut high = block("a");
+        high.end_row = Some(floor);
+        log.push_back(high);
         log.push_back(block("b"));
-        assert!(log.changed_since_checkpoint(), "push_back");
+        log.pop_front();
+        assert_eq!(log.reach_at(0), floor, "setup: the bound is left behind");
 
-        log.checkpoint();
-        assert!(log.pop_front().is_some());
-        assert!(log.changed_since_checkpoint(), "pop_front");
+        log.tighten_reach_from(floor);
 
-        log.checkpoint();
-        log.retain_mut(|_| true);
-        assert!(log.changed_since_checkpoint(), "retain_mut");
-
-        log.checkpoint();
-        log.update_from(0, |_, _| {});
-        assert!(log.changed_since_checkpoint(), "update_from");
-        log.checkpoint();
-        let _ = log.update(0, |_| ());
-        assert!(log.changed_since_checkpoint(), "update");
-
-        log.checkpoint();
-        log.clear();
-        assert!(log.changed_since_checkpoint(), "clear of a non-empty log");
-    }
-
-    #[test]
-    fn reads_and_no_op_removals_keep_the_checkpoint() {
-        let mut log = CommandBlockLog::new();
-        log.checkpoint();
-        let _ = (log.len(), log.front(), log.iter().count());
-        assert!(log.pop_front().is_none());
-        log.clear();
-        assert!(!log.changed_since_checkpoint());
+        assert_eq!(log.reach_at(0), RowNumber::ZERO);
+        assert_eq!(log.reach_len(), 1);
     }
 
     #[test]

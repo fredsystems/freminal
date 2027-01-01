@@ -1137,3 +1137,120 @@ fn text_that_moved_within_its_block_is_gone() {
     let shorter = format!("\r{}", block("w=7", "x 1234 "));
     assert_eq!(followed(&before, &shorter), [Gone]);
 }
+
+/// Which of the two widths a column switch gives the history was printed at.
+/// The screen is then at the other one.
+#[derive(Clone, Copy)]
+enum PrintedAt {
+    Columns80,
+    Columns132,
+}
+
+/// A screen scrolled to the top of a history printed at one column count and
+/// now shown, not yet wrapped again, at the other.
+fn history_at_another_width(printed: PrintedAt, history: &str) -> TerminalEmulator {
+    let (there, back) = match printed {
+        PrintedAt::Columns80 => ("\x1b[?3l", "\x1b[?3h"),
+        PrintedAt::Columns132 => ("\x1b[?3h", "\x1b[?3l"),
+    };
+    let mut emu = emulator(80, 4, "\x1b[?40h");
+    emu.handle_incoming_data(there.as_bytes());
+    emu.handle_incoming_data(history.as_bytes());
+    emu.handle_incoming_data("\r\n".repeat(4).as_bytes());
+    emu.handle_incoming_data(back.as_bytes());
+    emu.set_requested_scroll_offset(usize::MAX);
+    emu
+}
+
+fn found_in_history(printed: PrintedAt, history: &str) -> Vec<String> {
+    let snapshot = history_at_another_width(printed, history).build_snapshot();
+    shown(&find_hints(&snapshot))
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `text` starting at column `column`.
+fn at_column(column: usize, text: &str) -> String {
+    format!("{}{text}", " ".repeat(column))
+}
+
+#[test]
+fn a_target_that_the_edge_of_the_screen_cuts_is_not_tagged() {
+    // Cut at the edge it reads 10.0.0.12, another address.
+    let line = at_column(71, "10.0.0.123");
+
+    let found = found_in_history(PrintedAt::Columns132, &format!("10.0.0.1\r\n{line}"));
+
+    assert_eq!(found, ["10.0.0.1"]);
+}
+
+/// The row below continues at column 132, not at the edge of the screen.
+#[test]
+fn a_cut_row_is_not_joined_to_the_row_that_continues_it() {
+    let line = format!("{}{}", at_column(70, "1234567890"), "x".repeat(52));
+
+    let found = found_in_history(PrintedAt::Columns132, &format!("{line}99999 10.0.0.1"));
+
+    assert_eq!(found, ["10.0.0.1"]);
+}
+
+#[test]
+fn a_target_split_over_rows_narrower_than_the_screen_is_not_tagged() {
+    let line = format!("{} 10.0.0.1", at_column(75, "1234567890"));
+
+    let found = found_in_history(PrintedAt::Columns80, &line);
+
+    assert_eq!(found, ["10.0.0.1"]);
+}
+
+/// Only what reaches a break is left out.
+#[test]
+fn targets_clear_of_the_breaks_of_another_width_are_tagged() {
+    let line = "10.0.0.1 and 10.0.0.2";
+
+    assert_eq!(
+        found_in_history(PrintedAt::Columns132, line),
+        ["10.0.0.1", "10.0.0.2"]
+    );
+    assert_eq!(
+        found_in_history(PrintedAt::Columns80, line),
+        ["10.0.0.1", "10.0.0.2"]
+    );
+}
+
+/// The address of a link is whole however much of its text the screen shows.
+#[test]
+fn a_link_cut_by_the_edge_of_the_screen_keeps_its_whole_address() {
+    let address = "http://example.com/a/long/way/down";
+    let snapshot =
+        history_at_another_width(PrintedAt::Columns132, &at_column(60, address)).build_snapshot();
+
+    let found = find_hints(&snapshot);
+
+    let [target] = &found.targets[..] else {
+        panic!("one link: {:?}", shown(&found));
+    };
+    let HintContent::Address(url) = &target.content else {
+        panic!("a link");
+    };
+    assert_eq!(url.url, address);
+}
+
+/// The same for a link whose rows are narrower than the screen.
+#[test]
+fn a_link_split_over_narrower_rows_keeps_its_whole_address() {
+    let address = "http://example.com/a/long/way/down";
+    let snapshot =
+        history_at_another_width(PrintedAt::Columns80, &at_column(60, address)).build_snapshot();
+
+    let found = find_hints(&snapshot);
+
+    assert_ne!(shown(&found), Vec::<&str>::new());
+    for target in &found.targets {
+        let HintContent::Address(url) = &target.content else {
+            panic!("only the link: {:?}", shown(&found));
+        };
+        assert_eq!(url.url, address);
+    }
+}

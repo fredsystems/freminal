@@ -191,8 +191,14 @@ impl Buffer {
     /// inside left/right margins attaches to, and kitty has no such margins.
     /// It keeps a mark that arrives after a margin wrap on the wrapped
     /// character instead of on a cell outside the scrolling region.
+    ///
+    /// The previous row can be a scrollback row held in a compressed block.
+    /// This lookup runs for every printed chunk, so it must not unpack a block
+    /// each time: the row is restored, as [`Self::apply_attach`] restores the
+    /// row it writes, and read in place from then on. Restoring changes nothing
+    /// that is drawn.
     #[must_use]
-    pub fn previous_cell_for_attach(&self) -> Option<PrevCellRef> {
+    pub fn previous_cell_for_attach(&mut self) -> Option<PrevCellRef> {
         let (x, y) = (self.cursor.pos.x, self.cursor.pos.y);
         let (_, wrap_start_col) = self.base_wrap_bounds();
         let (row_idx, col) = if self.wrap_state == WrapState::Pending {
@@ -217,12 +223,16 @@ impl Buffer {
             return None;
         }
 
-        let cells = self.row_cells_for_read(row_idx);
+        // The cursor's row is on the screen, where no row is packed.
+        if row_idx != y {
+            self.ensure_decompressed(row_idx..row_idx + 1);
+        }
+        let cells = self.rows[row_idx].characters();
         // A wrap onto the cursor's row that left its column unwritten is
         // followed only if something stands there now.
         if row_idx != y
             && matches!(self.rows[row_idx].wrap_record(), WrapRecord::Unused(_))
-            && is_blank_at(&cells, col)
+            && is_blank_at(cells, col)
         {
             return None;
         }
@@ -685,7 +695,8 @@ impl Buffer {
                 .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine);
         self.rows[row_idx].blank_cell(col);
         if wrapped_at_cell {
-            self.rows[row_idx].set_wrap_record(WrapRecord::Unused(col));
+            let end = self.rows[row_idx].widened_end();
+            self.rows[row_idx].carry_wrap_record(WrapRecord::Unused(col), end);
         }
     }
 

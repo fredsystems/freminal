@@ -27,6 +27,8 @@ use crate::row::{Row, RowBlocks, RowJoin, RowOrigin, WrapRecord, is_blank_at};
 
 use super::command_block_log::{BlockRemap, CommandBlockLog};
 use super::cursor::SavedCursorPin;
+use super::history_width::HistoryWidth;
+use super::images::NarrowedRows;
 use super::multicell::{PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells};
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
 use super::{Buffer, HistoryEpoch, ParkedScreen, RowStore, WrapState};
@@ -53,7 +55,7 @@ enum AlternateContents {
 
 /// The left/right margin state both screens share (DECLRMM and DECSLRM).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct LeftRightMargins {
+pub(in crate::buffer) struct LeftRightMargins {
     declrmm: Declrmm,
     left: usize,
     right: usize,
@@ -74,6 +76,20 @@ fn row_is_blank_by_content(row: &Row) -> bool {
         // row's mark is read first, so an ordinary row pays one comparison.
         && (row.blocks() == RowBlocks::Absent
             || row.characters().iter().all(|cell| cell.multicell().is_none()))
+}
+
+/// Which screen a parked store holds, and the state of its history.
+#[derive(Debug, Clone, Copy)]
+struct ParkedKind {
+    kind: BufferType,
+    history: HistoryWidth,
+}
+
+/// What resizing the parked primary screen takes from the buffer holding it.
+#[derive(Debug)]
+struct LentToPrimary<'a> {
+    history: HistoryWidth,
+    clusters: &'a mut ClusterTable,
 }
 
 impl Buffer {
@@ -97,7 +113,13 @@ impl Buffer {
         let width_changed = new_width != self.width;
         let height_changed = new_height != self.height;
 
-        if !width_changed && !height_changed {
+        // A history left at another width by a column switch is wrapped by
+        // any resize, one that changes neither dimension included. The
+        // alternate screen leaves it to the parked primary's resize below.
+        let pending = self.history_width == HistoryWidth::Mixed;
+        let wrap_history = pending && self.kind != BufferType::Alternate;
+
+        if !width_changed && !height_changed && !pending {
             return scroll_offset;
         }
 
@@ -151,8 +173,9 @@ impl Buffer {
         // alternate buffers always have exactly `height` rows.  Instead, just
         // update each row's max_width (content that extends beyond the new width
         // is simply clipped, which matches xterm/VT behaviour).
-        let after_reflow = if width_changed && self.kind != BufferType::Alternate {
-            self.reflow_rows(new_width, &mut saved_pin);
+        let after_reflow = if (width_changed || wrap_history) && self.kind != BufferType::Alternate
+        {
+            self.reflow_rows(new_width, &mut saved_pin, 0);
             0
         } else {
             scroll_offset
@@ -216,22 +239,8 @@ impl Buffer {
             self.revalidate_left_right_margins(old_width);
         }
 
-        // Preserve existing tab stops across width changes:
-        // - Wider: extend with defaults (every 8th column) for new columns only.
-        // - Narrower: truncate to the new width.
         if width_changed {
-            let old_width = self.tab_stops.len();
-            if new_width > old_width {
-                // Extend the vector with `false` for the new columns
-                self.tab_stops.resize(new_width, false);
-                // Set default 8-column stops only in the newly added range.
-                // Default stops are at 8, 16, 24, … (matching `default_tab_stops`).
-                for col in (8..new_width).step_by(8).filter(|&c| c >= old_width) {
-                    self.tab_stops[col] = true;
-                }
-            } else if new_width < old_width {
-                self.tab_stops.truncate(new_width);
-            }
+            self.resize_tab_stops(new_width);
         }
 
         // Ensure every row's max_width matches the new buffer width.
@@ -244,7 +253,7 @@ impl Buffer {
         // Before the clip below cuts a block at the new right edge.
         self.erase_blocks_that_do_not_fit(ScreenLimit::new(new_width, new_height));
 
-        if width_changed {
+        if width_changed || wrap_history {
             self.clip_rows_to_width(new_width);
         }
 
@@ -276,29 +285,12 @@ impl Buffer {
         // after a pane resize would restore a screen at the old dimensions,
         // causing immediate rendering artifacts.
         if let Some(parked) = parked_primary {
-            let (parked, remap) = Self::resize_saved_primary(
+            self.resize_parked_primary(
                 parked,
                 (old_width, old_height),
                 (new_width, new_height),
-                self.scrollback_limit,
                 margins,
-                &mut self.clusters,
             );
-            // The primary marks held in `self` belong to the store that was
-            // just reflowed / trimmed; translate them with it (primary marks
-            // were otherwise left pointing at pre-resize rows).
-            let primary_base = parked.rows.base();
-            self.parked_primary = Some(parked);
-            // The remap carries the blank rows the parked store dropped from
-            // its end as well as any reflow, and applies to the marks held
-            // here: a mark on a dropped row goes, a block that started on one
-            // goes, and a finished block's end is clamped to the last row
-            // that survived, as on the live screen. It also tells every other
-            // consumer those rows are gone.
-            if let Some(remap) = remap {
-                self.record_reflow_remap(remap);
-            }
-            self.prune_marks_below(primary_base);
         }
         if let Some(parked) = parked_alternate {
             // The alternate screen never reflows and its marks are dropped
@@ -312,6 +304,9 @@ impl Buffer {
                 &mut self.clusters,
             ));
         }
+        // Every history there is has been wrapped: the active one, or the
+        // parked primary's.
+        self.history_width = HistoryWidth::Current;
 
         self.debug_assert_invariants();
         // A resize reflows or clips both screens and can evict rows, and the
@@ -320,6 +315,76 @@ impl Buffer {
         self.debug_assert_full_scan();
 
         final_offset
+    }
+
+    /// Resize the parked primary screen from `old_size` to `new_size`, and
+    /// translate every row number the buffer holds for it. With the sizes
+    /// equal, this wraps a history a column switch left at another width.
+    pub(in crate::buffer) fn resize_parked_primary(
+        &mut self,
+        parked: ParkedScreen,
+        old_size: (usize, usize),
+        new_size: (usize, usize),
+        margins: LeftRightMargins,
+    ) {
+        let (parked, remap) = Self::resize_saved_primary(
+            parked,
+            old_size,
+            new_size,
+            self.scrollback_limit,
+            margins,
+            LentToPrimary {
+                history: self.history_width,
+                clusters: &mut self.clusters,
+            },
+        );
+        // The primary marks held in `self` belong to the store that was
+        // just reflowed / trimmed; translate them with it (primary marks
+        // were otherwise left pointing at pre-resize rows).
+        let primary_base = parked.rows.base();
+        self.parked_primary = Some(parked);
+        // The remap carries the blank rows the parked store dropped from
+        // its end as well as any reflow, and applies to the marks held
+        // here: a mark on a dropped row goes, a block that started on one
+        // goes, and a finished block's end is clamped to the last row
+        // that survived, as on the live screen. It also tells every other
+        // consumer those rows are gone.
+        if let Some(remap) = remap {
+            self.record_reflow_remap(remap);
+        }
+        self.prune_marks_below(primary_base);
+    }
+
+    /// Resize the parked alternate screen to `new_width`, keeping the height.
+    pub(in crate::buffer) fn resize_parked_alternate_to(&mut self, new_width: usize) {
+        let size = (self.width, self.height);
+        let margins = self.shared_left_right_margins();
+        if let Some(parked) = self.parked_alternate.take() {
+            self.parked_alternate = Some(Self::resize_parked_alternate(
+                parked,
+                size,
+                (new_width, self.height),
+                self.scrollback_limit,
+                margins,
+                &mut self.clusters,
+            ));
+        }
+    }
+
+    /// Keep the tab stops across a width change: new columns get the default
+    /// stops (every eighth column) and columns that went are forgotten.
+    pub(in crate::buffer) fn resize_tab_stops(&mut self, new_width: usize) {
+        let old_width = self.tab_stops.len();
+        if new_width > old_width {
+            self.tab_stops.resize(new_width, false);
+            // Only in the newly added range; default stops are at 8, 16, 24,
+            // ... (matching `default_tab_stops`).
+            for col in (8..new_width).step_by(8).filter(|&c| c >= old_width) {
+                self.tab_stops[col] = true;
+            }
+        } else if new_width < old_width {
+            self.tab_stops.truncate(new_width);
+        }
     }
 
     /// Set every row's logical width to `new_width`, clipping any stored cell
@@ -351,7 +416,7 @@ impl Buffer {
             row.dirty = true;
             *entry = None;
         }
-        self.delete_placements_clipped_away(new_width);
+        self.delete_placements_clipped_away(new_width, &NarrowedRows::Every);
     }
 
     /// Resize the parked primary screen to new dimensions.
@@ -370,11 +435,15 @@ impl Buffer {
         new_size: (usize, usize),
         scrollback_limit: usize,
         margins: LeftRightMargins,
-        clusters: &mut ClusterTable,
+        lent: LentToPrimary<'_>,
     ) -> (ParkedScreen, Option<ReflowRemap>) {
+        let LentToPrimary { history, clusters } = lent;
         Self::resize_parked_screen(
             parked,
-            BufferType::Primary,
+            ParkedKind {
+                kind: BufferType::Primary,
+                history,
+            },
             old_size,
             new_size,
             scrollback_limit,
@@ -399,7 +468,10 @@ impl Buffer {
     ) -> ParkedScreen {
         Self::resize_parked_screen(
             parked,
-            BufferType::Alternate,
+            ParkedKind {
+                kind: BufferType::Alternate,
+                history: HistoryWidth::Current,
+            },
             old_size,
             new_size,
             scrollback_limit,
@@ -425,13 +497,17 @@ impl Buffer {
     /// runs during a resize).
     fn resize_parked_screen(
         parked: ParkedScreen,
-        kind: BufferType,
+        parked_kind: ParkedKind,
         (old_width, old_height): (usize, usize),
         (new_width, new_height): (usize, usize),
         scrollback_limit: usize,
         margins: LeftRightMargins,
         clusters: &mut ClusterTable,
     ) -> (ParkedScreen, Option<ReflowRemap>) {
+        let ParkedKind {
+            kind,
+            history: history_width,
+        } = parked_kind;
         let mut tmp = Self {
             rows: parked.rows,
             // A throwaway temporary `Buffer` reconstructed fresh from the
@@ -466,6 +542,7 @@ impl Buffer {
             next_alt_base: RowNumber::ALTERNATE_BASE,
             // Throwaway, like the epoch counter above: nothing reads it.
             history_epoch: HistoryEpoch::default(),
+            history_width,
             pending_reflow_remap: None,
             saved_cursor: parked.saved_cursor,
             lnm_enabled: Lnm::LineFeed,
@@ -550,20 +627,33 @@ impl Buffer {
     ///
     /// The operation is O(total cells) — linear in the amount of text.
     pub fn reflow_to_width(&mut self, new_width: usize) {
+        if new_width == self.width && self.history_width == HistoryWidth::Current {
+            return;
+        }
         let mut saved_pin = self.pin_saved_cursor();
-        self.reflow_rows(new_width, &mut saved_pin);
+        self.reflow_rows(new_width, &mut saved_pin, 0);
         self.settle_saved_cursor(saved_pin);
     }
 
     /// The reflow itself, carrying `saved_pin` (the pinned saved cursor, see
     /// [`SavedCursorPin`]) through the row renumbering. The caller settles it
     /// once the dimensions are final.
-    // Inherently large: the reflow algorithm walks every logical line, splits/joins rows at the
-    // new width, and preserves all cell content and tags. The size reflects algorithmic
-    // complexity, not lack of structure.
+    ///
+    /// Only the rows from index `from` on are re-wrapped. With `from` above 0
+    /// (a screen returning from being parked) the rows above keep their
+    /// content and numbers, none is read, and the first row wrapped keeps its
+    /// join with the one above it.
+    // Inherently large: the reflow algorithm walks every logical line,
+    // splits/joins rows at the new width, and preserves all cell content and
+    // tags. The size reflects algorithmic complexity, not lack of structure.
     #[allow(clippy::too_many_lines)]
-    fn reflow_rows(&mut self, new_width: usize, saved_pin: &mut Option<SavedCursorPin>) {
-        if new_width == 0 || self.rows.is_empty() || new_width == self.width {
+    pub(in crate::buffer) fn reflow_rows(
+        &mut self,
+        new_width: usize,
+        saved_pin: &mut Option<SavedCursorPin>,
+        from: usize,
+    ) {
+        if new_width == 0 || from >= self.rows.len() {
             // Nothing to do
             return;
         }
@@ -575,17 +665,32 @@ impl Buffer {
         // synchronous reflow must keep working correctly with compressed
         // scrollback present; only decompressing the bands reflow actually
         // needs is a deferred windowed-reflow design, not done here.
-        self.ensure_decompressed(0..self.rows.len());
+        self.ensure_decompressed(from..self.rows.len());
 
-        let old_cursor_y = self.cursor.pos.y;
+        let old_cursor_y = self.cursor.pos.y.checked_sub(from);
         // A cursor holding a pending wrap goes to the column after the last
         // cell it wrote, wherever the reflow puts that.
         let old_cursor_x = self.next_write_column();
-        let old_base = self.rows.base();
+        let old_base = self.rows.number_of(from);
 
         // Take ownership of the old rows
-        let old_rows = self.rows.take_rows();
+        let old_rows = if from == 0 {
+            self.rows.take_rows()
+        } else {
+            let mut taken = Vec::with_capacity(self.rows.len() - from);
+            while self.rows.len() > from {
+                let Some(row) = self.rows.pop() else { break };
+                taken.push(row);
+            }
+            taken.reverse();
+            taken
+        };
         let old_rows_len = old_rows.len();
+        // The first row wrapped may continue the history row above `from`.
+        let first_join = old_rows
+            .first()
+            .filter(|_| from > 0)
+            .map_or(RowJoin::NewLogicalLine, |row| row.join);
 
         // Note: reflow takes each row's cells exactly once, by value, via
         // `Row::into_cells` below, which decompacts a compact row on that
@@ -637,7 +742,7 @@ impl Buffer {
                 cells: row_cell_count,
             });
 
-            if old_row_idx == old_cursor_y {
+            if Some(old_row_idx) == old_cursor_y {
                 cursor_logical_line = Some(logical_lines.len());
                 // Flat offset = cells from preceding rows in this logical line + cursor X.
                 cursor_flat_offset = row_start_flat_offset + old_cursor_x;
@@ -729,6 +834,11 @@ impl Buffer {
                     WrapRecord::Column(last)
                 });
             };
+            let line_join = if line_idx == 0 {
+                first_join
+            } else {
+                RowJoin::NewLogicalLine
+            };
             let mut old_rows_of_line = line.into_iter();
             let mut flat_cells: Vec<crate::cell::Cell> = old_rows_of_line
                 .next()
@@ -750,11 +860,7 @@ impl Buffer {
 
             if flat_cells.is_empty() {
                 // Empty logical line → keep a single empty row
-                new_rows.push(Row::new_with_origin(
-                    new_width,
-                    first_origin,
-                    RowJoin::NewLogicalLine,
-                ));
+                new_rows.push(Row::new_with_origin(new_width, first_origin, line_join));
                 if is_cursor_line {
                     new_cursor_y = Some(new_rows.len() - 1);
                     new_cursor_x = Some(old_cursor_x.min(new_width.saturating_sub(1)));
@@ -783,7 +889,7 @@ impl Buffer {
                             RowOrigin::SoftWrap
                         };
                         let join = if is_first_row_for_line {
-                            RowJoin::NewLogicalLine
+                            line_join
                         } else {
                             RowJoin::ContinueLogicalLine
                         };
@@ -822,7 +928,7 @@ impl Buffer {
                             RowOrigin::SoftWrap
                         };
                         let join = if is_first_row_for_line {
-                            RowJoin::NewLogicalLine
+                            line_join
                         } else {
                             RowJoin::ContinueLogicalLine
                         };
@@ -850,7 +956,7 @@ impl Buffer {
                     RowOrigin::SoftWrap
                 };
                 let join = if is_first_row_for_line {
-                    RowJoin::NewLogicalLine
+                    line_join
                 } else {
                     RowJoin::ContinueLogicalLine
                 };
@@ -923,7 +1029,22 @@ impl Buffer {
             );
         }
         let new_row_cells: Vec<usize> = new_rows.iter().map(|r| r.characters().len()).collect();
-        self.rows.replace_all(new_rows);
+        // A screen whose rows come out as they went in has moved nothing, and
+        // recording it would only grow the log of a program switching back
+        // and forth.
+        let moved = from == 0
+            || new_row_cells.len() != old_row_meta.len()
+            || old_row_meta
+                .iter()
+                .zip(&new_row_cells)
+                .any(|(old, new)| old.cells != *new);
+        if from == 0 {
+            self.rows.replace_all(new_rows);
+        } else {
+            for row in new_rows {
+                self.rows.push(row);
+            }
+        }
         // The row cache was just replaced wholesale with
         // fresh entries for an entirely re-wrapped row layout — a stale
         // `merge_cache` (which could coincidentally still have a matching
@@ -933,7 +1054,7 @@ impl Buffer {
         self.width = new_width;
         // 4) Remap cursor position based on reflow tracking.
         if let (Some(cy), Some(cx)) = (new_cursor_y, new_cursor_x) {
-            self.cursor.pos.y = cy.min(self.rows.len().saturating_sub(1));
+            self.cursor.pos.y = (from + cy).min(self.rows.len().saturating_sub(1));
             self.cursor.pos.x = cx.min(self.width.saturating_sub(1));
         } else if self.cursor.pos.y >= self.rows.len() {
             if self.rows.is_empty() {
@@ -952,13 +1073,17 @@ impl Buffer {
         //    prompt rows would otherwise point at the wrong rows (or, now that
         //    rows are renumbered, at nothing), corrupting the command-block
         //    gutter and fold layout.
-        let remap = ReflowRemap::single(
-            old_base,
-            self.rows.base(),
-            old_row_meta,
-            line_new_starts,
-            new_row_cells,
-        );
+        let remap = if from == 0 {
+            ReflowRemap::single(
+                old_base,
+                self.rows.base(),
+                old_row_meta,
+                line_new_starts,
+                new_row_cells,
+            )
+        } else {
+            ReflowRemap::suffix(old_base, old_row_meta, line_new_starts, new_row_cells)
+        };
         if let Some(pin) = saved_pin.as_mut()
             && let SavedCursorPin::Cell { row, x } = *pin
         {
@@ -969,7 +1094,17 @@ impl Buffer {
                     x,
                 });
         }
-        self.record_reflow_remap(remap);
+        if moved {
+            if from == 0 {
+                self.record_reflow_remap(remap);
+            } else {
+                // Rows above `from` keep their numbers, so what names only
+                // them needs no change: this runs on a screen's return, whose
+                // cost must not grow with the history. A command block opened
+                // before the first one that names a later row is not visited.
+                self.record_splice(remap, old_base);
+            }
+        }
     }
 
     /// Apply a [`ReflowRemap`] to every row number the buffer holds
@@ -1045,7 +1180,12 @@ impl Buffer {
         inserted: usize,
         old_end: RowNumber,
     ) {
-        let remap = ReflowRemap::splice(at, removed, inserted, old_end);
+        self.record_splice(ReflowRemap::splice(at, removed, inserted, old_end), at);
+    }
+
+    /// Apply a remap that leaves every row below `at` alone, as
+    /// [`Self::record_splice_remap`] describes.
+    fn record_splice(&mut self, remap: ReflowRemap, at: RowNumber) {
         self.remap_marks_and_blocks_for_splice(&remap, at);
 
         if !self.splice_leaves_placements(at) {
@@ -1280,7 +1420,7 @@ impl Buffer {
     /// or scrollback. A removed row that continued the soft-wrapped line above
     /// it leaves nothing behind: the wrap is recorded on the continuation row
     /// itself, so the row above simply becomes the end of its line.
-    fn reclaim_trailing_blank_padding(&mut self, limit: usize) -> usize {
+    pub(in crate::buffer) fn reclaim_trailing_blank_padding(&mut self, limit: usize) -> usize {
         // The lookup reads the rows the drop could bring on screen, some of
         // which may be compressed scrollback; restore them so a placeholder
         // there is seen.
@@ -1382,7 +1522,7 @@ impl Buffer {
     /// it stops at `floor`, an index above which the exact answer no longer
     /// matters to the caller; a line that starts higher is reported as
     /// starting at `floor`.
-    fn cursor_line_start(&self, floor: usize) -> usize {
+    pub(in crate::buffer) fn cursor_line_start(&self, floor: usize) -> usize {
         let mut start = self.cursor.pos.y;
         while start > floor
             && self
@@ -1455,7 +1595,7 @@ impl Buffer {
     /// to `max_col`; this keeps freminal's existing preserve-a-valid-partial-
     /// region behaviour for the cases where the result is still in range.
     /// The shared left/right margin state, for resizing a parked screen.
-    const fn shared_left_right_margins(&self) -> LeftRightMargins {
+    pub(in crate::buffer) const fn shared_left_right_margins(&self) -> LeftRightMargins {
         LeftRightMargins {
             declrmm: self.declrmm_enabled,
             left: self.scroll_region_left,
@@ -1463,7 +1603,7 @@ impl Buffer {
         }
     }
 
-    const fn revalidate_left_right_margins(&mut self, old_width: usize) {
+    pub(in crate::buffer) const fn revalidate_left_right_margins(&mut self, old_width: usize) {
         let was_full_width =
             self.scroll_region_left == 0 && self.scroll_region_right == old_width.saturating_sub(1);
         let no_longer_fits = self.scroll_region_right >= self.width
@@ -1669,7 +1809,8 @@ impl Buffer {
     /// Switch the buffer to a different column width (DECCOLM).
     ///
     /// This performs all the side effects mandated by the DEC spec:
-    /// - Reflows the buffer to the new width
+    /// - Gives the screen the new width; the history keeps the widths it has
+    ///   until [`Self::wrap_pending_history`] or a real resize wraps it
     /// - Clears the screen
     /// - Resets the top/bottom scroll region and the left/right margins to the
     ///   full screen
@@ -1693,10 +1834,9 @@ impl Buffer {
     pub fn set_column_mode(&mut self, columns: usize) {
         let width_changes = columns != self.width;
 
-        // Reflow to the new width (height stays the same).
-        // set_size returns the new scroll offset; DECCOLM always operates at
-        // live bottom, so pass 0 and discard the result.
-        let _ = self.set_size(columns, self.height, 0);
+        // The screen takes the new width; the history is left as it is (see
+        // `history_width`).
+        self.switch_columns(columns);
 
         // Clear the visible screen.
         self.erase_display();
@@ -1723,16 +1863,12 @@ impl Buffer {
     /// (origin-relative under DECOM), and only when `columns` differs from the
     /// current width resize to it. That resize (`ScreenResize`) resets every
     /// margin and clears origin mode. DECLRMM is not touched, and line sizes
-    /// are kept at the same width; a width change rebuilds the rows in the
-    /// reflow, which loses them.
+    /// are kept at the same width; a width change blanks them with the
+    /// screen.
     ///
-    /// On a width change the resize runs first and the clear after it. xterm
-    /// does not reflow, so clearing first is harmless there; here the reflow
-    /// can bring scrollback rows into the window, and only a clear that runs
-    /// after it is sure to leave the screen blank. The home is computed before
-    /// the resize, with the old margins and origin mode in force, and applied
-    /// after it, clamped to the new width, because the resize does not move
-    /// xterm's cursor.
+    /// The home is computed before the width change, with the old margins and
+    /// origin mode in force, and applied after it, clamped to the new width,
+    /// because the resize does not move xterm's cursor.
     pub fn restore_column_mode(&mut self, columns: usize) -> ColumnRestore {
         if columns == self.width {
             self.erase_display();
@@ -1741,7 +1877,7 @@ impl Buffer {
         }
         self.set_cursor_pos(Some(0), Some(0));
         let home = self.cursor_screen_pos();
-        let _ = self.set_size(columns, self.height, 0);
+        self.switch_columns(columns);
         self.erase_display();
         self.scroll_region_top = 0;
         self.scroll_region_bottom = self.height.saturating_sub(1);
@@ -1835,11 +1971,6 @@ impl Buffer {
         // nothing to show.
         self.history_epoch.advance();
 
-        // No mark names an alternate row yet (they are all dropped when the
-        // alternate screen is left), so `drop_alternate_marks` can skip its
-        // scan of the command blocks if none are recorded during this visit.
-        self.command_blocks.checkpoint();
-
         // The row cache was just replaced wholesale — the
         // outgoing screen's `merge_cache` must not be reused against it (a
         // matching `fp` here would be entirely coincidental).
@@ -1885,6 +2016,7 @@ impl Buffer {
         };
 
         let screen_y = self.cursor_screen_pos().y;
+        let anchor = incoming.reflow_anchor.clone();
 
         self.parked_alternate = Some(self.swap_active_screen(incoming));
         self.kind = BufferType::Primary;
@@ -1895,6 +2027,8 @@ impl Buffer {
 
         // As in `switch_to_alternate`: the row cache was replaced wholesale.
         self.merge_cache = None;
+
+        self.fit_returned_screen(anchor);
 
         self.cursor.pos.y = self.buffer_row_for_screen_row(screen_y);
 

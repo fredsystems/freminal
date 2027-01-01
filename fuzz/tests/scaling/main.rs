@@ -80,8 +80,9 @@ fn main() -> ExitCode {
                 }
                 continue;
             }
-            let samples =
-                [1, 2, 4].map(|times| sample(&mut counter, consumer, shape, shape.base * times));
+            let samples = consumer
+                .sizes(shape)
+                .map(|size| sample(&mut counter, consumer, shape, size));
             if table {
                 print_row(consumer, shape, samples);
             }

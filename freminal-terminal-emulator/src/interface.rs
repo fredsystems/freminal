@@ -151,7 +151,9 @@ use conv2::ValueFrom;
 use crate::draw_hold::{DrawHold, FrameHold, SYNC_UPDATES_TIMEOUT_MS, SyncHold};
 use crate::error::InterfaceError;
 use crate::io::pane_spawn_env::ResolvedProgram;
-use crate::io::{FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue};
+use crate::io::{
+    END_OF_ROW, FreminalPtyInputOutput, GuiReply, PaneSpawnEnv, PtySpawnConfig, ReplyQueue,
+};
 use crate::io::{
     FreminalTerminalSize, PtyRead, PtyWrite, ScrollTarget, SelectionShape, SelectionUnitKind,
     UnitRequestId, UnitRequestSlot,
@@ -159,13 +161,16 @@ use crate::io::{
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
 use crate::snapshot::{
     ProgramStatusEntry, ResolvedSelectionUnit, ResolvedUnits, TerminalSnapshot, UnitResolution,
+    WindowRows,
 };
 use crate::state::{ResumedOutput, TerminalSections, internal::TerminalState};
 use crate::terminal_handler::{
     ConsentReceipt, InputHold, PacedProgress, PromptRestore, PtyResizeSend, PumpTrigger,
 };
 use crossbeam_channel::{Receiver, unbounded};
-use freminal_buffer::buffer::{CommandBlocksGeneration, HistoryEpoch, MappedCell};
+use freminal_buffer::buffer::{
+    CommandBlocksGeneration, HistoryEpoch, HistoryWidth, HistoryWrap, MappedCell, ReflowRemap,
+};
 use freminal_buffer::image_store::InlineImage;
 use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, ResolvedPlacement};
 use freminal_buffer::row::RowJoin;
@@ -383,6 +388,11 @@ enum FoldAtBottom {
     Leave,
 }
 
+/// The most cells [`TerminalEmulator::command_texts`] reads for one batch of
+/// output. A cell of text is at least a byte, so this is as much as the command
+/// text a pane can have waiting for the GUI.
+pub const MAX_COMMAND_CELLS_PER_BATCH: usize = 256 * 1024;
+
 pub struct TerminalEmulator {
     pub internal: TerminalState,
     /// PTY I/O layer (holds the terminfo `TempDir` and child-exit receiver).
@@ -404,6 +414,10 @@ pub struct TerminalEmulator {
     /// cap, while the blocks change only on OSC 133 events and pruning. While
     /// the generation is unchanged the same `Arc` is handed out again.
     command_blocks_cache: Option<(CommandBlocksGeneration, Arc<[CommandBlock]>)>,
+    /// The bottom row of the last window that may cut rows, and the column of
+    /// its last cell. A snapshot that reuses the one before it unpacks
+    /// nothing, and that row may be in compressed scrollback by then.
+    window_row_end: Option<(RowNumber, usize)>,
     /// The `Arc<[ProgramStatusEntry]>` handed to the last snapshot, with the
     /// program-status record generation it was built from.
     ///
@@ -564,6 +578,7 @@ impl TerminalEmulator {
             write_tx,
             previous_visible_snap: None,
             command_blocks_cache: None,
+            window_row_end: None,
             program_status_cache: None,
             row_joins_cache: None,
             resolved_units: ResolvedUnits::default(),
@@ -611,6 +626,7 @@ impl TerminalEmulator {
             write_tx,
             previous_visible_snap: None,
             command_blocks_cache: None,
+            window_row_end: None,
             program_status_cache: None,
             row_joins_cache: None,
             resolved_units: ResolvedUnits::default(),
@@ -743,6 +759,7 @@ impl TerminalEmulator {
             write_tx,
             previous_visible_snap: None,
             command_blocks_cache: None,
+            window_row_end: None,
             program_status_cache: None,
             row_joins_cache: None,
             resolved_units: ResolvedUnits::default(),
@@ -815,6 +832,100 @@ impl TerminalEmulator {
         }
     }
 
+    /// The text typed as `block`'s command, on one line: the rows from its
+    /// command start (OSC 133 B) up to its output start (C), each trimmed,
+    /// the blank ones left out, joined with single spaces. A soft wrap adds no
+    /// space.
+    ///
+    /// `None` without both markers, when no text is left, or when the rows
+    /// cannot be read within the cost limits. Reading stops, with `None`, as
+    /// soon as the rows hold more than `max_bytes` bytes, counted before
+    /// trimming. A program
+    /// decides how far apart the markers are and how often a command ends, so a
+    /// command of more rows than the screen is tall is not read, and nor is one
+    /// whose reading would take a row in compressed scrollback: one of its own,
+    /// or the top row of a text sizing block that reaches down into it.
+    #[must_use]
+    pub fn command_text(&self, block: &CommandBlock, max_bytes: usize) -> Option<String> {
+        let mut bytes_left = max_bytes;
+        let mut cells_left = MAX_COMMAND_CELLS_PER_BATCH;
+        self.read_command_text(block, &mut bytes_left, &mut cells_left)
+    }
+
+    /// [`Self::command_text`] for each of the `blocks` a batch of output
+    /// finished, in order.
+    ///
+    /// A program decides how many there are, so the batch as a whole is
+    /// bounded: the newest are read first, at most `newest` of them, until
+    /// `max_bytes` bytes of text have been built or the rows read hold
+    /// [`MAX_COMMAND_CELLS_PER_BATCH`] cells. What is read and yields no text
+    /// counts all the same.
+    #[must_use]
+    pub fn command_texts(
+        &self,
+        blocks: &[CommandBlock],
+        newest: usize,
+        max_bytes: usize,
+    ) -> Vec<Option<String>> {
+        let mut bytes_left = max_bytes;
+        let mut cells_left = MAX_COMMAND_CELLS_PER_BATCH;
+        let mut texts: Vec<Option<String>> = blocks
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(newer, block)| {
+                if newer >= newest || bytes_left == 0 {
+                    return None;
+                }
+                self.read_command_text(block, &mut bytes_left, &mut cells_left)
+            })
+            .collect();
+        texts.reverse();
+        texts
+    }
+
+    /// [`Self::command_text`] against `bytes_left`, which pays for the text
+    /// built, and `cells_left`, which pays for the rows read. Nothing is looked
+    /// at once the cells are spent; the command that spends them is still read,
+    /// so the overrun is at most a screenful.
+    fn read_command_text(
+        &self,
+        block: &CommandBlock,
+        bytes_left: &mut usize,
+        cells_left: &mut usize,
+    ) -> Option<String> {
+        if *cells_left == 0 {
+            return None;
+        }
+        let buffer = self.internal.handler.buffer();
+        let start = buffer.row_index_of(block.command_start_row?)?;
+        let end = buffer.row_index_of(block.output_start_row?)?;
+        let rows = buffer.rows().get(start..end)?;
+        if rows.is_empty() || rows.len() > buffer.terminal_height() {
+            return None;
+        }
+        // A row's width bounds the blanks a copy can pad it with.
+        let cells = rows.iter().fold(0usize, |cells, row| {
+            cells.saturating_add(row.stored_cell_count().max(row.max_width()))
+        });
+        *cells_left = cells_left.saturating_sub(cells);
+        let (text, built) = buffer.extract_text_unpacked(
+            buffer.row_number_at(start),
+            0,
+            buffer.row_number_at(end - 1),
+            END_OF_ROW,
+            *bytes_left,
+        );
+        *bytes_left = bytes_left.saturating_sub(built);
+        let text = text?;
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        (!lines.is_empty()).then(|| lines.join(" "))
+    }
+
     /// Extract text for a selection whose rows are numbered as of the reflow
     /// generation `reflow`.
     ///
@@ -854,7 +965,12 @@ impl TerminalEmulator {
                         }
                     })
                 };
-                match (carry(start_row, start_col), carry(end_row, end_col)) {
+                // The end of a row is not a column of it until a reflow has
+                // re-wrapped the row.
+                let end_column = (end_col != END_OF_ROW).then_some(end_col);
+                let end = ReflowRemap::follow_end(stages.iter().copied(), end_row, end_column)
+                    .map(|(row, col)| (row, col.unwrap_or(END_OF_ROW)));
+                match (carry(start_row, start_col), end) {
                     (Some((start_row, start_col)), Some((end_row, end_col))) => {
                         self.extract_selection_text(start_row, start_col, end_row, end_col, shape)
                     }
@@ -1100,6 +1216,24 @@ impl TerminalEmulator {
         }
 
         Ok(())
+    }
+
+    /// Wrap the history a program's column switch left at another width.
+    ///
+    /// The caller decides when: only once the terminal is quiet, because this
+    /// costs what the history costs, and a program can switch columns as often
+    /// as it likes. A scrolled-back view stays on the row at its top, as on a
+    /// resize.
+    pub fn wrap_pending_history(&mut self) -> HistoryWrap {
+        let view_top = self.note_scrolled_view_top();
+        let wrapped = self.internal.handler.wrap_pending_history();
+        if wrapped == HistoryWrap::Wrapped {
+            self.internal.handler.advance_output_generation();
+            if let Some(top) = view_top {
+                self.requested_scroll_offset = self.scroll_offset_below(top);
+            }
+        }
+        wrapped
     }
 
     /// Handle a resize event delivered via the `InputEvent` channel.
@@ -1698,6 +1832,16 @@ impl TerminalEmulator {
             .handler
             .buffer()
             .join_below_window(scroll_offset, extra_rows);
+        let window_rows = self.snapshot_window_rows(scroll_offset);
+        let rows_of_other_widths: Arc<[usize]> = match window_rows {
+            WindowRows::Whole => Arc::default(),
+            WindowRows::MayBeCut { .. } => self
+                .internal
+                .handler
+                .buffer()
+                .window_rows_of_other_widths(scroll_offset, extra_rows)
+                .collect(),
+        };
 
         // ── Per-row content epochs ───────────────────────────────────────────
         //
@@ -1835,6 +1979,8 @@ impl TerminalEmulator {
             visible_line_widths,
             row_joins,
             join_below_window,
+            window_rows,
+            rows_of_other_widths,
             resolved_units: self.resolved_units,
             reflow_latest,
             reflow_log,
@@ -1893,6 +2039,39 @@ impl TerminalEmulator {
             reflow: current,
             resolution: extent.map_or(UnitResolution::Gone, UnitResolution::Resolved),
         });
+    }
+
+    /// Whether the window at `scroll_offset` may cut rows.
+    ///
+    /// Constant work for each snapshot: the bottom row's cell count, or the
+    /// one remembered for it. A block is decompressed only if that row is
+    /// packed and was never seen unpacked.
+    fn snapshot_window_rows(&mut self, scroll_offset: usize) -> WindowRows {
+        let buffer = self.internal.handler.buffer();
+        // The alternate screen has no history, only the screen.
+        if buffer.is_alternate_screen() || buffer.history_width() == HistoryWidth::Current {
+            // Rows can be written while nothing cuts them.
+            if buffer.history_width() == HistoryWidth::Current {
+                self.window_row_end = None;
+            }
+            return WindowRows::Whole;
+        }
+        let rows = buffer.rows();
+        let height = buffer.terminal_height();
+        let bottom = rows
+            .len()
+            .saturating_sub(height)
+            .saturating_sub(scroll_offset)
+            .saturating_add(height.saturating_sub(1));
+        let number = buffer.row_number_at(bottom);
+        let remembered = match (rows.get(bottom), self.window_row_end) {
+            (Some(row), Some((seen, end))) if row.is_evicted() && seen == number => Some(end),
+            _ => None,
+        };
+        let last_row_end =
+            remembered.unwrap_or_else(|| buffer.stored_row_len(bottom).saturating_sub(1));
+        self.window_row_end = Some((number, last_row_end));
+        WindowRows::MayBeCut { last_row_end }
     }
 
     /// The program-status entries for a snapshot, reusing the previous slice
@@ -2338,6 +2517,21 @@ impl TerminalEmulator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_remembered_row_end_is_dropped_once_no_row_can_be_cut() {
+        let (mut emulator, _replies) = TerminalEmulator::new_headless(None);
+        emulator.handle_resize_event(20, 6, 8, 16);
+        emulator.handle_incoming_data("line\r\n".repeat(20).as_bytes());
+        emulator.handle_incoming_data(b"\x1b[?40h\x1b[?3h");
+        let _ = emulator.build_snapshot();
+        assert!(emulator.window_row_end.is_some(), "setup");
+
+        emulator.handle_resize_event(40, 6, 8, 16);
+        let _ = emulator.build_snapshot();
+
+        assert_eq!(emulator.window_row_end, None);
+    }
     use freminal_common::buffer_states::program_status::{ProgramStatusApp, ReportedState};
 
     // ── Helpers ────────────────────────────────────────────────────────────────
@@ -2667,8 +2861,16 @@ mod tests {
         emu.set_requested_scroll_offset(offset);
         let label: String = top_of_view(&mut emu).chars().take(4).collect();
 
-        // Allow DECCOLM, then switch to 132 columns: the wrapped lines rejoin.
+        // Allow DECCOLM, then switch to 132 columns: the history keeps its
+        // width until it is wrapped.
         emu.handle_incoming_data(b"\x1b[?40h\x1b[?3h");
+        assert!(emu.requested_scroll_offset > 0, "view stays scrolled back");
+        let switched = top_of_view(&mut emu);
+        assert!(switched.starts_with(&label), "got {switched:?}");
+        assert_eq!(switched.len(), 20, "the line is still split");
+
+        // The wrap rejoins the lines and the view follows the text.
+        assert_eq!(emu.wrap_pending_history(), HistoryWrap::Wrapped);
 
         assert!(emu.requested_scroll_offset > 0, "view stays scrolled back");
         let after = top_of_view(&mut emu);
@@ -2676,7 +2878,7 @@ mod tests {
             after.starts_with(&label),
             "view follows the text: wanted {label:?}, got {after:?}"
         );
-        assert!(after.ends_with("aaaa"), "the line has rejoined: {after:?}");
+        assert!(after.len() > 20, "the line has rejoined: {after:?}");
     }
 
     /// Every row of the view `emu`'s next snapshot shows, trailing blanks

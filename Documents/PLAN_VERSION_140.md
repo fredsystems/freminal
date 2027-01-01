@@ -9587,7 +9587,8 @@ changed each pass.
 
 ## Task 276 — Copying From and Resizing Compressed Scrollback
 
-**In v0.14.0 (`R276.1`, maintainer, 2026-12-31).** From 269.3 (`R269.4`). Not a security advisory (`R269.5`).
+**In v0.14.0 (`R276.1`, maintainer, 2026-12-31).** From 269.3 (`R269.4`). The slow copy is not a security
+advisory (`R269.5`). Two faults found on the way are: `GHSA-fmj8-8hwq-32r9` (276.0) and `GHSA-p9g4-j987-jq97` (276.8).
 Decomposed 2026-12-31 against `95970e45`. Branch `task-276/scrollback-consumers`.
 
 **The faults.** Scrollback is compressed in blocks of up to 256 rows once a terminal is idle.
@@ -9633,8 +9634,16 @@ lockfile at the workspace's versions (269.C10), and the measured build time repl
   lockfile through freminal's crates, which Renovate does not follow. Listing them again under
   `[workspace.dependencies]` in `fuzz/Cargo.toml` should make it do so, at the price of a second list of 69 crates to
   keep in step. Not tried.
-- **Its monthly lockfile maintenance should update both**, since by the same source it runs for each manifest. It
-  merges itself when green, and has not run since the fuzz crate was added. The next one is due on 2027-01-01 from 00:00 UTC; what it does to the two lockfiles is to be read from it.
+- **Its monthly lockfile maintenance updates both**: measured on its pull request #816 (2027-01-01), which changes
+  `Cargo.lock` (364 lines), `flake.lock` (6) and `fuzz/Cargo.lock` (336). So the check alone is enough, and the 69
+  crates are not listed again in `fuzz/Cargo.toml`.
+- **Its pull requests for a single crate do not, so expect the check to fail on some of them.** That is the check
+  working: the update would leave the fuzz targets testing another version than freminal ships. Run the command the
+  failure prints, on that pull request. Of the ten crates with one open on 2027-01-01 (within #802 to #815), seven are in
+  both lockfiles and not named in `fuzz/Cargo.toml`, so they can trip it: `lz4_flex`, `x11rb`,
+  `tauri-winrt-notification`, `zbus`, `thiserror`, `downcast-rs` and `clipboard-win`. `flate2` is named there, so
+  Renovate should update both; `signal-hook` and `serde_json` are not in the fuzz crate's lockfile. Read from the
+  lockfiles, not from those runs. An update to an incompatible version does not trip it, by the rule above.
 - **Reading B.146's scan:** neither fault goes near `raised_block_marks`, so nothing about it changes.
 
 ### Task 276 rulings
@@ -9644,13 +9653,33 @@ lockfile at the workspace's versions (269.C10), and the measured build time repl
   Renovate can be made to keep both lockfiles itself, which is looked into first. **What it costs:** a pull request of
   Renovate's that merges itself when green, as the monthly lockfile maintenance does, stops doing so when it leaves the
   lockfiles apart. It then waits for a person to run the printed command. That is the check working, not broken.
-- **`R276.3` (orchestrator, 2026-12-31) — the breakdown is approved.** 276.3 to 276.5 go first; 276.1 and 276.2 share
+- **`R276.3` (orchestrator, 2026-12-31) — the breakdown is approved.** 276.3 to 276.5 go first; 276.0 to 276.2 share
   code and are designed together.
+- **`R276.4` (orchestrator, 2026-12-31) — 276.8 is approved**: a column switch leaves the history alone, and it is
+  wrapped again at most once for each quiet period. Every reader of the history gets a test with the wrap still due, or a
+  proof that it cannot meet that state.
 
 ### Task 276 subtasks
 
-Order: 276.3, then 276.4 and 276.5; then 276.1 and 276.2 (both edit `compression.rs`). One implementer at
-a time, on one branch. 276.6 waits for a nightly run and 276.7 is last.
+Order: 276.3, then 276.4 and 276.5; then 276.0, 276.1 and 276.2, then 276.8. One implementer at a
+time, on one branch. 276.6 waits for a nightly run with 276.5 in it, and 276.7 is last.
+
+#### 276.0 — Restore the row above once
+
+**Fault (`GHSA-fmj8-8hwq-32r9`, 0.13.1 to 0.13.4).** Every printed chunk asks for the cell before the cursor, to attach a
+combining mark (`previous_cell_for_attach`, `attach.rs`). At the left edge of the top row, when that row continues a
+wrapped line, the cell is on the last scrollback row. Once that row was compressed, each question unpacked its whole
+block and threw it away again. 64 KiB of output took 5 to 15 s.
+
+What: the lookup takes `&mut self` and restores the row, as the write that may follow already did, so the next one reads
+it in place. The tests for a tall text sizing block across a row boundary (`multicell/mod.rs`) restore the neighbouring
+row once for all the blocks they meet.
+
+Deliverable: the fix; the scaling check for printing at the top left, shown failing on the old code; tests that the
+outcome over live, compacted and compressed rows is the same; a `security` changelog fragment.
+
+**Done (2026-12-31).** 1 MiB over a compressed row takes about as long as over a live one (31 ms; 111 s before, on a busy
+machine). Committed after the advisory was published.
 
 #### 276.1 — Copy each compressed block once
 
@@ -9677,6 +9706,9 @@ Verification: `cargo xtask test`, clippy, `fuzz-replay`; `bench_extract_text`, a
 
 Prohibitions: change only the code that copying uses; do not change a limit.
 
+**Done (2026-12-31).** Copying 10,000 compressed coloured rows: 606 ms to 16 ms, linear and block alike (best of four
+passes, load mostly 2 to 5). The check passes with the limit it was written with.
+
 #### 276.2 — Find each block's rows once
 
 Scope: `freminal-buffer/src/buffer/compression.rs`, `fuzz/tests/scaling/consumers.rs`.
@@ -9692,6 +9724,18 @@ Verification: as 276.1; `reflow_full_depth` (its `compressed` IDs), `bench_scrol
 `bench_build_snapshot_with_scrollback`.
 
 Prohibitions: do not hold more than one block's unpacked rows at a time; do not change what is restored or when.
+
+**Done (2026-12-31).** The check passes with the limit it was written with. At 10,000 rows a resize is 3 to 8% faster,
+close to the noise, so no changelog entry claims it.
+
+**Timings of the whole task** (171 benchmarks, `95970e45` against `60097d00`). Over the 5% gate and steady:
+
+- Leaving the alternate screen: 0.14 to 0.19 us. Real work, 650 to 1,223 instructions, to check the rows' widths.
+  Accepted.
+- A line feed in a scroll region with 10,000 marks: +8%. This subtask's edit to `compression.rs` made the compiler stop
+  inlining `Vec::splice` in `RowStore::insert_rows`. `insert_rows` now appends and rotates, and takes 146,137
+  instructions against 161,744 before the task.
+- A fully redrawn snapshot: +5%, 0.6 us, with the same number of instructions. Code layout; nothing changed for it.
 
 #### 276.3 — Keep the two lockfiles together
 
@@ -9786,6 +9830,56 @@ Prohibitions: the pull and push steps keep the only token for the corpus; the tr
 What: replace the old build figure in `fuzz-nightly.yml` with that run's, from `fuzz-report`, and compare the 50 minute
 allowance and `consumer_work`'s loading time with it. A run that starts late is scaled down: the log says by how much.
 
+#### 276.8 — A column switch leaves the history alone
+
+**Fault (`GHSA-p9g4-j987-jq97`, 0.3.0 to 0.13.4 measured).** Each switch between 80 and 132 columns (`CSI ? 3 h`,
+`CSI ? 3 l`) wraps the whole history again. 4 KiB of them over 10,000 rows took 34 s on `main`. Found by the review of
+276.0.
+
+**Design (`R276.4`).** A switch gives the screen the new width and leaves the history as it is, at whatever widths its
+rows have (`buffer/history_width.rs`). The history is wrapped once, when no output was handled for 100 ms, through the same
+path as a resize; a resize does it at once. Nothing that reads the history may cause the wrap, or a program could pair a
+switch with such a read and pay nothing for the work.
+
+- Rows brought back onto the screen are fitted to it. A wider one is cut there, as in xterm, and loses that text; it
+  takes a switch and `CSI + T` with no pause between them. A pause on the alternate screen wraps the primary screen behind
+  it, still at most once for each pause.
+- A scrolled-back view is cut at the pane's edge when it is drawn. What is stored, searched and copied stays whole.
+- A primary screen that returns wider keeps its rows, and the wrap joins them later. One that returns narrower has its
+  screen lines wrapped, and no history row.
+- A widened row marks that its recorded wrap column is where it wrapped. The mark takes a bit, so the largest column a row
+  can record is 16,382 instead of 32,765. A row wider than that loses only the attach across its wrap. A widened row with
+  nothing to attach to keeps its old end up to column 8,190.
+
+**What is left of the cost.** One wrap for each pause: 34 ms for 10,000 coloured rows and 309 ms for 100,000 (single
+runs). A program that switches, waits 100 ms and repeats can keep a pane with 100,000 rows busy about three quarters of
+the time. Output that never pauses puts the wrap off for as long as it lasts.
+
+**Done (2026-12-31).** Two review passes. The first found two faults of switches on the alternate screen (a sized block
+not erased in packed rows; a debug assertion on a parked cursor) and a route whose cost grew with the command blocks,
+which the scaling check had not covered. All are fixed, each with a test that failed first, and a random test of packed
+against live history finds both faults when their fixes are taken out.
+
+**Whole-branch review (2027-01-01).** A third reviewer, who had not seen the reasoning before, found faults that two
+reviews and the lead had passed. The list of readers of the history had been short, and so had `R276.4`'s "a test or a
+proof for each". All were confirmed by running them, and fixed with a test that failed first (35 tests in all):
+
+- Copying a command's output, triple click, Select All and double click stopped at the pane's edge, or split or joined
+  words, until the next pause. While rows may be cut the PTY thread now answers, and a copy runs to the row's own end.
+- Sixel and iTerm2 images deep in the history were deleted by a switch on the alternate screen, or by a switch and
+  `CSI + T`. Only images on the rows really cut are judged now.
+- `CSI 3 J` forgot a split line left on the screen. A pause on the alternate screen wrapped nothing.
+- Copies of widened rows could gain blanks that no pause repaired: after a margin scroll, after the widening of a
+  character, and for a prompt kept across a reset.
+
+The list of readers was made again from the code: the compiler named 263 functions. Each reader has a test, seen to fail
+with the reader broken, or a guarantee that holds in release builds. The exception is the erasing of sized blocks too wide
+for the wrap: the reflow drops them as well, so only the older tests at a single width notice that break.
+
+The text of finished commands is read on the PTY thread now, out of the buffer and not out of the cut view. A program
+decides its length and how often it is read, so each batch reads at most 256 Ki cells and 256 KiB, no compressed row, and
+at most 256 KiB waits for the GUI in each pane.
+
 #### 276.7 — Close-out
 
 What: the timings in the table above taken again on a quiet machine, five runs each, with the load recorded; an entry in
@@ -9794,19 +9888,52 @@ verification.
 
 ### Task 276 cleanup entries
 
-- **276.C1 — GUI tests that take most of the time limit.**
-  - **Found:** 2026-12-31, when the commit hook's run stopped
-    `live_window::tests::covered_dialogs::a_prompt_over_a_focused_menu_entry_leaves_it_alone` at the 120 s limit, at a
-    load of about 100 to 130 on 32 threads.
-  - **Cause:** not a hang. One test goes through every combination of entry, prompt, moment and key, and builds a window
-    for each: 15 to 21 s of processor time on one thread, 22 to 33 s alone. At four times the load it does not fit.
-    Seven more tests of the `freminal` crate took 57 to 98 s in that run.
-  - **Impact:** a commit or a CI run can fail for no fault of its own on a busy machine.
-  - **Fix:** split such a test by its outer cases, so that they run side by side, or build the window once for a group.
-    Not a longer limit and not a retry.
-  - **Verification:** the same combinations are still covered, and no test of the crate uses more than 5 s of processor
-    time.
-  - **Scheduled:** v0.14.0, after Task 262, which works in the same files. Not part of this task's branch.
+- **276.C1 — GUI tests close enough to the time limit to fail on a busy machine.** Open; Task 262 has it.
+  - **Found:** 2026-12-31, when a commit of this task was refused because
+    `live_window::tests::covered_dialogs::a_prompt_over_a_focused_menu_entry_leaves_it_alone` reached the 120 s limit, at
+    a load of about 100 to 130 on 32 threads. It does not hang: it needs 15 to 21 s of processor time on one thread.
+  - **That test is fixed by `262.C2`**, which splits it into six.
+  - **What is left:** seven more tests of the `freminal` crate took 57 to 98 s in the same run, and `262.C2` does not
+    touch them. The slowest were `fonts::tests::no_icon_is_drawn_over_the_space_after_it` (98 s),
+    `atlas_gpu_texture_tests::instances_sample_their_own_glyph_from_a_small_gpu_atlas` (93 s) and
+    `menu::tests::the_overflow_button_appears_exactly_when_tabs_overflow` (87 s).
+  - **Impact:** a limit that passes on a quiet machine and fails on a busy one is a coin toss, and it fails whoever is
+    committing, not whoever wrote the slow test.
+  - **Fix:** less work for each test, by splitting its cases or sharing what it builds. Not a longer limit, not a retry.
+  - **Verification:** the same cases are covered, and each test's processor time is measured, not its time on the clock.
+  - **Scheduled:** Task 262, which has the measurements and works in the GUI.
+
+- **276.C2 — Leaving the alternate screen can visit every command block.** Fixed for blocks opened there; the rest is
+  `FUTURE_PLANS.md` B.150.
+  - **Found:** 2026-12-31, by 276.8's implementer. Older than this task.
+  - **Cause:** once a shell-integration mark (OSC 133) was written on the alternate screen, leaving it goes through every
+    command block (`drop_alternate_marks`).
+  - **Impact:** 24 bytes, repeated, cost 47 µs at 10,000 blocks, the most the default scrollback limit allows, and 766 µs
+    at 100,000. That is about 0.13 s and 2.1 s for 64 KiB (worked out). Keys still get through between batches.
+  - **Fix:** remember the first block changed since the alternate screen was entered, and go through the blocks from there.
+  - **Verification:** a scaling check over many command blocks, failing first; the marks and blocks left are the same.
+  - **Fixed in this task (2026-12-31).** The log's `reach` bounds already say which blocks can name a row that high, so the
+    blocks are visited from the first of those. 64 visits over 16,000 blocks: 25.7 million instructions to 73 thousand.
+  - **What is left:** a mark that belongs to an old block still open makes leaving visit every block after that one, and
+    `CSI 2 J` does the same: about 54 µs for each repeat at 10,000 blocks. Older than this task.
+  - **No advisory** (proposed by this task's lead, accepted by the orchestrator, 2026-12-31). The output loop stops a batch
+    after 16 ms and serves a waiting key (Task 274), so this was a slowdown that still let keys through. The column switch
+    of 276.8 was a freeze.
+- **276.C3 — `CSI 3 J` can leave the lower rows of a sized text block on the screen.** Open: the maintainer's ruling.
+  - **Found:** 2026-12-31, by the recheck of 276.8. Older than this task.
+  - **Cause:** the block's upper rows are in the history and go; its lower rows stay, without the rows they belong to.
+  - **Impact:** at most six rows of text that cannot be copied, until they are written over or cleared. No panic.
+  - **Not a plain defect:** `DESIGN_DECISIONS.md` (R246, R249) names ED 3 as not erasing blocks. kitty's specification has
+    "Any multicell character intersecting with the erased region of the screen must be erased", which says nothing of the
+    history. The same section says that a block never leaves a remnant, which this case does.
+  - **Option 1, erase the whole block** (recommended by this task's lead): the rows left are useless, and a block should
+    never leave a remnant. It overturns part of the earlier ruling.
+  - **Option 2, keep it as it is:** intended behaviour, and this entry is closed.
+  - **Scheduled:** with the maintainer. Neither option is implemented. It is cosmetic and does not gate v0.14.0.
+- **276.C4 — A prompt mark searches every command block while one is open.** Moved to `FUTURE_PLANS.md` B.150
+  (orchestrator, 2027-01-01), with what 276.C2 leaves. All of it needs the open blocks to be tracked on their own.
+- **276.C5 — Command history adds a space where a long command wrapped.** Older than this task. Fixed here (2027-01-01):
+  the text comes from the buffer, which knows a wrap from a new line.
 
 **Fuzzing decision.** The two scaling checks cover both faults, and `fuzz-replay` runs them on every pull request.
 

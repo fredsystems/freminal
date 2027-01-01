@@ -91,6 +91,11 @@ pub fn pty_read_channel() -> (
     crossbeam_channel::bounded(PTY_READ_QUEUE_CAPACITY)
 }
 
+/// The `end_col` of an [`InputEvent::ExtractSelection`] that takes its last row
+/// to that row's own end, whatever width the row is stored at. A column switch
+/// can leave history rows wider than the screen.
+pub const END_OF_ROW: usize = usize::MAX;
+
 /// The geometry of a text selection.
 ///
 /// Carried on the input channel with [`InputEvent::ExtractSelection`] so the

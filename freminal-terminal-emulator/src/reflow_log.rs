@@ -597,7 +597,7 @@ mod tests {
     use crate::interface::TerminalEmulator;
     use crate::io::SelectionShape;
     use crate::snapshot::TerminalSnapshot;
-    use freminal_buffer::buffer::MappedCell;
+    use freminal_buffer::buffer::{HistoryWrap, MappedCell};
     use freminal_common::buffer_states::row_number::RowNumber;
 
     /// 32 distinct characters, so a column identifies its character.
@@ -817,20 +817,23 @@ mod tests {
     }
 
     #[test]
-    fn deccolm_records_an_entry_for_each_width_change() {
+    fn deccolm_records_nothing_until_the_history_is_wrapped() {
         let mut emu = emulator_with_lines(40);
         let before = emu.build_snapshot().reflow_latest;
 
         emu.handle_incoming_data(b"\x1b[?3h");
         let wide = emu.build_snapshot();
         assert_eq!(wide.term_width, 132);
-        assert_eq!(wide.reflow_latest, before.next());
-        let _ = only_stage_since(&wide, before);
+        assert_eq!(wide.reflow_latest, before, "no history row was touched");
 
-        emu.handle_incoming_data(b"\x1b[?3l");
-        let restored = emu.build_snapshot();
-        assert_eq!(restored.term_width, 40);
-        assert_eq!(restored.reflow_latest, before.next().next());
+        emu.handle_incoming_data(b"\x1b[?3l\x1b[?3h");
+        assert_eq!(emu.build_snapshot().reflow_latest, before);
+
+        assert_eq!(emu.wrap_pending_history(), HistoryWrap::Wrapped);
+        let wrapped = emu.build_snapshot();
+        assert_eq!(wrapped.reflow_latest, before.next());
+        let _ = only_stage_since(&wrapped, before);
+        assert_eq!(emu.wrap_pending_history(), HistoryWrap::NotNeeded);
     }
 
     #[test]

@@ -72,7 +72,11 @@
 //!
 //! Every `IDLE_TICK_EVERY` chunks the idle tick the PTY thread runs is
 //! repeated: compact scrollback rows, and compress them into blocks once
-//! compaction has nothing left to do, with the GUI's budgets. Every second
+//! compaction has nothing left to do, with the GUI's budgets. Before that, the
+//! history a column switch left at another width is wrapped, as the PTY thread
+//! does once output pauses: afterwards no wrap is due, and on the primary
+//! screen every row has the screen's width. After every chunk the rows on
+//! screen have the screen's width, whatever the history holds. Every second
 //! snapshot is built with a scroll window requested (an offset and a number of
 //! extra rows above it, both derived from the chunk-length seed and the chunk
 //! index), so the scrolled and fold-extended flatten paths run too; the others
@@ -413,6 +417,34 @@ enum SnapshotWork {
     Uncounted,
 }
 
+/// The rows on screen have the screen's width, however wide the history is.
+fn assert_screen_width(emulator: &TerminalEmulator) {
+    let buffer = emulator.internal.handler.buffer();
+    let height = buffer.terminal_height();
+    let width = buffer.terminal_width();
+    assert!(
+        buffer
+            .rows()
+            .iter()
+            .rev()
+            .take(height)
+            .all(|row| row.max_width() == width),
+        "a screen row has another width than the screen"
+    );
+}
+
+/// Wrap a history left at another width, and assert that it is then whole.
+fn wrap_history_and_check(emulator: &mut TerminalEmulator) {
+    emulator.wrap_pending_history();
+    let buffer = emulator.internal.handler.buffer();
+    let width = buffer.terminal_width();
+    assert!(!buffer.history_wrap_due(), "the wrap left work behind");
+    assert!(
+        buffer.is_alternate_screen() || buffer.rows().iter().all(|row| row.max_width() == width),
+        "a row kept another width after the wrap"
+    );
+}
+
 /// Build a snapshot, counting the work it takes, and assert its limit.
 fn counted_snapshot(emulator: &mut TerminalEmulator) -> TerminalSnapshot {
     let (snapshot, counted) = COUNTING.with_borrow_mut(|counting| {
@@ -568,8 +600,10 @@ fuzz_target!(|data: &[u8]| {
 
         emulator.internal.window_commands.clear();
         check_replies(bel, write_rx.try_iter());
+        assert_screen_width(&emulator);
 
         if index % IDLE_TICK_EVERY == IDLE_TICK_EVERY - 1 {
+            wrap_history_and_check(&mut emulator);
             // Compact first, compress second, as the PTY thread's idle tick does.
             let buffer = emulator.internal.handler.buffer_mut();
             if buffer.compact_idle_scrollback(IDLE_COMPACTION_BUDGET) == 0 {

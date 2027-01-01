@@ -64,9 +64,20 @@ pub(in crate::buffer) struct OldRowMeta {
     pub cells: usize,
 }
 
+/// What a reflow did to the rows numbered before its first one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowsAbove {
+    /// There are none: a row numbered there was evicted.
+    Evicted,
+    /// They were not part of the reflow and keep their numbers and cells.
+    Unmoved,
+}
+
 /// One reflow's row translation. See the module docs.
 #[derive(Debug, Clone)]
 struct ReflowStage {
+    /// What the rows numbered before `old_base` became.
+    above: RowsAbove,
     /// Number of the first pre-reflow row.
     old_base: RowNumber,
     /// Number of the first post-reflow row.
@@ -88,6 +99,13 @@ impl ReflowStage {
         // `rows_after` is `None` across namespaces.
         row.rows_after(self.old_base)
             .filter(|&index| index < self.old_rows.len())
+    }
+
+    /// Whether `row`, of this stage's namespace, is one it left where it was.
+    fn leaves(&self, row: RowNumber) -> bool {
+        self.above == RowsAbove::Unmoved
+            && row.is_alternate() == self.old_base.is_alternate()
+            && row < self.old_base
     }
 
     /// Translate a flat offset within logical line `line` to the post-reflow
@@ -132,6 +150,9 @@ impl ReflowStage {
     /// The post-reflow `(row, column)` of the cell at column `x` of the old
     /// row numbered `row`.
     fn map_cell(&self, row: RowNumber, x: usize) -> Option<(RowNumber, usize)> {
+        if self.leaves(row) {
+            return Some((row, x));
+        }
         let meta = self.old_rows.get(self.old_index(row)?)?;
         let (new_idx, new_x) = self.offset_to_new_cell(meta.line, meta.flat_start + x)?;
         Some((self.new_base.saturating_add(new_idx), new_x))
@@ -142,6 +163,9 @@ impl ReflowStage {
     ///
     /// `row` must be in the namespace this stage renumbers.
     fn follow_cell(&self, row: RowNumber, x: usize) -> MappedCell {
+        if self.leaves(row) {
+            return MappedCell::At(row, x);
+        }
         // `None` here means the row was evicted before the reflow.
         let Some(index) = row.rows_after(self.old_base) else {
             return MappedCell::Gone;
@@ -159,12 +183,18 @@ impl ReflowStage {
     }
 
     fn map_start(&self, row: RowNumber) -> Option<RowNumber> {
+        if self.leaves(row) {
+            return Some(row);
+        }
         let meta = self.old_rows.get(self.old_index(row)?)?;
         let new_idx = self.offset_to_new_row(meta.line, meta.flat_start)?;
         Some(self.new_base.saturating_add(new_idx))
     }
 
     fn map_end(&self, row: RowNumber) -> Option<RowNumber> {
+        if self.leaves(row) {
+            return Some(row);
+        }
         let meta = self.old_rows.get(self.old_index(row)?)?;
         let last_cell = meta.flat_start + meta.cells.saturating_sub(1);
         let new_idx = self.offset_to_new_row(meta.line, last_cell)?;
@@ -412,10 +442,40 @@ impl RemapStage {
         }
     }
 
+    /// [`ReflowRemap::follow_end`] through one stage.
+    fn follow_end(&self, row: RowNumber, x: Option<usize>) -> Option<(RowNumber, Option<usize>)> {
+        let followed = |x| match self.follow_cell(row, x) {
+            MappedCell::At(row, x) => Some((row, x)),
+            MappedCell::Gone => None,
+        };
+        if let Some(x) = x {
+            return followed(x).map(|(row, x)| (row, Some(x)));
+        }
+        if let Self::Reflow(stage) = self
+            && !stage.leaves(row)
+            && let Some(meta) = stage.old_index(row).and_then(|at| stage.old_rows.get(at))
+        {
+            return stage
+                .map_cell(row, meta.cells.saturating_sub(1))
+                .map(|(row, x)| (row, Some(x)));
+        }
+        self.map_end(row)
+            .or_else(|| followed(0).map(|(row, _)| row))
+            .map(|row| (row, None))
+    }
+
     /// Number of the first row the stage covered. A splice does not evict
     /// anything, so it covers its namespace from the first number on.
     const fn old_base(&self) -> RowNumber {
         match self {
+            // Rows left above the first one re-wrapped are covered too.
+            Self::Reflow(stage) if matches!(stage.above, RowsAbove::Unmoved) => {
+                if stage.old_base.is_alternate() {
+                    RowNumber::ALTERNATE_BASE
+                } else {
+                    RowNumber::ZERO
+                }
+            }
             Self::Reflow(stage) => stage.old_base,
             Self::Cut(stage) => stage.base,
             Self::Splice(stage) => {
@@ -492,6 +552,7 @@ impl ReflowRemap {
     ) -> Self {
         Self {
             stages: vec![RemapStage::Reflow(ReflowStage {
+                above: RowsAbove::Evicted,
                 old_base,
                 new_base,
                 old_rows,
@@ -499,6 +560,22 @@ impl ReflowRemap {
                 new_row_cells,
             })],
         }
+    }
+
+    /// A reflow of only the rows from number `first` on: the rows before it
+    /// keep their numbers and cells, and the re-wrapped rows are numbered from
+    /// `first`.
+    pub(in crate::buffer) fn suffix(
+        first: RowNumber,
+        old_rows: Vec<OldRowMeta>,
+        line_new_starts: Vec<usize>,
+        new_row_cells: Vec<usize>,
+    ) -> Self {
+        let mut remap = Self::single(first, first, old_rows, line_new_starts, new_row_cells);
+        if let Some(RemapStage::Reflow(stage)) = remap.stages.first_mut() {
+            stage.above = RowsAbove::Unmoved;
+        }
+        remap
     }
 
     /// A remap of blank rows dropped from the bottom of the store that starts
@@ -700,6 +777,40 @@ impl ReflowRemap {
             }
         }
         MappedCell::At(current.0, current.1)
+    }
+
+    /// Translate the end of a selection through `remaps`, oldest first: column
+    /// `x` of the row numbered `row`, or, with no column, the end of that row,
+    /// however far it reaches.
+    ///
+    /// The end of a row stays one (no column) until a reflow re-wraps the row,
+    /// and from then on is the cell that was its last, so that rows joined
+    /// onto it are not taken in. An end of row on a row that a cut or a splice
+    /// removes moves to the last row kept above it, as in [`Self::map_end`].
+    /// Otherwise `None` under the conditions in which [`Self::follow_cell`] is
+    /// [`MappedCell::Gone`].
+    #[must_use]
+    pub fn follow_end<'a>(
+        remaps: impl IntoIterator<Item = &'a Self>,
+        row: RowNumber,
+        x: Option<usize>,
+    ) -> Option<(RowNumber, Option<usize>)> {
+        remaps.into_iter().flat_map(|remap| &remap.stages).try_fold(
+            (row, x),
+            |(row, column), stage| {
+                if !stage.covers_namespace(row) {
+                    return Some((row, column));
+                }
+                // A re-wrap gives an end of row a column, and the row that
+                // column is on can still be dropped.
+                stage.follow_end(row, column).or_else(|| {
+                    x.is_none()
+                        .then(|| stage.map_end(row))
+                        .flatten()
+                        .map(|row| (row, None))
+                })
+            },
+        )
     }
 
     /// The first row at or after `row` that the reflow still had: `row`
@@ -1698,6 +1809,46 @@ mod tests {
         assert_eq!(
             ReflowRemap::cut(RowNumber::ALTERNATE_BASE, 4, 1).first_affected_row(),
             Some(RowNumber::ALTERNATE_BASE)
+        );
+    }
+
+    /// Keeps three of five rows from 100 on.
+    fn blank_rows_cut() -> ReflowRemap {
+        ReflowRemap::cut(RowNumber::new(100), 3, 2)
+    }
+
+    #[test]
+    fn the_end_of_a_blank_row_that_is_kept_stays_on_it() {
+        assert_eq!(
+            ReflowRemap::follow_end([&blank_rows_cut()], RowNumber::new(102), None),
+            Some((RowNumber::new(102), None))
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_blank_row_that_is_dropped_moves_to_the_last_row_kept() {
+        assert_eq!(
+            ReflowRemap::follow_end([&blank_rows_cut()], RowNumber::new(104), None),
+            Some((RowNumber::new(102), None))
+        );
+        assert_eq!(
+            ReflowRemap::follow_end([&blank_rows_cut()], RowNumber::new(104), Some(3)),
+            None,
+            "a column of a dropped row names nothing"
+        );
+    }
+
+    /// The re-wrap turns the end of a row into its last cell, and the row that
+    /// cell is on can then be dropped.
+    #[test]
+    fn the_end_of_a_row_is_followed_through_a_re_wrap_and_then_a_drop() {
+        let mut remap = stage();
+        // The four new rows from 200 on: the last is dropped.
+        remap.chain(ReflowRemap::cut(RowNumber::new(200), 3, 1));
+
+        assert_eq!(
+            ReflowRemap::follow_end([&remap], RowNumber::new(102), None),
+            Some((RowNumber::new(202), None))
         );
     }
 }

@@ -36,7 +36,9 @@ use freminal_terminal_emulator::{
         EncodeModes, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
         TerminalInputPayload,
     },
-    io::{InputEvent, ScrollTarget, SelectionShape, SelectionUnitKind, UnitRequestSlot},
+    io::{
+        END_OF_ROW, InputEvent, ScrollTarget, SelectionShape, SelectionUnitKind, UnitRequestSlot,
+    },
     recording::{EventPayload, RecordingContext},
     snapshot::TerminalSnapshot,
     terminal_handler::InputReportingReset,
@@ -619,10 +621,9 @@ pub(super) fn find_block_containing_row(
 /// Send an `ExtractSelection` event covering the full-width rows
 /// `[start_row, end_row]` to the PTY consumer.
 ///
-/// `end_col` is set to `term_width.saturating_sub(1)` so each row is
-/// captured edge-to-edge; the buffer's `extract_text` impl already
-/// clamps per-row to actual cell length, so trailing empty columns
-/// don't produce spurious whitespace.
+/// The range ends at [`END_OF_ROW`], so each row is taken whole even where it
+/// is stored wider than the screen; the buffer's `extract_text` clamps per row
+/// to the cells it has.
 ///
 /// On success the copy is registered as in flight on
 /// `view_state.copy_request`; the reply is received by a later frame. The
@@ -636,7 +637,6 @@ fn request_output_range_copy(
     start_row: usize,
     end_row: usize,
 ) {
-    let end_col = snap.term_width.saturating_sub(1);
     // `start_row` / `end_row` are retained indices of `snap`; the event
     // carries stable row numbers so the PTY thread extracts the same rows even
     // if it has evicted some since this snapshot.
@@ -644,7 +644,7 @@ fn request_output_range_copy(
         start_row: snap.row_number_at(start_row),
         start_col: 0,
         end_row: snap.row_number_at(end_row),
-        end_col,
+        end_col: END_OF_ROW,
         reflow: view_state.applied_reflow,
         shape: SelectionShape::Linear,
     }) {
@@ -7070,6 +7070,139 @@ mod multi_click_selection_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A 132 column pane showing the top of a history whose 95 column command
+    /// output was left wider than the screen by a switch to 80 columns.
+    fn pane_with_wide_command_output() -> LivePane {
+        let text = format!(
+            "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07{}\x1b]133;D;0\x07{}",
+            "o".repeat(95),
+            "\r\n".repeat(60)
+        );
+        let mut pane = LivePane::new(132, 6, &text);
+        pane.emu.handle_incoming_data(b"\x1b[?3l");
+        pane.emu.set_requested_scroll_offset(usize::MAX);
+        pane
+    }
+
+    #[test]
+    fn copying_the_last_commands_output_takes_a_wider_history_row_whole() {
+        let mut pane = pane_with_wide_command_output();
+        let (snap, _) = pane.frame(Vec::new());
+        let (tx, rx) = crossbeam_channel::unbounded();
+
+        let _ = super::dispatch_binding_action(
+            KeyAction::CopyLastCommandOutput,
+            &mut pane.view,
+            &tx,
+            &snap,
+            PaneLife::Running,
+            &mut Vec::new(),
+        );
+
+        let sent: Vec<InputEvent> = rx.try_iter().collect();
+        assert_eq!(extracted_texts(&pane, &sent), ["o".repeat(95)]);
+    }
+
+    /// A `cols` x 6 pane holding `text` above sixty blank lines, switched with
+    /// `switch` and shown from the top of the history.
+    fn pane_after_a_switch(cols: usize, text: &str, switch: &str) -> LivePane {
+        let mut pane = LivePane::new(cols, 6, &format!("{text}\r\n{}", "\r\n".repeat(60)));
+        pane.emu
+            .handle_incoming_data(format!("\x1b[?40h{switch}").as_bytes());
+        pane.emu.set_requested_scroll_offset(usize::MAX);
+        pane
+    }
+
+    /// The selection after the PTY thread has answered what `sent` asked.
+    fn selected_once_answered(pane: &mut LivePane, sent: &[InputEvent]) -> String {
+        let _ = pane.answered(sent);
+        pane.selected_text()
+    }
+
+    /// Scroll so that the line starting with "o" begins on the window's
+    /// bottom row.
+    fn show_the_o_line_on_the_bottom_row(pane: &mut LivePane) {
+        let (snap, _) = pane.frame(Vec::new());
+        let line = (0..snap.total_rows)
+            .find(|&index| {
+                let row = snap.row_number_at(index);
+                pane.emu
+                    .extract_selection_text(row, 0, row, 0, SelectionShape::Linear)
+                    == "o"
+            })
+            .expect("the line");
+        pane.emu
+            .set_requested_scroll_offset(snap.total_rows - 6 - (line - 5));
+    }
+
+    #[test]
+    fn a_double_click_takes_a_whole_word_over_history_rows_narrower_than_the_screen() {
+        for row in [0, 1] {
+            let mut pane = pane_after_a_switch(80, &"a".repeat(100), "\x1b[?3h");
+            let sent = pane.double_click(3, row);
+            assert_eq!(
+                selected_once_answered(&mut pane, &sent),
+                "a".repeat(100),
+                "row {row}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_double_click_takes_no_more_than_its_word_on_a_cut_history_row() {
+        let text = format!("{} {}", "a".repeat(90), "b".repeat(60));
+        for (row, word) in [(0, "a".repeat(90)), (1, "b".repeat(60))] {
+            let mut pane = pane_after_a_switch(132, &text, "\x1b[?3l");
+            let sent = pane.double_click(3, row);
+            assert_eq!(selected_once_answered(&mut pane, &sent), word, "row {row}");
+        }
+    }
+
+    #[test]
+    fn a_triple_click_takes_the_whole_of_a_cut_history_row() {
+        let mut pane = pane_after_a_switch(132, &"o".repeat(95), "\x1b[?3l");
+        let sent = pane.triple_click(3, 0);
+        assert_eq!(selected_once_answered(&mut pane, &sent), "o".repeat(95));
+    }
+
+    #[test]
+    fn a_line_answered_past_the_window_ends_past_the_screens_width() {
+        let text = format!("{}{}", "x\r\n".repeat(20), "o".repeat(227));
+        let mut pane = pane_after_a_switch(132, &text, "\x1b[?3l");
+        show_the_o_line_on_the_bottom_row(&mut pane);
+        let sent = pane.triple_click(3, 5);
+        assert_eq!(selected_once_answered(&mut pane, &sent), "o".repeat(227));
+    }
+
+    #[test]
+    fn a_selection_past_the_screens_width_is_carried_through_a_splice() {
+        let mut pane = LivePane::new(
+            132,
+            6,
+            &format!("{}\r\n{}", "o".repeat(95), "\r\n".repeat(60)),
+        );
+        pane.emu.set_requested_scroll_offset(usize::MAX);
+        let sent = pane.triple_click(3, 0);
+        assert_eq!(selected_once_answered(&mut pane, &sent), "o".repeat(95));
+
+        // A line feed on a region from the top row splices rows in below it.
+        pane.emu
+            .handle_incoming_data(b"\x1b[?40h\x1b[?3l\x1b[1;5r\x1b[5;1H\n\x1b[r");
+        let _ = pane.frame(Vec::new());
+
+        assert_eq!(pane.selected_text(), "o".repeat(95));
+    }
+
+    #[test]
+    fn select_all_takes_the_whole_of_a_cut_last_row() {
+        let text = format!("{}{}", "x\r\n".repeat(20), "o".repeat(95));
+        let mut pane = pane_after_a_switch(132, &text, "\x1b[?3l");
+        show_the_o_line_on_the_bottom_row(&mut pane);
+        let (snap, _) = pane.frame(Vec::new());
+        pane.view.selection.select_all(&snap);
+        assert!(pane.selected_text().ends_with(&"o".repeat(95)));
     }
 
     /// Triple-click row `click_row` with the view scrolled back by

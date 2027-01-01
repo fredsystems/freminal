@@ -1275,7 +1275,8 @@ fn a_block_reaching_into_compressed_scrollback_is_still_erased_whole() {
 
         operation(&mut buf);
 
-        let cells = (0..buf.rows().len()).flat_map(|row| buf.row_cells_for_read(row).into_owned());
+        let mut reader = super::compression::RowReader::new(&buf);
+        let cells = (0..buf.rows().len()).flat_map(|row| reader.cells(row).into_owned());
         assert_eq!(
             cells.filter_map(|cell| cell.multicell()).count(),
             0,

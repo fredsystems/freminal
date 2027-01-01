@@ -247,9 +247,13 @@ pub struct Row {
     /// ended after the margins or the screen width have changed, and after a
     /// line that began right of the right margin ran to the screen edge. It is
     /// read and written as a [`WrapRecord`], and packed into the two bytes of
-    /// padding the row had: `None` is nothing recorded, [`NO_CELL`] is
-    /// that there is nothing to attach to, and any other value is the column
-    /// plus one, with [`UNUSED_BIT`] set for [`WrapRecord::Unused`].
+    /// padding the row had. `None` is nothing recorded and [`NO_CELL`] is
+    /// that there is nothing to attach to. Any other value holds a column
+    /// plus one, and [`UNUSED_BIT`] and [`WIDENED_BIT`] say what the column
+    /// is: with neither, [`WrapRecord::Column`]; with [`UNUSED_BIT`],
+    /// [`WrapRecord::Unused`]; with [`WIDENED_BIT`], the same for a row
+    /// widened since. With both, [`WIDENED_NO_CELL_BIT`] says there is
+    /// nothing to attach to and the column is the last the row had.
     wrap_column: Option<NonZeroU16>,
 }
 
@@ -257,22 +261,87 @@ pub struct Row {
 /// write its column.
 const UNUSED_BIT: u16 = 1 << 15;
 
+/// The bit of a stored [`Row::wrap_column`] value that says the row has been
+/// widened since the wrap and not wrapped again, so the recorded column, not
+/// the row's width, is where the line wrapped (see [`Row::wrap_end`]).
+const WIDENED_BIT: u16 = 1 << 14;
+
+/// The bit that, beside [`UNUSED_BIT`] and [`WIDENED_BIT`], says a widened row
+/// has nothing to attach to. The column below it is therefore a smaller field:
+/// a widened [`WrapRecord::Unused`] or [`WrapRecord::NoCell`] holds a column
+/// plus one only below this bit.
+const WIDENED_NO_CELL_BIT: u16 = 1 << 13;
+
 /// The stored [`Row::wrap_column`] value that stands for
 /// [`WrapRecord::NoCell`]. The column it would otherwise name is treated
 /// as one that does not fit.
 const NO_CELL: NonZeroU16 = NonZeroU16::MAX;
 
 /// The stored form of column `col` with `mark` ([`UNUSED_BIT`] or nothing).
-/// A column that does not fit beside the mark (32766 or more) is stored as
+/// A column that does not fit beside the mark (16383 or more) is stored as
 /// [`NO_CELL`]: working one out from the current margins could name the wrong
 /// cell.
 fn stored_wrap_column(col: usize, mark: u16) -> NonZeroU16 {
     col.checked_add(1)
         .and_then(|stored| u16::value_from(stored).ok())
-        .filter(|stored| *stored < !UNUSED_BIT)
+        .filter(|stored| *stored < WIDENED_BIT)
         .and_then(|stored| NonZeroU16::new(stored | mark))
         .unwrap_or(NO_CELL)
 }
+
+/// The column a stored [`Row::wrap_column`] value holds. Not for [`NO_CELL`],
+/// which holds none.
+fn stored_column(stored: NonZeroU16) -> usize {
+    let flags = if is_widened_no_cell(stored) {
+        UNUSED_BIT | WIDENED_BIT | WIDENED_NO_CELL_BIT
+    } else {
+        UNUSED_BIT | WIDENED_BIT
+    };
+    usize::from(stored.get() & !flags).saturating_sub(1)
+}
+
+/// Whether `stored` is a widened row's [`WrapRecord::NoCell`] with its end.
+const fn is_widened_no_cell(stored: NonZeroU16) -> bool {
+    let marks = UNUSED_BIT | WIDENED_BIT | WIDENED_NO_CELL_BIT;
+    stored.get() != NO_CELL.get() && stored.get() & marks == marks
+}
+
+/// `stored`, marked as belonging to a row widened since. A stored value that
+/// is already marked is returned as it is.
+///
+/// An [`WrapRecord::Unused`] column too large for the smaller field is kept as
+/// [`WrapRecord::Column`], which still says where the row ended. A column too
+/// large to store at all is [`NO_CELL`] already and stays so.
+fn widened_wrap_column(stored: NonZeroU16) -> NonZeroU16 {
+    if stored == NO_CELL || stored.get() & WIDENED_BIT != 0 {
+        return stored;
+    }
+    let unused_too_large =
+        stored.get() & UNUSED_BIT != 0 && stored.get() & !UNUSED_BIT >= WIDENED_NO_CELL_BIT;
+    let kept = if unused_too_large {
+        stored.get() & !UNUSED_BIT
+    } else {
+        stored.get()
+    };
+    NonZeroU16::new(kept | WIDENED_BIT).unwrap_or(NO_CELL)
+}
+
+/// A widened row's [`WrapRecord::NoCell`], for a row that ended after column
+/// `end`. Past the smaller field (a row of more than 8190 columns) the end is
+/// not kept.
+fn widened_no_cell(end: usize) -> NonZeroU16 {
+    end.checked_add(1)
+        .and_then(|stored| u16::value_from(stored).ok())
+        .filter(|stored| *stored < WIDENED_NO_CELL_BIT - 1)
+        .and_then(|stored| NonZeroU16::new(stored | UNUSED_BIT | WIDENED_BIT | WIDENED_NO_CELL_BIT))
+        .unwrap_or(NO_CELL)
+}
+
+/// A row's whole memory of where a write wrapped off it: its [`WrapRecord`]
+/// and whether the row has been widened since (see [`Row::wrap_end`]). Opaque,
+/// for putting back on a row what was taken from one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoredWrap(Option<NonZeroU16>);
 
 /// What a row knows about where a write wrapped off it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -497,14 +566,27 @@ impl Row {
         }
     }
 
+    /// The row's wrap memory as it is stored, to be put back with
+    /// [`Self::set_stored_wrap`].
+    #[must_use]
+    pub(crate) const fn stored_wrap(&self) -> StoredWrap {
+        StoredWrap(self.wrap_column)
+    }
+
+    /// Put back a wrap memory taken with [`Self::stored_wrap`].
+    pub(crate) const fn set_stored_wrap(&mut self, stored: StoredWrap) {
+        self.wrap_column = stored.0;
+    }
+
     /// What the row knows about where a write wrapped off it.
     #[must_use]
     pub(crate) fn wrap_record(&self) -> WrapRecord {
         match self.wrap_column {
             None => WrapRecord::Unrecorded,
             Some(NO_CELL) => WrapRecord::NoCell,
+            Some(stored) if is_widened_no_cell(stored) => WrapRecord::NoCell,
             Some(stored) => {
-                let col = usize::from(stored.get() & !UNUSED_BIT).saturating_sub(1);
+                let col = stored_column(stored);
                 if stored.get() & UNUSED_BIT == 0 {
                     WrapRecord::Column(col)
                 } else {
@@ -525,9 +607,37 @@ impl Row {
         };
     }
 
+    /// The columns a row widened since its wrap ended at, or `None` for a
+    /// row that has not been.
+    #[must_use]
+    pub(crate) fn widened_end(&self) -> Option<usize> {
+        self.wrap_column
+            .filter(|stored| *stored != NO_CELL && stored.get() & WIDENED_BIT != 0)
+            .map(|stored| stored_column(stored).saturating_add(1))
+    }
+
+    /// [`Self::set_wrap_record`] for a record that is moved to this row or
+    /// restated on it, rather than made by a wrap at the row's present width.
+    /// With `end`, the row is marked as widened, so that it still ends where
+    /// it did: after `record`'s column, or after `end` columns for a record
+    /// that names none.
+    pub(crate) fn carry_wrap_record(&mut self, record: WrapRecord, end: Option<usize>) {
+        self.set_wrap_record(record);
+        let Some(end) = end else {
+            return;
+        };
+        self.wrap_column = self.wrap_column.map(|stored| {
+            if stored == NO_CELL {
+                widened_no_cell(end.saturating_sub(1))
+            } else {
+                widened_wrap_column(stored)
+            }
+        });
+    }
+
     /// Record that a write wrapped off this row after writing column `col`.
     ///
-    /// A column that does not fit the record (32766 or more) records that
+    /// A column that does not fit the record (16383 or more) records that
     /// there is nothing to attach to.
     pub fn set_wrap_column(&mut self, col: usize) {
         self.set_wrap_record(WrapRecord::Column(col));
@@ -868,7 +978,7 @@ impl Row {
         // about to be recycled.
         self.storage = RowStorage::Live(Vec::new());
         self.blocks = RowBlocks::Absent;
-        self.wrap_column = None;
+        self.clear_wrap_column();
     }
 
     /// Mark this row as clean (its flat representation is up-to-date in the cache).
@@ -898,6 +1008,45 @@ impl Row {
     /// Update the logical width of this row (number of columns).
     /// This does *not* change the existing cells, only the max width metadata.
     pub const fn set_max_width(&mut self, new_width: usize) {
+        self.width = new_width;
+    }
+
+    /// The columns this row gives a line that wraps off it: its width, halved
+    /// on a double-width or double-height row. For a row widened without
+    /// being wrapped again, the columns it had when it wrapped.
+    #[must_use]
+    pub(crate) fn wrap_end(&self) -> usize {
+        let width = self.columns_of_width();
+        self.widened_end().map_or(width, |end| end.min(width))
+    }
+
+    /// Whether a line that wraps off this row stops short of the row's width,
+    /// which leaves the line split until it is wrapped again.
+    #[must_use]
+    pub(crate) fn wraps_short(&self) -> bool {
+        self.wrap_end() < self.columns_of_width()
+    }
+
+    fn columns_of_width(&self) -> usize {
+        if self.line_width.is_double_width() {
+            (self.width / 2).max(1)
+        } else {
+            self.width
+        }
+    }
+
+    /// Give the row a larger width without wrapping it again, keeping where a
+    /// line that wrapped off it ended.
+    pub(crate) fn widen(&mut self, new_width: usize) {
+        if new_width <= self.width {
+            return;
+        }
+        let end = self.columns_of_width().saturating_sub(1);
+        self.wrap_column = Some(match self.wrap_column {
+            None => widened_wrap_column(stored_wrap_column(end, 0)),
+            Some(NO_CELL) => widened_no_cell(end),
+            Some(stored) => widened_wrap_column(stored),
+        });
         self.width = new_width;
     }
 
@@ -1913,7 +2062,7 @@ impl Row {
         // cell data.
         self.storage = RowStorage::Live(Vec::new());
         self.blocks = RowBlocks::Absent;
-        self.wrap_column = None;
+        self.clear_wrap_column();
         if !tag.is_visually_default() {
             self.cells_vec_mut()
                 .resize(width, Cell::blank_with_tag(tag.clone()));
@@ -2405,18 +2554,51 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
+    fn widening_keeps_where_a_row_wrapped_at_the_largest_stored_column() {
+        for record in [WrapRecord::Column, WrapRecord::Unused] {
+            for col in [8_190, 8_191, 16_382] {
+                let mut row = Row::new(col + 1);
+                row.set_wrap_record(record(col));
+                row.widen(16_500);
+                assert_eq!(row.wrap_column(), Some(col), "{col}");
+                assert_eq!(row.wrap_end(), col + 1, "{col}");
+                assert!(row.wraps_short(), "{col}");
+            }
+        }
+        let mut row = Row::new(8_191);
+        row.set_wrap_record(WrapRecord::Unused(8_190));
+        row.widen(16_500);
+        assert_eq!(row.wrap_record(), WrapRecord::Unused(8_190));
+    }
+
+    #[test]
+    fn widening_a_row_with_nothing_to_attach_to_keeps_its_end() {
+        for (line_width, end) in [(LineWidth::Normal, 20), (LineWidth::DoubleWidth, 10)] {
+            let mut row = Row::new(20);
+            row.line_width = line_width;
+            row.set_wrap_record(WrapRecord::NoCell);
+            row.widen(80);
+            row.widen(100);
+            assert_eq!(row.wrap_record(), WrapRecord::NoCell);
+            assert_eq!(row.wrap_column(), None);
+            assert_eq!(row.wrap_end(), end);
+            assert!(row.wraps_short());
+        }
+    }
+
+    #[test]
     fn the_wrap_column_round_trips_and_an_unrepresentable_one_leaves_no_cell() {
         let mut row = Row::new(80);
         assert_eq!(row.wrap_column(), None);
         row.set_wrap_column(0);
         assert_eq!(row.wrap_column(), Some(0));
         for record in [WrapRecord::Column, WrapRecord::Unused] {
-            for col in [0, 79, 32_765] {
+            for col in [0, 79, 16_382] {
                 row.set_wrap_record(record(col));
                 assert_eq!(row.wrap_record(), record(col), "{col}");
                 assert_eq!(row.wrap_column(), Some(col), "{col}");
             }
-            for too_far in [32_766, 32_767, 65_535, usize::MAX] {
+            for too_far in [16_383, 32_767, 65_535, usize::MAX] {
                 row.set_wrap_record(record(3));
                 row.set_wrap_record(record(too_far));
                 assert_eq!(row.wrap_column(), None, "{too_far} does not fit");

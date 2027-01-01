@@ -443,6 +443,41 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_rows_the_screen_outgrew_waits_for_them_to_be_wrapped() {
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        assert!(emu.set_win_size(40, 6, 8, 16).is_ok());
+        emu.handle_incoming_data(b"\x1b[?40h\x1b]133;A;cl=line\x1b\\$ \x1b]133;B\x1b\\");
+        // 60 characters of input, wrapped after the 38th, on rows widened to
+        // 132 columns by the return from the alternate screen.
+        emu.handle_incoming_data(&[b'i'; 60]);
+        emu.handle_incoming_data(b"\x1b[?1049h\x1b[?3h\x1b[?1049l");
+
+        let snap = emu.build_snapshot();
+        assert_eq!(snap.term_width, 132, "setup");
+        assert_eq!(click(&snap, 0, 0), None, "the rows may be cut");
+
+        let _ = emu.wrap_pending_history();
+        let snap = emu.build_snapshot();
+        assert_eq!(click(&snap, 0, 0), Some(keys(b"\x1b[D", 60)));
+    }
+
+    #[test]
+    fn a_click_counts_input_wrapped_again_at_a_narrower_width() {
+        // 120 characters of input on one 132 column row, wrapped after the
+        // 78th at 80 columns.
+        let mut chunks = vec!["\x1b[?40h\x1b[?3h".to_owned()];
+        chunks.push("\x1b]133;A;cl=line\x1b\\$ \x1b]133;B\x1b\\".to_owned());
+        chunks.push("i".repeat(120));
+        chunks.push("\x1b[?1049h\x1b[?3l\x1b[?1049l".to_owned());
+        let chunks: Vec<&str> = chunks.iter().map(String::as_str).collect();
+        let snap = snapshot_of(80, 6, None, &chunks);
+        assert_eq!(snap.term_width, 80, "setup");
+
+        assert_eq!(click(&snap, 0, 0), Some(keys(b"\x1b[D", 120)));
+        assert_eq!(click(&snap, 1, 32), Some(keys(b"\x1b[D", 10)));
+    }
+
+    #[test]
     fn a_click_left_of_the_cursor_sends_left_presses() {
         let snap = keys_prompt("hello", "");
         // `$ hello`: the cursor is at column 7; column 4 is the second `l`.
