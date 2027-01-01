@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "keyboard"
+prs = [800]
 summary = "Moving Paste now frees Cmd+Shift+V on macOS, and Cmd+V or Windows Shift+Insert can be given to another action."
 details = """
 Those keys pasted whatever your shortcuts said, and Settings could not record them. Cmd+V on

@@ -1,3 +1,4 @@
 kind = "fixed"
 area = "layouts"
+prs = [770]
 summary = "Pressing Enter in an empty Save Layout prompt no longer drops the letter typed right after it."

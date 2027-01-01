@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "search"
+prs = [801]
 summary = "The search bar no longer leaves part of its old border on screen, or loses its right edge, when its match counter changes."
 details = """
 The leftover line stayed until the terminal scrolled. The bar's top and left edges could also be missing

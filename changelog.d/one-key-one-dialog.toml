@@ -1,3 +1,4 @@
 kind = "fixed"
 area = "layouts"
+prs = [770]
 summary = "Enter or Escape on a menu, a tab rename or a tab group editor no longer also saves or cancels an open Save Layout prompt."

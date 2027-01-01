@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "keyboard"
+prs = [800]
 summary = "Shortcuts on Ctrl+X now work, and Settings can record Ctrl+C and Ctrl+X."
 details = """
 A shortcut set to Ctrl+X was ignored and the key went to the running program. On Windows,

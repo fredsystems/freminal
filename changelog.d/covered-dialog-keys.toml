@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "layouts"
+prs = [770]
 summary = "Answering a prompt no longer also answers the Save Layout, tab rename or tab group dialog underneath it."
 details = """
 With a layout name already typed, confirming a paste or a close with Ctrl+Enter also saved the layout, and replaced an

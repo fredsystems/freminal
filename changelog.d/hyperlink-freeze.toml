@@ -1,5 +1,6 @@
 kind = "security"
 area = "terminal"
+prs = [772]
 summary = "Output with a very long hyperlink can no longer freeze freminal or use up memory."
 details = """
 A program, or a file shown with `cat`, could mark text with a hyperlink (OSC 8) of up to a megabyte and change

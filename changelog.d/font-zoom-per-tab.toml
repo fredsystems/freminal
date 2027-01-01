@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "tabs-and-panes"
+prs = [817]
 summary = "Font zoom applies to the whole tab, so splitting it or closing a pane no longer resets the font size."
 details = """
 Each pane used to have its own font zoom, but the whole tab was drawn at the focused pane's size. A split, or

@@ -1,5 +1,6 @@
 kind = "performance"
 area = "terminal"
+prs = [774]
 summary = "Scrolling between left and right margins, as a side-by-side split in tmux can do, takes far less time."
 details = """
 A program that set left and right margins and then printed very many line feeds could stop its pane from updating or

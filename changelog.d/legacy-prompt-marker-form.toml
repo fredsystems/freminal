@@ -1,5 +1,6 @@
 kind = "removed"
 area = "shell-integration"
+prs = [744]
 summary = "Prompt markers tagged `freminal=1;fid=` no longer count as freminal's own and are treated like any other tool's."
 details = '''
 These OSC 133 markers still build command blocks, with exit codes, in a pane where freminal's current
