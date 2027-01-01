@@ -6009,16 +6009,19 @@ looks like.
   colour, the list rows' one for a hovered tab. The tab bar's label, bell, badge and close button follow it. The
   contrast test holds the text of a tab to 4.5:1 in every look, no longer 3:1.
 - **A tab's look is now decided before its content is laid out,** because the text needs it. It used to be decided
-  after. egui's own hover answer is settled when a pass starts, so it can be read early. The old and the new answer
-  were compared in one run of the crate's tests and over some 5,700 places of the pointer. They differ for one frame
-  only: at a drop, a cancelled drag and the opening of a tab's menu. The comparison also showed that the first tab's
-  coming frame was 6 points too short, so that its close button did not appear there; that is fixed with it.
+  after. egui's own hover answer is settled when a pass starts, so it can be read early. A first version lit a tab from
+  the empty room below it, and kept a tab lit that was pressed with the secondary button and left; the review found
+  both, and both are fixed. What still differs from before: one frame at a drop, a cancelled drag and the opening of a
+  tab's menu, and a tab being renamed is lit from a few points around its text field, where a click reaches the field.
+  The first tab's close button used not to appear over the tab's lowest 6 points; that is fixed with it.
+- **Fainter in one theme:** the hovered text in `solarized-light` goes from 5.56 to 4.64:1. It is still legible.
 - **Damage:** none new. The Settings window always presents in full, and the tab bar already repaints a tab whose hover
   changes, because its fill does.
 - **Tests mutated:** 35 deliberate breakages, all caught now. The review found six that the first tests let through:
   help at 30% opacity, a frame painted over its label, pointer clicks that do nothing, small help text, a scroll bar
-  over the tabs, and a reopened window that did not scroll to its tab. For the hover colour, 9
-  more, all caught now. Four passed at first: the tests used a theme in which the two colours are the same one.
+  over the tabs, and a reopened window that did not scroll to its tab. For the hover colour, 14
+  more, all caught now. Seven passed at first, four of them because the tests used a theme in which the two colours are
+  the same one or looked only where old and new agree, and three the review found.
 - **What the tests cannot see, left to the hand checks:** whether help is easy to tell from a label in the themes with
   little room between them (`solarized-light` has almost none); whether the strip looks like the main tab bar; how the
   scrolling feels; text a tab shows only in some states, such as an error message.
@@ -6027,8 +6030,9 @@ looks like.
 
 1. _The strip._ Open Settings beside a window with several tabs, in Modern and in Retro. **Fails if** the two strips
    differ in corners, outline or colours, if a Settings tab moves or changes size when pointed at or clicked, or if the
-   scroll bar under the strip covers a tab. In `one-dark` or `everforest-light`, **fails if** the name or the close
-   button of the tab under the mouse is harder to read than the others, or if its text and its fill change apart.
+   scroll bar under the strip covers a tab. Point at a background tab in `one-dark` and
+   `everforest-light`. **Fails if** its name or its close button is hard to read, if its text and its fill change apart,
+   or if it lights up where a click does nothing. That an idle tab's name has more contrast still is expected.
 2. _Keys._ Make the window about 300 wide and press Tab through the strip. **Fails if** the tab with the focus is ever
    outside the window, if you cannot tell which one it is, or if Enter shows another.
 3. _Opening on a tab._ Close Settings, and with the window still narrow choose a route that opens it on a later tab, or
@@ -6265,18 +6269,22 @@ of the close prompt; ruled into this task and into v0.14.0 by `R294.3`. It is on
 - **Wider than the report.** The close prompt was the reported symptom. The broadcast prompt's question and the heading
   of a program's request for permission were found by looking for the cause. 262.6 had already fixed Settings.
 - **As built:** the three are drawn as plain labels, as the Settings window's own close prompt draws its question. No
-  helper: the question stands first, and the text after it is fainter. The paste prompt's banner and the menu bar's "REC"
+  helper: the question stands first, under the prompt's title. The paste prompt's banner and the menu bar's "REC"
   set a colour of their own and are not affected.
-- **Test:** each question's painted colour is at least 4.5:1 on the prompt in every theme and both profiles. Five
-  deliberate breakages, all caught. The fainter text in the prompts is `262.C11`.
+- **Test:** every text in each prompt is at least 4.5:1 on what it is painted on, in every theme and both profiles,
+  apart from the fainter notes and the warnings, which are `262.C11`. Eight deliberate breakages, all caught; three of
+  them, in the text below the question, only after the review.
 - **Hand check.** In a dark theme, run a command and close its tab, turn broadcast input on with its question enabled,
-  and change a setting and close the terminal window without applying it. **Fails if** the first line under any prompt's
-  title is missing or hard to read.
+  change a setting and close the terminal window without applying it, and, with some text copied, have a program read
+  the clipboard, which asks by default: `printf '\e]5522;type=read;dGV4dC9wbGFpbg==\e\\'`. **Fails if** the first
+  line under any prompt's title is missing or hard to read.
 
 **`262.C11` — faint and warning text is illegible outside the Settings tabs.** Found by 262.6, by calculation.
 
 - **Where:** egui's weak text is still used in the prompts, the welcome text, the pickers and the menus. The warning
   colour as text is used there and in Settings. Hints inside empty text boxes are weak too.
+- **Also:** in the tab bar, the lock icon and the badge of a program that waits for the user have the warning colour. On
+  a hovered tab that is 1.37 to 2.34:1 in the seven light themes.
 - **Also:** every text in Settings when the config file cannot be changed, as with home-manager. Disabled controls are
   faded, and so are the labels and values beside them, which a user still wants to read: about 2:1 in light themes.
 - **Impact:** weak text is under 4.5:1 in 15 of the 27 themes, 2.37 at worst. Warning text is 2.05 to 3.06:1 in seven
