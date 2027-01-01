@@ -1668,9 +1668,9 @@ impl RenderState {
             .collect()
     }
 
-    /// The background the paint callback fills the pane with, or `None` when it
-    /// leaves the window's own to show, for tests of what a pane drew. Those
-    /// run a real shell, which the tests have on Unix only.
+    /// The background the last full rebuild left for the paint callback to fill
+    /// the pane with, or `None` when the window's own is to show. For tests that
+    /// run a real shell, which there are on Unix only.
     #[cfg(all(test, unix))]
     pub(in crate::gui) const fn background_fill(&self) -> Option<[f32; 3]> {
         self.base_fill

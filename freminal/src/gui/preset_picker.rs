@@ -308,6 +308,11 @@ impl PresetPicker {
             || NO_PRESETS_HINT.to_owned(),
             preset_row,
         );
+        if rows.is_empty() && matches!(open.purpose, PickerPurpose::Switch(_)) {
+            // Drawing a list with no rows pulls the highlight to the top, where
+            // "No preset" will be once the user adds the first preset.
+            open.list.selected = FIRST_PRESET_ROW;
+        }
         let outcome = match decision {
             ListOutcome::Idle => PresetPickerOutcome::Idle,
             ListOutcome::Chosen(index) => rows
@@ -1416,6 +1421,22 @@ mod tests {
             assert_eq!(got, to_named(&fx, "aaa"));
         }
 
+        /// The list says there are none and how to add one, and stays open
+        /// while the user does.
+        #[test]
+        fn the_first_preset_ever_added_is_highlighted_when_it_arrives() {
+            for typed in ["", "pre"] {
+                let mut fx = fixture(&Config::default());
+                open_switch(&mut fx);
+                decided_by(&mut fx, vec![vec![egui::Event::Text(typed.to_owned())]]);
+                fx.gui.config = only(&fx.gui.config, &["preset"]);
+
+                let got = decided_by(&mut fx, vec![vec![key(Key::Enter)]]);
+
+                assert_eq!(got, to_named(&fx, "preset"), "{typed:?}");
+            }
+        }
+
         #[test]
         fn the_panes_preset_is_marked_in_words_and_scrolled_into_view() {
             let presets: Vec<(String, Preset)> = (0..40)
@@ -2039,9 +2060,11 @@ mod tests {
 
     /// Open a long list with `open`, go to its last row with `ups` presses of
     /// Up, close it and open it again. The first preset, highlighted both
-    /// times, must be in view. Returns the texts in view each time.
+    /// times, must be in view, and Enter must then decide `chosen`. Returns the
+    /// texts in view each time.
     fn assert_reopens_at_its_highlight(
         ups: usize,
+        chosen: &PresetPickerOutcome,
         open: impl Fn(&mut PresetPicker, &PresetsConfig),
     ) -> (Vec<String>, Vec<String>) {
         let names: Vec<String> = (0..60).map(|i| format!("preset-{i:03}")).collect();
@@ -2075,12 +2098,19 @@ mod tests {
 
         assert!(first.contains(&"preset-000".to_owned()), "{first:?}");
         assert!(again.contains(&"preset-000".to_owned()), "{again:?}");
+        let mut decided = PresetPickerOutcome::Idle;
+        ctx.run_ui(raw(vec![key(Key::Enter)]), |ui| {
+            decided = picker.show(ui.ctx(), &presets, None);
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(&decided, chosen, "the row in view is the one highlighted");
         (first, again)
     }
 
     #[test]
     fn a_reopened_new_tab_list_shows_its_highlighted_row() {
-        let (first, again) = assert_reopens_at_its_highlight(1, |picker, _| picker.open());
+        let chosen = PresetPickerOutcome::Open("preset-000".to_owned());
+        let (first, again) = assert_reopens_at_its_highlight(1, &chosen, |picker, _| picker.open());
         assert_eq!(again, first);
     }
 
@@ -2090,8 +2120,13 @@ mod tests {
         let pane = panes[0][0].0;
         // "No preset" is above the first preset, and may be just out of view
         // when the list opens again.
-        assert_reopens_at_its_highlight(2, |picker, presets| {
+        let chosen = PresetPickerOutcome::Switch {
+            pane,
+            to: PresetSelection::Named("preset-000".to_owned()),
+        };
+        let (first, _) = assert_reopens_at_its_highlight(2, &chosen, |picker, presets| {
             picker.open_switch(pane, presets, None);
         });
+        assert!(first.contains(&NO_PRESET_LABEL.to_owned()), "{first:?}");
     }
 }

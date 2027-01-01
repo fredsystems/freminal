@@ -12176,7 +12176,7 @@ right palettes were drawn; both default shortcuts reach their actions. Two thing
 - The Presets tab said how to use a preset only while there were none, and its note about Apply reads as if Apply changed
   the open terminal.
 
-The band of the wrong colour the maintainer saw afterwards is Task 297.
+The band of the wrong colour the maintainer saw afterwards is a separate defect, with a task of its own.
 
 ### Task 298 rulings
 
@@ -12198,7 +12198,9 @@ The band of the wrong colour the maintainer saw afterwards is Task 297.
 - **298.2 — Tests that look at what is drawn.** **Done** (2027-01-01, with 298.1). Two tests start from the default
   shortcut, with a real shell in the pane, and end at the background colour the pane is filled with: one for each
   shortcut. The other key-driven tests rebind the action. The new-tab test now expects `"Dracula"` literally; it took the
-  expected theme from the preset itself, so a theme that failed to resolve passed.
+  expected theme from the preset itself, so a theme that failed to resolve passed. What the two do not cover: they hand the
+  choice to `apply_preset_choice` themselves, so the call in `App::update` is untested, and they read the background the
+  last rebuild left for the paint callback, which does not run.
 - **298.3 — The Presets tab says how a preset is used.** Waits for Task 262, which is editing `settings_presets.rs`. Files:
   `settings_presets.rs`, and the call in `settings.rs`.
   - Always shown, also in the read-only view: what a preset is for; that a new one must be applied first; and the two ways
@@ -12209,7 +12211,16 @@ The band of the wrong colour the maintainer saw afterwards is Task 297.
   - The Apply note says that saving a preset puts it on no pane, and that only panes already using it change at once.
   - Tests: the text is there with and without presets and in the read-only view; a rebound shortcut is the one shown and
     the default is not; an unbound one shows no combination.
-- **298.4 — Branch review.** Not started.
+- **298.4 — Branch review of 298.1 and 298.2.** **Done** (2027-01-01): nothing blocking, two should-fix and seven nits.
+  - **The first preset ever added was not highlighted.** With no presets, the list stays open and says how to add one. When
+    it arrived, "No preset" was highlighted: drawing a list with no rows pulls the highlight to the top. Fixed in the
+    picker, with a test that failed before.
+  - Hand check 3 could not fail, because step 2 chose the first preset. Step 2 now chooses the second.
+  - The reopening tests also press Enter, so the row in view is the one it chooses, and the switch list's checks that
+    "No preset" is in view the first time.
+  - Corrected here: the break-checks came from a filtered run, one changed test was not listed, a task number did not
+    resolve on this branch, and the limits of the end-to-end tests were not said. A comment in `widget.rs` claimed too much.
+  - Open until the pull request exists: its number goes into `changelog.d/presets.toml`.
 
 **Tests changed on purpose.** These held the old landing row, and `R298.1` replaces it:
 
@@ -12224,22 +12235,24 @@ The band of the wrong colour the maintainer saw afterwards is Task 297.
   the first row shown when it opens again. The looser assertion still does its job: with the scroll to the highlighted row
   taken out, it is the line that fails, with `preset-044` to `preset-059` in view. The new-tab test shares the helper and
   still compares the whole list.
+- `the_chosen_tab_is_the_presets_and_its_command_is_typed_once` expects `"Dracula"` literally (298.2).
 
 ### Task 298 break-checks
 
-Each was made by itself, and the tests named failed:
+Each was made by itself, against all 7,306 tests of the `freminal` crate:
 
-| Broken on purpose                                | Tests that fail                                    |
-| ------------------------------------------------ | -------------------------------------------------- |
-| The switch list opens on "No preset"             | Eight, the switch shortcut's among them            |
-| A filter lands on the first row, whatever it is  | The two about a filter                             |
-| Switch Preset has another default shortcut       | The switch shortcut's, and the menu's              |
-| New Tab with Preset has another default shortcut | The new-tab shortcut's, and the menu's             |
-| Switching sends the pane no theme                | Seven, the switch shortcut's among them            |
-| A preset's dark theme does not resolve           | Twelve, the literal `"Dracula"` and both shortcuts |
-| A pane does not fill its own background          | Both shortcuts' and no other of the 188 run        |
-| A list does not scroll to its highlight on open  | Both about reopening, and one more                 |
-| The switch list holds on to the first preset     | The one about a preset added before it is drawn    |
+| Broken on purpose                                 | Tests that fail                                     |
+| ------------------------------------------------- | --------------------------------------------------- |
+| The switch list opens on "No preset"              | 9, the switch shortcut's among them                 |
+| A filter lands on the first row, whatever it is   | 2, both about a filter                              |
+| Switch Preset has another default shortcut        | 2: the switch shortcut's, and the menu's            |
+| New Tab with Preset has another default shortcut  | 2: the new-tab shortcut's, and the menu's           |
+| Switching sends the pane no theme                 | 7, the switch shortcut's among them                 |
+| A preset's dark theme does not resolve            | 29, the literal `"Dracula"` and both shortcuts' too |
+| A pane does not fill its own background           | 4: both shortcuts', and two of the fill itself      |
+| A list does not scroll to its highlight on open   | 6, in the three files with such a list              |
+| The switch list holds on to the first preset      | 1, a preset added before the list is drawn          |
+| A switch list with no rows forgets where to start | 1, the first preset ever added                      |
 
 ### Task 298 hand checks
 
@@ -12248,8 +12261,8 @@ the global one.
 
 1. In a pane with no preset, press `Ctrl+Shift+Alt+P`. **Fails if** the highlighted row is "No preset" and not the first
    preset.
-2. Press Enter. **Fails if** the pane keeps its colours.
-3. Press `Ctrl+Shift+Alt+P` again. **Fails if** the highlighted row is not the preset the pane now has.
+2. Press Down, then Enter, to choose the second preset. **Fails if** the pane keeps its colours.
+3. Press `Ctrl+Shift+Alt+P` again. **Fails if** the highlighted row is not the second preset, which the pane now has.
 4. Press Up until "No preset" is highlighted, then Enter. **Fails if** the pane does not return to the global theme.
 5. Press `Ctrl+Shift+Alt+P`, type `pre`, with a preset called "preset". **Fails if** "No preset" is highlighted.
 6. Press `Ctrl+Shift+Alt+T`, then Enter. **Fails if** no tab opens, or it opens in the global theme.
