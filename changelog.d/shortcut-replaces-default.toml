@@ -1,5 +1,6 @@
 kind = "changed"
 area = "keyboard"
+prs = [800]
 summary = "A shortcut you set under `[keybindings]` or in Settings now replaces the default instead of adding to it."
 details = """
 Before, the default kept working beside your own shortcut, although the Settings window showed only

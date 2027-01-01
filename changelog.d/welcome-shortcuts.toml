@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "ui"
+prs = [800]
 summary = "The welcome dialog names the shortcuts you actually have, and says Settings is in the Freminal menu."
 details = """
 It named a menu bar shortcut that opens the command history, a Settings shortcut that was

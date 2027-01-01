@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "keyboard"
+prs = [770]
 summary = "Text typed quickly after a shortcut goes to the list, prompt, tab or pane it opens, instead of the shell you were in."
 details = """
 On a busy machine, a shortcut and what you typed after it could be read together. The old shell then got all of it,

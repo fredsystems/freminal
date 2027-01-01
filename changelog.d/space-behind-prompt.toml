@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "tabs-and-panes"
+prs = [770]
 summary = "Pressing Space while a prompt is open no longer works a button behind it, which could close a tab."
 details = """
 With a button of the menu bar or tab bar focused, Space closed or opened a tab, switched tabs or ran a menu entry while the

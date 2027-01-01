@@ -1,5 +1,6 @@
 kind = "added"
 area = "keyboard"
+prs = [800]
 summary = "An action can have several shortcuts: give it a list under `[keybindings]`."
 details = """
 For example, `copy = ["Ctrl+Shift+C", "Ctrl+Insert"]`. An empty list means no shortcut, like `"none"`.

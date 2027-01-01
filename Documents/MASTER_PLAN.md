@@ -29,7 +29,7 @@ and plan document maintenance rules.
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–279, 281, 282, 284, 285                                                   | In progress |
+| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–279, 281, 282, 284–288                                                    | In progress |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                                                            | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
@@ -212,7 +212,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 79  | Theme Preview + Color Picker                | `PLAN_VERSION_140.md` (Task 79)               | Complete    | Tasks 260, 261                |
 | 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Complete    | Task 78                       |
 | 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Complete    | None (re-scoped, R140.1)      |
-| 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | In progress | Tasks 260, 261                |
+| 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Complete    | Tasks 260, 261                |
 | 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | Complete    | Task 260                      |
 | 83a | Expanded Auto-Detection                     | (dropped)                                     | Dropped     | —                             |
 | 84  | Event Hook API (Lua)                        | `PLAN_VERSION_200.md` (Task 84)               | Stub        | v0.19.0 (all features)        |
@@ -398,10 +398,13 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 278 | Build Script Churn and `vergen`             | `PLAN_VERSION_140.md` (Task 278)              | Complete    | None (absorbs B.145)          |
 | 279 | Docs-Only PRs Skip the Clippy Hook          | `PLAN_VERSION_140.md` (Task 279)              | Complete    | None (from the PCC audit)     |
 | 280 | Dependency Bump Round                       | `PLAN_VERSION_140.md` (Task 280)              | Planned     | None                          |
-| 281 | A Shortcut Replaces the Default             | `PLAN_VERSION_140.md` (Task 281)              | In progress | None (was B.147)              |
-| 282 | Font Zoom Belongs to the Tab                | `PLAN_VERSION_140.md` (Task 282)              | In progress | None (found in validation)    |
-| 284 | Search Bar Border Left Behind               | `PLAN_VERSION_140.md` (Task 284)              | In progress | None; before the rest of 262  |
-| 285 | Patched Versions on Advisories              | `PLAN_VERSION_140.md` (Task 285)              | In progress | None                          |
+| 281 | A Shortcut Replaces the Default             | `PLAN_VERSION_140.md` (Task 281)              | Complete    | None (was B.147)              |
+| 282 | Font Zoom Belongs to the Tab                | `PLAN_VERSION_140.md` (Task 282)              | Complete    | None (found in validation)    |
+| 284 | Search Bar Border Left Behind               | `PLAN_VERSION_140.md` (Task 284)              | Complete    | None; before the rest of 262  |
+| 285 | Patched Versions on Advisories              | `PLAN_VERSION_140.md` (Task 285)              | Complete    | None                          |
+| 286 | Prune Superseded Build Units                | `PLAN_VERSION_140.md` (Task 286)              | Stub        | None (maintainer, 2026-12-31) |
+| 287 | A Commit Hook for the Spelling Gate         | `PLAN_VERSION_140.md` (Task 287)              | Stub        | None (from Task 285)          |
+| 288 | The Markdown Gate CI Does Not Run           | `PLAN_VERSION_140.md` (Task 288)              | Stub        | None (from Task 287)          |
 
 ---
 
@@ -1155,15 +1158,16 @@ Update this section as tasks complete:
 | 274  | 2026-12-30 | 2026-12-30 | 16 ms batch limit, waiting key served after each batch; R274.1-R274.4; C1 B.141, C2 Task 275; PR #776     |
 | 208  | 2026-12-31 | 2026-12-31 | cache live; closure 2,516 -> 145 MB; first push + 12 s install check; PRs #784, #786                      |
 | 80   | 2026-12-30 | 2026-12-31 | 80.1-80.5, C1-C2, R80.1-R80.15; a mode per pane, by preset or toggle; PR #779 (`91ddb587`)                |
-| 82   | 2026-12-31 |            | hints mode; R82.1-R82.10 ruled at recon; detectors first, fuzz target after Task 269                      |
+| 82   | 2026-12-31 | 2027-01-01 | hints mode, five review rounds R1-R31; links show the address first; PR #821                              |
 | 275  | 2026-12-31 | 2026-12-31 | freeze 33.3 s -> 0.13 s, drain unchanged (R275.3); R275.1-R275.6, C1-C2; PR #794 (`72f92150`)             |
 | 277  | 2026-12-31 | 2026-12-31 | docs excluded from the whole-workspace hook; R277.1-R277.5; 277.C2 accepted; PR #784                      |
 | 278  | 2026-12-31 | 2026-12-31 | vergen removed; a fetch rebuilds nothing; B.145 refuted; PR #789 (`8c0e2852`)                             |
 | 279  | 2026-12-31 | 2026-12-31 | docs-only PRs skip the clippy hook, guarded; six deliberate breaks fail; PR #790 (`c54dff96`)             |
 | 262  | 2026-12-31 |            | 262.1 (Settings chrome font, R261.9, R79.4) ahead of the rest, which waits on rulings; Q262.1, C1         |
-| 282  | 2026-12-31 |            | one zoom per tab; a focus change resizes nothing, a split keeps the zoom; R282.1, C1 (262.C2), C2 (B.148) |
-| 284  | 2026-12-31 |            | two faults: top and left edges never damaged; a resize misplaced; R284.1-R284.4                           |
-| 285  | 2026-12-31 |            | a release sets `patched_versions` on the advisories it fixes; R285.1-R285.7; 285.4 not run live yet       |
+| 281  | 2026-12-31 | 2027-01-01 | a configured shortcut replaces the default instead of adding to it; closes B.147; PR #800                 |
+| 282  | 2026-12-31 | 2027-01-01 | one zoom per tab; a focus change resizes nothing, a split keeps the zoom; PR #817                         |
+| 284  | 2026-12-31 | 2027-01-01 | two faults: top and left edges never damaged; a resize misplaced; R284.1-R284.4; PR #801                  |
+| 285  | 2026-12-31 | 2027-01-01 | a release sets `patched_versions` on the advisories it fixes; 285.4 unrun live; PR #818                   |
 
 ---
 

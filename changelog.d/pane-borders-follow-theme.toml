@@ -1,5 +1,6 @@
 kind = "changed"
 area = "tabs-and-panes"
+prs = [748]
 summary = "The borders between split panes now follow the theme."
 details = """
 The focused pane's border uses the theme's accent color and the others its border color, each

@@ -91,7 +91,7 @@ in this version is withheld pending the maintainer's approval.
 | 79  | Theme Preview + Colour Picker        | Medium | Complete      | Tasks 260, 261        |
 | 80  | Font Ligatures Per-Profile Toggle    | Small  | Complete      | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
-| 82  | Quick-Select / Hints Mode            | Medium | In progress   | Tasks 260, 261        |
+| 82  | Quick-Select / Hints Mode            | Medium | Complete      | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Complete      | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
@@ -116,10 +116,13 @@ in this version is withheld pending the maintainer's approval.
 | 278 | Build Script Churn and `vergen`      | Medium | Complete      | None                  |
 | 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
 | 280 | Dependency Bump Round                | Medium | Planned       | None                  |
-| 281 | A Shortcut Replaces the Default      | Small  | In progress   | None (was B.147)      |
-| 282 | Font Zoom Belongs to the Tab         | Small  | In progress   | None                  |
-| 284 | Search Bar Border Left Behind        | Small  | In progress   | None; before 262      |
-| 285 | Patched Versions on Advisories       | Medium | In progress   | None                  |
+| 281 | A Shortcut Replaces the Default      | Small  | Complete      | None (was B.147)      |
+| 282 | Font Zoom Belongs to the Tab         | Small  | Complete      | None                  |
+| 284 | Search Bar Border Left Behind        | Small  | Complete      | None; before 262      |
+| 285 | Patched Versions on Advisories       | Medium | Complete      | None                  |
+| 286 | Prune Superseded Build Units         | Medium | Stub          | None                  |
+| 287 | A Commit Hook for the Spelling Gate  | Small  | Stub          | None (from 285)       |
+| 288 | The Markdown Gate CI Does Not Run    | Small  | Stub          | None (from 287)       |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -10697,6 +10700,122 @@ fields printed to the public log, and gaps in the skill and in the 285.2 rules a
   Approach: if the step fails with 403 or 404, read without a token. Verification: the step in the
   0.14.0 release PR says how many advisories it checked. Scheduled: the 0.14.0 release PR, where the
   step first makes a request.
+
+---
+
+## Task 286 — Prune Superseded Build Units
+
+**In v0.14.0** (2027-01-01). Nothing garbage-collects `target/`. Cargo collects the registry and source cache under
+`~/.cargo`, and `cargo clean` is all-or-nothing or `-p` per package, with **no stale-only mode**. Artefacts are keyed by a
+fingerprint of their inputs, and every generation is kept so that returning to a previous input set reuses the cache
+rather than rebuilding. That is defensible when artefacts are small. Freminal's integration test binaries are about
+126 MB each and there are 157 of them in `freminal-terminal-emulator` alone, so nine editing rounds cost over 200 GB in
+one worktree.
+
+Measured on 2027-01-01, before any pruning:
+
+| Worktree       | Stale units    | Stale size | Live units | Live size |
+| -------------- | -------------- | ---------- | ---------- | --------- |
+| `freminal-82`  | 2,293          | 214.4 GB   | 452        | 28.2 GB   |
+| `freminal-262` | 762            | 28.4 GB    | 452        | 28.0 GB   |
+
+An earlier guess that Task 278's `vergen` removal caused the churn was **wrong**: Task 278 is an ancestor of the branch,
+and every unit was created within one day. No bug is needed to explain the number.
+
+### Task 286 rulings
+
+- **`R286.1`** (maintainer, 2026-12-31) "Schedule it." The pruning itself was run by hand to recover the disk; the
+  deliverable is the tool, not the recovery.
+- **`R286.2`** (orchestrator) Liveness is asked of cargo, never guessed. A heuristic on modification times would be the
+  one computation whose mistakes destroy work rather than cost a rebuild.
+
+### Task 286 subtasks
+
+- **286.1 — `cargo xtask prune-target`.** Runs the same commands CI runs with `--message-format=json` and collects every
+  `filenames`, `executable` and `out_dir` under `target/debug/build/<crate>/<hash>/`, then removes the units not in that
+  set. Restricted to first-party crates (`freminal*`, `xtask`, `portable-pty`, `filedescriptor`) so no third-party cache
+  is touched.
+- **286.2 — Refuse to run against a live build.** Deleting units under a running cargo is the one case where a wrong
+  liveness set breaks something. Detect by matching `/nix/store/...` process paths against the worktree, **not** a bare
+  `pgrep`: a bare match caught the orchestrator's own shell and reported two builds that did not exist.
+- **286.3 — A dry mode that reports what it would remove, with sizes.** This is how the hand-run was verified and it is
+  the only way a reviewer can check the liveness computation without losing a day to rebuilds.
+- **286.4 — Never touch a declared-private path.** `target/t276-private/` holds unpublished security material, and
+  `cargo clean` there is forbidden. The tool needs the same prohibition, enforced rather than documented.
+- **286.5 — Verification.** After a real prune, `cargo build -p xtask` must recompile exactly one crate. Hundreds means
+  the liveness computation is wrong. This caught nothing on the hand-run, which is the result wanted.
+- **286.6 — Decide where it is driven from.** Open. The standing rule is that nobody should have to remember a command.
+  Candidates: the existing disk check, a pre-commit stage, or `cargo xtask ci`. It must not run automatically in a
+  worktree it would interrupt, which rules out the unconditional forms of all three.
+
+**Not in scope:** reducing the churn. Nine generations per editing session is cargo working as designed.
+
+---
+
+## Task 287 — A Commit Hook for the Spelling Gate CI Enforces
+
+**In v0.14.0** (2027-01-01). CI runs `typos`. No pre-commit hook does. The spelling hook is **`codespell`**, a different
+tool with a different dictionary and, decisively, a different tokenizer: it reads a long `snake_case` identifier as one
+unknown token and passes it, while catching the same word standing alone. `typos` splits the identifier.
+
+So a misspelling inside a test name passes every commit hook and every check `agents.md` made mandatory, and fails CI.
+That is what happened to Task 285, whose branch was reported verified and then failed `build-and-check` on a single test
+name. The diagnosis was neither "the gate was inert" nor "the file was skipped": `typos` was present and working, and
+`codespell` did examine the file and pass it. The gate that would have caught it was simply never run, because
+`cargo xtask ci` was not among the checks the lane ran and the mandatory list did not require a spelling gate at all.
+
+**Already done, outside this task:** `cargo xtask lint-typos` and `cargo xtask check-docs` are steps 4 and 5 of the
+mandatory verification suite in `agents.md`, with the tokenizer asymmetry written out.
+
+### Task 287 rulings
+
+- **`R287.1`** (orchestrator) A hook that runs `typos` directly, **alongside `codespell` and not replacing it**. The
+  dictionaries differ; each catches words the other misses.
+- **`R287.2`** (orchestrator) **No path exclusions.** `typos` reads 1,769 files including `Documents/` and
+  `CHANGELOG.md`, and covering a docs-only commit is the point.
+- **`R287.3`** (orchestrator) **`lint_typos()` must not be called from the `xtask-check` hook**, which was the first
+  proposal. That hook carries a documented invariant in `flake.nix`: nothing it runs may read a denylisted file, and its
+  denylist must stay identical to `is_safe_path` in `ci.yml`, "so that a test that starts to read one of them would not
+  otherwise be missed in both places". `typos` reads those files. Worse, a docs-only commit skips that hook, so the
+  documents `typos` most needs to cover would be exactly the ones it never saw.
+
+### Task 287 subtasks
+
+- **287.1 — Add the hook.** `typos` 1.53.0 is already in the dev shell, so no new flake input is needed.
+- **287.2 — Verification.** A commit carrying a misspelling inside a `snake_case` identifier must be rejected by the
+  hook, not merely by CI. Task 285's own failure is the obvious case to pin.
+
+---
+
+## Task 288 — The Markdown Gate CI Does Not Run
+
+**In v0.14.0** (2027-01-01). `agents.md` states that a markdown change must pass both the pre-commit hook's config and
+the repository's stricter `.markdownlint-cli2.yaml`, run by `cargo xtask lint-markdown`. **Nothing in CI runs the
+second.** Verified directly:
+
+- No workflow mentions markdownlint or `lint-markdown` at all.
+- The `build-and-check` devShell step runs `changelog check`, `lint-typos`, `vt check` and `test-decoder`.
+- The only markdown gate anywhere in CI is the pre-commit hook, and its `args` point at `precommit-base`'s shared
+  config in the Nix store, which sets `MD033: false` and `MD060: false`.
+
+So **MD033 and MD060 are enforced nowhere in CI**. MD060 is table-column alignment — the rule that makes every plan
+document table row width load-bearing. A row one character too wide reaches `main` with CI fully green, and then fails
+the next person's local `cargo xtask ci`. Roughly thirty such rows were hand-checked while closing v0.14.0, none of it
+machine-enforced.
+
+### Task 288 rulings
+
+- **`R288.1`** (orchestrator) The fix belongs in freminal's CI, not in `precommit-base`. That config is shared across
+  several repositories and its relaxations may be right for them.
+
+### Task 288 subtasks
+
+- **288.1 — CI runs `cargo xtask lint-markdown`.** The config `agents.md` names becomes the config that gates. Expect it
+  to find existing violations; fixing those is part of the subtask, since a gate that has to be landed broken is not
+  landed.
+- **288.2 — Reconcile the two configs, or record why they differ.** Two markdown configs with different rule sets is
+  defensible only if a reader can tell which one applies where. `agents.md` currently tells them to satisfy both, which
+  is the safe instruction and an awkward one.
 
 ---
 

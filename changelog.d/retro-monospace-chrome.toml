@@ -1,5 +1,6 @@
 kind = "changed"
 area = "ui"
+prs = [748]
 summary = "The `retro` interface style now draws menus, tabs, dialogs and Settings in a monospace font."
 details = """
 It is the terminal's own font, including one set with `family` under `[font]`. Tabs are wider in this
