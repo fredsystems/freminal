@@ -3853,7 +3853,7 @@ cargo xtask check-docs
 | 82.C2 | A mode that output cannot close, and a truthful footer | Done        |
 | 82.C3 | The other findings of the first branch review          | Done        |
 | 82.C4 | Links whose text only seems to be the address          | Done        |
-| 82.C5 | A configured shortcut adds to the default              | B.147       |
+| 82.C5 | A configured shortcut adds to the default              | Task 281    |
 | 82.C6 | The findings of the recheck                            | Done        |
 | 82.C7 | A tag on a blank part of a link                        | Done        |
 | 82.6  | Fuzz target (after Task 269, `R82.8`)                  | Done        |
@@ -4120,10 +4120,9 @@ cargo xtask check-docs
 
 #### 82.C5 — A configured shortcut adds to the default instead of replacing it
 
-- **Found:** writing the documentation in 82.7. **Not hints mode's:** every action does it. **Home: `FUTURE_PLANS.md`
-  B.147** (orchestrator, 2026-12-31), with the facts, the impact, the approach and how to verify it. The lead and the
-  orchestrator both recommend that a configured shortcut replaces the default, as a task of its own; the maintainer
-  decides. The user documentation of hints mode describes what happens today.
+- **Found:** writing the documentation in 82.7. **Not hints mode's:** every action did it. **Fixed by Task 281** (PR #800;
+  it was `FUTURE_PLANS.md` B.147), which also found that the Settings window showed a combination as bound when another
+  action had won it. The user documentation of hints mode says only what is true before and after that change.
 
 #### 82.C6 — The findings of the recheck
 

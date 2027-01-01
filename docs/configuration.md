@@ -235,9 +235,7 @@ To use another shortcut, bind the `enter_hints_mode` action:
 enter_hints_mode = "Ctrl+Alt+E"
 ```
 
-The default shortcut keeps working beside the one you add, as it does for every action. To give the
-default shortcut to something else, bind it to that other action. To turn it off, set
-`enter_hints_mode = "none"`; Hints Mode is then still in the command palette.
+To have no shortcut, set `enter_hints_mode = "none"`. Hints Mode is then still in the command palette.
 
 ## Turn ligatures on or off in one pane
 
