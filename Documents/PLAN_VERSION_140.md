@@ -6060,6 +6060,14 @@ check of 262.2, in the `chrome_gallery` example. It is as old as the gallery; no
   bars show is not tested.
 - **Not the product's widgets:** the tab bar's group chip is whole down to 310 and the Keybindings tab's
   shortcuts down to 370.
+- **The control column keeps its width while the preview gives way, and loses nothing by it.** The maintainer
+  accepted the preview and asked about this. Measured from 1100 points down to 200: every control is whole and
+  clear of the preview until the window is about as narrow as the column itself. The first thing cut is the
+  end of the `menu_corner_radius` label, at 300 in Modern and 315 in Retro, and it can be scrolled to.
+- **Why it does not shrink:** the sliders set the width, and egui gives a slider a fixed length (100 points),
+  whatever room there is. Laid out in 150 points the column stayed 275 wide in Modern and 293 in Retro.
+  Letting widgets fill the column would change nothing; only a shorter `slider_width` narrows it (50 points
+  of slider gave 50 points of column). Not done: it is a matter of taste, and waits for a ruling.
 - **Status: fixed in this task.**
 
 **`262.C8` — a focused pane's steady cursor still counts as blinking.** Found while testing `262.C5`:
