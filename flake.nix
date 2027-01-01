@@ -419,6 +419,8 @@
             # does read (the scripts under assets/, for one), and no hook can opt
             # out of it, while a path named on the command line ignores the
             # exclusions in `typos.toml`. The whole tree takes under a second.
+            # That includes untracked files git does not ignore, which CI never
+            # has: a misspelling in a stray local file also stops a commit.
             #
             # `package` is set because the dev shell puts it on PATH: left to the
             # hook bundle's default, `cargo xtask lint-typos` would run a

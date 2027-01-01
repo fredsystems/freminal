@@ -313,7 +313,9 @@ unknown token and passes it, though it catches the same word on its
 own. `typos` splits the identifier and catches the misspelling inside.
 It is a commit hook beside `codespell` and a CI step, and all three
 (the hook, the CI step and `cargo xtask lint-typos`) make the same run
-over the whole tree, with `typos.toml` as the only exclusion list. The
+over the whole tree, with `typos.toml` as the only exclusion list. (That
+includes your untracked files unless git ignores them, so a stray local
+file can stop a commit.) The
 step stays in this list because a checkout whose dev shell was last
 entered before the hook existed does not have it. Without step 4 a
 change could satisfy every mandatory check here and still fail CI,

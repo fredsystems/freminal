@@ -253,7 +253,7 @@ jobs:
       #
       # `cargo xtask lint-markdown`: the markdownlint hook above uses the shared
       # pre-commit-checks config, which turns MD033 and MD060 off. This is the
-      # only place `.markdownlint-cli2.yaml`, which leaves them on, is enforced.
+      # only CI step that uses `.markdownlint-cli2.yaml`, which leaves them on.
       - name: Run the other checks in devShell
         run: |
           nix develop --impure .#ci --command bash -e -c '

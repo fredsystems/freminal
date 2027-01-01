@@ -238,7 +238,7 @@ enum Command {
     /// Lightweight pre-commit check (test + machete)
     ///
     /// Runs only the checks that are NOT already covered by separate
-    /// pre-commit hooks (clippy, rustfmt, codespell, markdownlint, prettier).
+    /// pre-commit hooks (clippy, rustfmt, codespell, typos, markdownlint, prettier).
     /// Use this instead of `ci` in the pre-commit hook for faster commits.
     #[command(visible_alias = "pc")]
     Precommit,
@@ -1125,7 +1125,7 @@ fn test_default_features() -> Result<()> {
 /// Lightweight pre-commit check.
 ///
 /// The separate pre-commit hooks already cover clippy, rustfmt, codespell,
-/// markdownlint, and prettier.  This subcommand runs only the checks that
+/// typos, markdownlint, and prettier.  This subcommand runs only the checks that
 /// those hooks do NOT cover:
 ///
 /// 1. `changelog check` — the changelog sources and `CHANGELOG.md` (fast).
