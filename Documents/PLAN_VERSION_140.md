@@ -5944,6 +5944,25 @@ theme. Open the command palette once first: it is what the lists should look lik
 - **After:** Task 284, and 262.3, which edits `command_history.rs` too.
 - **Verified by:** each codepoint is in the bundled face alone; the search bar is no wider than before; a
   click and the keys do what they did.
+- **Status: built (2027-01-01); the hand checks below are the maintainer's.** Previous and next are
+  `ChevronLeft` and `ChevronRight`. Both close buttons are `card_close_button`: the cross of a tab, always shown,
+  which closes on a click whenever it appeared.
+- **The chrome theme is kept with the egui context** (`apply_chrome` stores it, `chrome_theme` reads it). The search
+  bar is drawn by the terminal widget, which knew no `GuiTheme`. The command history reads its shape there too,
+  and no longer takes it as an argument, so nothing is left for `app_impl.rs` to get wrong.
+- **Damage:** none new. The buttons are inside the rectangle the bar already reports, and a pointer on any of the
+  three still reports that a tooltip may reach outside it.
+- **Tests mutated:** 15 deliberate breakages. 13 were caught at first. The other two, a cross in the colour of the
+  window and the history button without its tooltip, led to stronger tests, which catch them.
+- **Hand checks**, in Modern and then in Retro:
+  1. Open search and type a word that is on the screen several times. _Fails if_ previous, next or close is an empty
+     box, a letter, or cannot be told from the bar; or if the left arrow does not go to the previous match and the
+     right arrow to the next. Another font or size than the text beside them is right.
+  2. Rest the pointer on each of the three. _Fails if_ no tooltip appears, or if a piece of one stays on the terminal
+     after the pointer has left.
+  3. Click the cross of the search bar, and that of the command history. _Fails if_ either stays open.
+  4. Make the window about 300 points wide and open the command history. _Fails if_ the cross is cut or is over the
+     title.
 
 #### 262.5 — The Presets list
 

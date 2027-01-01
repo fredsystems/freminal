@@ -17,12 +17,12 @@ use freminal_common::preset::Preset;
 use freminal_common::themes::CATPPUCCIN_MOCHA;
 
 use super::chrome_paint::surface::SOFT_ITEM_RADIUS;
-use super::chrome_style::{apply_chrome_spacing, build_visuals};
+use super::chrome_style::apply_chrome;
 use super::command_palette::listed_actions;
 use super::fonts::ChromeFonts;
 use super::live_window::{Live, PaintedText, Queued, Ran, open_unsettled, text, text_and_enter};
 use super::shell_history::SeededHistory;
-use super::test_support::tap;
+use super::test_support::{accessible_rect, tap};
 use super::window_overlay::{PaneSurface, window_layer};
 
 /// Text no window has room for.
@@ -85,10 +85,7 @@ fn dressed(mut live: Live, profile: StyleProfile, width: f32) -> Live {
     resize(&mut live, width);
     let _fonts = ChromeFonts::without_system_fonts(&live.ctx, None);
     let theme = profile.defaults();
-    live.ctx.global_style_mut(|style| {
-        style.visuals = build_visuals(&theme, &CATPPUCCIN_MOCHA, 1.0);
-        apply_chrome_spacing(style, &theme);
-    });
+    apply_chrome(&live.ctx, &theme, &CATPPUCCIN_MOCHA, 1.0);
     live.gui.gui_theme = theme;
     live
 }
@@ -552,6 +549,42 @@ fn name_of(node: &Node) -> Option<&str> {
     node.label().or_else(|| node.value())
 }
 
+/// The right edge of the history list.
+fn picker_right(live: &Live) -> f32 {
+    Picker::History.rect(live).right()
+}
+
+#[test]
+fn the_history_lists_close_button_closes_it_and_is_at_its_right_edge() {
+    for profile in PROFILES {
+        let mut live = opened(Picker::History, profile, 800.0);
+        live.ctx.enable_accesskit();
+        let shown = live.settle();
+        let tree = shown.accessibility.as_ref().expect("a tree");
+        let button = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Close command history"));
+        let place = button.and_then(|(_, node)| accessible_rect(node));
+        let place = place.expect("a button");
+        let right = picker_right(&live);
+        assert!(
+            (right - 12.0..right).contains(&place.right()),
+            "{profile:?} {place:?}"
+        );
+
+        let at = place.center();
+        let tip = tooltip(&mut live, at, "Close (Esc)");
+        assert_eq!(tip.len(), 1, "{profile:?}: {tip:?}");
+        live.click(at);
+        let pane = live.focused();
+        assert!(
+            !live.pane(pane).view_state.command_history.is_open,
+            "{profile:?}"
+        );
+    }
+}
+
 #[test]
 fn the_history_lists_title_comes_before_its_close_button() {
     for profile in PROFILES {
@@ -571,17 +604,17 @@ fn the_history_lists_title_comes_before_its_close_button() {
                 .collect();
             let expected = [
                 (Role::Label, Some("Command history")),
-                (Role::Button, Some("X")),
+                (Role::Button, Some("Close command history")),
             ];
             assert_eq!(heading, expected, "{profile:?} at {width}");
             let close = read[1];
             assert!(close.supports_action(Action::Click) && !close.is_disabled());
 
-            let place = |label: &str| {
-                let text = shown.painted.iter().find(|text| text.text == label);
-                text.expect("it is drawn").rect
-            };
-            assert!(place("Command history").right() < place("X").left());
+            let title = label_of(&shown, "Command history").rect;
+            let button = accessible_rect(close).expect("the button has a place");
+            assert!(title.right() < button.left(), "{profile:?} at {width}");
+            let window = picker_right(&live);
+            assert!(button.right() < window, "{profile:?} at {width}");
         }
     }
 }

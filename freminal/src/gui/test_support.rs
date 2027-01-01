@@ -117,6 +117,17 @@ impl super::viewport_effects::FramelessHost for RecordingSink {
     }
 }
 
+/// Where assistive technology is told `node` is, in points at a scale of 1.
+pub(super) fn accessible_rect(node: &egui::accesskit::Node) -> Option<egui::Rect> {
+    use conv2::ConvUtil as _;
+    let bounds = node.bounds()?;
+    let at = |x: f64, y: f64| Some(egui::pos2(x.approx_as().ok()?, y.approx_as().ok()?));
+    Some(egui::Rect::from_min_max(
+        at(bounds.x0, bounds.y0)?,
+        at(bounds.x1, bounds.y1)?,
+    ))
+}
+
 /// The natural column spans for `chars`, as the snapshot's `visible_widths`
 /// would carry them for plain content: 0 at `NewLine`, otherwise the
 /// character's own width (2 for wide characters, 1 for the rest).

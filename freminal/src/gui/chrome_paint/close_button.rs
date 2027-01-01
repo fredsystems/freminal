@@ -258,6 +258,39 @@ pub(in crate::gui) fn close_button(
     }
 }
 
+/// Draw the close button of something that floats over the terminal and always
+/// shows the button. A click on it closes, whenever the button appeared: there
+/// is no item under it that the press could have been meant for.
+pub(in crate::gui) fn card_close_button(
+    ui: &mut egui::Ui,
+    shape: ChromeShape,
+    name: &str,
+) -> egui::Response {
+    let visuals = ui.visuals();
+    let ink = CloseInk {
+        text: visuals.text_color(),
+        under: visuals.window_fill,
+    };
+    close_button(ui, shape, Reveal::Shown, ink, name).0
+}
+
+/// The room to keep for a [`close_button`] of `shape`: its width, or up to a
+/// point and a half more where egui rounds the padding beside a border down.
+pub(in crate::gui) fn close_button_width(ui: &egui::Ui, shape: ChromeShape) -> f32 {
+    match shape {
+        ChromeShape::Soft => HIT_WIDTH,
+        ChromeShape::Hard => {
+            let icon = egui::WidgetText::from(ChromeIcon::Close.rich_text()).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Button,
+            );
+            2.0_f32.mul_add(ui.spacing().button_padding.x, icon.size().x)
+        }
+    }
+}
+
 /// How many close buttons `ctx` remembers as drawn.
 #[cfg(test)]
 pub(in crate::gui) fn remembered(ctx: &egui::Context) -> usize {
@@ -270,7 +303,13 @@ pub(in crate::gui) fn remembered(ctx: &egui::Context) -> usize {
 #[cfg(test)]
 mod tests {
     use super::super::surface::{ChromeShape, SOFT_ITEM_MARGIN_Y};
-    use super::{CloseDrawn, CloseInk, CloseMark, HIT_OVERHANG_Y, Reveal, close_button};
+    use super::{
+        CloseDrawn, CloseInk, CloseMark, HIT_OVERHANG_Y, Reveal, card_close_button, close_button,
+        close_button_width,
+    };
+    use crate::gui::chrome_style::apply_chrome;
+    use freminal_common::gui_theme::StyleProfile;
+    use freminal_common::themes::{CATPPUCCIN_MOCHA, contrast_ratio};
 
     #[test]
     fn the_close_mark_is_whole_pixel_lines_about_the_slots_centre_at_every_scale_factor() {
@@ -392,6 +431,60 @@ mod tests {
         let (released, acts_as) = button_frame(&ctx, Reveal::Shown, vec![press(at, false)]);
         assert!(released.clicked());
         assert_eq!(acts_as, Reveal::Shown);
+    }
+
+    /// The colours a cross is drawn in, as lines or as a text.
+    fn cross_inks(shape: &egui::Shape, inks: &mut Vec<egui::Color32>) {
+        match shape {
+            egui::Shape::LineSegment { stroke, .. } => inks.push(stroke.color),
+            egui::Shape::Text(text) => inks.push(
+                text.override_text_color
+                    .or_else(|| {
+                        text.galley
+                            .job
+                            .sections
+                            .first()
+                            .map(|first| first.format.color)
+                    })
+                    .filter(|&color| color != egui::Color32::PLACEHOLDER)
+                    .unwrap_or(text.fallback_color),
+            ),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| cross_inks(shape, inks)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_button_takes_the_room_kept_for_it_and_can_be_seen_on_a_card() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let ctx = egui::Context::default();
+            let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+            let theme = profile.defaults();
+            apply_chrome(&ctx, &theme, &CATPPUCCIN_MOCHA, 0.3);
+            let shape = ChromeShape::of(profile);
+            let mut button = None;
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let said = close_button_width(ui, shape);
+                button = Some((said, card_close_button(ui, shape, "Close").rect.width()));
+            });
+            let mut inks = Vec::new();
+            for clipped in &output.shapes {
+                cross_inks(&clipped.shape, &mut inks);
+            }
+            output.drop_without_applying_deltas();
+            assert!(!inks.is_empty(), "{profile:?}: the cross is drawn");
+            let fill = ctx.global_style().visuals.window_fill;
+            for ink in inks {
+                let contrast =
+                    contrast_ratio((ink.r(), ink.g(), ink.b()), (fill.r(), fill.g(), fill.b()));
+                assert!(contrast > 3.0, "{profile:?}: {contrast}");
+            }
+            let (said, is) = button.expect("the frame ran");
+            assert!(
+                (0.0..=1.5).contains(&(said - is)),
+                "{profile:?}: {said} {is}"
+            );
+        }
     }
 
     #[test]

@@ -348,6 +348,38 @@ pub fn build_visuals(
     visuals
 }
 
+/// Dress `ctx` in `gui_theme` and the colours of `palette`: what every window
+/// of the app does before it draws its chrome.
+///
+/// It also keeps `gui_theme` with the context, for [`chrome_theme`]: some of it
+/// has no place in egui's `Style`.
+pub fn apply_chrome(
+    ctx: &egui::Context,
+    gui_theme: &GuiTheme,
+    palette: &ThemePalette,
+    bg_opacity: f32,
+) {
+    let visuals = build_visuals(gui_theme, palette, bg_opacity);
+    ctx.global_style_mut(|style| {
+        style.visuals = visuals;
+        apply_chrome_spacing(style, gui_theme);
+    });
+    ctx.data_mut(|data| data.insert_temp(chrome_theme_key(), *gui_theme));
+}
+
+/// The [`GuiTheme`] `ctx` was last dressed in by [`apply_chrome`], or the
+/// default one before that.
+#[must_use]
+pub fn chrome_theme(ctx: &egui::Context) -> GuiTheme {
+    ctx.data(|data| data.get_temp(chrome_theme_key()))
+        .unwrap_or_default()
+}
+
+/// Where a context keeps its [`GuiTheme`].
+fn chrome_theme_key() -> egui::Id {
+    egui::Id::NULL.with("chrome_theme")
+}
+
 /// Apply the chrome [`GuiTheme`] padding to an egui `Style`'s `Spacing`, and
 /// its typeface to the style's text.
 ///
@@ -874,6 +906,29 @@ mod tests {
                 };
                 assert_eq!(&id.family, expected, "{profile:?} {text_style:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_context_remembers_the_theme_it_was_last_dressed_in() {
+        let ctx = egui::Context::default();
+        assert_eq!(chrome_theme(&ctx), GuiTheme::default());
+        for profile in [StyleProfile::Retro, StyleProfile::Modern] {
+            let theme = profile.defaults();
+            apply_chrome(
+                &ctx,
+                &theme,
+                &freminal_common::themes::CATPPUCCIN_MOCHA,
+                1.0,
+            );
+            assert_eq!(chrome_theme(&ctx), theme);
+            let style = ctx.global_style();
+            let (x, y) = theme.button_padding;
+            assert_eq!(style.spacing.button_padding, egui::vec2(x, y));
+            assert_eq!(
+                style.visuals,
+                build_visuals(&theme, &freminal_common::themes::CATPPUCCIN_MOCHA, 1.0)
+            );
         }
     }
 

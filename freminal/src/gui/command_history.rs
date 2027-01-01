@@ -50,7 +50,9 @@ use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId
 use freminal_terminal_emulator::io::InputEvent;
 use tracing::{debug, error, warn};
 
+use super::chrome_paint::close_button::{card_close_button, close_button_width};
 use super::chrome_paint::surface::ChromeShape;
+use super::chrome_style::chrome_theme;
 use super::panes::{Pane, PaneId, PaneInputGate};
 use super::select_list::{
     ItemRows, ListInput, ListItem, ListOutcome, ListWindow, RowKey, RowLimit, area_size,
@@ -303,7 +305,6 @@ pub fn submit_command_text(pane: &mut Pane, text: &str) -> CommandSubmit {
 /// or menu over it. A palette that leaves it still answers the pointer.
 pub(super) fn show_command_history_palette(
     ui: &Ui,
-    shape: ChromeShape,
     state: &mut CommandHistoryState,
     terminal_rect: Rect,
     pane_id: PaneId,
@@ -311,6 +312,7 @@ pub(super) fn show_command_history_palette(
     history: HistorySources<'_>,
 ) -> PaletteAction {
     let merged = merge_entries(history.seed, history.recent, history.texts);
+    let shape = ChromeShape::of(chrome_theme(ui.ctx()).profile);
 
     let frame = Frame::popup(ui.style()).inner_margin(egui::Margin::same(8));
     let widths = 420.0..=720.0;
@@ -336,17 +338,12 @@ pub(super) fn show_command_history_palette(
 
                 // ── Title row ────────────────────────────────────
                 ui.horizontal(|ui| {
-                    let close = egui::WidgetText::from("X").into_galley(
-                        ui,
-                        Some(egui::TextWrapMode::Extend),
-                        f32::INFINITY,
-                        egui::TextStyle::Button,
-                    );
-                    let close = 2.0_f32.mul_add(ui.spacing().button_padding.x, close.size().x);
+                    let close = close_button_width(ui, shape);
                     let room = ui.available_width() - close - ui.spacing().item_spacing.x;
                     label_within(ui, LIST.title, room);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("X").on_hover_text("Close (Esc)").clicked() {
+                        let close = card_close_button(ui, shape, "Close command history");
+                        if close.on_hover_text("Close (Esc)").clicked() {
                             action = PaletteAction::Close;
                         }
                     });
@@ -853,13 +850,7 @@ mod tests {
                 {
                     let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
                     actions.push(show_command_history_palette(
-                        ui,
-                        ChromeShape::Soft,
-                        state,
-                        rect,
-                        pane,
-                        input,
-                        history,
+                        ui, state, rect, pane, input, history,
                     ));
                 }
             });
@@ -950,7 +941,6 @@ mod tests {
             let output = self.ctx.run_ui(raw_input, |ui| {
                 action = show_command_history_palette(
                     ui,
-                    ChromeShape::Soft,
                     &mut self.state,
                     screen,
                     PaneId::first(),

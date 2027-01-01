@@ -33,7 +33,6 @@ use super::app_impl::TabBarVisibility;
 use super::chrome_damage::{
     MenuDropdown, PasswordIndicator, TabBarDragState, TabBarPopup, TabBarSample,
 };
-use super::chrome_paint::surface::ChromeShape;
 use super::command_history::{
     HistorySources, PaletteAction, show_command_history_palette, submit_command_text,
 };
@@ -927,7 +926,6 @@ fn draw_panes(
         if pane.view_state.command_history.is_open {
             draw_history_list(
                 ui,
-                ChromeShape::of(gui.gui_theme.profile),
                 pane,
                 rect,
                 keyboard.input_of(id, PaneSurface::CommandHistory),
@@ -939,13 +937,7 @@ fn draw_panes(
 }
 
 /// The history list of `pane`, and what was chosen from it.
-fn draw_history_list(
-    ui: &egui::Ui,
-    shape: ChromeShape,
-    pane: &mut Pane,
-    rect: Rect,
-    input: ListInput,
-) {
+fn draw_history_list(ui: &egui::Ui, pane: &mut Pane, rect: Rect, input: ListInput) {
     let mut seed = vec!["ls".to_owned()];
     seed.extend(pane.history_seed.load().entries.iter().cloned());
     let (recent, texts) = (
@@ -954,7 +946,6 @@ fn draw_history_list(
     );
     let action = show_command_history_palette(
         ui,
-        shape,
         &mut pane.view_state.command_history,
         rect,
         pane.id,

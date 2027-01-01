@@ -25,7 +25,6 @@ use super::chrome_paint::pane_border::{
     KeyboardAudience, PaneBorderInk, below_title_bar, broadcast_label,
 };
 use super::chrome_paint::pane_title_bar::{PaneStanding, title_bar};
-use super::chrome_paint::surface::ChromeShape;
 use super::effective_theme::EffectiveTheme;
 use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
@@ -2283,16 +2282,12 @@ impl FreminalGui {
             // in the picker repaints the settings window live, instead of
             // staying on the committed theme until Apply + re-open.
             let theme = self.settings_modal.draft_active_theme(os_scheme);
-            let visuals = crate::gui::chrome_style::build_visuals(
+            crate::gui::chrome_style::apply_chrome(
+                ctx,
                 &self.gui_theme,
                 &theme,
                 self.config.ui.background_opacity,
             );
-            let gui_theme = self.gui_theme;
-            ctx.global_style_mut(|style| {
-                style.visuals = visuals;
-                crate::gui::chrome_style::apply_chrome_spacing(style, &gui_theme);
-            });
 
             // Sync discovered layout list into the modal each frame so the
             // Startup tab always shows fresh data.
@@ -4052,7 +4047,6 @@ impl FreminalGui {
                     };
                     let action = crate::gui::command_history::show_command_history_palette(
                         ui,
-                        ChromeShape::of(self.gui_theme.profile),
                         &mut pane.view_state.command_history,
                         content_rect,
                         pane_id,
