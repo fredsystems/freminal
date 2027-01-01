@@ -1,7 +1,7 @@
 kind = "changed"
 area = "ui"
-summary = "The prompt shown while files are held over a pane follows the theme and leaves the terminal visible behind it."
+summary = "The size shown while resizing and the prompt for dropped files follow the theme."
 details = """
-"Drop files here" is now on a solid card, and the terminal is only lightly dimmed. Before, it was white text over a dark
-overlay, whatever the theme.
+Both are now on a solid card in the theme's colors and the interface font. Before, they were white text on a black box
+and on a dark overlay, whatever the theme. The terminal is only lightly dimmed behind "Drop files here".
 """

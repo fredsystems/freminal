@@ -5770,6 +5770,15 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **`R262.7` (maintainer, 2027-01-01) — the live re-facing stays** (answers `Q262.1`). A drafted font
   previews everywhere, the Settings window included. It already behaves that way, and the maintainer
   likes it. Nothing changes.
+- **`R262.8` (orchestrator, 2027-01-01) — the readout's card is accepted at its measured cost** (answers
+  `Q262.2`): `dragging` -11%, `fading` -48%, `steady` +40%. That +40% is 0.97 µs, 0.006% of a 16.7 ms frame:
+  a percentage of a microsecond is not a cost. The frames that do the most work, a changing size and the
+  fade, became cheaper. `steady` is the cheapest of the three even so; it is a drag that has not crossed a
+  cell, and the readout while it lingers. The shadow stays: without it `steady` is still 15% up, and a card
+  like the rest of the chrome is the point of the task. The accessibility node is required.
+- **`R262.9` (orchestrator, 2027-01-01) — `262.C5` is fixed here**, with leave to change `app_impl.rs` for
+  that alone: damage when the prompt appears, goes or moves, classified first and not presented in full
+  without a reason. `262.C6` is not fixed here; it goes to `FUTURE_PLANS.md` C.4.
 
 ### Task 262 breakdown (2026-12-31)
 
@@ -5801,16 +5810,17 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
   whose readout half 96.4 already fixed and whose `pty.rs` half is outside this task.
 - **Verified by:** contrast tests; the fade reaches zero; the shown size is still never under two columns; the
   readout's cost per frame against the box it replaces.
-- **Status: the overlay is done (2027-01-01); the readout waits on `Q262.2`.**
+- **Status: done (2027-01-01).**
 - **Built:** `card_label` in `chrome_paint/card_label.rs` is the one painter. `drop_prompt.rs` uses it over
-  a scrim of the theme's background at 40%. The scrim, the card and its shadow stay inside the pane.
+  a scrim of the theme's background at 40%, and `size_readout.rs` uses it for the readout, which closes
+  `261.C5`. The scrim, the card and its shadow stay inside the pane.
 - **Contrast of the text on the card:** at least 4.5:1 in all 27 themes, the same in both profiles. Lowest:
   `solarized-light` 4.99, `everforest-light` 5.18, `solarized-dark` 5.61, `ayu-light` 5.99. Straight on a
   scrim those first three would need 96, 94 and 93% opacity; a test holds that too.
 - **Damage:** nothing changes. Every frame with the readout on screen, and the one that removes it, is
   already presented in full, so the card's shadow is covered. The overlay has a gap of its own (`262.C5`).
 
-**Open (`Q262.2`): the readout's card costs more than 2% over the box while the size stands still.** The
+**The readout's cost (`Q262.2`, answered by `R262.8`): more than 2% over the box while the size stands still.** The
 new benchmark `size_readout_bench` times a whole frame that holds only the readout (an empty one is
 1.6 µs). Medians of five interleaved passes on a quiet machine, two for the last column:
 
@@ -5824,7 +5834,7 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
   and as the readout does while it lingers.
 - The rise is the shadow, the border and the accessibility node. Without all three the card costs what the
   box did (2.47 µs), so no trimming that keeps them gets under 2%.
-- It is 1 µs of a 16.7 ms frame, 0.006%. **Recommendation: accept it as it is.**
+- It is 1 µs of a 16.7 ms frame, 0.006%. Accepted.
 
 **Hand checks for 262.2.** Each line says what a failure looks like.
 
@@ -5838,7 +5848,7 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
    Repeat on macOS, or under X11 with `env -u WAYLAND_DISPLAY freminal`, once those are fixed: split the
    tab, hold a file over one pane. **Fails if** the prompt is not centred in that pane, if it touches the
    other pane, or if it stays after the file is dragged away.
-3. _The readout_ (once `Q262.2` is answered). Drag a window edge slowly, then quickly, over a screen full
+3. _The readout._ Drag a window edge slowly, then quickly, over a screen full
    of bright text. **Fails if** the numbers jump sideways as they change, lag behind the edge, or leave any
    trace of the card or its shadow behind, above all below and to the right of it.
 4. _The fade._ Let go and watch: it holds for about 0.65 s, then fades for 0.25 s. **Fails if** it blinks
