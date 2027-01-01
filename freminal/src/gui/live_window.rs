@@ -257,6 +257,8 @@ pub(super) struct Ran {
     pub(super) texts: Vec<(String, Pos2)>,
     /// The same texts and those out of view, with what can be seen of each.
     pub(super) painted: Vec<PaintedText>,
+    /// Every rectangle painted, but for shadows.
+    pub(super) rects: Vec<Rect>,
     /// The addresses a pane asked to have opened. Nothing opens them here.
     pub(super) opened: Vec<String>,
     /// What was put on the clipboard, which is egui's output only.
@@ -555,6 +557,7 @@ impl Live {
             consent,
             texts: seen.texts,
             painted: seen.painted,
+            rects: seen.rects,
             opened: std::mem::take(&mut *self.opened.borrow_mut()),
             copied: seen.copied,
             cursor: seen.cursor,
@@ -709,6 +712,23 @@ fn draw_bars(
     (menu, popup, drag)
 }
 
+/// Every rectangle a frame painted but shadows, those inside a group of shapes
+/// too.
+fn painted_rects(output: &egui::FullOutput) -> Vec<Rect> {
+    fn collect(shape: &egui::Shape, rects: &mut Vec<Rect>) {
+        match shape {
+            egui::Shape::Rect(shape) if shape.blur_width <= 0.0 => rects.push(shape.rect),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, rects)),
+            _ => {}
+        }
+    }
+    let mut rects = Vec::new();
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut rects);
+    }
+    rects
+}
+
 /// Every text a frame painted, on a screen of `screen`.
 fn painted_texts(output: &mut egui::FullOutput, screen: Rect) -> Vec<PaintedText> {
     std::mem::take(&mut output.shapes)
@@ -759,11 +779,13 @@ fn apply_after_panels(
 struct Seen {
     texts: Vec<(String, Pos2)>,
     painted: Vec<PaintedText>,
+    rects: Vec<Rect>,
     copied: Vec<String>,
     cursor: egui::CursorIcon,
 }
 
 fn seen_in(output: &mut egui::FullOutput, screen: Rect) -> Seen {
+    let rects = painted_rects(output);
     let painted = painted_texts(output, screen);
     Seen {
         copied: copied_texts(output),
@@ -774,6 +796,7 @@ fn seen_in(output: &mut egui::FullOutput, screen: Rect) -> Seen {
             .map(|text| (text.text.clone(), text.rect.center()))
             .collect(),
         painted,
+        rects,
     }
 }
 

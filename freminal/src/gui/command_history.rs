@@ -45,15 +45,15 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 
 use crossbeam_channel::Sender;
-use egui::{self, Align2, Area, Frame, Order, Pos2, Rect, Ui};
+use egui::{self, Area, Frame, Order, Pos2, Rect, Ui};
 use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId, CommandStatus};
 use freminal_terminal_emulator::io::InputEvent;
 use tracing::{debug, error, warn};
 
 use super::panes::{Pane, PaneId, PaneInputGate};
 use super::select_list::{
-    ListInput, ListItem, ListOutcome, ListWindow, RowKey, RowLimit, area_size, redraw_if_resized,
-    set_list_width, show_list_content,
+    ListInput, ListItem, ListOutcome, ListWindow, RowKey, RowLimit, area_size, label_within,
+    list_left, redraw_if_resized, set_list_width, show_list_content,
 };
 use super::view_state::CommandHistoryState;
 use super::window_overlay::PaneSurface;
@@ -310,7 +310,14 @@ pub fn show_command_history_palette(
 ) -> PaletteAction {
     let merged = merge_entries(history.seed, history.recent, history.texts);
 
-    let anchor_pos = Pos2::new(terminal_rect.center().x, terminal_rect.top() + 24.0);
+    let frame = Frame::popup(ui.style()).inner_margin(egui::Margin::same(8));
+    let widths = 420.0..=720.0;
+    // Placed by its left edge: egui would centre the list, and keep it inside
+    // the window, by the width it had in the last frame.
+    let left = list_left(ui.ctx(), &frame, *widths.end(), terminal_rect.center().x);
+    let anchor_pos = Pos2::new(left, terminal_rect.top() + 24.0);
+    let window = ui.ctx().content_rect();
+    let any_width = window.expand2(egui::vec2(window.width() + widths.end(), 0.0));
 
     let mut action = PaletteAction::None;
 
@@ -318,24 +325,28 @@ pub fn show_command_history_palette(
     let before = area_size(ui.ctx(), area);
     Area::new(area)
         .order(Order::Foreground)
-        .pivot(Align2::CENTER_TOP)
         .fixed_pos(anchor_pos)
+        .constrain_to(any_width)
         .interactable(true)
         .show(ui.ctx(), |ui| {
-            let frame = Frame::popup(ui.style()).inner_margin(egui::Margin::same(8));
             frame.show(ui, |ui| {
-                set_list_width(ui, &frame, 420.0..=720.0);
+                set_list_width(ui, &frame, widths);
 
                 // ── Title row ────────────────────────────────────
                 ui.horizontal(|ui| {
-                    // The button first, so that the title is what gives way.
+                    let close = egui::WidgetText::from("X").into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Extend),
+                        f32::INFINITY,
+                        egui::TextStyle::Button,
+                    );
+                    let close = 2.0_f32.mul_add(ui.spacing().button_padding.x, close.size().x);
+                    let room = ui.available_width() - close - ui.spacing().item_spacing.x;
+                    label_within(ui, LIST.title, room);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("X").on_hover_text("Close (Esc)").clicked() {
                             action = PaletteAction::Close;
                         }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(LIST.title).truncate());
-                        });
                     });
                 });
 

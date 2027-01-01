@@ -505,6 +505,16 @@ fn room_for(ctx: &egui::Context, frame: &Frame) -> f32 {
     (ctx.content_rect().width() - frame.total_margin().sum().x).max(0.0)
 }
 
+/// Where the left edge of a list in `frame` is, if the list is at most `widest`
+/// wide and is centred on `middle` as far as the terminal window allows.
+pub(super) fn list_left(ctx: &egui::Context, frame: &Frame, widest: f32, middle: f32) -> f32 {
+    let window = ctx.content_rect();
+    let width = widest.min(room_for(ctx, frame)) + frame.total_margin().sum().x;
+    (middle - width / 2.0)
+        .min(window.right() - width)
+        .max(window.left())
+}
+
 /// Make `ui`, which is inside `frame`, as wide as `widths` allows, or only as
 /// wide as the terminal window has room for if that is less.
 ///

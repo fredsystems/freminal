@@ -152,6 +152,17 @@ fn assert_fits(picker: Picker, live: &Live, shown: &Ran, case: &str) {
         screen.contains(rect.left()) && screen.contains(rect.right()),
         "{case}: {picker:?} is at {rect:?}"
     );
+    // egui places a picker before it knows its size, and remembers a place
+    // worked out afterwards, which is not always where it was painted.
+    let frame = shown.rects.iter().find(|painted| {
+        let apart = (painted.size() - rect.size()).abs();
+        apart.max_elem() <= 2.5 && painted.expand(5.0).intersects(rect)
+    });
+    let frame = frame.unwrap_or_else(|| panic!("{case}: {picker:?} has no frame"));
+    assert!(
+        screen.expand(0.5).contains(frame.left()) && screen.expand(0.5).contains(frame.right()),
+        "{case}: {picker:?} is painted at {frame:?}"
+    );
     for text in texts_of(picker, live, shown) {
         let seen = text.clip.x_range().expand(0.5);
         assert!(
@@ -165,9 +176,7 @@ fn assert_fits(picker: Picker, live: &Live, shown: &Ran, case: &str) {
 fn a_picker_is_never_wider_than_its_window_and_slices_nothing() {
     for picker in Picker::ALL {
         for profile in PROFILES {
-            for width in [
-                140.0, 200.0, 300.0, 400.0, 500.0, 560.0, 580.0, 720.0, 1200.0,
-            ] {
+            for width in [100.0, 140.0, 300.0, 500.0, 570.0, 720.0, 1200.0] {
                 let mut live = dressed(Live::new(1), profile, width);
                 list(&mut live, "work", "zsh");
                 list(&mut live, LONG, LONG);
@@ -363,8 +372,8 @@ fn an_action_whose_label_is_cut_short_can_still_be_chosen() {
 fn a_picker_stays_inside_a_window_while_it_is_made_narrower() {
     for picker in Picker::ALL {
         for profile in PROFILES {
-            let mut live = opened(picker, profile, 700.0);
-            for step in (14_u16..70).rev() {
+            let mut live = opened(picker, profile, 800.0);
+            for step in (14_u16..80).rev() {
                 resize(&mut live, f32::from(step) * 10.0);
                 let shown = live.frame(Vec::new());
                 assert_fits(picker, &live, &shown, &format!("{profile:?} drag"));
@@ -424,4 +433,34 @@ fn a_cut_shortcut_says_all_of_itself_under_the_pointer() {
         let selected = live.ctx.global_style().visuals.selection.stroke.color;
         assert_ne!(whole.color, selected, "{profile:?}");
     }
+}
+
+#[test]
+fn the_history_list_of_a_split_stays_inside_a_window_while_it_is_resized() {
+    for side in [KeyAction::FocusPaneLeft, KeyAction::FocusPaneRight] {
+        let mut live = dressed(Live::split(), StyleProfile::Modern, 800.0);
+        live.win.pending_focus_direction = Some(side);
+        live.settle();
+        open_unsettled(&mut live, KeyAction::ShowCommandHistory);
+        live.settle();
+        for step in (14_u16..80).rev().chain(14..80) {
+            resize(&mut live, f32::from(step) * 10.0);
+            let shown = live.frame(Vec::new());
+            assert_fits(Picker::History, &live, &shown, &format!("{side:?} drag"));
+        }
+    }
+}
+
+/// Assistive technology reads them in the order they are added.
+#[test]
+fn the_history_lists_title_comes_before_its_close_button() {
+    let mut live = opened(Picker::History, StyleProfile::Modern, 100.0);
+    let shown = live.settle();
+    let at = |label: &str| {
+        let text = shown.painted.iter().position(|text| text.text == label);
+        text.expect("it is drawn")
+    };
+    let (title, close) = (at("Command history"), at("X"));
+    assert!(title < close);
+    assert!(shown.painted[title].rect.right() < shown.painted[close].rect.left());
 }

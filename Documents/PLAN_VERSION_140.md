@@ -11784,7 +11784,7 @@ the figures are Modern / Retro.
   wider, by 8 to 17 pt at every width tried from 140 to 1200. The description is now left out when not even its "…" fits.
 - **A resize left the list off centre.** egui places a centred window by the size it had in the last frame, and asks for
   no further frame. After a window went from 1200 to 300 pt, the list began 141 pt outside it until something else drew a
-  frame. The list is now centred by the width it is about to have, so it is inside the window in every frame of a drag.
+  frame. Every list is now placed by the width it is about to have, so it is inside the window in every frame of a drag.
   Its height is still one frame late, so a picker asks for one more frame when its size changes.
 - **Rounding can change a list's size for ever.** At a scale of 2.6 and 578 pixels, the history list's width goes back and
   forth by half a point. The first form of that request allowed one pixel, less than that, and so drew without end. It
@@ -11807,16 +11807,19 @@ an ordinary egui repaint request, made only when the picker's size changed.
 
 ### Task 293 subtasks
 
-- **293.1 — Measure, and write the tests.** **Done** (2027-01-01). Eleven tests in `picker_width_tests.rs`. On the old code
-  eight fail. The three that pass there pin what must not change: the full width in a wide window, the palette driven
+- **293.1 — Measure, and write the tests.** **Done** (2027-01-01). Thirteen tests in `picker_width_tests.rs`. On the old code
+  ten fail. The three that pass there pin what must not change: the full width in a wide window, the palette driven
   from the keyboard at 140, 200 and 400 pt, and a picker coming to rest at every scale.
-- **293.2 — Follow the window's width.** **Done** (2027-01-01): `set_list_width`, `label_within` and `redraw_if_resized`
-  in `select_list.rs`. Undoing the centring, the one-point allowance or the tooltip's own colour fails a test each.
+- **293.2 — Follow the window's width.** **Done** (2027-01-01): `set_list_width`, `list_left`, `label_within` and
+  `redraw_if_resized` in `select_list.rs`. Undoing the centring, the history list's placing, the one-point allowance or the tooltip's own colour fails
+  a test each.
 - **293.3 — Branch review.** **Done** (2027-01-01): one blocking finding, six others and three nits. Fixed: the endless
   drawing above; the list hanging outside the window during a drag; a cut shortcut's tooltip, which was unreadable on the
   selected row; the history list's title, which kept it wider than a window of 100 pt; a changelog that described faults
   in features not yet released; wrong test claims here; hands-on step 2, which could not fail; a test that overlooked text
-  far outside the list. Scheduled: `293.C2` and `293.C3`.
+  far outside the list. Scheduled: `293.C2` and `293.C3`. A second pass found that the history list still hung outside
+  during a drag, and that the test compared the place egui remembers, not the one painted. Both are fixed, and the
+  history list's title is again added before its "X", the order assistive technology reads them in.
 
 ### Task 293 hands-on steps
 
