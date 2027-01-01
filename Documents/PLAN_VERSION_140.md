@@ -124,6 +124,7 @@ in this version is withheld pending the maintainer's approval.
 | 287 | A Commit Hook for the Spelling Gate  | Small  | Complete      | None (from 285)       |
 | 288 | The Markdown Gate CI Does Not Run    | Small  | Complete      | None (from 287)       |
 | 289 | Bounds on Reported Directories       | Small  | Complete      | None (from Task 276)  |
+| 292 | Repeated Toasts Are Shown Once       | Small  | In progress   | None (maintainer)     |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -11037,6 +11038,131 @@ check on the marker's `aid`. An input may be 32 KiB, so a path over the limit fi
 
 The other program-supplied string in a command block, the marker's `aid`, is one copy per block but already limited to
 128 bytes (`MAX_FTCS_AID_LEN`), so it is bounded.
+
+---
+
+## Task 292 — A Toast That Is Already Showing Is Not Shown Twice
+
+**In v0.14.0** (2027-01-01). The maintainer saw duplicate "Clipboard updated" toasts when opencode copies a selection on
+its own. One copy there is three OSC 52 writes, as a recording of the session shows:
+
+```text
+ESC ] 52 ; c ; dGVzdGluZyBvdXQ= ST
+ESC ] 52 ; p ; dGVzdGluZyBvdXQ= ST
+ESC ] 52 ; c ; dGVzdGluZyBvdXQ= ST
+```
+
+Each write raised its own toast. The toast stack now notices a toast that is already showing, restarts its lifetime and
+makes it the newest.
+
+### Task 292 corrections to the starting facts
+
+- **The recording proves what the application sent, not which freminal code ran.** It holds the bytes from the program. It
+  says nothing about which toasts were raised or drawn.
+- **"Copied to clipboard" never comes from OSC 52.** The task was handed over with the claim that it does. That text is
+  freminal's own copy notice (a selection copied by the user). An OSC 52 write says "Clipboard updated", which is what the
+  maintainer confirmed having seen.
+
+### Task 292: what each write does
+
+The `c` writes set the clipboard and the `p` write sets PRIMARY, where the platform has one. One policy,
+`allow_clipboard_write` (default: the active pane of the focused window), covers both. A write that is refused, or that
+names only selections the platform lacks, raises no toast.
+
+The toast carries only the number of bytes, so the `c` and `p` toasts read exactly the same: "An application copied 11
+bytes to the clipboard." For a `p` write that text is inaccurate, and was before this task. All three toasts are therefore
+one toast now, and the merge hides nothing they said. The wording is `292.C1`.
+
+### Task 292: a count that is not fully explained
+
+The maintainer runs Wayland under Hyprland, which offers PRIMARY, so the code predicts **three** toasts for one copy.
+**Two** were reported. This was not resolved. Candidates, none of them confirmed:
+
+- identical wording makes two of the three look like one event;
+- one toast was evicted from the stack, or overlapped another;
+- the PRIMARY write did not reach the backend, so it raised nothing.
+
+The end-to-end test shows that three toasts are raised when both selections are available, and that one is shown. It does
+not show what happened in the reported session.
+
+### Task 292 rulings
+
+- **`R292.1`** (maintainer) Coalesce in the toast stack, for every toast, not only for OSC 52. Two toasts are the same when
+  their kind, title, detail and whole placement are equal, the origin pane included. Keyed toasts stay out: an OSC 99
+  notification belongs to the program that sent it, and has its own replace.
+- **`R292.2`** (maintainer) OSC 52 toasts and `NotificationRequest` carry the pane they came from. Without it, the same words
+  from two panes would merge and one pane would go unheard.
+- **`R292.3`** (maintainer) OSC 52 toasts stay centered in the window. The origin gives them an identity and does not move
+  them.
+- **`R292.4`** (task lead) A repeated toast moves to the newest place on the stack. 292.3 first left it where it was, and
+  the branch review showed why that is wrong: "enabled", "disabled", "enabled" ended with "disabled" as the last line; a
+  message repeated often enough held the first place and could keep newer toasts from ever being drawn; and a toast that
+  had just been repeated was still the first to be evicted. The cost is that it changes place when others are showing.
+
+### Task 292 subtasks
+
+- **292.1 — Guard and benchmark first.** **Done** (2027-01-01, `5914abf2`): a test that an origin does not move a toast the
+  window places, and the `toast_push` benchmark (none covered a push).
+- **292.2 — Carry the origin.** **Done** (2027-01-01, `4075d63e`): OSC 52 writes and blocked reads, OSC 9 / OSC 777,
+  finished commands and program-status notices. Only "Test Notification" in Settings has none, since no pane caused it.
+- **292.3 — Coalesce.** **Done** (2027-01-01, `29b86a72`): `ToastStack::refresh_repeat`. A repeat does not play the entry
+  animation again. It wakes the windows that draw toasts, because a toast that had begun to fade returns to full opacity;
+  if it had not, that costs one spare frame. A toast past its lifetime that no frame has removed yet is not reused.
+- **292.4 — Branch review.** **Done** (2027-01-01, `f715fe2f`): no blocking finding, eleven others, all handled.
+  - The place on the stack (`R292.4`).
+  - Reset Terminal in an ended pane had its own "already shown" check, which skipped the push and so never restarted the
+    timer. It is gone, with `has_toast_at`, which nothing else used.
+  - "Paste blocked" now names the pane the paste was for.
+  - The changelog claimed too much; the toast skill and six comments were out of date.
+  - Tests were added for a repeat after a hover, for eviction, and for `reach` in the comparison.
+  - The PRIMARY wording had no entry (`292.C1`), and this section had no measurement.
+
+Three tests failed before 292.3 and pass after it: `a_repeated_toast_is_shown_once_and_lives_from_the_repeat`,
+`a_repeat_brings_a_fading_toast_back_and_wakes_the_windows`, and the end-to-end
+`one_copy_sent_as_three_osc52_writes_shows_one_toast`, which feeds the three sequences above through the emulator, the
+frame's drain and the toast routing.
+
+`replacing_with_identical_content_records_no_change` is unchanged. It is about a keyed replace, which does not go through
+the new code.
+
+**Consequences.** Copying the same thing twice, or pressing "Test Notification" twice, refreshes the toast and shows no
+second one. Toasts that are about no pane (recordings, layouts, settings, broadcast input, errors) carry none, so the same
+one raised from two windows is one toast. Every window draws the same stack, so it is seen in both.
+
+**Fuzzing.** None added. The change decides what the GUI does with a toast it was already going to show; it parses nothing
+and takes no size or count from a program. The stack is capped at five, so the comparison is bounded.
+
+### Task 292 cleanup entries
+
+- **`292.C1` — a write to PRIMARY says it went to the clipboard.** _Surface:_ working out whether the three toasts read
+  alike. _Impact:_ small: the text is wrong for a write to PRIMARY alone, and was before this task. _Scope:_
+  `Osc52ToastEvent::Wrote` and `osc52_toast_text`. _Approach:_ name the selection that was written. One opencode copy would
+  then show two toasts, one for each selection, so the wording is the maintainer's to decide. _Verification:_ a test of the
+  text for each selection, and the end-to-end test's expectation. _Status:_ not fixed here; scheduled as `FUTURE_PLANS.md`
+  B.152.
+
+### Task 292 measurement
+
+Release builds of `5914abf2` and `f715fe2f`, each in its own tree, run in turn on an idle machine. Another program loaded the
+machine during the second "after" run, so the figures it touched are not used and a third pass was made.
+
+| Benchmark                              | Before (1 / 2 / 3)       | After (1 / 2 / 3)        | Change                       |
+| -------------------------------------- | ------------------------ | ------------------------ | ---------------------------- |
+| `toast_push/distinct`                  | 47.6 / 46.8 / 46.6 ns    | 73.6 / 72.4 / 71.6 ns    | **+54% to +55%**             |
+| `toast_push/repeated`                  | 46.6 / 46.4 / 45.8 ns    | 49.5 / 72.7 / 49.0 ns    | +6% to +7%; pass 2 not valid |
+| `toast_layout/every_window/5`          | 1.138 / 1.122 / 1.100 us | 1.108 / 1.095 / 1.101 us | -3% to 0%                    |
+| `toast_layout/mixed/5`                 | 716 / 705 / 683 ns       | 697 / 686 / 679 ns       | -3% to -1%                   |
+| `drain_window_commands_steady`         | 219 / 207 / 209 ns       | 205 / 204 / 210 ns       | -6% to 0%                    |
+| `drain_window_commands_reports`        | 1,002 / 989 / 980 ns     | 991 / - / 982 ns         | -1% to 0%                    |
+| `program_status_watch_steady`          | 179 / 177 / 176 ns       | 180 / - / 177 ns         | +1%                          |
+| `program_status_watch_one_change`      | 222 / 219 / 218 ns       | 225 / - / 218 ns         | 0% to +1%                    |
+| `program_status_watch_flood_256`       | 1.407 / 1.406 / 1.409 us | 1.445 / - / 1.453 us     | +3%                          |
+| `program_status_watch_flood_evict_256` | 3.668 / 3.824 / 3.490 us | 3.529 / - / 3.516 us     | -4% to +1%                   |
+
+**One result is over the 15% threshold, and it reproduced in all three passes:** pushing a toast that repeats nothing onto a
+full stack takes about 26 ns longer. That is the comparison with the five toasts already there, and the benchmark makes it as
+dear as it can be (equal lengths, and titles that differ only in the last character). It is paid once for each toast raised,
+never for each frame. Whether to accept it is the maintainer's decision.
 
 ---
 

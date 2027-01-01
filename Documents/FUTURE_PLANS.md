@@ -3080,6 +3080,19 @@ pane, and it is not kept per command block, so it does not multiply as the worki
 ignored, never shortened. **Verification:** a test at the limit and one byte over it, and the OSC 1338 entry under
 `docs/vt/` updated. **Trigger:** the next change to OSC 1338 or to the command-history seed. **Scope:** Small.
 
+### B.152 — The Toast for a Write to PRIMARY Says "Clipboard"
+
+**Severity: Low** | **Reference: Task 292, `292.C1`, 2027-01-01**
+
+A program can write PRIMARY with OSC 52 (`p`) as well as the clipboard (`c`). Both show "Clipboard updated" and "An
+application copied N bytes to the clipboard.", which is wrong for PRIMARY alone.
+
+**Needs a decision first:** naming the selection makes the two texts differ, so an application that writes both for one copy
+shows two toasts where it now shows one. **Proposed text:** "Primary selection updated" and "An application copied N bytes to
+the primary selection." **Where:** `Osc52ToastEvent::Wrote` and `osc52_toast_text`. **Verification:** a test of the text for
+each selection, and the end-to-end test of three writes for one copy. **Trigger:** the maintainer's decision, or the next
+change to the OSC 52 toasts. **Scope:** Small.
+
 ---
 
 ## Category C — Remaining Master Plan Tasks
