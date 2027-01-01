@@ -5884,6 +5884,7 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 - **Not:** the hints surface is left alone.
 - **Watch:** a `Plain` row's closure draws the whole row, and an `Item` row's closure draws only what
   stands at the right of the label, so each list's row content is divided again.
+- **Also:** a tooltip with the whole label on a row whose label was cut (`293.C2`).
 - **Verified by:** the list tests in both shapes; in each list, a long entry is cut and does not push out
   what stands at its right; unavailable rows stay unchoosable; keyboard and pointer choose as before.
 
@@ -11765,7 +11766,7 @@ the figures are Modern / Retro.
 | Layout picker       | 580 / 570                     | 550                    | never        | none / 140            |
 | New Tab with Preset | 580 / 570                     | 550                    | never        | 200 / 220             |
 | Switch Preset       | 580 / 570                     | 550                    | never        | 200 / 260             |
-| Command history     | 730                           | 710                    | never        | none                  |
+| Command history     | 730                           | 710                    | never        | 150 / 160             |
 
 - **The palette, in more detail.** Before, its key line was cut from 550 pt down, its labels from 540 and its shortcuts
   from 540 / 530. After, the longest shortcuts shorten from 290 / 340, and the longest label, "Copy Command Output at
@@ -11773,6 +11774,8 @@ the figures are Modern / Retro.
 - **The other figures depend on the content.** They are for a layout and a preset called `work` with short descriptions.
   A longer name ends in "…" sooner.
 - **No picker was already correct.** All five had the fault.
+- **Below 140 pt,** the tests also pin 100 pt: every picker is inside the window there and nothing is sliced. Narrower
+  was not tried.
 
 ### Task 293 findings
 
@@ -11781,7 +11784,11 @@ the figures are Modern / Retro.
   wider, by 8 to 17 pt at every width tried from 140 to 1200. The description is now left out when not even its "…" fits.
 - **A resize left the list off centre.** egui places a centred window by the size it had in the last frame, and asks for
   no further frame. After a window went from 1200 to 300 pt, the list began 141 pt outside it until something else drew a
-  frame. The pickers now ask for one more frame when their size changes.
+  frame. The list is now centred by the width it is about to have, so it is inside the window in every frame of a drag.
+  Its height is still one frame late, so a picker asks for one more frame when its size changes.
+- **Rounding can change a list's size for ever.** At a scale of 2.6 and 578 pixels, the history list's width goes back and
+  forth by half a point. The first form of that request allowed one pixel, less than that, and so drew without end. It
+  allows one point now.
 - **The history list may still hang over the next pane.** It is centred on its own pane and may be wider than it. Nothing
   is cut there, and its commands stay readable. It is now kept inside the window. Its doc comment claimed it stayed
   inside the pane, which was never so.
@@ -11800,12 +11807,16 @@ an ordinary egui repaint request, made only when the picker's size changed.
 
 ### Task 293 subtasks
 
-- **293.1 — Measure, and write the tests.** **Done** (2027-01-01). Seven tests in `picker_width_tests.rs`. On the old code
-  five fail. The two that pass there pin what must not change: the full width in a wide window, and the palette driven
-  from the keyboard at 140, 200 and 400 pt.
+- **293.1 — Measure, and write the tests.** **Done** (2027-01-01). Eleven tests in `picker_width_tests.rs`. On the old code
+  eight fail. The three that pass there pin what must not change: the full width in a wide window, the palette driven
+  from the keyboard at 140, 200 and 400 pt, and a picker coming to rest at every scale.
 - **293.2 — Follow the window's width.** **Done** (2027-01-01): `set_list_width`, `label_within` and `redraw_if_resized`
-  in `select_list.rs`. Without the last, the resize test fails.
-- **293.3 — Branch review.**
+  in `select_list.rs`. Undoing the centring, the one-point allowance or the tooltip's own colour fails a test each.
+- **293.3 — Branch review.** **Done** (2027-01-01): one blocking finding, six others and three nits. Fixed: the endless
+  drawing above; the list hanging outside the window during a drag; a cut shortcut's tooltip, which was unreadable on the
+  selected row; the history list's title, which kept it wider than a window of 100 pt; a changelog that described faults
+  in features not yet released; wrong test claims here; hands-on step 2, which could not fail; a test that overlooked text
+  far outside the list. Scheduled: `293.C2` and `293.C3`.
 
 ### Task 293 hands-on steps
 
@@ -11817,9 +11828,10 @@ it can be made narrow, with one pane and the menu bar on. Do steps 1 to 3 in bot
    both visible the whole way, and "New Tab" can be read from its first letter. **Fails if** a border leaves the window, a
    label loses its first letter, or the palette sits to one side when the drag stops. _Before:_ both borders vanish and
    the labels lose their start.
-2. **Labels outlast shortcuts.** _Do:_ type `copy command` and keep narrowing. _Expect:_ the shortcut beside "Copy Command
-   Output at Cursor", if one is bound, ends in "…" or goes before the label shortens. **Fails if** the label ends in "…"
-   while its whole shortcut still shows.
+2. **Labels outlast shortcuts.** _Do:_ type `paste no` and keep narrowing. _Expect:_ "Paste (no confirmation)" has the
+   shortcut Ctrl+Shift+Alt+V beside it. The shortcut ends in "…", and later goes, before the label shortens. Resting the
+   pointer on the cut shortcut shows all of it, readably. **Fails if** the label ends in "…" while its whole shortcut still
+   shows, or the tooltip is blank.
 3. **Keyboard only, at the narrowest.** _Do:_ make the window as narrow as it goes. Without the mouse, open the palette,
    type `new tab`, press Enter. Open it again, press Down twice and Up once, then Escape. _Expect:_ a new tab opens; the
    highlight moves and stays in view; Escape closes the palette; the shell's prompt has received no letters. **Fails if**
@@ -11840,6 +11852,15 @@ it can be made narrow, with one pane and the menu bar on. Do steps 1 to 3 in bot
   window, the search bar and two Settings prompts may be cut off in a narrow window or pane. Not measured. _Scope:_ their
   `set_min_width` calls. _Approach:_ measure, then cap as the pickers do. _Verification:_ tests like this task's.
   _Status:_ not fixed here, since none is a picker; scheduled as `FUTURE_PLANS.md` B.154.
+- **`293.C2` — a cut palette label has no tooltip.** _Surface:_ the branch review. _Impact:_ small. In a window too narrow
+  for a label, or for even the "…" of its shortcut, hovering the row does not show the whole. The label's accessible name
+  is complete. _Scope:_ `item_row`, which Settings and the theme editor use too. _Approach:_ a tooltip on a row whose
+  label was cut. _Verification:_ a test that hovers a cut row. _Status:_ scheduled in 262.3, which gives every picker
+  these rows.
+- **`293.C3` — a short window cuts a picker at the top and bottom.** _Surface:_ the branch review. _Impact:_ small, and
+  older than this task, though wrapped text makes a list taller: in a window 140 pt wide and 300 tall, Switch Preset
+  hangs 21 pt over each end. _Scope:_ the rows' fixed greatest height of 360 pt. _Approach:_ cap it by the room there is.
+  _Verification:_ tests like this task's, by height. _Status:_ scheduled as `FUTURE_PLANS.md` B.154.
 
 ---
 

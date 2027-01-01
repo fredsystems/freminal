@@ -474,14 +474,21 @@ pub(super) fn show_list_window<T: ListItem>(
 
     let layer = window.layer();
     let before = area_size(ctx, layer.id);
+    let frame = Frame::window(&ctx.global_style());
+    let widest = LIST_WINDOW_WIDTHS.end().min(room_for(ctx, &frame));
+    // egui centres the window by the width it had in the last frame, which
+    // would leave it partly outside a terminal window being made narrower.
+    let centring = before.map_or(0.0, |before| {
+        (before.x - widest - frame.total_margin().sum().x) / 2.0
+    });
     egui::Window::new(window.title)
         .id(layer.id)
         .order(layer.order)
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .anchor(Align2::CENTER_CENTER, [centring, 0.0])
         .show(ctx, |ui| {
-            set_list_width(ui, &Frame::window(ui.style()), 360.0..=560.0);
+            set_list_width(ui, &frame, LIST_WINDOW_WIDTHS);
             outcome =
                 show_list_content(ui, window, ListInput::Takes, state, items, empty_hint, row);
         });
@@ -490,14 +497,21 @@ pub(super) fn show_list_window<T: ListItem>(
     outcome
 }
 
+/// The least and the greatest width of a list's window, without its frame.
+const LIST_WINDOW_WIDTHS: RangeInclusive<f32> = 360.0..=560.0;
+
+/// How wide the content of `frame` can be in the terminal window.
+fn room_for(ctx: &egui::Context, frame: &Frame) -> f32 {
+    (ctx.content_rect().width() - frame.total_margin().sum().x).max(0.0)
+}
+
 /// Make `ui`, which is inside `frame`, as wide as `widths` allows, or only as
 /// wide as the terminal window has room for if that is less.
 ///
 /// A list wider than the window would be cut off at both sides, with nothing
 /// to show that anything is missing.
 pub(super) fn set_list_width(ui: &mut egui::Ui, frame: &Frame, widths: RangeInclusive<f32>) {
-    let window = ui.ctx().content_rect().width();
-    let room = (window - frame.total_margin().sum().x).max(0.0);
+    let room = room_for(ui.ctx(), frame);
     ui.set_min_width(widths.start().min(room));
     ui.set_max_width(widths.end().min(room));
 }
@@ -506,17 +520,28 @@ pub(super) fn set_list_width(ui: &mut egui::Ui, frame: &Frame, widths: RangeIncl
 /// longer, or nothing where not even the ellipsis fits.
 ///
 /// A truncated [`egui::Label`] always draws the ellipsis, and so widens a list
-/// that has no room left for it.
-pub(super) fn label_within(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, room: f32) {
+/// that has no room left for it. Its tooltip also keeps the colour of a
+/// selected row's text, which cannot be read on the tooltip's background.
+pub(super) fn label_within(
+    ui: &mut egui::Ui,
+    text: impl Into<egui::WidgetText>,
+    room: f32,
+) -> Option<egui::Response> {
     let galley = text.into().into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
         room.max(0.0),
         egui::TextStyle::Body,
     );
-    if galley.size().x <= room {
-        ui.label(galley);
+    if galley.size().x > room {
+        return None;
     }
+    let whole = galley.elided.then(|| galley.text().to_owned());
+    let response = ui.add(egui::Label::new(galley).show_tooltip_when_elided(false));
+    Some(match whole {
+        Some(whole) => response.on_hover_text(whole),
+        None => response,
+    })
 }
 
 /// The size egui has for the area `id`, if it has been drawn.
@@ -528,15 +553,15 @@ pub(super) fn area_size(ctx: &egui::Context, id: egui::Id) -> Option<egui::Vec2>
 /// Ask for another frame if the area `id`, just drawn, is not the size it was
 /// `before`.
 ///
-/// egui centres an area by the size it had in the last frame, and asks for no
-/// frame to put that right. A list that follows the window's width would be
-/// left off centre, and partly outside the window, once a resize ends.
+/// egui places an area by the size it had in the last frame, and asks for no
+/// frame to put that right, so a list whose text wraps differently after a
+/// resize would be left off centre.
 pub(super) fn redraw_if_resized(ctx: &egui::Context, id: egui::Id, before: Option<egui::Vec2>) {
     let (Some(before), Some(after)) = (before, area_size(ctx, id)) else {
         return;
     };
-    // Rounding to pixels must not ask for frames for ever.
-    if (after - before).abs().max_elem() > ctx.pixels_per_point().recip() {
+    // Rounding can change the size back and forth by half a point for ever.
+    if (after - before).abs().max_elem() > 1.0 {
         ctx.request_repaint();
     }
 }

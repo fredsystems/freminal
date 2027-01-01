@@ -186,10 +186,13 @@ fn empty_library_hint(layouts_dir: Option<&Path>) -> String {
 /// has one.
 fn layout_row(ui: &mut egui::Ui, layout: &LayoutSummary) {
     ui.horizontal(|ui| {
-        ui.add(egui::Label::new(&layout.name).truncate());
+        let name = ui.add(egui::Label::new(&layout.name).truncate());
         if let Some(description) = &layout.description {
             let room = ui.available_width();
-            label_within(ui, egui::RichText::new(description).weak(), room);
+            let shown = label_within(ui, egui::RichText::new(description).weak(), room);
+            if shown.is_none() {
+                name.on_hover_text(description);
+            }
         }
     });
 }

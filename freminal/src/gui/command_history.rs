@@ -328,11 +328,14 @@ pub fn show_command_history_palette(
 
                 // ── Title row ────────────────────────────────────
                 ui.horizontal(|ui| {
-                    ui.label(LIST.title);
+                    // The button first, so that the title is what gives way.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("X").on_hover_text("Close (Esc)").clicked() {
                             action = PaletteAction::Close;
                         }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(LIST.title).truncate());
+                        });
                     });
                 });
 

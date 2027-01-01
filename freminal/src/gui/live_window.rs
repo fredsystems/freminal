@@ -277,6 +277,8 @@ pub(super) struct PaintedText {
     /// The part of the screen it can be seen in.
     pub(super) clip: Rect,
     pub(super) elided: bool,
+    /// The colour its first letters were laid out in.
+    pub(super) color: egui::Color32,
 }
 
 impl PaintedText {
@@ -717,6 +719,14 @@ fn painted_texts(output: &mut egui::FullOutput, screen: Rect) -> Vec<PaintedText
                 rect: text.galley.rect.translate(text.pos.to_vec2()),
                 clip: clipped.clip_rect.intersect(screen),
                 elided: text.galley.elided,
+                color: text
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map(|section| section.format.color)
+                    .filter(|color| *color != egui::Color32::PLACEHOLDER)
+                    .unwrap_or(text.fallback_color),
             }),
             _ => None,
         })

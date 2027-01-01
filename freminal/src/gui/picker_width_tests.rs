@@ -137,8 +137,7 @@ fn texts_of<'a>(picker: Picker, live: &Live, shown: &'a Ran) -> Vec<&'a PaintedT
         .painted
         .iter()
         .filter(|text| {
-            let middle = text.rect.center();
-            window.contains(middle) && text.clip.y_range().contains(middle.y)
+            window.intersects(text.rect) && text.clip.y_range().contains(text.rect.center().y)
         })
         .collect()
 }
@@ -200,7 +199,7 @@ const fn readable_from(picker: Picker) -> f32 {
         Picker::Layouts => 150.0,
         Picker::NewTabPreset => 230.0,
         Picker::SwitchPreset => 270.0,
-        Picker::History => 140.0,
+        Picker::History => 170.0,
     }
 }
 
@@ -330,11 +329,6 @@ fn the_palette_is_used_from_the_keyboard_where_its_rows_are_cut_short() {
             // The field has the focus with nothing clicked.
             let typed = live.frame(vec![text("copy command output")]);
             assert_eq!(typed.queued, []);
-            let shown = live.settle();
-            let label = KeyAction::CopyCommandOutputAtCursor.display_label();
-            let row = shown.painted.iter().find(|text| text.text == label);
-            let row = row.expect("the row is drawn");
-            assert_eq!(row.elided, width < 300.0, "{profile:?} at {width}");
             live.frame(tap(Key::Escape));
             assert!(!live.win.command_palette.is_open());
 
@@ -347,5 +341,87 @@ fn the_palette_is_used_from_the_keyboard_where_its_rows_are_cut_short() {
             assert!(!live.win.command_palette.is_open());
             assert_eq!(live.typed_to_panes(), Vec::<u8>::new());
         }
+    }
+}
+
+#[test]
+fn an_action_whose_label_is_cut_short_can_still_be_chosen() {
+    for profile in PROFILES {
+        let mut live = opened(Picker::Palette, profile, 140.0);
+        live.queued = Queued::Recorded;
+        let action = KeyAction::PasteUnsafe;
+        live.frame(vec![text("paste no confirmation")]);
+        let shown = live.settle();
+        let label = action.display_label();
+        let row = shown.painted.iter().find(|text| text.text == label);
+        assert!(row.expect("the row is drawn").elided, "{profile:?}");
+        assert_eq!(live.frame(tap(Key::Enter)).queued, [action], "{profile:?}");
+    }
+}
+
+#[test]
+fn a_picker_stays_inside_a_window_while_it_is_made_narrower() {
+    for picker in Picker::ALL {
+        for profile in PROFILES {
+            let mut live = opened(picker, profile, 700.0);
+            for step in (14_u16..70).rev() {
+                resize(&mut live, f32::from(step) * 10.0);
+                let shown = live.frame(Vec::new());
+                assert_fits(picker, &live, &shown, &format!("{profile:?} drag"));
+            }
+        }
+    }
+}
+
+/// At some scales rounding changes a list's width back and forth for ever.
+#[test]
+fn an_open_picker_comes_to_rest_at_every_scale() {
+    for picker in Picker::ALL {
+        for profile in PROFILES {
+            for scale in [1.0, 1.25, 1.5, 2.5, 2.6, 3.0] {
+                let mut live = dressed(Live::new(1), profile, 300.0);
+                live.ctx.set_pixels_per_point(scale);
+                list(&mut live, LONG, LONG);
+                open_unsettled(&mut live, picker.action());
+                live.settle();
+                for pixels in 570_u16..585 {
+                    resize(&mut live, f32::from(pixels) / scale);
+                    live.settle();
+                    let moving = (0..6).all(|_| live.frame(Vec::new()).next_frame_in.is_zero());
+                    assert!(!moving, "{picker:?} {profile:?} {pixels} px at {scale}");
+                }
+            }
+        }
+    }
+}
+
+/// The tooltip of a cut shortcut is not in the selected row's text colour.
+#[test]
+fn a_cut_shortcut_says_all_of_itself_under_the_pointer() {
+    for profile in PROFILES {
+        let mut live = opened(Picker::Palette, profile, 160.0);
+        let shown = live.settle();
+        let shortcut = live
+            .gui
+            .binding_map
+            .combo_for(KeyAction::NewTab)
+            .expect("bound by default")
+            .display_platform();
+        let cut = shown.painted.iter().find(|text| text.text == shortcut);
+        let cut = cut.expect("the shortcut is drawn");
+        assert!(cut.elided, "{profile:?}");
+        let over = vec![egui::Event::PointerMoved(cut.rect.center())];
+        live.frame(over);
+        let shown = (0..20)
+            .map(|_| live.frame(Vec::new()))
+            .last()
+            .expect("a frame");
+        let whole = shown
+            .painted
+            .iter()
+            .find(|text| text.text == shortcut && !text.elided)
+            .unwrap_or_else(|| panic!("{profile:?}: no tooltip"));
+        let selected = live.ctx.global_style().visuals.selection.stroke.color;
+        assert_ne!(whole.color, selected, "{profile:?}");
     }
 }
