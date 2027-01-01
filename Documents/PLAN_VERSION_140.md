@@ -12189,6 +12189,14 @@ The band of the wrong colour the maintainer saw afterwards is a separate defect,
   "preset", which "No preset" contains, so typing `pre` and Enter would have hit the same dead end, and so would clearing
   the filter. "No preset" keeps its place as the first row, one press of Up away, and is highlighted when nothing else
   matches.
+- **`R298.4`** (orchestrator) A filter may land on a pane's own preset that is no longer configured, and Enter then changes
+  nothing. That is accepted behaviour and not a defect (298.C1). The row is marked "no longer configured" and it is the
+  preset the pane has. Passing over it would hide the pane's own state, which is worse than an Enter that changes nothing.
+- **`R298.5`** (orchestrator) **An exception under `freminal-version-cadence`.** A row that arrives in a list could be
+  highlighted out of view. This task found that fault in the shared list and did not cause it, which makes it patch
+  material. It is fixed here all the same, because this task's own rule depends on it: highlighting the preset that just
+  arrived is wrong if the row can be off screen, and that is the case the rule exists for. The boundary has not moved:
+  another old fault found here would still go to a patch.
 
 ### Task 298 subtasks
 
@@ -12245,22 +12253,38 @@ The band of the wrong colour the maintainer saw afterwards is a separate defect,
   - **"No preset" kept the highlight when a matching preset arrived.** With `pre` typed and only "No preset" matching, it
     was highlighted for want of anything else, and the list then treated it as chosen. It now gives way to the first
     preset that matches, as `R298.3` says, unless the user moved to it by key. Someone who typed "no preset" on purpose
-    loses the highlight if a preset with that in its name arrives at that moment.
+    loses the highlight if a preset with that in its name arrives at that moment, which is accepted.
   - **A preset that arrived could be highlighted out of view.** egui keeps the place a list was scrolled to while it has no
     rows, so Enter could choose a row nobody saw. The fix is in the shared list, since New Tab with Preset had it too. It
-    was there before this task.
-  - **One test now goes through the cases instead of naming them.** It runs every sequence of up to three changes to the
-    filter and the presets, for a pane with and without a preset of its own, and compares what Enter chooses with a model
-    of the rule. It found the first of these two by another route than the reviewer's. It leaves out the arrow keys, which
-    have a test of their own, and the scroll position.
-  - The command palette is unaffected: each of its rows is an entry, so the rule lands on its first row as before. The
-    reviewer checked that in the code, for each way the palette can come to have no row highlighted.
+    was there before this task and is fixed here as an exception (`R298.5`).
+  - **Why there is a model test, and what it does not reach.** Each of the five fixes to this rule was written by hand, with
+    tests for the cases its author had pictured, and the next fault was always in a case nobody had.
+    `whatever_changes_while_it_is_open_enter_in_the_switch_list_takes_the_expected_row` does not depend on anyone picturing
+    a case. It runs every sequence of up to three changes to the filter and the presets, for a pane with and without a
+    preset of its own, and compares what Enter chooses with a model of the rule. It found the first of these two by another
+    route than the reviewer's. **It does not cover** the arrow keys, scrolling, or sequences of more than three changes.
+    The first two have tests of their own, written by hand: a break that ignored Up in the same frame as typed text went
+    unnoticed until that case was added. Extend the model before adding another case by hand.
   - Hand check 7 could seem to fail, since a preset just added sets nothing. It now gives the preset a theme.
+- **298.6 — The shared list and everything that uses it, reviewed.** **Done** (2027-01-01): no defects. The model test covers
+  the preset rule and not the other lists, so this pass read only 298.5's change to `select_list.rs` and its users.
+  - **The command palette behaves as before**, worked out again from the changed code. Each of its rows is an entry, and its
+    rows come and go only through typing.
+  - **The layout picker and the command history get the scroll too.** After a filter that matched nothing, they go to the
+    highlighted row, where they used to keep the old place. They run the code that New Tab with Preset is tested on, and
+    have no test of their own for it.
+  - An empty list does not repaint while idle, and the scroll does not act against the user's own. Both were read in the
+    code and not measured.
+  - This holds while no list has a second row of its own or one that is unavailable, and the palette's rows do not come and
+    go by themselves. **Check that again when Task 293's change to the file is merged with this one.**
+- **298.C2 — Two doc comments in `select_list.rs` leave out a case.** Found by the review of 298.6. No behaviour is wrong.
+  `FilterHighlight::ReturnsToFirst` does not say that nothing is highlighted after the highlighted row was removed, and
+  `Anchor::Position` does not say that it also holds while a row of the list's own is highlighted only because nothing
+  else matches. **Scheduled in this task**, when the branch is rebased after Task 293, which is editing the file. Checked by
+  reading.
 - **298.C1 — A filter can land on a preset that is no longer configured.** Found by the review of 298.5. A pane uses "preset",
   which is renamed "preset work" in Settings. Typing `pre` in Switch Preset highlights "preset", marked as no longer
-  configured, and Enter changes nothing. No ruling covers it. Recommended: leave it, as the row says what it is and the
-  pane does have that preset. **Needs the orchestrator's ruling**; if it is to change, it goes after Task 293, which is
-  editing `select_list.rs`.
+  configured, and Enter changes nothing. **Closed as accepted behaviour** (`R298.4`): nothing is to be fixed.
 
 **Tests changed on purpose.** These held the old landing row, and `R298.1` replaces it:
 
