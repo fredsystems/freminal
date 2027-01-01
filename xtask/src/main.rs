@@ -1137,8 +1137,7 @@ fn test_default_features() -> Result<()> {
 /// Skipped (handled by other hooks or too slow for pre-commit):
 /// - clippy (separate hook)
 /// - rustfmt (separate hook)
-/// - codespell (separate hook). typos is not a hook: it runs only in
-///   `lint` / `lint-typos`, and so in `ci`
+/// - codespell and typos (separate hooks)
 /// - markdownlint (separate hook)
 /// - `lint_docs` / docs-rs (slow, CI-only)
 /// - cargo-deny (slow, CI-only)

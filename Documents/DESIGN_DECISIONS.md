@@ -7958,8 +7958,13 @@ by unsetting `__NIXOS_SET_ENVIRONMENT_DONE` and its siblings. zsh reads `/etc/zs
 `typos` had stopped `cargo xtask ci` on `main` with nobody noticing: the pre-commit bundle runs
 codespell, not typos, and no CI job ran `cargo xtask lint`, so `typos.toml` was read only by a
 local `ci`, `lint` or `lint-typos`. CI's `build-and-check` job now runs `cargo xtask lint-typos`
-inside its dev-shell step, so CI uses the same invocation and `typos.toml` as `cargo xtask lint`;
-a repo-local typos pre-commit hook was the rejected alternative.
+inside its dev-shell step, so CI uses the same invocation and `typos.toml` as `cargo xtask lint`.
+
+A repo-local typos pre-commit hook was rejected then and added later (Task 287), after a
+misspelling inside a test name passed every hook and failed CI. It runs beside codespell and takes
+no file names: the hooks' global exclusion list hides files that CI's run reads, and a path given
+to `typos` explicitly ignores `typos.toml`, so only the same bare run over the whole tree is certain
+to agree with CI.
 
 Deliberate exceptions are allowed narrowly rather than ignored wholesale: the DECID mnemonic is
 the allowed word `decid`, a clipboard test's `\x1b[31m` running into "app" is the ignored regex

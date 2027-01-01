@@ -10781,9 +10781,13 @@ mandatory verification suite in `agents.md`, with the tokenizer asymmetry writte
 
 ### Task 287 subtasks
 
-- **287.1 — Add the hook.** `typos` 1.53.0 is already in the dev shell, so no new flake input is needed.
+- **287.1 — Add the hook.** `typos` 1.53.0 is already in the dev shell, so no new flake input is needed. **Done**
+  (2027-01-01): the hook runs bare `typos` over the whole tree and takes no file names, because the hooks' global
+  `extraExcludes` hides 47 files that CI's run lists, and a path named explicitly ignores `typos.toml`.
 - **287.2 — Verification.** A commit carrying a misspelling inside a `snake_case` identifier must be rejected by the
-  hook, not merely by CI. Task 285's own failure is the obvious case to pin.
+  hook, not merely by CI. Task 285's own failure is the obvious case to pin. **Done** (2027-01-01): a commit attempt
+  adding that test name is rejected by `typos` and passed by `codespell`; so is one that touches only `assets/`, which
+  `extraExcludes` hides from hooks that take file names.
 
 ---
 

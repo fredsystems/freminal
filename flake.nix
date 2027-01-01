@@ -360,53 +360,77 @@
           rust_options.xtaskCheck = "pc";
           # Self-hosted runner used by fuzz-nightly.yml.
           extraActionlintRunnerLabels = [ "freminal-fuzz" ];
-          # Replaces the bundle's lychee hook whole, declared as pre-commit-checks
-          # declares it, plus one exclusion: the user documentation pages in
-          # docs/ link to site routes such as /docs/cli/ that exist only on
-          # freminal.com, so lychee cannot resolve them locally. The website's
-          # end-to-end suite follows and checks every one of those links.
-          extraHooks.lychee = {
-            enable = true;
-            entry = "${precommit.packages.${system}.link-check}/bin/lychee-wrapper";
-            files = "\\.(md|mdx)$";
-            excludes = [ "^docs/[^/]+\\.md$" ];
-            pass_filenames = true;
-            require_serial = true;
-            verbose = true;
-          };
-          # The bundle's own xtask-check hook, plus a filter: it runs the whole
-          # test suite, which is wasted on a commit that touches only the
-          # documentation listed here. It is a list of files to skip, so that
-          # an unlisted file, alone or beside these, still runs the hook.
-          #
-          # Nothing the hook runs may read a file listed here. Other Markdown
-          # is read by tests or built into the binary (docs/, CHANGELOG.md, the
-          # ESCAPE_SEQUENCE_ documents, shell-integration/README.md), so this
-          # must not become "skip Markdown".
-          #
-          # Keep it the same as `is_safe_path` in .github/workflows/ci.yml,
-          # which skips the Rust jobs for the same files: a test that starts to
-          # read one of them would otherwise be missed in both places.
-          #
-          # A deletion is the exception to "an unlisted file runs the hook":
-          # prek passes no name for a deleted file, so a commit that deletes a
-          # source file and otherwise touches only files listed here skips it.
-          # No file filter can fire on a deletion; CI's test jobs catch it.
-          extraHooks.xtask-check =
-            (precommit.lib.mkRustCheck {
-              inherit system;
-              rustToolchain = rustToolchainFor system;
-              enableXtask = true;
-              xtaskType = "pc";
-            }).hooks.xtask-check
-            // {
-              excludes = [
-                "^Documents/(?!.*ESCAPE_SEQUENCE_).*\\.md$"
-                "^(README|agents|ATTRIBUTIONS)\\.md$"
-                "^LICENSE$"
-                "^\\.opencode/"
-              ];
+          extraHooks = {
+            # Replaces the bundle's lychee hook whole, declared as pre-commit-checks
+            # declares it, plus one exclusion: the user documentation pages in
+            # docs/ link to site routes such as /docs/cli/ that exist only on
+            # freminal.com, so lychee cannot resolve them locally. The website's
+            # end-to-end suite follows and checks every one of those links.
+            lychee = {
+              enable = true;
+              entry = "${precommit.packages.${system}.link-check}/bin/lychee-wrapper";
+              files = "\\.(md|mdx)$";
+              excludes = [ "^docs/[^/]+\\.md$" ];
+              pass_filenames = true;
+              require_serial = true;
+              verbose = true;
             };
+            # The bundle's own xtask-check hook, plus a filter: it runs the whole
+            # test suite, which is wasted on a commit that touches only the
+            # documentation listed here. It is a list of files to skip, so that
+            # an unlisted file, alone or beside these, still runs the hook.
+            #
+            # Nothing the hook runs may read a file listed here. Other Markdown
+            # is read by tests or built into the binary (docs/, CHANGELOG.md, the
+            # ESCAPE_SEQUENCE_ documents, shell-integration/README.md), so this
+            # must not become "skip Markdown".
+            #
+            # Keep it the same as `is_safe_path` in .github/workflows/ci.yml,
+            # which skips the Rust jobs for the same files: a test that starts to
+            # read one of them would otherwise be missed in both places.
+            #
+            # A deletion is the exception to "an unlisted file runs the hook":
+            # prek passes no name for a deleted file, so a commit that deletes a
+            # source file and otherwise touches only files listed here skips it.
+            # No file filter can fire on a deletion; CI's test jobs catch it.
+            xtask-check =
+              (precommit.lib.mkRustCheck {
+                inherit system;
+                rustToolchain = rustToolchainFor system;
+                enableXtask = true;
+                xtaskType = "pc";
+              }).hooks.xtask-check
+              // {
+                excludes = [
+                  "^Documents/(?!.*ESCAPE_SEQUENCE_).*\\.md$"
+                  "^(README|agents|ATTRIBUTIONS)\\.md$"
+                  "^LICENSE$"
+                  "^\\.opencode/"
+                ];
+              };
+            # CI's spelling gate (`cargo xtask lint-typos`), at commit time. It
+            # runs beside codespell, which reads a long `snake_case` name as one
+            # unknown word and passes a misspelling inside it.
+            #
+            # It takes no file names and always runs, so it is the same bare
+            # `typos` over the whole tree that CI runs, and `typos.toml` is the
+            # only list of exclusions. Given file names it would disagree with
+            # CI: `extraExcludes` below hides files from every hook that CI's run
+            # does read (the scripts under assets/, for one), and no hook can opt
+            # out of it, while a path named on the command line ignores the
+            # exclusions in `typos.toml`. The whole tree takes under a second.
+            #
+            # `package` is set because the dev shell puts it on PATH: left to the
+            # hook bundle's default, `cargo xtask lint-typos` would run a
+            # different build of typos from the hook.
+            typos = {
+              enable = true;
+              package = (pkgsFor system).typos;
+              entry = "${(pkgsFor system).typos}/bin/typos";
+              pass_filenames = false;
+              always_run = true;
+            };
+          };
           extraExcludes = [
             "^speed_tests/"
             "^res/"
