@@ -1186,7 +1186,7 @@ Update this section as tasks complete:
 | 296  | 2027-01-01 |            | a pane kept by declining a close is held as --hold holds one: exit line, scroll, search, copy; 294.C3     |
 | 276  | 2026-12-31 | 2027-01-01 | every reader of the history copes with several widths; 8 faults a fresh reviewer found; PR #826           |
 | 292  | 2027-01-01 | 2027-01-01 | a repeated toast refreshes the one showing; three pre-existing click and wake faults; PR #831             |
-| 298  | 2027-01-01 |            | the switch list opens on a preset; tests to the drawn background; 298.3 waits on Task 262's file          |
+| 298  | 2027-01-01 |            | the switch list opens on a preset; the Presets tab always says how to use one, with its shortcuts         |
 | 286  | 2026-12-31 | 2027-01-01 | 377 units and 28.3 GB pruned, 698 kept; five review findings, one a false guarantee; PR #829              |
 | 280  | 2027-01-01 | 2027-01-01 | ten of twelve updates taken; four crates pinned with their blocker and a clearing test; PR #835           |
 | 297  | 2027-01-01 |            | a pane colours its own gutter and the margin beside it; C1-C4 (B.157-B.160), R297.1-R297.2                |

@@ -11,6 +11,7 @@ window.
   ligatures at once. The running program keeps its shell and environment.
 - Both lists open with the first preset highlighted, so Enter alone chooses it. Switch Preset
   highlights the pane's own preset when it has one.
+- The Presets tab names both ways to use a preset, with the shortcuts you have set.
 - A split takes its pane's preset, without typing the command again.
 - A layout pane can name one with `preset = "<name>"`, and saved layouts and sessions keep the
   name.

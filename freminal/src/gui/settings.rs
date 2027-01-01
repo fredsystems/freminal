@@ -1023,11 +1023,13 @@ impl SettingsModal {
                 } else {
                     PresetsAccess::Editable
                 };
+                let bindings = self.draft.build_binding_map().unwrap_or_default();
                 self.presets_editor.show(
                     ui,
                     &mut self.draft.presets,
                     &self.draft.custom_themes,
                     access,
+                    &bindings,
                 );
                 self.presets_editor
                     .update_status(&self.draft.presets, &mut self.status_message);

@@ -12201,8 +12201,8 @@ The band of the wrong colour the maintainer saw afterwards is a separate defect,
   expected theme from the preset itself, so a theme that failed to resolve passed. What the two do not cover: they hand the
   choice to `apply_preset_choice` themselves, so the call in `App::update` is untested, and they read the background the
   last rebuild left for the paint callback, which does not run.
-- **298.3 — The Presets tab says how a preset is used.** Waits for Task 262, which is editing `settings_presets.rs`. Files:
-  `settings_presets.rs`, and the call in `settings.rs`.
+- **298.3 — The Presets tab says how a preset is used.** **Done** (2027-01-01) in `settings_presets.rs`, and the
+  call in `settings.rs`.
   - Always shown, also in the read-only view: what a preset is for; that a new one must be applied first; and the two ways
     to use it, the Tab menu's New Tab with Preset and the Pane menu's Switch Preset, each with its key combination. A way
     with no shortcut is named without one.
@@ -12211,10 +12211,13 @@ The band of the wrong colour the maintainer saw afterwards is a separate defect,
   - The Apply note says that saving a preset puts it on no pane, and that only panes already using it change at once.
   - Tests: the text is there with and without presets and in the read-only view; a rebound shortcut is the one shown and
     the default is not; an unbound one shows no combination.
+  - Two older tests took the text about what a preset is for as the sign that there are none. It is always there now, so
+    they check that Delete is gone instead.
 - **298.4 — Branch review of 298.1 and 298.2.** **Done** (2027-01-01): nothing blocking, two should-fix and seven nits.
   - **The first preset ever added was not highlighted.** With no presets, the list stays open and says how to add one. When
     it arrived, "No preset" was highlighted: drawing a list with no rows pulls the highlight to the top. Fixed in the
-    picker, with a test that failed before.
+    picker, with a test that failed before. It is `R298.1`'s defect again, in a list opened before any preset existed: the
+    first fix covered presets that exist, which was the case in mind, and not presets that have just come to exist.
   - Hand check 3 could not fail, because step 2 chose the first preset. Step 2 now chooses the second.
   - The reopening tests also press Enter, so the row in view is the one it chooses, and the switch list's checks that
     "No preset" is in view the first time.
@@ -12254,6 +12257,20 @@ Each was made by itself, against all 7,306 tests of the `freminal` crate:
 | The switch list holds on to the first preset      | 1, a preset added before the list is drawn          |
 | A switch list with no rows forgets where to start | 1, the first preset ever added                      |
 
+For 298.3, against the 368 tests of the crate with `settings` in their name:
+
+| Broken on purpose (298.3)                         | Tests that fail                |
+| ------------------------------------------------- | ------------------------------ |
+| The text is shown only while there are no presets | 1, that it is always shown     |
+| The text is missing from the read-only view       | 1, that it is always shown     |
+| The default shortcuts are shown whatever is set   | 1, about changed shortcuts     |
+| The saved shortcuts are shown, not the drafted    | 1, about changed shortcuts     |
+| A way shows the other way's name and shortcut     | 2, both of these               |
+| The note on Apply loses its correction            | 1, that it is always shown     |
+| The read-only view says to click Apply            | 1, that it is always shown     |
+| The last preset cannot be deleted                 | 1, about deleting the last one |
+| Reset to Defaults keeps the presets               | 1, about what a reset drops    |
+
 ### Task 298 hand checks
 
 Use the default shortcuts, or your own if you have changed them. Have at least two presets with dark themes that differ from
@@ -12266,7 +12283,7 @@ the global one.
 4. Press Up until "No preset" is highlighted, then Enter. **Fails if** the pane does not return to the global theme.
 5. Press `Ctrl+Shift+Alt+P`, type `pre`, with a preset called "preset". **Fails if** "No preset" is highlighted.
 6. Press `Ctrl+Shift+Alt+T`, then Enter. **Fails if** no tab opens, or it opens in the global theme.
-7. After 298.3: open Settings, Presets, with presets in the list, and add one. **Fails if** the tab does not say how to use
+7. Open Settings, Presets, with presets in the list, and add one. **Fails if** the tab does not say how to use
    it, or shows a key combination that is not the one you have set.
 
 ---
