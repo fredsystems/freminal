@@ -25,6 +25,7 @@ use super::chrome_paint::pane_border::{
     KeyboardAudience, PaneBorderInk, below_title_bar, broadcast_label,
 };
 use super::chrome_paint::pane_title_bar::{PaneStanding, title_bar};
+use super::chrome_paint::size_readout::size_readout;
 use super::effective_theme::EffectiveTheme;
 use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
@@ -4654,30 +4655,7 @@ impl FreminalGui {
                         super::window::RESIZE_OVERLAY_LINGER,
                         super::window::RESIZE_OVERLAY_FADE,
                     );
-                    let text_alpha = (255.0 * alpha)
-                        .round()
-                        .clamp(0.0, 255.0)
-                        .approx_as::<u8>()
-                        .unwrap_or(255);
-                    let bg_alpha = (180.0 * alpha)
-                        .round()
-                        .clamp(0.0, 255.0)
-                        .approx_as::<u8>()
-                        .unwrap_or(180);
-                    let (cols, rows) = overlay.size;
-                    let text_color =
-                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, text_alpha);
-                    let painter = ui.painter();
-                    let galley = painter.layout_no_wrap(
-                        format!("{cols} × {rows}"),
-                        egui::FontId::monospace(28.0),
-                        text_color,
-                    );
-                    let text_rect = egui::Align2::CENTER_CENTER
-                        .anchor_size(available_rect.center(), galley.size())
-                        .expand(12.0);
-                    painter.rect_filled(text_rect, 6.0, egui::Color32::from_black_alpha(bg_alpha));
-                    painter.galley(text_rect.min + egui::vec2(12.0, 12.0), galley, text_color);
+                    size_readout(ui, available_rect, overlay.size, alpha);
                     // Keep animating/timing-out even without further input.
                     // Fold into `shortest_repaint_delay`
                     // (same closure, in scope here) instead of calling
