@@ -268,6 +268,7 @@ Hardcoded shortcuts outside `BindingMap` are forbidden.
 | `cargo nextest run --all`                                              | Quick test run while iterating (does NOT run doctests)                                 |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | Lint with strict warnings                                                              |
 | `cargo machete`                                                        | Detect unused dependencies                                                             |
+| `cargo xtask lint-typos`                                               | Spelling, including inside `snake_case` names (no commit hook does this)               |
 | `cargo bench --all`                                                    | Run all benchmarks (Criterion)                                                         |
 | `cargo bench --no-run --all`                                           | Compile benchmarks without running                                                     |
 | `cargo xtask coverage`                                                 | Generate coverage report (lcov)                                                        |
@@ -296,6 +297,17 @@ pass both.
 1. `cargo xtask test`
 2. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 3. `cargo machete`
+4. `cargo xtask lint-typos`
+
+Step 4 is there because **no commit hook catches a misspelling inside a
+`snake_case` name**. The spelling hook is `codespell`, which reads a
+long `snake_case` identifier as one unknown token and passes it; the
+same word on its own it catches. `typos`, which CI runs, splits the
+identifier and catches the misspelling inside. `typos` is not a
+pre-commit hook, so locally only `cargo xtask lint-typos`, `lint` or
+`ci` finds one. Without step 4 a change can satisfy every mandatory
+check here and still fail CI, which is what happened to Task 285: a
+misspelled word inside a long test name.
 
 Additionally, **before opening a PR** — especially for changes touching
 `#[cfg(windows)]` code, `portable-pty`, cross-platform paths, or
