@@ -202,6 +202,19 @@ fn availability_of<T: ListItem>(items: &[T], filtered: &[usize]) -> Vec<Availabi
         .collect()
 }
 
+/// The position in `filtered` of the first row made from a named item, or of
+/// the first row when the list's own are all there is.
+fn first_entry<T: ListItem>(items: &[T], filtered: &[usize]) -> usize {
+    filtered
+        .iter()
+        .position(|&index| {
+            items
+                .get(index)
+                .is_some_and(|item| item.key() != RowKey::Fixed)
+        })
+        .unwrap_or(0)
+}
+
 /// A one-row move of the selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -336,8 +349,9 @@ pub(super) enum FilterHighlight {
     /// It stays at the same position in the list.
     #[default]
     Keeps,
-    /// It goes to the first row that matches, for a list whose highlight does
-    /// not start there.
+    /// It goes to the first entry that matches, passing over the rows the list
+    /// has of its own ([`RowKey::Fixed`]) unless nothing else matches. For a
+    /// list whose highlight does not start at the first row.
     ReturnsToFirst,
 }
 
@@ -644,16 +658,16 @@ pub(super) fn show_list_content<T: ListItem>(
         // New text is the user asking for a different list, so the
         // highlight goes by position again.
         state.anchor = Anchor::Position;
-        if state.on_filter == FilterHighlight::ReturnsToFirst {
-            state.selected = 0;
-            state.reveal = Reveal::Pending;
-        }
     }
     // Derive the rows from the text as it stands now, so the keys and
     // the list drawn below agree with the field above.
     let mut filtered = matching_rows(items, &state.query, state.matching);
     if let RowLimit::Capped(limit) = window.row_limit {
         filtered.truncate(limit);
+    }
+    if typed && state.on_filter == FilterHighlight::ReturnsToFirst {
+        state.selected = first_entry(items, &filtered);
+        state.reveal = Reveal::Pending;
     }
     let before = state.highlighted(items, &filtered);
     // The highlighted entry may have moved because the rows did.

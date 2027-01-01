@@ -35,6 +35,10 @@ const NO_PRESETS_HINT: &str = "No presets. Add one in Settings, on the Presets t
 /// The row that takes a pane's preset away.
 const NO_PRESET_LABEL: &str = "No preset";
 
+/// Where the first preset is among [`switch_rows`] for a pane without one:
+/// after "No preset".
+const FIRST_PRESET_ROW: usize = 1;
+
 /// What switching a pane's preset does and leaves alone.
 const SWITCH_NOTE: &str = "Theme, bell and ligatures change now; the running program keeps its shell, environment and \
      command.";
@@ -214,7 +218,9 @@ impl PresetPicker {
     }
 
     /// Open the list to switch the preset of `pane`, which is `current`, with
-    /// the row of what the pane has highlighted.
+    /// the row of that preset highlighted. For a pane without one the first
+    /// preset is, as when opening a tab: `Enter` on "No preset" would change
+    /// nothing, and look as if switching did not work.
     pub(super) fn open_switch(
         &mut self,
         pane: PaneId,
@@ -225,11 +231,13 @@ impl PresetPicker {
         let marked = rows
             .iter()
             .enumerate()
-            .find(|(_, row)| row.mark == RowMark::Current);
-        // The presets may change before the list is first drawn.
-        let (selected, anchor) = marked.map_or((0, Anchor::Position), |(position, row)| {
-            (position, Anchor::Row(row.key()))
-        });
+            .find(|(_, row)| row.mark == RowMark::Current && row.key() != RowKey::Fixed);
+        // The presets may change before the list is first drawn: the pane's own
+        // is followed, and the first is whichever is first by then.
+        let (selected, anchor) = marked
+            .map_or((FIRST_PRESET_ROW, Anchor::Position), |(position, row)| {
+                (position, Anchor::Row(row.key()))
+            });
         self.state = Some(OpenList {
             purpose: PickerPurpose::Switch(pane),
             list: ListState {
@@ -1306,7 +1314,7 @@ mod tests {
         }
 
         #[test]
-        fn a_pane_without_a_preset_has_the_first_row_marked_and_highlighted() {
+        fn a_pane_without_a_preset_is_marked_so_and_the_first_preset_is_highlighted() {
             let mut fx = fixture(&config());
             open_switch(&mut fx);
 
@@ -1325,9 +1333,87 @@ mod tests {
                 got.outcome,
                 PresetPickerOutcome::Switch {
                     pane: fx.focused,
+                    to: PresetSelection::Named("amber".to_owned()),
+                }
+            );
+        }
+
+        /// Give the open list the events of each of `frames` in turn, and
+        /// return what the last of them decided.
+        fn decided_by(fx: &mut Fixture, frames: Vec<Vec<egui::Event>>) -> PresetPickerOutcome {
+            let ctx = egui::Context::default();
+            settle(&ctx, &fx.gui, &mut fx.win);
+            let mut outcome = PresetPickerOutcome::Idle;
+            for events in frames {
+                outcome = frame(&ctx, &fx.gui, &mut fx.win, events).outcome;
+            }
+            outcome
+        }
+
+        fn to_named(fx: &Fixture, name: &str) -> PresetPickerOutcome {
+            PresetPickerOutcome::Switch {
+                pane: fx.focused,
+                to: PresetSelection::Named(name.to_owned()),
+            }
+        }
+
+        #[test]
+        fn no_preset_is_one_up_from_where_the_switch_list_opens() {
+            let mut fx = fixture(&config());
+            open_switch(&mut fx);
+
+            let got = decided_by(&mut fx, vec![vec![key(Key::ArrowUp), key(Key::Enter)]]);
+
+            assert_eq!(
+                got,
+                PresetPickerOutcome::Switch {
+                    pane: fx.focused,
                     to: PresetSelection::NoPreset,
                 }
             );
+        }
+
+        /// Settings calls a new preset "preset", which "No preset" contains.
+        #[test]
+        fn a_filter_both_match_lands_on_the_preset_and_not_on_no_preset() {
+            let presets = [
+                ("preset", looks(None, None, None)),
+                ("work", looks(None, None, None)),
+            ];
+            let mut fx = fixture(&with_presets(Config::default(), &presets));
+            open_switch(&mut fx);
+
+            choose(&mut fx, "pre");
+
+            assert_eq!(pane(&fx.win, fx.focused).preset.name(), Some("preset"));
+        }
+
+        #[test]
+        fn clearing_the_filter_lands_on_the_first_preset() {
+            let mut fx = fixture(&config());
+            open_switch(&mut fx);
+
+            let got = decided_by(
+                &mut fx,
+                vec![
+                    vec![egui::Event::Text("p".to_owned())],
+                    vec![key(Key::Backspace)],
+                    vec![key(Key::Enter)],
+                ],
+            );
+
+            assert_eq!(got, to_named(&fx, "amber"));
+        }
+
+        #[test]
+        fn a_preset_added_before_the_list_is_drawn_can_be_the_first() {
+            let mut fx = fixture(&config());
+            open_switch(&mut fx);
+            fx.gui.config = only(&fx.gui.config, &["aaa", "amber"]);
+
+            let got = decided_by(&mut fx, vec![vec![key(Key::Enter)]]);
+
+            assert_eq!(got, to_named(&fx, "aaa"));
         }
 
         #[test]
@@ -1431,12 +1517,12 @@ mod tests {
                     looks(Some("dracula"), Some("dracula"), None),
                 )],
             );
-            for (downs, name, theme) in [(0, None, None), (1, Some(NO_PRESET_LABEL), Some(()))] {
+            for (ups, name, theme) in [(1, None, None), (0, Some(NO_PRESET_LABEL), Some(()))] {
                 let mut fx = fixture(&config);
                 open_switch(&mut fx);
                 let ctx = egui::Context::default();
                 settle(&ctx, &fx.gui, &mut fx.win);
-                let mut events = vec![key(Key::ArrowDown); downs];
+                let mut events = vec![key(Key::ArrowUp); ups];
                 events.push(key(Key::Enter));
 
                 let got = frame(&ctx, &fx.gui, &mut fx.win, events);
@@ -1517,8 +1603,8 @@ mod tests {
             open_switch(&mut fx);
             let ctx = egui::Context::default();
             settle(&ctx, &fx.gui, &mut fx.win);
-            frame(&ctx, &fx.gui, &mut fx.win, vec![key(Key::ArrowDown)]);
 
+            // "amber" is highlighted.
             fx.gui.config = only(&fx.gui.config, &["dim", "plain"]);
             let got = frame(&ctx, &fx.gui, &mut fx.win, vec![key(Key::Enter)]);
 
@@ -1779,7 +1865,6 @@ mod tests {
         use freminal_common::args::Args;
 
         use super::*;
-        use crate::gui::effective_theme::EffectiveTheme;
         use crate::gui::follow_up_frame::FollowUpFrame;
         use crate::gui::pane_preset::test_support::{ask_shell, private_shell};
         use crate::gui::panes::Pane;
@@ -1858,13 +1943,11 @@ mod tests {
                 "once, in the focused pane's directory"
             );
 
-            let theme = EffectiveTheme::resolve(&gui.config, win.os_color_scheme);
-            let theme = pane.preset.palette(theme).name.clone();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
                 let snap = pane.arc_swap.load();
                 if snap.term_width > 0 {
-                    assert_eq!(snap.theme.name, theme);
+                    assert_eq!(snap.theme.name, "Dracula");
                     break;
                 }
                 assert!(std::time::Instant::now() < deadline, "no snapshot");
@@ -1954,10 +2037,13 @@ mod tests {
         texts
     }
 
-    /// Open a long list with `open`, scroll away from its first row, close
-    /// it and open it again. The first row, highlighted both times, must be
-    /// in view.
-    fn assert_reopens_at_its_highlight(open: impl Fn(&mut PresetPicker, &PresetsConfig)) {
+    /// Open a long list with `open`, go to its last row with `ups` presses of
+    /// Up, close it and open it again. The first preset, highlighted both
+    /// times, must be in view.
+    fn assert_reopens_at_its_highlight(
+        ups: usize,
+        open: impl Fn(&mut PresetPicker, &PresetsConfig),
+    ) {
         let names: Vec<String> = (0..60).map(|i| format!("preset-{i:03}")).collect();
         let entries: Vec<_> = names
             .iter()
@@ -1975,7 +2061,7 @@ mod tests {
 
         open(&mut picker, &presets);
         let first = settled(&mut picker);
-        texts_in_view(&ctx, &mut picker, &presets, vec![key(Key::ArrowUp)]);
+        texts_in_view(&ctx, &mut picker, &presets, vec![key(Key::ArrowUp); ups]);
         let scrolled = settled(&mut picker);
         assert!(
             scrolled.contains(&"preset-059".to_owned())
@@ -1988,19 +2074,20 @@ mod tests {
         let again = settled(&mut picker);
 
         assert!(first.contains(&"preset-000".to_owned()), "{first:?}");
-        assert_eq!(again, first);
+        assert!(again.contains(&"preset-000".to_owned()), "{again:?}");
     }
 
     #[test]
     fn a_reopened_new_tab_list_shows_its_highlighted_row() {
-        assert_reopens_at_its_highlight(|picker, _| picker.open());
+        assert_reopens_at_its_highlight(1, |picker, _| picker.open());
     }
 
     #[test]
     fn a_reopened_switch_list_shows_its_highlighted_row() {
         let (_gui, panes) = gui_with_windows(&Config::default(), &[1]);
         let pane = panes[0][0].0;
-        assert_reopens_at_its_highlight(|picker, presets| {
+        // "No preset" is above the first preset.
+        assert_reopens_at_its_highlight(2, |picker, presets| {
             picker.open_switch(pane, presets, None);
         });
     }

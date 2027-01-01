@@ -2226,7 +2226,8 @@ mod tests {
                 .fold(self, |frame, c| frame.press(TestKey::letter(c)))
         }
 
-        /// `key` with Control held, and Shift when `shift` holds: no text.
+        /// `key` with Control held, and Shift and Alt as `modifiers` has them:
+        /// no text.
         fn chord(mut self, key: TestKey, stroke: KeyStroke, modifiers: Modifiers) -> Self {
             let at = EventIndex::new(self.events.len());
             let mut record = key.record(stroke, at);
@@ -2234,6 +2235,9 @@ mod tests {
             record.sides.control = freminal_windowing::ModifierSide::Left;
             if modifiers.shift {
                 record.sides.shift = freminal_windowing::ModifierSide::Left;
+            }
+            if modifiers.alt {
+                record.sides.alt = freminal_windowing::ModifierSide::Left;
             }
             record.emitted.key = Some(at);
             self.events.push(Event::Key {
@@ -5690,6 +5694,98 @@ mod tests {
         pressed_and_released(frame(), 'e').run(&mut live);
         live.settle();
         assert_eq!(hinting_panes(&live), [focused]);
+    }
+
+    // ── A preset, from its default shortcut to the drawn background ──
+
+    /// Draw frames until the focused pane's background is `wanted`: its theme
+    /// comes back from the thread its program runs under. The window behind
+    /// the panes is black here, so a pane of any theme fills its own.
+    #[cfg(unix)]
+    #[track_caller]
+    fn draw_until_background_is(live: &mut Live, wanted: [u8; 3]) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let wanted = wanted.map(|channel| f32::from(channel) / 255.0);
+        loop {
+            live.frame(Vec::new());
+            let drawn = live
+                .pane(live.focused())
+                .render_state
+                .lock()
+                .expect("no frame panicked")
+                .background_fill();
+            if drawn == Some(wanted) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "drawn {drawn:?}, not {wanted:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A pane running a real shell in the global theme, in a window with the
+    /// default keybindings, where the first preset's theme is Dracula.
+    #[cfg(unix)]
+    fn a_shell_and_a_dracula_preset() -> Live {
+        use crate::gui::pane_preset::test_support::{looks, with_presets};
+
+        let presets = [
+            ("one", looks(Some("dracula"), Some("dracula"), None)),
+            ("two", looks(Some("nord"), Some("nord"), None)),
+        ];
+        let mut live = Live::configured(1, &with_presets(Config::default(), &presets));
+        live.gui.args.shell = Some("/bin/sh".to_owned());
+        live.gui.spawn_new_tab(&mut live.win);
+        // Catppuccin Mocha, the default theme.
+        draw_until_background_is(&mut live, [30, 30, 46]);
+        live
+    }
+
+    /// Press Ctrl+Shift+Alt+`letter`, then Enter in the list it opens, and do
+    /// what was chosen as the app does.
+    #[cfg(unix)]
+    fn default_chord_then_enter(live: &mut Live, letter: char) {
+        let chord = Modifiers {
+            alt: true,
+            ..CTRL_SHIFT
+        };
+        for stroke in [KeyStroke::Press, KeyStroke::Release] {
+            frame()
+                .chord(TestKey::letter(letter), stroke, chord)
+                .run(live);
+        }
+        live.settle();
+        let chosen = live.stroke(TestKey::ENTER, KeyStroke::Press).preset;
+        live.gui.apply_preset_choice(&mut live.win, chosen);
+        live.stroke(TestKey::ENTER, KeyStroke::Release);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_default_switch_shortcut_and_enter_redraw_the_pane_in_the_first_presets_theme() {
+        let mut live = a_shell_and_a_dracula_preset();
+        let (switched, tabs) = (live.focused(), live.win.tabs.tab_count());
+
+        default_chord_then_enter(&mut live, 'p');
+
+        draw_until_background_is(&mut live, [40, 42, 54]);
+        assert_eq!(live.focused(), switched, "the same pane");
+        assert_eq!(live.win.tabs.tab_count(), tabs);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_default_new_tab_shortcut_and_enter_draw_a_tab_in_the_first_presets_theme() {
+        let mut live = a_shell_and_a_dracula_preset();
+        let (before, tabs) = (live.focused(), live.win.tabs.tab_count());
+
+        default_chord_then_enter(&mut live, 't');
+
+        draw_until_background_is(&mut live, [40, 42, 54]);
+        assert_ne!(live.focused(), before, "a pane of its own");
+        assert_eq!(live.win.tabs.tab_count(), tabs + 1);
     }
 
     // ── A link that is refused only by the file itself ──────────────
