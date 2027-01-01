@@ -961,10 +961,8 @@ mod tests {
                 live.settle();
             }
             let zoom = |live: &Live| {
-                let pane = live.win.tabs.active_tab().active_pane();
-                pane.expect("the tab has an active pane")
-                    .view_state
-                    .zoom_delta
+                let base = live.gui.config.font.size;
+                live.win.tabs.active_tab().font_zoom.effective_size(base) - base
             };
             live.frame(vec![ctrl_wheel_up()]);
             assert!(zoom(&live) > 0.0, "setup: Ctrl+wheel zooms: {surface:?}");
@@ -1208,9 +1206,10 @@ mod tests {
         live
     }
 
+    /// The points the active tab's zoom adds to the configured font size.
     fn zoom(live: &Live) -> f32 {
-        let pane = live.win.tabs.active_tab().active_pane();
-        pane.expect("an active pane").view_state.zoom_delta
+        let base = live.gui.config.font.size;
+        live.win.tabs.active_tab().font_zoom.effective_size(base) - base
     }
 
     #[test]

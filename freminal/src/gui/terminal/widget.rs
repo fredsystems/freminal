@@ -1640,6 +1640,13 @@ impl RenderState {
         self.atlas.clear();
     }
 
+    /// The atlas's layout epoch, which every clear advances, for tests that
+    /// count atlas rebuilds.
+    #[cfg(test)]
+    pub(in crate::gui) const fn atlas_layout_epoch(&self) -> u64 {
+        self.atlas.layout_epoch()
+    }
+
     /// Where the last full rebuild put each glyph of the pane's text, as
     /// `[x, y, width, height]`, for tests of what a pane drew. The atlas
     /// coordinates are left out: they follow the order of allocation.

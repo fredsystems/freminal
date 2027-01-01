@@ -7615,12 +7615,8 @@ mod tests {
                 FollowUpFrame::Needed,
                 "{action:?} requests the frame that shows it"
             );
-            let effective = win
-                .tabs
-                .active_tab()
-                .active_pane()
-                .map(|pane| pane.view_state.effective_font_size(base));
-            assert_eq!(effective, Some(expected_size), "the wrong action");
+            let effective = win.tabs.active_tab().font_zoom.effective_size(base);
+            assert_eq!(effective, expected_size, "the wrong action");
         }
     }
 

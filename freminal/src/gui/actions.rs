@@ -149,8 +149,8 @@ enum TabArrival {
 /// What one call to [`PerWindowState::sync_tab_font`] did.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct TabFontSync {
-    /// The font size in points the window now draws at: the active pane's zoom
-    /// applied to the configured size.
+    /// The font size in points the window now draws at: the active tab's font
+    /// zoom applied to the configured size.
     pub(super) effective_size: f32,
     /// Whether the display scale changed. Independent of `size_changed`: both
     /// can be true at once.
@@ -392,19 +392,15 @@ impl PerWindowState {
     }
 
     pub(super) fn apply_zoom(&mut self, delta: f32, base_font_size: f32) {
-        let Some(pane) = self.tabs.active_tab_mut().active_pane_mut() else {
-            warn!("apply_zoom: active tab has no active pane");
-            return;
-        };
-        let vs = &mut pane.view_state;
-        vs.adjust_zoom(base_font_size, delta);
-        let effective = vs.effective_font_size(base_font_size);
+        let zoom = &mut self.tabs.active_tab_mut().font_zoom;
+        zoom.adjust(base_font_size, delta);
+        let effective = zoom.effective_size(base_font_size);
         self.terminal_widget.apply_font_zoom(effective);
         self.invalidate_all_pane_atlases();
     }
 
     /// Bring the window's font manager to the display scale and to the font
-    /// size of the active tab's active pane.
+    /// size of the active tab: the configured size with that tab's zoom.
     ///
     /// Call this before `cell_size()` is read in a frame: otherwise the first
     /// frame after a DPI change lays out with stale metrics. The font manager
@@ -421,10 +417,8 @@ impl PerWindowState {
         let effective_size = self
             .tabs
             .active_tab()
-            .active_pane()
-            .map_or(base_font_size, |pane| {
-                pane.view_state.effective_font_size(base_font_size)
-            });
+            .font_zoom
+            .effective_size(base_font_size);
         let size_changed = self.terminal_widget.apply_font_zoom(effective_size);
         let sync = TabFontSync {
             effective_size,
@@ -1225,11 +1219,7 @@ impl super::FreminalGui {
             KeyAction::ZoomIn => win.apply_zoom(1.0, self.config.font.size),
             KeyAction::ZoomOut => win.apply_zoom(-1.0, self.config.font.size),
             KeyAction::ZoomReset => {
-                if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
-                    pane.view_state.reset_zoom();
-                } else {
-                    warn!("ZoomReset: active tab has no active pane");
-                }
+                win.tabs.active_tab_mut().font_zoom.reset();
                 win.terminal_widget.apply_font_zoom(self.config.font.size);
                 win.invalidate_all_pane_atlases();
             }
@@ -2708,12 +2698,8 @@ mod follow_up_tests {
                 FollowUpFrame::Needed,
                 "{action:?} changes the font size after the panes were drawn"
             );
-            let effective = win
-                .tabs
-                .active_tab()
-                .active_pane()
-                .map(|pane| pane.view_state.effective_font_size(base));
-            assert_eq!(effective, Some(expected_size), "{action:?}");
+            let effective = win.tabs.active_tab().font_zoom.effective_size(base);
+            assert_eq!(effective, expected_size, "{action:?}");
             // The widget already runs at the new size, so the next frame's
             // own zoom sync reports no change: the repaint of the rebuilt
             // content depends on this dispatch having invalidated it.
@@ -2744,17 +2730,12 @@ mod follow_up_tests {
     }
 
     #[test]
-    fn a_zoom_set_on_the_active_pane_is_picked_up_by_the_next_sync() {
+    fn a_zoom_set_on_the_active_tab_is_picked_up_by_the_next_sync() {
         let (gui, mut win) = app_with_window(1);
         let base = gui.config.font.size;
         win.sync_tab_font(base, 1.0);
 
-        win.tabs
-            .active_tab_mut()
-            .active_pane_mut()
-            .expect("the tab has an active pane")
-            .view_state
-            .adjust_zoom(base, 2.0);
+        win.tabs.active_tab_mut().font_zoom.adjust(base, 2.0);
 
         let zoomed = win.sync_tab_font(base, 1.0);
         assert_eq!(
@@ -2858,7 +2839,7 @@ mod follow_up_tests {
             "a sync that changed nothing redraws nothing: {unchanged:?}"
         );
 
-        live.pane_mut(panes[0].1).view_state.adjust_zoom(base, 2.0);
+        live.win.tabs.active_tab_mut().font_zoom.adjust(base, 2.0);
         assert!(live.win.sync_tab_font(base, 1.0).size_changed, "setup");
         let changed = damage_on_showing_each_tab(&mut live, &panes);
         // A cursor-only repaint is not enough: showing a tab can cause one

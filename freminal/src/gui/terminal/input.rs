@@ -10280,7 +10280,7 @@ mod zoom_wheel_tests {
     }
 
     #[test]
-    fn deferred_wheel_zoom_zooms_the_active_pane_and_requests_a_frame() {
+    fn deferred_wheel_zoom_zooms_the_active_tab_and_requests_a_frame() {
         use crate::gui::follow_up_frame::FollowUpFrame;
         use crate::gui::test_support::gui_with_windows;
         use freminal_common::config::Config;
@@ -10304,12 +10304,8 @@ mod zoom_wheel_tests {
                 gui.apply_deferred_action(action, &mut win, window_id);
             }
             assert_eq!(win.follow_up.take(), FollowUpFrame::Needed);
-            let effective = win
-                .tabs
-                .active_tab()
-                .active_pane()
-                .map(|pane| pane.view_state.effective_font_size(base));
-            assert_eq!(effective, Some(expected_size));
+            let effective = win.tabs.active_tab().font_zoom.effective_size(base);
+            assert_eq!(effective, expected_size);
         }
     }
 

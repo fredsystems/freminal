@@ -17,6 +17,7 @@ use std::borrow::Cow;
 
 use freminal_common::config::TabTitlePolicy;
 
+use super::font_zoom::FontZoom;
 use super::panes::{Pane, PaneId, PaneTree};
 use super::tab_groups::{
     KeyboardStep, StepDirection, TabGroup, TabGroupId, TabMove, keyboard_step,
@@ -76,6 +77,11 @@ pub struct Tab {
     /// When set, this pane is zoomed (occupies the entire tab area)
     /// and the rest of the tree is hidden but preserved.
     pub zoomed_pane: Option<PaneId>,
+
+    /// The font zoom of every pane in this tab. There is one factor per tab
+    /// because a window draws all its panes at one font size: with a factor per
+    /// pane, each focus change would resize and reflow every pane.
+    pub font_zoom: FontZoom,
 
     /// User-assigned tab name.
     ///
@@ -139,6 +145,7 @@ impl Tab {
             pane_tree: PaneTree::new(pane),
             active_pane: pane_id,
             zoomed_pane: None,
+            font_zoom: FontZoom::default(),
             custom_name: None,
             has_pending_event: false,
             broadcast_input: false,
@@ -281,6 +288,7 @@ impl std::fmt::Debug for Tab {
             .field("id", &self.id)
             .field("active_pane", &self.active_pane)
             .field("zoomed_pane", &self.zoomed_pane)
+            .field("font_zoom", &self.font_zoom)
             .field("custom_name", &self.custom_name)
             .field("broadcast_input", &self.broadcast_input)
             .field("group", &self.group)
