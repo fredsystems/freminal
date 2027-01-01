@@ -50,10 +50,11 @@ use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId
 use freminal_terminal_emulator::io::InputEvent;
 use tracing::{debug, error, warn};
 
+use super::chrome_paint::surface::ChromeShape;
 use super::panes::{Pane, PaneId, PaneInputGate};
 use super::select_list::{
-    ListInput, ListItem, ListOutcome, ListWindow, RowKey, RowLimit, area_size, label_within,
-    list_left, redraw_if_resized, set_list_width, show_list_content,
+    ItemRows, ListInput, ListItem, ListOutcome, ListWindow, RowKey, RowLimit, area_size,
+    label_within, list_left, redraw_if_resized, set_list_width, show_list_content,
 };
 use super::view_state::CommandHistoryState;
 use super::window_overlay::PaneSurface;
@@ -300,8 +301,9 @@ pub fn submit_command_text(pane: &mut Pane, text: &str) -> CommandSubmit {
 /// Every pane with an open palette draws it, but `input` says whether this one
 /// takes the keyboard: only the focused pane's does, and only with no dialog
 /// or menu over it. A palette that leaves it still answers the pointer.
-pub fn show_command_history_palette(
+pub(super) fn show_command_history_palette(
     ui: &Ui,
+    shape: ChromeShape,
     state: &mut CommandHistoryState,
     terminal_rect: Rect,
     pane_id: PaneId,
@@ -359,7 +361,10 @@ pub fn show_command_history_palette(
                     &mut state.list,
                     &merged,
                     || "No command history available.".to_owned(),
-                    entry_row,
+                    &ItemRows {
+                        shape,
+                        beside: show_entry_badge,
+                    },
                 );
                 match outcome {
                     ListOutcome::Idle => {}
@@ -377,42 +382,35 @@ pub fn show_command_history_palette(
     action
 }
 
-/// Draw what one entry's row holds.
-fn entry_row(ui: &mut Ui, entry: &PaletteEntry) {
-    ui.horizontal(|ui| {
-        // Status badge -- live entries only.
-        ui.label(entry_badge(&entry.kind));
-        // Truncate with ellipsis so a single very long history
-        // entry (e.g. a one-line megabyte JSON payload from a
-        // real `.zsh_history`) cannot expand the row's
-        // horizontal layout past the popup's max width and push
-        // every other entry off-screen to the right.
-        ui.add(egui::Label::new(&entry.text).truncate());
-    });
+/// Draw what an entry's row holds besides the command: its status.
+fn show_entry_badge(ui: &mut Ui, entry: &PaletteEntry) {
+    if let Some(badge) = entry_badge(&entry.kind) {
+        ui.label(badge);
+    }
 }
 
-/// Short ASCII badge prefix for the entry kind.
+/// The short ASCII badge of an entry, or `None` for one with no status.
 ///
 /// Plain text, so the palette needs no icon font.
-const fn entry_badge(kind: &EntryKind) -> &'static str {
+const fn entry_badge(kind: &EntryKind) -> Option<&'static str> {
     match kind {
-        EntryKind::Seed => "  ",
+        EntryKind::Seed => None,
         EntryKind::Live {
             status: CommandStatus::Success,
             ..
-        } => "OK",
+        } => Some("OK"),
         EntryKind::Live {
             status: CommandStatus::Failure(_) | CommandStatus::FailedWithoutCode,
             ..
-        } => "ER",
+        } => Some("ER"),
         EntryKind::Live {
             status: CommandStatus::Running,
             ..
-        } => "..",
+        } => Some(".."),
         EntryKind::Live {
             status: CommandStatus::Unknown,
             ..
-        } => "??",
+        } => Some("??"),
     }
 }
 
@@ -855,7 +853,13 @@ mod tests {
                 {
                     let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
                     actions.push(show_command_history_palette(
-                        ui, state, rect, pane, input, history,
+                        ui,
+                        ChromeShape::Soft,
+                        state,
+                        rect,
+                        pane,
+                        input,
+                        history,
                     ));
                 }
             });
@@ -946,6 +950,7 @@ mod tests {
             let output = self.ctx.run_ui(raw_input, |ui| {
                 action = show_command_history_palette(
                     ui,
+                    ChromeShape::Soft,
                     &mut self.state,
                     screen,
                     PaneId::first(),
@@ -1080,6 +1085,21 @@ mod tests {
         live.seed.retain(|cmd| cmd != "ls");
         live.idle(1);
         assert_eq!(live.frame(vec![pointer(at, false)]).0, PaletteAction::None);
+    }
+
+    #[test]
+    fn a_long_or_many_line_command_leaves_its_status_in_view() {
+        for command in ["x".repeat(4000), "echo one\necho two".to_owned()] {
+            let mut live = Live::over(&["ls"]);
+            live.finish(&command);
+            let shown = live.idle(3);
+            let text = position_of(&shown, &command).expect("the command is listed");
+            let status = position_of(&shown, "OK").expect("its status is in view");
+            assert!((text.y - status.y).abs() < 2.0, "{text:?} {status:?}");
+            assert!(text.x < status.x);
+            // The entry from the history file has no status.
+            assert_eq!(shown.iter().filter(|(text, _)| text == "OK").count(), 1);
+        }
     }
 
     #[test]
@@ -1244,34 +1264,34 @@ mod tests {
 
     #[test]
     fn entry_badge_distinguishes_seed_and_live_kinds() {
-        assert_eq!(entry_badge(&EntryKind::Seed), "  ");
+        assert_eq!(entry_badge(&EntryKind::Seed), None);
         assert_eq!(
             entry_badge(&EntryKind::Live {
                 id: CommandBlockId::next(),
                 status: CommandStatus::Success,
             }),
-            "OK"
+            Some("OK")
         );
         assert_eq!(
             entry_badge(&EntryKind::Live {
                 id: CommandBlockId::next(),
                 status: CommandStatus::Failure(1),
             }),
-            "ER"
+            Some("ER")
         );
         assert_eq!(
             entry_badge(&EntryKind::Live {
                 id: CommandBlockId::next(),
                 status: CommandStatus::Running,
             }),
-            ".."
+            Some("..")
         );
         assert_eq!(
             entry_badge(&EntryKind::Live {
                 id: CommandBlockId::next(),
                 status: CommandStatus::Unknown,
             }),
-            "??"
+            Some("??")
         );
     }
 
@@ -1282,7 +1302,7 @@ mod tests {
                 id: CommandBlockId::next(),
                 status: CommandStatus::FailedWithoutCode,
             }),
-            "ER"
+            Some("ER")
         );
     }
 }

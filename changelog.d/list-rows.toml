@@ -1,0 +1,8 @@
+kind = "changed"
+area = "ui"
+summary = "The command history, the layout picker and the preset lists look like the command palette."
+details = """
+Their rows are roomier, have the shape of the style you chose, and light up under the pointer. What a preset sets now stands at the right of its name, not under it, and a command's OK or ER stands at the right of the command.
+
+When a name, a command or a description is cut short, hold the pointer over it to see the whole text. The command palette does this too.
+"""

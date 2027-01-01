@@ -20,11 +20,12 @@ use freminal_common::preset::{Preset, PresetsConfig};
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarPopup};
+use super::chrome_paint::surface::ChromeShape;
 use super::pane_preset::PresetForPane;
 use super::panes::PaneId;
 use super::select_list::{
-    Anchor, FilterHighlight, ListItem, ListOutcome, ListState, ListWindow, RowKey, RowLimit,
-    show_list_window,
+    Anchor, BesideShare, FilterHighlight, ItemRows, ListItem, ListOutcome, ListState, ListWindow,
+    RowKey, RowLimit, show_list_window, text_beside_label,
 };
 use super::window::PerWindowState;
 use super::window_overlay::{OverlayCover, WindowOverlay};
@@ -120,7 +121,7 @@ struct Row<'a> {
 }
 
 impl<'a> Row<'a> {
-    /// The row's first line, which the filter matches.
+    /// The row's label, which the filter matches.
     const fn name(&self) -> &'a str {
         match self.choice {
             RowChoice::NoPreset => NO_PRESET_LABEL,
@@ -274,6 +275,7 @@ impl PresetPicker {
     fn show(
         &mut self,
         ctx: &egui::Context,
+        shape: ChromeShape,
         presets: &PresetsConfig,
         current: Option<&str>,
     ) -> PresetPickerOutcome {
@@ -298,7 +300,10 @@ impl PresetPicker {
             &mut open.list,
             &rows,
             || NO_PRESETS_HINT.to_owned(),
-            preset_row,
+            &ItemRows {
+                shape,
+                beside: settings_of,
+            },
         );
         let outcome = match decision {
             ListOutcome::Idle => PresetPickerOutcome::Idle,
@@ -367,8 +372,9 @@ impl FreminalGui {
         if cover == OverlayCover::Covered {
             return PresetPickerOutcome::Idle;
         }
+        let shape = ChromeShape::of(self.gui_theme.profile);
         win.preset_picker
-            .show(ctx, &self.config.presets, current.as_deref())
+            .show(ctx, shape, &self.config.presets, current.as_deref())
     }
 
     /// Do what the preset list asked for: open a tab, or switch a pane.
@@ -413,10 +419,9 @@ impl FreminalGui {
     }
 }
 
-/// Draw what one row holds: its name, and under it what it sets, after the
-/// word "current" when it is what the pane has.
-fn preset_row(ui: &mut egui::Ui, row: &Row<'_>) {
-    ui.add(egui::Label::new(row.label()).truncate());
+/// Draw what a row holds besides its name: what it sets, after the word
+/// "current" when it is what the pane has.
+fn settings_of(ui: &mut egui::Ui, row: &Row<'_>) {
     let current = (row.mark == RowMark::Current).then(|| "current".to_owned());
     let sets = match row.choice {
         RowChoice::NoPreset => Some("the global theme, bell and ligatures".to_owned()),
@@ -425,8 +430,7 @@ fn preset_row(ui: &mut egui::Ui, row: &Row<'_>) {
     };
     let parts: Vec<String> = [current, sets].into_iter().flatten().collect();
     if !parts.is_empty() {
-        let line = parts.join(" · ");
-        ui.add(egui::Label::new(egui::RichText::new(line).weak().small()).truncate());
+        text_beside_label(ui, row.label(), &parts.join(" · "), BesideShare::AThird);
     }
 }
 
@@ -1934,7 +1938,7 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> Vec<String> {
         let output = ctx.run_ui(raw(events), |ui| {
-            picker.show(ui.ctx(), presets, None);
+            picker.show(ui.ctx(), ChromeShape::Soft, presets, None);
         });
         let texts = output
             .shapes

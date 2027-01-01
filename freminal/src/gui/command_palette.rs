@@ -24,8 +24,8 @@ use super::chrome_damage::{MenuDropdown, TabBarPopup};
 use super::chrome_paint::surface::ChromeShape;
 use super::panes::PaneId;
 use super::select_list::{
-    Availability, FilterHighlight, ListItem, ListOutcome, ListState, ListWindow, Matching,
-    RowDrawing, RowKey, RowLimit, label_within, show_list_window,
+    Availability, BesideShare, FilterHighlight, ItemRows, ListItem, ListOutcome, ListState,
+    ListWindow, Matching, RowKey, RowLimit, show_list_window, text_beside_label,
 };
 use super::window::PerWindowState;
 use super::window_overlay::{OverlayCover, WindowOverlay};
@@ -89,17 +89,9 @@ impl ListItem for Row {
 /// Where a narrow window has no room for both, the shortcut is the one cut
 /// short: the label is what tells one action from another.
 fn shortcut_of(ui: &mut egui::Ui, row: &Row) {
-    let Some(shortcut) = &row.shortcut else {
-        return;
-    };
-    let label = egui::WidgetText::from(row.label()).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        egui::TextStyle::Button,
-    );
-    let room = ui.available_width() - label.size().x - ui.spacing().item_spacing.x;
-    label_within(ui, shortcut, room);
+    if let Some(shortcut) = &row.shortcut {
+        text_beside_label(ui, row.label(), shortcut, BesideShare::WhatIsLeft);
+    }
 }
 
 /// An open palette.
@@ -155,14 +147,16 @@ impl CommandPalette {
     /// chosen. It closes itself on a choice or a dismissal.
     fn show(&mut self, ctx: &egui::Context, shape: ChromeShape, rows: &[Row]) -> Option<KeyAction> {
         let open = self.state.as_mut()?;
-        open.list.drawing = RowDrawing::Item(shape);
         let outcome = show_list_window(
             ctx,
             WINDOW,
             &mut open.list,
             rows,
             || "No actions.".to_owned(),
-            shortcut_of,
+            &ItemRows {
+                shape,
+                beside: shortcut_of,
+            },
         );
         match outcome {
             ListOutcome::Idle => None,

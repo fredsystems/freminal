@@ -1019,6 +1019,7 @@ mod tests {
     use egui::{Pos2, Rect};
 
     use super::*;
+    use crate::gui::chrome_paint::surface::ChromeShape;
     use crate::gui::command_history::{
         HistorySources, PaletteAction, show_command_history_palette,
     };
@@ -1416,6 +1417,7 @@ mod tests {
             if state.command_history.is_open {
                 let action = show_command_history_palette(
                     ui,
+                    ChromeShape::Soft,
                     &mut state.command_history,
                     rect,
                     pane,

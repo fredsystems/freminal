@@ -25,6 +25,7 @@ use super::chrome_paint::pane_border::{
     KeyboardAudience, PaneBorderInk, below_title_bar, broadcast_label,
 };
 use super::chrome_paint::pane_title_bar::{PaneStanding, title_bar};
+use super::chrome_paint::surface::ChromeShape;
 use super::effective_theme::EffectiveTheme;
 use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
@@ -4051,6 +4052,7 @@ impl FreminalGui {
                     };
                     let action = crate::gui::command_history::show_command_history_palette(
                         ui,
+                        ChromeShape::of(self.gui_theme.profile),
                         &mut pane.view_state.command_history,
                         content_rect,
                         pane_id,

@@ -5899,6 +5899,42 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 - **Also here: `293.C2`**, a shortened command palette label that has no tooltip. Task 293 left it for this subtask.
 - **Verified by:** the list tests in both shapes; in each list, a long entry is cut and does not push out
   what stands at its right; unavailable rows stay unchoosable; keyboard and pointer choose as before.
+- **Status: built (2027-01-01); the hand checks below are the maintainer's.** `RowDrawing` went with `Plain`. A list
+  now takes `ItemRows`: a shape, which no list can leave out, and what stands beside a label.
+- **What stands at the right:** the history has the command's status, layouts their description, and the two preset
+  lists what the preset sets, after "current" for the pane's own.
+- **A preset's second line is gone.** A chrome row is one line tall, so what the preset sets shares the line with the
+  name. In the widest list that leaves about 400 points beside a short name; the "No preset" row is whole, and a preset
+  that sets many things is cut sooner than before. The pointer shows the whole of it. The keyboard does not.
+- **Who gives way when both are long:** in the palette the shortcut, as before. In the other lists the text at the
+  right keeps a third of the row at least, because a user may give a name of any length.
+- **That text is in the row's own colour,** not egui's weak one, which is under 4.5:1 in 15 of the 27 themes.
+- **`293.C2` is done in the shared row,** so the lists in Settings and the theme editor have the tooltip too. It is
+  shown in every state, greyed rows included, and only over the label: what stands at the right has its own.
+- **A test changed meaning.** `a_picker_can_be_read_without_scrolling_down_to_a_narrow_window` allowed a cut shortcut
+  only. It now allows any text at the right of a label, and only where the row has no room for the whole of it.
+- **Tests mutated:** 21 deliberate breakages, 19 caught. The two that are not:
+  - the history always drawn in Modern's shape by `app_impl.rs`, which no headless test runs. 262.4 removes the
+    argument, so that there is nothing left there to get wrong;
+  - a greyed row's click not refused by the list. It changes nothing: the row itself never reports one.
+- **What the tests cannot see, left to the hand checks:** whether the rows look right beside the palette's, whether
+  they are too tall, and whether a cut text and its tooltip are any trouble in use.
+
+**Hand checks for 262.3.** You need a few layouts, one with a description, and two or more presets that set a shell or a
+theme. Open the command palette once first: it is what the lists should look like.
+
+1. _The look._ Open the command history, the layout picker, New Tab with Preset and Switch Preset, in Modern and in
+   Retro. **Fails if** the rows differ from the palette's in height, corners or outline, if no row lights up under the
+   pointer, or if the text at the right of the highlighted row is hard to read.
+2. _The history's status._ Run `true`, then `false`, and open the command history. **Fails if** `true` does not have
+   OK at its right edge, `false` does not have ER, or a command from an earlier session has either. This needs
+   freminal's shell integration.
+3. _A long command._ Run `echo` followed by about 200 letters and open the history. **Fails if** the command does not
+   end in "…", if its OK is pushed out of the row, or if resting the pointer on the command does not show all of it.
+4. _The pane's preset._ Give a pane a preset, then open Switch Preset. **Fails if** that row does not say "current" or
+   is not the highlighted one. In a narrow window the text at the right may end in "…"; that is not a failure.
+5. _Choosing._ In each list choose one entry with the arrows and Enter, and another with a click near its right
+   edge. **Fails if** anything but the entry you chose happens.
 
 #### 262.4 — Search bar and command history buttons
 

@@ -33,6 +33,7 @@ use super::app_impl::TabBarVisibility;
 use super::chrome_damage::{
     MenuDropdown, PasswordIndicator, TabBarDragState, TabBarPopup, TabBarSample,
 };
+use super::chrome_paint::surface::ChromeShape;
 use super::command_history::{
     HistorySources, PaletteAction, show_command_history_palette, submit_command_text,
 };
@@ -259,6 +260,8 @@ pub(super) struct Ran {
     pub(super) painted: Vec<PaintedText>,
     /// Every rectangle painted, but for shadows.
     pub(super) rects: Vec<Rect>,
+    /// The same rectangles with their fill and corners.
+    pub(super) boxes: Vec<egui::epaint::RectShape>,
     /// The addresses a pane asked to have opened. Nothing opens them here.
     pub(super) opened: Vec<String>,
     /// What was put on the clipboard, which is egui's output only.
@@ -553,7 +556,8 @@ impl Live {
             consent,
             texts: seen.texts,
             painted: seen.painted,
-            rects: seen.rects,
+            rects: seen.boxes.iter().map(|shape| shape.rect).collect(),
+            boxes: seen.boxes,
             opened: std::mem::take(&mut *self.opened.borrow_mut()),
             copied: seen.copied,
             cursor: seen.cursor,
@@ -711,19 +715,19 @@ fn draw_bars(
 
 /// Every rectangle a frame painted but shadows, those inside a group of shapes
 /// too.
-fn painted_rects(output: &egui::FullOutput) -> Vec<Rect> {
-    fn collect(shape: &egui::Shape, rects: &mut Vec<Rect>) {
+fn painted_boxes(output: &egui::FullOutput) -> Vec<egui::epaint::RectShape> {
+    fn collect(shape: &egui::Shape, boxes: &mut Vec<egui::epaint::RectShape>) {
         match shape {
-            egui::Shape::Rect(shape) if shape.blur_width <= 0.0 => rects.push(shape.rect),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, rects)),
+            egui::Shape::Rect(shape) if shape.blur_width <= 0.0 => boxes.push(shape.clone()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, boxes)),
             _ => {}
         }
     }
-    let mut rects = Vec::new();
+    let mut boxes = Vec::new();
     for clipped in &output.shapes {
-        collect(&clipped.shape, &mut rects);
+        collect(&clipped.shape, &mut boxes);
     }
-    rects
+    boxes
 }
 
 /// Every text a frame painted, on a screen of `screen`.
@@ -776,7 +780,7 @@ fn apply_after_panels(
 struct Seen {
     texts: Vec<(String, Pos2)>,
     painted: Vec<PaintedText>,
-    rects: Vec<Rect>,
+    boxes: Vec<egui::epaint::RectShape>,
     copied: Vec<String>,
     cursor: egui::CursorIcon,
     accessibility: Option<egui::accesskit::TreeUpdate>,
@@ -790,7 +794,7 @@ fn seen_in(output: &mut egui::FullOutput, screen: Rect) -> Seen {
         .map(|viewport| viewport.repaint_delay)
         .min()
         .unwrap_or(Duration::MAX);
-    let rects = painted_rects(output);
+    let boxes = painted_boxes(output);
     let painted = painted_texts(output, screen);
     Seen {
         copied: copied_texts(output),
@@ -803,7 +807,7 @@ fn seen_in(output: &mut egui::FullOutput, screen: Rect) -> Seen {
             .map(|text| (text.text.clone(), text.rect.center()))
             .collect(),
         painted,
-        rects,
+        boxes,
     }
 }
 
@@ -923,6 +927,7 @@ fn draw_panes(
         if pane.view_state.command_history.is_open {
             draw_history_list(
                 ui,
+                ChromeShape::of(gui.gui_theme.profile),
                 pane,
                 rect,
                 keyboard.input_of(id, PaneSurface::CommandHistory),
@@ -934,7 +939,13 @@ fn draw_panes(
 }
 
 /// The history list of `pane`, and what was chosen from it.
-fn draw_history_list(ui: &egui::Ui, pane: &mut Pane, rect: Rect, input: ListInput) {
+fn draw_history_list(
+    ui: &egui::Ui,
+    shape: ChromeShape,
+    pane: &mut Pane,
+    rect: Rect,
+    input: ListInput,
+) {
     let mut seed = vec!["ls".to_owned()];
     seed.extend(pane.history_seed.load().entries.iter().cloned());
     let (recent, texts) = (
@@ -943,6 +954,7 @@ fn draw_history_list(ui: &egui::Ui, pane: &mut Pane, rect: Rect, input: ListInpu
     );
     let action = show_command_history_palette(
         ui,
+        shape,
         &mut pane.view_state.command_history,
         rect,
         pane.id,

@@ -24,8 +24,10 @@ use freminal_common::layout::LayoutSummary;
 
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarPopup};
+use super::chrome_paint::surface::ChromeShape;
 use super::select_list::{
-    ListItem, ListOutcome, ListState, ListWindow, RowKey, RowLimit, label_within, show_list_window,
+    BesideShare, ItemRows, ListItem, ListOutcome, ListState, ListWindow, RowKey, RowLimit,
+    show_list_window, text_beside_label,
 };
 use super::window::PerWindowState;
 use super::window_overlay::{OverlayCover, WindowOverlay};
@@ -98,6 +100,7 @@ impl LayoutPicker {
     pub(super) fn show(
         &mut self,
         ctx: &egui::Context,
+        shape: ChromeShape,
         layouts: &[LayoutSummary],
         layouts_dir: Option<&Path>,
     ) -> LayoutPickerOutcome {
@@ -110,7 +113,10 @@ impl LayoutPicker {
             state,
             layouts,
             || empty_library_hint(layouts_dir),
-            layout_row,
+            &ItemRows {
+                shape,
+                beside: description_of,
+            },
         );
         let outcome = match decision {
             ListOutcome::Idle => LayoutPickerOutcome::Idle,
@@ -156,6 +162,7 @@ impl FreminalGui {
         }
         let outcome = win.layout_picker.show(
             ctx,
+            ChromeShape::of(self.gui_theme.profile),
             &self.discovered_layouts,
             self.layout_library_dir.as_deref(),
         );
@@ -182,19 +189,12 @@ fn empty_library_hint(layouts_dir: Option<&Path>) -> String {
     )
 }
 
-/// Draw what one row holds: the layout's name, and its description when it
-/// has one.
-fn layout_row(ui: &mut egui::Ui, layout: &LayoutSummary) {
-    ui.horizontal(|ui| {
-        let name = ui.add(egui::Label::new(&layout.name).truncate());
-        if let Some(description) = &layout.description {
-            let room = ui.available_width();
-            let shown = label_within(ui, egui::RichText::new(description).weak(), room);
-            if shown.is_none() {
-                name.on_hover_text(description);
-            }
-        }
-    });
+/// Draw what a row holds besides the layout's name: its description, if it has
+/// one.
+fn description_of(ui: &mut egui::Ui, layout: &LayoutSummary) {
+    if let Some(description) = &layout.description {
+        text_beside_label(ui, &layout.name, description, BesideShare::AThird);
+    }
 }
 
 #[cfg(test)]
@@ -205,7 +205,7 @@ mod tests {
 
     use super::*;
     use crate::gui::chrome_damage::TabBarDragState;
-    use crate::gui::select_list::{ListInput, SelectionMove, filter_by_label, show_rows};
+    use crate::gui::select_list::{ListInput, RowList, SelectionMove, filter_by_label, show_rows};
     use crate::gui::test_support::{gui_with_layout_library, tap};
     use crate::gui::window_overlay::{KeyboardSamples, PaneSurface, TabDrag};
     use freminal_common::config::Config;
@@ -284,7 +284,7 @@ mod tests {
         };
         let mut outcome = LayoutPickerOutcome::Idle;
         let output = ctx.run_ui(raw, |ui| {
-            outcome = picker.show(ui.ctx(), layouts, None);
+            outcome = picker.show(ui.ctx(), ChromeShape::Soft, layouts, None);
         });
         output.drop_without_applying_deltas();
         outcome
@@ -642,12 +642,18 @@ mod tests {
         let output = ctx.run_ui(raw, |ui| {
             let (scroll, _) = show_rows(
                 ui,
-                WINDOW.list_id,
+                RowList {
+                    id: WINDOW.list_id,
+                    show: None,
+                },
                 layouts,
                 &filtered,
                 Some(selected),
                 selection_move,
-                &layout_row,
+                &ItemRows {
+                    shape: ChromeShape::Soft,
+                    beside: description_of,
+                },
             );
             seen = scroll.inner.map(|row| (scroll.inner_rect, row));
         });
@@ -1060,7 +1066,7 @@ mod tests {
             ..Default::default()
         };
         let output = ctx.run_ui(raw, |ui| {
-            picker.show(ui.ctx(), layouts, None);
+            picker.show(ui.ctx(), ChromeShape::Soft, layouts, None);
         });
         let texts = output
             .shapes

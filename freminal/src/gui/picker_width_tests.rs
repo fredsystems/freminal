@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use egui::accesskit::{Action, Node, NodeId, Role, TreeUpdate};
+use egui::epaint::RectShape;
 use egui::{Key, Pos2, Rect, vec2};
 use freminal_common::gui_theme::StyleProfile;
 use freminal_common::keybindings::KeyAction;
@@ -15,6 +16,7 @@ use freminal_common::layout::LayoutSummary;
 use freminal_common::preset::Preset;
 use freminal_common::themes::CATPPUCCIN_MOCHA;
 
+use super::chrome_paint::surface::SOFT_ITEM_RADIUS;
 use super::chrome_style::{apply_chrome_spacing, build_visuals};
 use super::command_palette::listed_actions;
 use super::fonts::ChromeFonts;
@@ -230,7 +232,7 @@ fn a_picker_is_as_wide_as_its_window_until_it_has_its_full_width() {
 }
 
 /// The narrowest window, in points, in which all of a picker can be read
-/// without scrolling, apart from the palette's shortcuts.
+/// without scrolling, apart from what stands at the right of a row's label.
 const fn readable_from(picker: Picker) -> f32 {
     match picker {
         Picker::Palette => 260.0,
@@ -262,9 +264,7 @@ fn a_picker_can_be_read_without_scrolling_down_to_a_narrow_window() {
                 }
                 for text in &texts {
                     assert!(
-                        text.in_full_view()
-                            || picker == Picker::Palette
-                                && is_shortcut_without_room(&live, &texts, text),
+                        text.in_full_view() || is_cut_for_want_of_room(picker, &live, &texts, text),
                         "{picker:?} {profile:?} at {width} cuts {text:?}"
                     );
                 }
@@ -273,17 +273,19 @@ fn a_picker_can_be_read_without_scrolling_down_to_a_narrow_window() {
     }
 }
 
-/// Whether `text` is a shortcut in a palette whose row has no room for the whole
-/// of it beside its label. How long shortcuts are depends on the platform.
-fn is_shortcut_without_room(live: &Live, texts: &[&PaintedText], text: &PaintedText) -> bool {
-    let is_shortcut = KeyAction::ALL
-        .iter()
-        .filter_map(|action| live.gui.binding_map.combo_for(*action))
-        .any(|combo| combo.display_platform() == text.text);
+/// Whether `text` stands at the right of a row's label and is cut because the
+/// row has no room for the whole of it. How long a shortcut is depends on the
+/// platform, so no width is written down for it.
+fn is_cut_for_want_of_room(
+    picker: Picker,
+    live: &Live,
+    texts: &[&PaintedText],
+    text: &PaintedText,
+) -> bool {
     let label = texts.iter().find(|label| {
         label.rect.y_range().contains(text.rect.center().y) && label.rect.right() < text.rect.left()
     });
-    let Some(label) = label.filter(|_| is_shortcut) else {
+    let Some(label) = label.filter(|_| text.elided) else {
         return false;
     };
     let style = live.ctx.global_style();
@@ -292,7 +294,7 @@ fn is_shortcut_without_room(live: &Live, texts: &[&PaintedText], text: &PaintedT
         .ctx
         .fonts_mut(|fonts| fonts.layout_no_wrap(text.text.clone(), font, egui::Color32::WHITE));
     // The row ends as far from the right edge as its label is from the left.
-    let window = Picker::Palette.rect(live);
+    let window = picker.rect(live);
     let row_end = window.right() - (label.rect.left() - window.left());
     let needed = label.rect.right() + style.spacing.item_spacing.x + whole.size().x;
     needed > row_end - 1.0
@@ -319,7 +321,7 @@ fn every_palette_row_can_be_read_in_a_narrow_window() {
                     let whole = !text.elided
                         && text.clip.x_range().expand(0.5).contains(text.rect.left())
                         && text.clip.x_range().expand(0.5).contains(text.rect.right());
-                    let may_be_cut = is_shortcut_without_room(&live, &texts, text);
+                    let may_be_cut = is_cut_for_want_of_room(Picker::Palette, &live, &texts, text);
                     assert!(whole || may_be_cut, "{profile:?} at {width} cuts {text:?}");
                     labels.insert(text.text.clone());
                 }
@@ -581,5 +583,187 @@ fn the_history_lists_title_comes_before_its_close_button() {
             };
             assert!(place("Command history").right() < place("X").left());
         }
+    }
+}
+
+/// The box a row's text stands in: the smallest one painted around it.
+fn row_box<'a>(shown: &'a Ran, text: &PaintedText) -> &'a RectShape {
+    shown
+        .boxes
+        .iter()
+        .filter(|shape| shape.rect.contains(text.rect.center()))
+        .min_by(|a, b| a.rect.height().total_cmp(&b.rect.height()))
+        .expect("a row is a box")
+}
+
+/// The label `name` in a row, which is the leftmost text that says it.
+fn label_of<'a>(shown: &'a Ran, name: &str) -> &'a PaintedText {
+    shown
+        .painted
+        .iter()
+        .filter(|text| text.text == name)
+        .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))
+        .unwrap_or_else(|| panic!("{name:?} is not painted"))
+}
+
+/// The labels of the highlighted row and of one that is not.
+const fn two_rows(picker: Picker) -> [&'static str; 2] {
+    match picker {
+        Picker::Palette => ["New Tab", "New Tab with Preset"],
+        Picker::SwitchPreset => ["No preset", "work"],
+        Picker::Layouts | Picker::NewTabPreset | Picker::History => ["play", "work"],
+    }
+}
+
+#[test]
+fn every_pickers_rows_are_items_of_the_chrome() {
+    for picker in Picker::ALL {
+        for profile in PROFILES {
+            let case = format!("{picker:?} {profile:?}");
+            let mut live = dressed(Live::new(1), profile, 1200.0);
+            // The history shows the newest first, the others go by order.
+            let mut names = ["play", "work"];
+            if picker == Picker::History {
+                names.reverse();
+            }
+            for name in names {
+                list(&mut live, name, "zsh");
+            }
+            open_unsettled(&mut live, picker.action());
+            let shown = live.settle();
+            let visuals = live.ctx.global_style().visuals.clone();
+            let [chosen, other] = two_rows(picker).map(|name| label_of(&shown, name).clone());
+
+            let chosen_box = row_box(&shown, &chosen);
+            assert_eq!(chosen_box.fill, visuals.selection.bg_fill, "{case}");
+            assert_eq!(chosen.color, visuals.selection.stroke.color, "{case}");
+            // Whatever is beside the label is as easy to read as it is.
+            for beside in &shown.painted {
+                let row = chosen_box.rect;
+                if row.contains(beside.rect.center()) && beside.text != chosen.text {
+                    assert_eq!(beside.color, chosen.color, "{case}: {beside:?}");
+                }
+            }
+            let corners = match profile {
+                StyleProfile::Modern => egui::CornerRadius::same(SOFT_ITEM_RADIUS),
+                StyleProfile::Retro => visuals.menu_corner_radius,
+            };
+            assert_eq!(chosen_box.corner_radius, corners, "{case}");
+            let window = picker.rect(&live);
+            assert!(chosen_box.rect.width() > window.width() - 40.0, "{case}");
+
+            let under_pointer = vec![egui::Event::PointerMoved(other.rect.center())];
+            live.frame(under_pointer);
+            let shown = live.frame(Vec::new());
+            let hovered = row_box(&shown, label_of(&shown, &other.text));
+            assert_eq!(hovered.fill, visuals.widgets.hovered.bg_fill, "{case}");
+            assert_ne!(hovered.fill, chosen_box.fill, "{case}");
+        }
+    }
+}
+
+/// A wide window with one entry in `picker` besides its own, called `name`.
+fn listing(picker: Picker, profile: StyleProfile, name: &str, about: &str) -> (Live, Ran) {
+    let mut live = dressed(Live::new(1), profile, 1200.0);
+    list(&mut live, name, about);
+    open_unsettled(&mut live, picker.action());
+    let shown = live.settle();
+    (live, shown)
+}
+
+const DESCRIBED: [Picker; 3] = [Picker::Layouts, Picker::NewTabPreset, Picker::SwitchPreset];
+
+#[test]
+fn a_long_name_is_cut_and_leaves_room_for_what_stands_beside_it() {
+    for picker in DESCRIBED {
+        for profile in PROFILES {
+            let case = format!("{picker:?} {profile:?}");
+            let (_, shown) = listing(picker, profile, LONG, LONG);
+            let name = label_of(&shown, LONG);
+            let row = row_box(&shown, name).rect;
+            let beside = shown.painted.iter().find(|text| {
+                row.contains(text.rect.center()) && text.rect.left() > name.rect.left()
+            });
+            let beside = beside.unwrap_or_else(|| panic!("{case}: nothing beside the name"));
+            assert!(name.elided && beside.elided, "{case}");
+            assert!(name.rect.right() <= beside.rect.left(), "{case}");
+            assert!(beside.rect.right() <= row.right(), "{case}");
+            assert!(
+                beside.rect.width() > row.width() / 4.0,
+                "{case}: {beside:?}"
+            );
+            assert!(name.rect.width() > row.width() / 2.0, "{case}: {name:?}");
+
+            // A name is not cut to make room for what does not need it.
+            let (_, shown) = listing(picker, profile, "work", LONG);
+            assert!(label_of(&shown, "work").in_full_view(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_short_description_is_whole_beside_a_long_name() {
+    for profile in PROFILES {
+        let (_, shown) = listing(Picker::Layouts, profile, LONG, "zsh");
+        assert!(label_of(&shown, "zsh").in_full_view(), "{profile:?}");
+        let (name, row) = (
+            label_of(&shown, LONG),
+            row_box(&shown, label_of(&shown, LONG)),
+        );
+        // The name has the rest of the row.
+        assert!(name.rect.width() > row.rect.width() * 0.85, "{profile:?}");
+    }
+}
+
+/// The texts `whole` painted near the pointer once it has rested on `at`.
+fn tooltip(live: &mut Live, at: Pos2, whole: &str) -> Vec<PaintedText> {
+    live.frame(vec![egui::Event::PointerMoved(at)]);
+    let shown = (0..20).map(|_| live.frame(Vec::new())).last();
+    let painted = shown.expect("a frame").painted.into_iter();
+    painted
+        .filter(|text| text.text == whole && !text.elided)
+        .collect()
+}
+
+#[test]
+fn a_cut_label_says_all_of_itself_under_the_pointer() {
+    for picker in Picker::ALL {
+        for profile in PROFILES {
+            let case = format!("{picker:?} {profile:?}");
+            let (mut live, name) = if picker == Picker::Palette {
+                // The widest window that cuts a label, whatever that is.
+                let mut live = opened(picker, profile, 400.0);
+                let name = (100_u16..400).rev().find_map(|width| {
+                    resize(&mut live, f32::from(width));
+                    let shown = live.settle();
+                    let cut = texts_of(picker, &live, &shown).into_iter().find(|text| {
+                        text.elided && listed_actions().any(|a| a.display_label() == text.text)
+                    });
+                    cut.map(|text| text.text.clone())
+                });
+                (live, name.expect("some window cuts a label"))
+            } else {
+                (listing(picker, profile, LONG, "zsh").0, LONG.to_owned())
+            };
+            let shown = live.settle();
+            let at = label_of(&shown, &name).rect.center();
+            let whole = tooltip(&mut live, at, &name);
+            assert_eq!(whole.len(), 1, "{case}: {whole:?}");
+            let visuals = &live.ctx.global_style().visuals;
+            for unreadable in [visuals.selection.stroke.color, visuals.window_fill] {
+                assert_ne!(whole[0].color, unreadable, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_pointer_on_a_cut_description_shows_the_description_and_not_the_name() {
+    for profile in PROFILES {
+        let about = LONG.to_uppercase();
+        let (mut live, shown) = listing(Picker::Layouts, profile, LONG, &about);
+        let at = label_of(&shown, &about).rect.center();
+        assert_eq!(tooltip(&mut live, at, &about).len(), 1, "{profile:?}");
+        assert!(tooltip(&mut live, at, LONG).is_empty(), "{profile:?}");
     }
 }
