@@ -192,6 +192,11 @@ pub(super) fn resize_overlay_repaint_delay(
 /// The delay is only what is needed (see [`resize_overlay_repaint_delay`]): an
 /// unconditional 16ms would keep the window at 60fps regardless of what the
 /// pointer-motion suppression allowed.
+///
+/// No test runs the frame that calls this, so only the unused-code lint
+/// notices if that call is lost, and only while it is the single call outside
+/// tests. Before adding a second one, cover both call sites with tests: with
+/// two, either could be deleted and nothing would fail.
 pub(super) fn show_resize_overlay(
     ui: &egui::Ui,
     published: &mut PublishedFrameState,

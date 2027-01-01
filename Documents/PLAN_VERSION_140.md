@@ -6064,7 +6064,9 @@ painter. The gap is older than 262.2.
   With the readout's call deleted it fails (`left: (None, 0, ..)`); with the opacity fixed at 1 it fails
   (`half way through the fade: 255`).
 - **What it does not cover:** nothing runs the real `update()`, which needs a GL context. Deleting the one
-  call left there passes every test, but fails clippy, which then finds the function unused.
+  call left there passes every test, but fails clippy, which then finds the function unused. So that call
+  is guarded by a lint, not by a test. **The guard holds only while there is exactly one call:** with a
+  second one, either could be deleted silently. The function's own documentation says so.
 - **Status: fixed in this task (`R262.10`).**
 
 **Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
