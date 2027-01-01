@@ -405,7 +405,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 286 | Prune Superseded Build Units                | `PLAN_VERSION_140.md` (Task 286)              | Stub        | None (maintainer, 2026-12-31) |
 | 287 | A Commit Hook for the Spelling Gate         | `PLAN_VERSION_140.md` (Task 287)              | Complete    | None (from Task 285)          |
 | 288 | The Markdown Gate CI Does Not Run           | `PLAN_VERSION_140.md` (Task 288)              | Complete    | None (from Task 287)          |
-| 289 | Bounds on Reported Working Directories      | `PLAN_VERSION_140.md` (Task 289)              | In progress | None (from Task 276)          |
+| 289 | Bounds on Reported Working Directories      | `PLAN_VERSION_140.md` (Task 289)              | Complete    | None (from Task 276)          |
 
 ---
 
@@ -1171,7 +1171,7 @@ Update this section as tasks complete:
 | 285  | 2026-12-31 | 2027-01-01 | a release sets `patched_versions` on the advisories it fixes; 285.4 unrun live; PR #818                   |
 | 287  | 2027-01-01 | 2027-01-01 | a typos commit hook beside codespell; the whole tree, no filenames; PR #823                               |
 | 288  | 2027-01-01 | 2027-01-01 | CI runs the repository markdown config, and so does the hook; MD060 back; PR #823                         |
-| 289  | 2027-01-01 |            | a reported directory is capped at 4096 bytes, and the command blocks share one copy of it                 |
+| 289  | 2027-01-01 | 2027-01-01 | a reported directory is refused over 4096 bytes and shared; 2.69 GiB -> 9.6 MiB; PR #827                  |
 
 ---
 

@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "shell-integration"
+prs = [827]
 summary = "A program that reports a very long working directory can no longer make freminal run out of memory."
 details = """
 freminal keeps the directory with every shell prompt in the scrollback. A program could report a path of up to a
