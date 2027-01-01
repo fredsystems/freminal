@@ -42,11 +42,20 @@ fn palettes() -> &'static [&'static ThemePalette] {
     themes::all_themes()
 }
 
-/// The width the controls are laid out in, in points.
-const CONTROLS_WIDTH: f32 = 340.0;
-/// The least width the preview is laid out in, in points. A wider window gives
-/// it all the room the controls leave.
-const PREVIEW_MIN_WIDTH: f32 = 640.0;
+/// The width the controls are laid out in, in points: what their widgets need.
+const CONTROLS_WIDTH: f32 = 275.0;
+
+/// Room enough for the widest tab or chip the preview draws, in points.
+const PILL_ROOM: f32 = 150.0;
+
+/// Start a new line of a wrapped row unless it has room for another tab or
+/// chip. Each of them learns its width by being drawn, which is too late for
+/// egui to move it.
+fn wrap_pill(ui: &mut egui::Ui) {
+    if ui.available_size_before_wrap().x < PILL_ROOM {
+        ui.end_row();
+    }
+}
 
 /// Gallery application state.
 struct ChromeGallery {
@@ -97,21 +106,25 @@ impl ChromeGallery {
 
     /// Draw both columns side by side, and return where each one is.
     ///
-    /// A window too small for them scrolls. Neither column is squeezed under
-    /// the width its widgets need, and the second starts where the first ends.
+    /// The preview has the room the controls leave, and follows the window. What
+    /// does not fit scrolls, with bars that always show: egui's own are
+    /// invisible until the pointer is over the area, so that nothing tells of
+    /// what is out of view.
     fn columns(&mut self, ui: &mut egui::Ui) -> [egui::Rect; 2] {
-        let window = ui.available_width();
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        let room = ui.available_width() - ui.spacing().scroll.allocated_width();
         egui::ScrollArea::both()
             .auto_shrink(false)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     let controls = ui.vertical(|ui| {
                         ui.set_width(CONTROLS_WIDTH);
                         self.controls(ui);
                     });
-                    let left = CONTROLS_WIDTH + ui.spacing().item_spacing.x;
+                    let taken = controls.response.rect.width() + ui.spacing().item_spacing.x;
                     let preview = ui.vertical(|ui| {
-                        ui.set_width((window - left).max(PREVIEW_MIN_WIDTH));
+                        ui.set_width((room - taken).max(0.0));
                         self.preview(ui);
                     });
                     [controls.response.rect, preview.response.rect]
@@ -202,14 +215,39 @@ impl ChromeGallery {
         ));
     }
 
+    /// Draw a tab in each state, and a group's chip.
+    fn tab_row(&self, ui: &mut egui::Ui, profile: StyleProfile) {
+        ui.horizontal_wrapped(|ui| {
+            for (state, label) in [
+                (GalleryTabState::Active, "Active tab"),
+                (GalleryTabState::Hovered, "Hovered tab"),
+                (GalleryTabState::Idle, "Inactive tab"),
+                (GalleryTabState::Belled, "Bell tab"),
+            ] {
+                wrap_pill(ui);
+                let _ = gallery_tab(ui, profile, state, label);
+            }
+            wrap_pill(ui);
+            let _ = gallery_chip(
+                ui,
+                profile,
+                self.palette(),
+                TabGroupColor::Blue,
+                "Group",
+                None,
+            );
+        });
+    }
+
     /// Draw collapsed group chips with one-, two- and three-digit counts.
     fn collapsed_chips(&self, ui: &mut egui::Ui, profile: StyleProfile) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (color, hidden) in [
                 (TabGroupColor::Green, 3),
                 (TabGroupColor::Orange, 12),
                 (TabGroupColor::Magenta, 128),
             ] {
+                wrap_pill(ui);
                 let _ = gallery_chip(
                     ui,
                     profile,
@@ -274,20 +312,7 @@ impl ChromeGallery {
 
                 ui.label("Tabs");
                 let profile = self.draft.profile;
-                ui.horizontal(|ui| {
-                    let _ = gallery_tab(ui, profile, GalleryTabState::Active, "Active tab");
-                    let _ = gallery_tab(ui, profile, GalleryTabState::Hovered, "Hovered tab");
-                    let _ = gallery_tab(ui, profile, GalleryTabState::Idle, "Inactive tab");
-                    let _ = gallery_tab(ui, profile, GalleryTabState::Belled, "Bell tab");
-                    let _ = gallery_chip(
-                        ui,
-                        profile,
-                        self.palette(),
-                        TabGroupColor::Blue,
-                        "Group",
-                        None,
-                    );
-                });
+                self.tab_row(ui, profile);
                 ui.add_space(6.0);
                 ui.label("Collapsed chips (one, two and three digit counts)");
                 self.collapsed_chips(ui, profile);
@@ -405,92 +430,117 @@ fn main() -> Result<(), freminal_windowing::Error> {
 mod tests {
     use super::{ChromeGallery, StyleProfile};
 
-    /// The bounds of every shape in `shape`, leaving out soft shadows, which
-    /// spread past what casts them.
-    fn bounds(shape: egui::Shape, into: &mut Vec<egui::Rect>) {
+    /// A text of every sample in the preview, and of the controls.
+    const SAMPLES: [&str; 17] = [
+        "Controls",
+        "corner_radius",
+        "bg_opacity",
+        "Default",
+        "Apply",
+        "Right-click me",
+        "Active tab",
+        "Hovered tab",
+        "Inactive tab",
+        "Bell tab",
+        "Group",
+        "Collapsed",
+        "128",
+        "Work",
+        "Ctrl+Shift+T",
+        "Drop files here",
+        "Notification text",
+    ];
+
+    /// One text as it was painted.
+    struct Painted {
+        text: String,
+        cut_short: bool,
+        bounds: egui::Rect,
+        clip: egui::Rect,
+    }
+
+    fn texts(shape: &egui::Shape, clip: egui::Rect, into: &mut Vec<Painted>) {
         match shape {
-            egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| bounds(s, into)),
-            egui::Shape::Rect(rect) if rect.blur_width > 0.0 => {}
-            shape => into.push(shape.visual_bounding_rect()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, clip, into)),
+            egui::Shape::Text(text) => into.push(Painted {
+                text: text.galley.text().to_owned(),
+                cut_short: text.galley.elided,
+                bounds: text.visual_bounding_rect(),
+                clip,
+            }),
+            _ => {}
         }
     }
 
-    /// Where each column is in a window `size`, and the bounds of everything
-    /// painted over them, once the scroll area has settled.
-    fn draw(gallery: &mut ChromeGallery, size: egui::Vec2) -> ([egui::Rect; 2], Vec<egui::Rect>) {
+    /// Where the columns are in a window `width` points wide and tall enough
+    /// for everything, and every text painted, once the layout has settled.
+    fn draw(profile: StyleProfile, width: f32) -> ([egui::Rect; 2], Vec<Painted>) {
+        let mut gallery = ChromeGallery {
+            draft: profile.defaults(),
+            ..ChromeGallery::default()
+        };
         let ctx = egui::Context::default();
         let mut drawn = ([egui::Rect::NOTHING; 2], Vec::new());
         for _ in 0..3 {
             gallery.restyle(&ctx);
-            // A scroll area fades its content out at the window's edges, across
-            // both columns.
-            ctx.global_style_mut(|style| style.spacing.scroll.fade.strength = 0.0);
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1600.0));
             let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                screen_rect: Some(window),
                 ..Default::default()
             };
             let mut columns = [egui::Rect::NOTHING; 2];
-            let mut output = ctx.run_ui(raw, |ui| columns = gallery.columns(ui));
-            let mut painted = Vec::new();
-            for clipped in std::mem::take(&mut output.shapes) {
-                bounds(clipped.shape, &mut painted);
-            }
-            // The window's scroll bars stand in a strip at its bottom and
-            // right edges, and belong to neither column.
-            let scroll = ctx.global_style().spacing.scroll;
-            let bar = scroll.bar_inner_margin + scroll.bar_width + scroll.bar_outer_margin;
-            let strips = size - egui::Vec2::splat(bar);
-            painted.retain(|bounds| {
-                bounds.is_positive() && bounds.top() < strips.y && bounds.left() < strips.x
+            let output = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| columns = gallery.columns(ui));
             });
+            let mut painted = Vec::new();
+            for clipped in &output.shapes {
+                texts(
+                    &clipped.shape,
+                    clipped.clip_rect.intersect(window),
+                    &mut painted,
+                );
+            }
             output.drop_without_applying_deltas();
             drawn = (columns, painted);
         }
         drawn
     }
 
-    /// At no window size does a column reach into the other, and nothing is
-    /// painted across the gap between them. The roomiest geometry the sliders
-    /// offer is included.
-    #[test]
-    fn nothing_is_drawn_outside_its_own_column_at_any_window_size() {
-        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
-            let mut roomy = profile.defaults();
-            roomy.item_spacing = (20.0, 20.0);
-            roomy.window_padding = 24.0;
-            for draft in [profile.defaults(), roomy] {
-                for (width, height) in [
-                    (200.0, 200.0),
-                    (700.0, 500.0),
-                    (1100.0, 760.0),
-                    (2500.0, 1400.0),
-                ] {
-                    let mut gallery = ChromeGallery {
-                        draft,
-                        ..ChromeGallery::default()
-                    };
-                    let ([controls, preview], painted) =
-                        draw(&mut gallery, egui::vec2(width, height));
-                    let what = format!("{profile:?} at {width}x{height}");
-                    assert!(
-                        controls.right() <= preview.left(),
-                        "{what}: {controls:?} {preview:?}"
-                    );
-                    if draft == profile.defaults() && width >= 1100.0 {
-                        assert!(preview.right() <= width, "{what}: {preview:?} is cut off");
-                    }
-                    assert!(!painted.is_empty(), "{what}: nothing drawn");
-                    for bounds in painted {
-                        let inside = |column: egui::Rect| {
-                            column.expand(1.0).x_range().contains(bounds.left())
-                                && column.expand(1.0).x_range().contains(bounds.right())
-                        };
-                        assert!(
-                            inside(controls) || inside(preview),
-                            "{what}: {bounds:?} is in neither {controls:?} nor {preview:?}"
-                        );
-                    }
+    /// What is wrong with the gallery in a window `width` points wide: samples
+    /// that are not wholly visible without scrolling sideways, and columns that
+    /// overlap.
+    fn faults(profile: StyleProfile, width: f32) -> Vec<String> {
+        let ([controls, preview], painted) = draw(profile, width);
+        let mut faults = Vec::new();
+        if controls.right() > preview.left() {
+            faults.push(format!("{controls:?} overlaps {preview:?}"));
+        }
+        for sample in SAMPLES {
+            let mut found = painted.iter().filter(|p| p.text == sample).peekable();
+            if found.peek().is_none() {
+                faults.push(format!("{sample:?} is not painted"));
+            }
+            for p in found {
+                if p.cut_short || !p.clip.expand(0.5).contains_rect(p.bounds) {
+                    faults.push(format!(
+                        "{sample:?} at {:?} is cut by {:?}",
+                        p.bounds, p.clip
+                    ));
                 }
+            }
+        }
+        faults
+    }
+
+    /// From 800 points up, every sample can be seen whole without scrolling
+    /// sideways. Narrower windows may lose some: nothing is promised there.
+    #[test]
+    fn every_sample_is_visible_in_a_window_of_ordinary_width() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            for step in 0..=12_u8 {
+                let width = f32::from(step).mul_add(50.0, 800.0);
+                let faults = faults(profile, width);
+                assert!(faults.is_empty(), "{profile:?} at {width}: {faults:#?}");
             }
         }
     }

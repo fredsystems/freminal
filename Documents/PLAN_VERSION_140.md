@@ -5782,6 +5782,9 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **`R262.10` (orchestrator, 2027-01-01) — the readout's block leaves `app_impl.rs` so that it can be
   tested** (`262.C9`). This replaces `R262.9`'s limit for that purpose alone. It is a move with no change of
   behaviour, and the test must fail both with the readout's call deleted and with its opacity fixed.
+- **`R262.11` (orchestrator, 2027-01-01) — the gallery is fixed for ordinary widths, in one attempt**
+  (`262.C7`): every sample visible without scrolling sideways from 800 points up. Content lost in narrower
+  windows is accepted.
 
 ### Task 262 breakdown (2026-12-31)
 
@@ -5848,8 +5851,9 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 **Hand checks for 262.2.** Each line says what a failure looks like.
 
 1. _The prompt, in the gallery._ Run `cargo run -p freminal --example chrome_gallery`.
-   - Drag the window from wide to as narrow as it goes and back. **Fails if** the preview ever covers the
-     controls, or if anything at the right edge or the bottom cannot be reached by scrolling (`262.C7`).
+   - Drag the window between its opening width and about 800, from either edge. **Fails if** any sample is
+     cut off or missing at the right, if the preview covers the controls, or if no scroll bar shows
+     (`262.C7`). Much narrower than that, losing content is accepted.
    - Scroll to "Prompt shown while files are held over a pane". Step through `solarized-light`,
      `everforest-light`, `solarized-dark` and your own theme, in Modern and in Retro. **Fails if** the words
      are hard to read over either the black or the white half, if the small text under the scrim can no
@@ -5927,8 +5931,8 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 - **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
-  `262.C3`, `262.C5` and `262.C9` (done). **Still open: `262.C7`**, and `262.C4`,
-  planned before 262.2 and not done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
+  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). **Still open: `262.C4`**, planned before 262.2 and not
+  done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -6031,25 +6035,28 @@ check of 262.2, in the `chrome_gallery` example. It is as old as the gallery; no
   200 points wide the controls reached x = 275 and the preview began at x = 104.
 - **Impact:** hand check 1 could not be run, and the gallery is the only place the prompt can be seen on
   native Wayland.
-- **Fix:** one scroll area round both columns, each with a least width, the second starting where the first
-  ends. A side panel for the controls was the other choice; it still squeezes the preview to nothing in a
-  narrow window, and needs two scroll areas.
-- **Verified by:** a test in the example, which the suite runs: both styles, default and roomiest geometry,
-  windows of 200x200, 700x500, 1100x760 and 2500x1400. The columns never overlap, no painted shape but a soft
-  shadow leaves its column, and at 1100 and wider the default geometry fits without scrolling. It fails on
-  the old layout. Shapes scrolled out of view are not painted, so for them only the column's extent counts.
-- **Status: open. The overlap is fixed, the gallery is not.** The maintainer's second check found samples
-  missing at ordinary widths, which the test cannot see: it checks where the columns are, not what can be
-  seen in them. Measured headless in Modern, the window width under which a sample is first cut off and
-  then gone, without scrolling:
-  - `Ctrl+Shift+T` in the list: 980 and 840 before, 970 and 900 now.
-  - The `Group` chip: 1080 and 1060 before, 890 and 860 now.
-- **Cause of what is left:** the least widths, 340 and 640, push the right side out of a window narrower than
-  about 1000. It can be scrolled to, but egui's scroll bars are invisible until the pointer is over the area.
+- **First fix, which was not enough:** one scroll area round both columns, with least widths of 340 and 640.
+  The overlap went, but nothing shrank in a window narrower than about 1000, so the right side slid out of
+  it. It could be scrolled to, but egui's scroll bars are invisible until the pointer is over the area. Its
+  test checked where the columns were, not what could be seen in them, so the maintainer found it.
+- **Second fix (`R262.11`):** the controls take the 275 points their widgets need; the preview follows the
+  window; tabs and chips start a new line when the next one may not fit; the scroll bars always show.
+- **Measured, the width from which a sample is whole without scrolling sideways:**
+
+| Sample                      | Style  | Original layout | First fix | Second fix |
+| --------------------------- | ------ | --------------- | --------- | ---------- |
+| `Ctrl+Shift+T` in the list  | Modern | 990             | 980       | 570        |
+| `Ctrl+Shift+T` in the list  | Retro  | 1130            | 980       | 645        |
+| `Group` chip in the tab row | Modern | 1090            | 900       | under 570  |
+| `Group` chip in the tab row | Retro  | 1260            | 970       | under 645  |
+
+- **Verified by:** a test in the example, which the suite runs: in both styles, at each 50 points from 800 to
+  1400, a text of every sample is painted, whole, and inside what the window shows, and the columns do not
+  overlap. Both earlier layouts fail it. Narrower windows are promised nothing (maintainer). That the scroll
+  bars show is not tested.
 - **Not the product's widgets:** the tab bar's group chip is whole down to 310 and the Keybindings tab's
   shortcuts down to 370.
-- **Scheduled:** this task, before 262.8, waiting for a ruling on how far to take it. Content disappearing in
-  very narrow windows is accepted.
+- **Status: fixed in this task.**
 
 **`262.C8` — a focused pane's steady cursor still counts as blinking.** Found while testing `262.C5`:
 `effective_cursor_blink_phase` holds the phase still for an unfocused cursor only, so a steady or hidden
@@ -6071,15 +6078,19 @@ painter. The gap is older than 262.2.
   function that takes the `Ui`, and test it opaque, fading and expired. No change of behaviour.
 - **Done:** the block is `show_resize_overlay` in `window.rs`, beside the overlay's timing functions. It
   returns the wake it needs, and `app_impl.rs` folds that in as before.
-- **Verified by:** a test over the overlay's whole life: opaque, half faded, cleared, and the wake at each.
-  With the readout's call deleted it fails (`left: (None, 0, ..)`); with the opacity fixed at 1 it fails
-  (`half way through the fade: 255`).
-- **What it does not cover:** nothing runs the real `update()`, which needs a GL context. Deleting the one
-  call left there passes every test, but fails clippy, which then finds the function unused. So that call
-  is guarded by a lint, not by a test. **The guard holds only while there is exactly one call:** with a
-  second one, either could be deleted silently. Dropping the delay it returns passed every check until the
-  function became `must_use`; now clippy reports that too. Nothing checks the arguments of the call. The
-  function's own documentation says all of this.
+- **What guards it is three mechanisms, not one test.** Each closes a change of the same call that every check
+  had passed:
+
+| What goes wrong                                    | What notices                       |
+| -------------------------------------------------- | ---------------------------------- |
+| The readout is not drawn, or does not fade         | The test over the overlay's life   |
+| `update()` no longer calls the function            | clippy: the function is unused     |
+| The call stays, but the wake it returns is dropped | clippy: the function is `must_use` |
+
+- **What nothing notices: wrong arguments to that call.** Nothing runs the real `update()`, which needs a GL
+  context. Dropping the wake would leave the readout standing on an idle screen.
+- **The unused-function guard holds only while there is exactly one call.** With a second one, either could be
+  deleted silently. The function's own documentation says all of this.
 - **Status: fixed in this task (`R262.10`).**
 
 **Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
