@@ -111,6 +111,23 @@ integration-branch version, its own plan documents).
    is the reminder, not a bug. Then run `cargo xtask changelog render`:
    `CHANGELOG.md` was rendered with the empty highlights and is stale
    until you do.
+
+   **Account for every published security advisory.** The version file is
+   the only list of what a release fixes. An advisory this version fixes
+   is named in the `advisories` of its entry. One it does not fix goes in
+   the version file, before the first `[[entry]]`, with a true reason:
+
+   ```toml
+   unfixed_advisories = [
+     { id = "GHSA-xxxx-xxxx-xxxx", reason = "Why this version does not fix it." },
+   ]
+   ```
+
+   Then run `cargo xtask advisories check` (it only reads, through `gh`).
+   CI runs it on the release PR and fails until every published advisory
+   is in one of the two places. Check each claim against the code: the
+   command catches a contradiction, not a fixed advisory listed as unfixed
+   in good faith.
 3. **Dependency refresh**, if the version needs one (for example so
    `cargo deny check` passes against newly-published advisories).
 4. **Bump the version:** `cargo xtask bump-version X.Y.Z`, then
@@ -171,6 +188,11 @@ integration-branch version, its own plan documents).
      `freminal-site-data`) and `SHA256SUMS` (the checksum of every other
      asset). Download `SHA256SUMS` and a couple of assets and run
      `sha256sum --check --ignore-missing SHA256SUMS`.
+   - **The advisories have their patched version.** The "Patch the
+     security advisories" job runs after `release` and sets
+     `patched_versions` on every advisory the version file names. The
+     release is not complete until it is green. Open one of the advisories
+     and read it. If the job failed, see "Failure handling".
    - **The binary cache got the build.** Deploy calls `nix-cache.yml`,
      which pushes the `freminal` and `terminfo` packages for all three
      Nix systems and pins them. Check that the `Nix cache` job
@@ -197,6 +219,28 @@ integration-branch version, its own plan documents).
     is tagged, follow `freminal-retire-plan` for that plan document.
 
 ## Failure handling
+
+- **Deploy's "Patch the security advisories" job failed.** The release is
+  published and its assets are fine, but users of an older version are not
+  told where the fix is. Read the message, which names the advisory:
+  - *The token could not be made, or a write was refused (403).* The
+    credential is wrong, not the release. The GitHub App must be exactly
+    what `Documents/PLAN_VERSION_140.md` ("what the GitHub App must be")
+    says. The maintainer fixes it; then re-run only the failed job.
+  - *An advisory has a different patched version, an open-ended range or a
+    range that includes this release.* Nothing was written. The maintainer
+    corrects the advisory on GitHub, then re-run the job. Never widen the
+    job to change a range: which versions are vulnerable is a person's
+    claim.
+  - *A field changed that should not have.* **Do not re-run first.** A
+    re-run sees the right patched version, skips that advisory and ends
+    green over the damage. The log holds the advisory as it was before the
+    write: the maintainer restores the field by hand, then re-run the job
+    for the advisories it had not reached.
+  - *An advisory the version file does not account for.* It was published
+    after the release PR. The patched versions were written and the job
+    fails to report it. A re-run fails the same way; account for it in the
+    next version file.
 
 - **Deploy failed at "Build the site-data bundle".** The tag's tree
   does not generate (published text with an internal reference, invalid
@@ -229,6 +273,9 @@ integration-branch version, its own plan documents).
   `freminal-plan-status-lifecycle` tracks it. Reconcile that first, or
   ask, rather than cutting the release branch against a plan that
   still looks open.
+- `cargo xtask advisories check` names an advisory and you cannot show from
+  the code whether this version fixes it. Don't list it as unfixed to get
+  past the check.
 - `cargo xtask changelog check` fails for a reason other than empty
   `highlights` (a bad date, an internal reference, a validation error).
   That is a real defect in the fold or a fragment; fix the content, not

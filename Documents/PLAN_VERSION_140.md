@@ -10069,7 +10069,7 @@ created by the maintainer; until then nothing here exists.
   - that GitHub leaves every other field alone. If it recomputes one, `apply` reports damage and stops
     after that one advisory;
   - what it does on a repeated write. `apply` never sends one.
-- **285.6 — The skills:** `freminal-release` (the step, and what a failure means) and
+- **285.6 — The skills.** Done (2026-12-31): `freminal-release` (the step, and what a failure means) and
   `freminal-changelog` (`no_advisory`, `unfixed_advisories`).
 
 Order: 285.1a, 285.2, 285.3 with 285.5, 285.6; 285.1b as soon as #799 is in the branch; 285.4 last. It can merge before the App

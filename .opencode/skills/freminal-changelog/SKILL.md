@@ -87,7 +87,16 @@ rejects it.
   limited to those platforms, not merely verified on them.
 - `prs`, `issues` — the PR and issue numbers in `fredsystems/freminal` that are
   public already; these are not internal references.
-- `advisories` — GHSA ids, for `kind = "security"` entries.
+- `advisories` — the ids of freminal's own published advisories (GHSA) that the
+  change fixes. Name them whatever the `kind` is: a crash fixed under
+  `kind = "fixed"` can have an advisory too. Deploy sets the patched version
+  on exactly the ids listed here, so an id left out is an advisory that never
+  says where the fix is.
+- `no_advisory` — one sentence saying why a `security` entry has no advisory
+  of freminal's own. A `security` entry has either this or `advisories`, never
+  both. A flaw in a dependency has the dependency's advisory (a RUSTSEC id),
+  which is not one of ours: name it in the sentence. It is not rendered or
+  exported.
 
 **Writing the summary.** One sentence, present tense, declarative, ending in a
 full stop, at most 160 characters. Describe what the user sees or can now do,
