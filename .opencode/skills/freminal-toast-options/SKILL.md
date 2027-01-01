@@ -129,7 +129,8 @@ PaneId)>, reach: ToastReach }`. The consts and constructors:
   layout, config reload).
 - `ToastPlacement::pane_centered(window_id, pane_id)` — centered in
   the originating pane. Used only where the event belongs to a
-  specific pane (today: "Copied to clipboard"). Falls back to
+  specific pane ("Copied to clipboard", "Copy failed", refused kitty
+  image files). Falls back to
   window-centered when that pane/window is not the one being rendered.
 - `ToastPlacement::pane_centered_in_origin_window(window_id, pane_id)` —
   the same, but no other window draws it (`ToastReach::OriginWindow`).
@@ -138,8 +139,8 @@ PaneId)>, reach: ToastReach }`. The consts and constructors:
 
 **A repeat is merged, so a toast about a pane must name its pane.**
 Pushing an unkeyed toast with the same kind, title, detail and placement
-as one already showing restarts that toast's timer instead of stacking a
-second. The origin is part of the placement: leave it out and the same
+as one already showing restarts that toast's timer and makes it the newest,
+instead of stacking a second. The origin is part of the placement: leave it out and the same
 words about two panes become one toast, and one pane goes unheard. Remote
 clipboard and paste-blocked toasts are `WINDOW_CENTERED.with_origin(..)`
 for this reason. Do not add a "is it already shown" check of your own.

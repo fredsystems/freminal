@@ -3166,9 +3166,14 @@ mod follow_up_tests {
         assert_eq!(gui.toasts.borrow().len(), 1, "one toast for one frame");
 
         // The next frames, while the first toast is still showing.
+        let mut started = gui.toasts.borrow().last_life_start();
         for _ in 0..2 {
+            while Some(std::time::Instant::now()) <= started {}
             win.refused_resets.push(id);
             gui.raise_held_pane_reset_toasts(&mut win, window_id());
+            let restarted = gui.toasts.borrow().last_life_start();
+            assert!(restarted > started, "the toast stays up from now on");
+            started = restarted;
         }
         assert_eq!(gui.toasts.borrow().len(), 1, "still the one toast");
     }

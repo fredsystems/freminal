@@ -437,7 +437,8 @@ fn settled_pill_size(input: &ToastLayoutInput, ppp: f32) -> (f32, f32) {
 /// top; a centered stack is centered on its rect, so it fits when its whole
 /// height does. Toasts are placed oldest first, so the toasts that do not fit
 /// are always the newest: they wait on the stack, undrawn, until older toasts
-/// leave and make room.
+/// leave and make room. A toast that is repeated becomes the newest, so a
+/// repeat can take it out of view here.
 ///
 /// The oldest toast is always placed, even if it alone is taller than the
 /// rect: without that, a window too small for a tall `UntilDismissed` toast

@@ -1631,6 +1631,9 @@ impl freminal_windowing::App for FreminalGui {
         // The pass drained OSC 52 queries without a handle to request their
         // reads with.
         self.request_queued_clipboard_reads(window_id, handle);
+        // That also carries out the queued clipboard writes, and raises their
+        // toasts after the pass already woke the windows for its own.
+        self.wake_toast_displays_except(window_id, handle);
     }
 
     /// The answer to a clipboard read the GUI asked for: the reply to an OSC 52

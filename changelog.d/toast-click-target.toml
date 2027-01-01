@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "notifications"
+summary = "Clicking an in-window message just as the messages move no longer acts on a different one."
+details = """
+Such a click now does nothing. Before, it could dismiss the message that had moved under the
+pointer, or tell a program that its OSC 99 notification had been clicked.
+"""

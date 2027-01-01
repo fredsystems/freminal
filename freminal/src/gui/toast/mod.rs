@@ -760,8 +760,9 @@ pub(super) enum ToastChange {
     /// No producer has changed the stack since it was last taken.
     #[default]
     Unchanged,
-    /// A producer pushed, replaced or started closing a toast, so every window
-    /// that displays toasts needs a frame to show it.
+    /// A producer pushed, replaced or started closing a toast, or repeated one
+    /// in a way that changes what is drawn, so every window that displays
+    /// toasts needs a frame to show it.
     Changed,
 }
 
@@ -789,8 +790,8 @@ enum Repeat {
     New,
 }
 
-/// Ordered stack of active toasts, rendered top-to-bottom from the most
-/// recent.  Capped at [`MAX_TOASTS`] entries; older entries are evicted
+/// Ordered stack of active toasts, oldest first and drawn in that order from
+/// the top, so the newest is at the bottom.  Capped at [`MAX_TOASTS`] entries; older entries are evicted
 /// when the cap is exceeded.
 #[derive(Debug, Default)]
 pub(super) struct ToastStack {
@@ -817,8 +818,8 @@ pub(super) struct ToastStack {
     /// the press began outside every toast.
     press: Option<ToastTarget>,
     /// Whether a producer changed the stack since [`Self::take_change`] last
-    /// ran. Set by [`Self::push_entry`], [`Self::refresh_repeat`], a content-changing
-    /// [`Self::replace_keyed`] and [`Self::close_keyed`]; never by
+    /// ran. Set by [`Self::push_entry`], a [`Self::refresh_repeat`] or a
+    /// [`Self::replace_keyed`] that changes what is drawn, and [`Self::close_keyed`]; never by
     /// [`Self::show`] or [`Self::sweep_expired`].
     change: ToastChange,
 }
@@ -949,6 +950,12 @@ impl ToastStack {
     #[cfg(test)]
     pub(super) fn last_placement(&self) -> Option<ToastPlacement> {
         self.entries.last().map(|t| t.placement)
+    }
+
+    /// When the lifetime of the newest toast started. Test-only accessor.
+    #[cfg(test)]
+    pub(super) fn last_life_start(&self) -> Option<Instant> {
+        self.entries.last().map(|t| t.life_start)
     }
 
     /// The titles on the stack, oldest first. Test-only accessor.
@@ -1247,7 +1254,9 @@ impl ToastStack {
     /// The toast also becomes the newest on the stack. The stack reads oldest
     /// to newest, so after "on", "off", "on" the last line has to be "on"; and
     /// a message that keeps coming must not hold the first place, where it
-    /// could keep newer ones from ever being drawn.
+    /// could keep newer ones from ever being drawn. The other side of that is
+    /// that in a window without room for the whole stack, a repeat can take a
+    /// toast out of view and let an older one in, as it would if it were new.
     ///
     /// The placement is compared whole, its origin included: the same words
     /// about two panes are two pieces of news. A keyed toast never matches,
@@ -1271,14 +1280,19 @@ impl ToastStack {
         }) else {
             return Repeat::New;
         };
+        let moved = index + 1 < self.entries.len();
         let mut toast = self.entries.remove(index);
+        let drawn_as = toast.anim(now);
         toast.life_start = now;
+        // The windows drawing the toast have to be woken when it moved, or when
+        // the restarted lifetime brings it back from a fade. Otherwise it looks
+        // the same as before, and a repeat must not cost every window a frame:
+        // a program, or a held key, can repeat one without end.
+        if moved || toast.anim(now) != drawn_as {
+            self.cached_is_animating = true;
+            self.change = ToastChange::Changed;
+        }
         self.entries.push(toast);
-        // The restarted lifetime can bring a fading toast back to full opacity,
-        // and it can have moved, which the windows drawing it have to be woken
-        // for. One that did neither looks the same, and costs them one frame.
-        self.cached_is_animating = true;
-        self.change = ToastChange::Changed;
         Repeat::Refreshed
     }
 
@@ -3127,6 +3141,30 @@ mod tests {
         let shown = s.entries[0].anim(fading);
         assert!((shown.opacity - 1.0).abs() < f32::EPSILON, "fully visible");
         assert_eq!(s.take_change(), ToastChange::Changed, "the fade is undone");
+        assert!(s.is_animating(), "the next pointer motion may repaint");
+    }
+
+    #[test]
+    fn a_repeat_wakes_the_windows_only_when_it_changes_what_they_draw() {
+        let mut s = ToastStack::default();
+        let first = Instant::now();
+        say(&mut s, first, "on", ToastPlacement::WINDOW_CENTERED);
+        say(&mut s, first, "off", ToastPlacement::WINDOW_CENTERED);
+        let settled = first + Duration::from_secs(1);
+        let _ = s.take_change();
+        s.cached_is_animating = false;
+
+        say(&mut s, settled, "off", ToastPlacement::WINDOW_CENTERED);
+        assert_eq!(
+            s.take_change(),
+            ToastChange::Unchanged,
+            "already the newest and fully visible: nothing looks different"
+        );
+        assert!(!s.is_animating());
+        assert_eq!(s.last_life_start(), Some(settled), "it still lives on");
+
+        say(&mut s, settled, "on", ToastPlacement::WINDOW_CENTERED);
+        assert_eq!(s.take_change(), ToastChange::Changed, "it moved");
         assert!(s.is_animating(), "the next pointer motion may repaint");
     }
 
