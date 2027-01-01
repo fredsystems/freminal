@@ -125,7 +125,7 @@ in this version is withheld pending the maintainer's approval.
 | 288 | The Markdown Gate CI Does Not Run    | Small  | Complete      | None (from 287)       |
 | 289 | Bounds on Reported Directories       | Small  | Complete      | None (from Task 276)  |
 | 292 | Repeated Toasts Are Shown Once       | Small  | Complete      | None (maintainer)     |
-| 293 | A Picker Window Fits Its Terminal    | Small  | In progress   | None (from Task 262)  |
+| 293 | A Picker Window Fits Its Terminal    | Small  | Complete      | None (from Task 262)  |
 | 294 | A Dead Last Pane Strands Its Window  | Medium | Complete      | None (265.C7)         |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
