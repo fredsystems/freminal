@@ -155,11 +155,17 @@ tracing-appender = "0.2.6"
 tracing-log = "0.2.0"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "parking_lot"] }
 twox-hash = { version = "2.1.5", default-features = false, features = ["alloc", "xxhash3_128", "xxhash3_64"] }
-# Held on the 1.13 line: its Unicode version must equal the width tables'
+# Held at exactly 1.13.3: its Unicode version must equal the width tables'
 # (`freminal-common/src/buffer_states/unicode_cells/tables.rs`), which follow
 # the version kitty's text-sizing spec names (Unicode 17). 1.14 moves to
 # Unicode 18; bump it only together with the tables, once kitty's spec does.
-unicode-segmentation = "1.13.3"
+#
+# The `=` is load-bearing. A caret range permits 1.14, so a whole-lockfile
+# `cargo update` takes it regardless of the Renovate rule that refuses to
+# propose it -- that rule governs the update pull requests Renovate writes, not
+# `cargo update`. Only `tables_and_segmentation_library_agree_on_unicode_version`
+# then catches the drift, after the build has already broken.
+unicode-segmentation = "=1.13.3"
 # The three Wayland crates below, with `smithay-client-toolkit` above, are the
 # guest clipboard's connection layer. `client_system` is required for
 # `Backend::from_foreign_display`; `dlopen` makes the crate load libwayland the

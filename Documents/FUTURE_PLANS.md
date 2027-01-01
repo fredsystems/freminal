@@ -2392,7 +2392,7 @@ as the dialogs of Task 267 are.
 
 ---
 
-### B.134 — A Long Glyph Test Has Thin Headroom Under Its Time Limit
+### B.134 — Two Long Tests Have Thin Headroom Under Their Time Limit
 
 **Severity: Low** | **Reference: Task 267. Not a flaky test and not a fault in the test**
 
@@ -2404,12 +2404,17 @@ with a load average of 129 on 32 cores, and every long test in that run took abo
 inside a full suite run earlier that day. Later runs under lighter load took 20 to 22 seconds. The headroom is three times or more, enough on a machine that is not
 overloaded.
 
-**Seen again on 2026-12-31 (Task 82),** in a full suite run beside a fuzz replay at a load average of 158, together
-with `a_prompt_over_a_focused_menu_entry_leaves_it_alone` (`freminal/src/gui/live_window.rs`). By themselves they use
-22 and 16 seconds of processor time. Task 262 splits the second one into six (`262.C2`, PR #797). The whole suite
-passed when it was run alone at a load of 72 to 86.
+**A second test, the same cause** (Task 284, 2026-12-31): `a_prompt_over_a_focused_menu_entry_leaves_it_alone`
+(`freminal/src/gui/live_window.rs`) was killed once in a full run while the load average went from 40 to 133. It runs a
+fixed matrix of cases one after another, about 25 seconds of CPU time, and nothing in it waits on a clock. Run with its 39 neighbours
+at a load of about 50 it took 21, 21 and 26 seconds, and the next full suite passed. To win the time back, split the matrix
+into several tests.
 
-**What to keep from it:** this is the first test to be killed when a machine is overloaded, so look at the load before
+**Both seen again on 2026-12-31 (Task 82),** in a full suite run beside a fuzz replay at a load average of 158. By themselves
+they use 22 and 16 seconds of processor time. The whole suite passed when it was run alone at a load of 72 to 86. Task 262
+has since split the second test into six (`262.C2`, PR #797).
+
+**What to keep from it:** these are the first tests to be killed when a machine is overloaded, so look at the load before
 looking at the test. If it is killed at low load, that is a new finding, and is root-caused then.
 
 **Approach, only if the time is wanted back:** it runs 24 cases, eight seeds in three atlas sizes. **Not** a longer limit

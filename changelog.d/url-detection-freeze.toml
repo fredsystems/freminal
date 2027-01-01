@@ -6,3 +6,4 @@ A program, or a file shown with `cat`, could print text that took far longer to 
 to print. The pane then stopped updating and answering keys until the search finished. A long URL printed in
 many colors could freeze every window in the same way. Turning `auto_detect_urls` off also avoided both.
 """
+advisories = ["GHSA-6g2j-m943-5mcq"]

@@ -117,6 +117,7 @@ in this version is withheld pending the maintainer's approval.
 | 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
 | 280 | Dependency Bump Round                | Medium | Planned       | None                  |
 | 281 | A Shortcut Replaces the Default      | Small  | In progress   | None (was B.147)      |
+| 284 | Search Bar Border Left Behind        | Small  | In progress   | None; before 262      |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -9581,8 +9582,8 @@ changed each pass.
 
 ## Task 276 — Copying From and Resizing Compressed Scrollback
 
-**In v0.14.0 (`R276.1`, maintainer, 2026-12-31).** From 269.3 (`R269.4`). Stub: not decomposed. Not a security
-advisory (`R269.5`).
+**In v0.14.0 (`R276.1`, maintainer, 2026-12-31).** From 269.3 (`R269.4`). Not a security advisory (`R269.5`).
+Decomposed 2026-12-31 against `95970e45`. Branch `task-276/scrollback-consumers`.
 
 **The faults.** Scrollback is compressed in blocks of up to 256 rows once a terminal is idle.
 
@@ -9606,19 +9607,205 @@ advisory (`R269.5`).
 differences are real; a small one, such as the resize, is within what the noise could produce. For the resize the
 evidence is the code and the scaling check that fails on it, not the timing.
 
-**Approach, not ruled.** One reader for each walk that keeps the block it last unpacked, and the rows of a resize
-grouped by block once.
+**The acceptance test** is the two scaling checks 269.3 held back, "selection text of packed scrollback" and "resize
+of packed scrollback", with the limits they were written with (500,000 and 200 for each item). No others replace them.
 
-**Verification.** The two scaling checks 269.3 held back, "selection text of packed scrollback" and "resize of
-packed scrollback", added to `fuzz/tests/scaling/consumers.rs` beside the fix: they fail without it. The copied
-text is the same before and after, for linear and block selections. The timings are taken again on a quiet machine,
-several runs each.
+**Also in this task**, from Task 269: the nightly job checks its own run (269.C8), a check keeps the fuzz crate's
+lockfile at the workspace's versions (269.C10), and the measured build time replaces the old one (269.C6).
 
-**Also in this task**, from Task 269: the nightly job runs `fuzz-report` and fails or clearly flags what it names
-(269.C8), the measured build time replaces the old one in `fuzz-nightly.yml` (269.C6), and a check keeps the fuzz
-crate's lockfile at the workspace's versions (269.C10).
+### Task 276 findings at activation
 
-**Dependencies:** Task 269 (its scaling tests). **Scope:** Small. **Owner:** Task 269's lead, once 269 is merged.
+- **The lockfile rule needs one change.** 269.C10's rule, a version the workspace does not have, is too
+  strict: a crate only the fuzz crate uses may need an older or newer major version of something, and no command could
+  satisfy the check. It compares versions that Cargo treats as compatible, so every failure has a remedy.
+- **The drift has reached `main` before.** Over the merges since the fuzz crate was added, five in a row on 2026-12-20
+  and 12-21 left `block-buffer` one release ahead in the fuzz crate, and one of them left `portable-pty` behind.
+- **Renovate does not update the fuzz crate's lockfile.** No Renovate commit has ever touched it, and its last eight
+  Cargo updates changed `Cargo.lock` alone. 69 of the 84 external crates the workspace names are in both lockfiles, so
+  most of its Cargo pull requests would fail the check until someone runs the printed command on them.
+- **No setting of ours excludes the fuzz crate.** Renovate's source (`manager/cargo/artifacts.ts`) runs `cargo update`
+  for the manifests that name the crate it updates, and `fuzz/Cargo.toml` names five of its own. The rest reach its
+  lockfile through freminal's crates, which Renovate does not follow. Listing them again under
+  `[workspace.dependencies]` in `fuzz/Cargo.toml` should make it do so, at the price of a second list of 69 crates to
+  keep in step. Not tried.
+- **Its monthly lockfile maintenance should update both**, since by the same source it runs for each manifest. It
+  merges itself when green, and has not run since the fuzz crate was added. The next one is due on 2027-01-01 from 00:00 UTC; what it does to the two lockfiles is to be read from it.
+- **Reading B.146's scan:** neither fault goes near `raised_block_marks`, so nothing about it changes.
+
+### Task 276 rulings
+
+- **`R276.1` (maintainer, 2026-12-31) — in v0.14.0**, with the two held-back checks beside the fix.
+- **`R276.2` (orchestrator, 2026-12-31) — the lockfile check is required**, on Renovate's pull requests too, unless
+  Renovate can be made to keep both lockfiles itself, which is looked into first. **What it costs:** a pull request of
+  Renovate's that merges itself when green, as the monthly lockfile maintenance does, stops doing so when it leaves the
+  lockfiles apart. It then waits for a person to run the printed command. That is the check working, not broken.
+- **`R276.3` (orchestrator, 2026-12-31) — the breakdown is approved.** 276.3 to 276.5 go first; 276.1 and 276.2 share
+  code and are designed together.
+
+### Task 276 subtasks
+
+Order: 276.3, then 276.4 and 276.5; then 276.1 and 276.2 (both edit `compression.rs`). One implementer at
+a time, on one branch. 276.6 waits for a nightly run and 276.7 is last.
+
+#### 276.1 — Copy each compressed block once
+
+Scope: `freminal-buffer/src/buffer/{compression,flatten}.rs`, `freminal-buffer/benches/buffer_row_bench.rs`,
+`fuzz/tests/scaling/consumers.rs`, `changelog.d/`.
+
+What:
+
+1. Before the change, a benchmark `bench_extract_text` with IDs `linear/{live,compressed}` and
+   `block/{live,compressed}` over 10,000 coloured rows, and its "before" numbers. None covers this today.
+2. `RowReader` keeps the last **two** blocks it read instead of one. With one, a text sizing block that crosses from
+   one compressed block into the next would have both unpacked again for every such block on the row.
+3. `extract_text` and `extract_block_text` make one `RowReader` for the whole walk and pass it to
+   `write_selected_cells`, `write_selected_cells_with_blocks`, `write_block_once` and `wrapped_row_padding`, which
+   read other rows through it.
+4. The held-back check "selection text of packed scrollback".
+
+Deliverable: the fix; the check, shown failing on the old code; tests that the copied text of live, compacted and
+compressed scrollback is the same for both kinds of selection, over wrapped rows, wide characters and sized text that
+crosses from one block into the next; a test that a block that cannot be read copies as empty rows; a changelog fragment.
+
+Verification: `cargo xtask test`, clippy, `fuzz-replay`; `bench_extract_text`, and `search_bench` `extract` and
+`bench_search_corpus` because they share the reader (5% gate, two passes on a quiet machine).
+
+Prohibitions: change only the code that copying uses; do not change a limit.
+
+#### 276.2 — Find each block's rows once
+
+Scope: `freminal-buffer/src/buffer/compression.rs`, `fuzz/tests/scaling/consumers.rs`.
+
+What: `ensure_decompressed` returns at once when its range names no block. Otherwise it goes through the block map
+once and lists, for each block wanted, the rows that refer to it; the loop over the blocks then visits only those. The
+handling of a block that cannot be read, of an offset outside it, and the debug tallies stay as they are.
+
+Deliverable: the fix; the held-back check "resize of packed scrollback", shown failing on the old code; tests with
+several blocks, a range inside one block, and a block some of whose rows were evicted.
+
+Verification: as 276.1; `reflow_full_depth` (its `compressed` IDs), `bench_scroll_into_compressed_region` and
+`bench_build_snapshot_with_scrollback`.
+
+Prohibitions: do not hold more than one block's unpacked rows at a time; do not change what is restored or when.
+
+#### 276.3 — Keep the two lockfiles together
+
+Scope: `xtask/src/fuzz/lockfiles.rs` (new), `xtask/src/fuzz/mod.rs`, `fuzz/README.md`.
+
+What: a test in `xtask`, so that the commit hook, `cargo xtask test` and CI all run it. It fails when a package in
+`fuzz/Cargo.lock` has a version that the workspace's lockfile does not, while the workspace has one Cargo treats as
+compatible. A package at a version compatible with none of the workspace's is left alone.
+
+The failure prints, for each package, `cargo update --manifest-path fuzz/Cargo.toml -p <name>@<version> --precise
+<workspace version>`, and says what to do when Cargo refuses: something only the fuzz crate uses needs the newer
+version, so the workspace moves instead.
+
+**The cost, stated here on purpose:** a pull request that updates a crate both lockfiles hold must update both. The
+README says so where it describes the fuzz crate's lockfile, and so does the failure.
+
+Deliverable: the check; tests with invented lockfiles for a match, a drift, several versions of one package, an
+incompatible version, a workspace crate's own version, and `0.x` versions.
+
+Verification: it fails on the lockfiles of `851816bd` and names its eight packages, and passes on this branch's; every
+command it prints for that commit works as printed.
+
+Prohibitions: no network; do not change `renovate.json` (`R276.2`).
+
+**Done (2026-12-31).** On the lockfiles of `851816bd` it names those eight packages, and the printed commands, run in a
+scratch copy, leave nothing. Cargo ignores `--precise` for a crate of this repository and updates all of them in one
+go, so those get one plain command.
+
+#### 276.4 — Let `fuzz-report` judge a run while it is going
+
+Scope: `xtask/src/fuzz/report.rs`, `fuzz/README.md`.
+
+What: `fuzz-report --step-log <file>` reads the fuzz step's own output (`::group::` lines, without the job, step and
+time columns that only a downloaded log has), compares it with the targets of the fuzz crate, and prints the report. It
+writes two lists, one line for each item, sentences without figures so that the same problem gives the same line every
+night:
+
+- `--not-fuzzed <file>`: targets the job never started, and those that finished no job.
+- `--doubtful <file>`: targets that mostly loaded their corpus, ended early, or lost more than a tenth of their
+  coverage since the log given with `--previous <file>`.
+
+The exit code says only whether the report could be made. Without the new options the command behaves as it does today.
+
+Deliverable: the options; tests for each list, a target never started, a cut-off log, a missing or unreadable previous
+log, and the two rehearsals of 269.C7.
+
+**Done (2026-12-31).** A target gets one line in the second list: lost coverage first, then ended early, then mostly
+loading; the printed report has them all. The log must hold the step's standard error too, since that is where
+libFuzzer writes. Known limit: output that printed both a closing line and the header of a target still to run would be
+believed, because nothing in the log tells it from the job's own.
+
+#### 276.5 — The nightly job checks its own run
+
+Scope: `.github/workflows/fuzz-nightly.yml`, `fuzz/README.md`.
+
+What: the fuzz step also writes its output to a file, without losing its exit code. A new step after it runs 276.4's
+command. The previous run's log is fetched with `gh`, which needs `actions: read`; when it cannot be fetched, the
+summary says that coverage was not compared.
+
+**How it is flagged, and why:**
+
+- **Not fuzzed: the job fails**, in its last step, after the corpus is pushed and the findings are reported. Nothing
+  was tested, and that is the state that passed for green before. It joins the infrastructure failures, which
+  already work this way.
+- **Doubtful: the job passes, and the tracking issue is told**, with a warning annotation and a line in the summary.
+  A corpus that has grown or a late start can cause it, so failing would make red nights normal, and people stop
+  reading those. The issue is where the job's other warning goes, once for each new line, not once a night.
+- **Findings change neither.** A crash still goes to the issue and leaves the job as it was.
+- **The report cannot be made: the job fails.** Otherwise the check could stop running with nobody told.
+
+Deliverable: the workflow; a run of the changed shell on made-up logs for each of the four cases; `actionlint`.
+
+Verification: the four cases here, then the first nightly run after the merge.
+
+**Done (2026-12-31), except for the first nightly run.** The scripts were run on made-up nights, with
+stand-ins for `gh` and `nix` and the real `fuzz-report`; the way Actions itself treats a failed step was imitated. The
+fetch and the judging come after the corpus push, so that a slow download cannot cost the corpus. Only runs of `main`
+are compared with.
+
+**Changed after a review (2026-12-31).** A target whose fuzz jobs all die at the start still prints stats lines, and
+counted as fuzzed; one that executed nothing now fails the job. Coverage is compared with the highest of up to five
+earlier runs, not only the last, and the issue is told again about a doubt it has not mentioned for 14 days.
+**Accepted limit:** a drop is forgotten once all five earlier runs have it. By then the issue and five nights' warnings
+have said it; remembering longer would need a stored baseline.
+
+Prohibitions: the pull and push steps keep the only token for the corpus; the trigger stays `workflow_dispatch` alone.
+
+#### 276.6 — The nightly build time (269.C6)
+
+**Scheduled, waiting for the first nightly run with Task 269 in it (2027-01-01).** It cannot be settled by reasoning.
+
+What: replace the old build figure in `fuzz-nightly.yml` with that run's, from `fuzz-report`, and compare the 50 minute
+allowance and `consumer_work`'s loading time with it. A run that starts late is scaled down: the log says by how much.
+
+#### 276.7 — Close-out
+
+What: the timings in the table above taken again on a quiet machine, five runs each, with the load recorded; an entry in
+`DESIGN_DECISIONS.md` if 276.5's choice of flag is to outlive this plan; a `reviewer` pass over the branch; full
+verification.
+
+### Task 276 cleanup entries
+
+- **276.C1 — GUI tests that take most of the time limit.**
+  - **Found:** 2026-12-31, when the commit hook's run stopped
+    `live_window::tests::covered_dialogs::a_prompt_over_a_focused_menu_entry_leaves_it_alone` at the 120 s limit, at a
+    load of about 100 to 130 on 32 threads.
+  - **Cause:** not a hang. One test goes through every combination of entry, prompt, moment and key, and builds a window
+    for each: 15 to 21 s of processor time on one thread, 22 to 33 s alone. At four times the load it does not fit.
+    Seven more tests of the `freminal` crate took 57 to 98 s in that run.
+  - **Impact:** a commit or a CI run can fail for no fault of its own on a busy machine.
+  - **Fix:** split such a test by its outer cases, so that they run side by side, or build the window once for a group.
+    Not a longer limit and not a retry.
+  - **Verification:** the same combinations are still covered, and no test of the crate uses more than 5 s of processor
+    time.
+  - **Scheduled:** v0.14.0, after Task 262, which works in the same files. Not part of this task's branch.
+
+**Fuzzing decision.** The two scaling checks cover both faults, and `fuzz-replay` runs them on every pull request.
+
+**Dependencies:** Task 269 (its scaling tests). **Scope:** Medium. **Owner:** Task 269's lead.
 
 ---
 
@@ -10054,6 +10241,112 @@ In order, one branch, no parallel work.
   the recorder now reads the key record; the keyboard's own Copy and Cut keys no longer run a Ctrl+C or Ctrl+X shortcut; the documents name the paste
   keys that still paste with nothing bound; the Nix example keeps both of `zoom_in`'s defaults; the confirm dialog names what a recording replaces;
   one comment and one test model follow the code. _Checked by breaking it:_ the first three fail 2, 2 and 2 tests.
+
+---
+
+## Task 284 — The Search Bar's Damage Rect Misses Part of the Bar
+
+**In v0.14.0** (2026-12-31). Found by hand during the maintainer's v0.14.0 validation: with a large scrollback, a search for
+`\w` leaves the search bar's border drawn at its old size. Moving the pointer does not repair it; scrolling the buffer does.
+
+The search bar is presented as a bounded region: only the pixels in `SearchBarFrame::paint_rect` are cleared, drawn and
+presented. **Two separate faults made that rect smaller than, or beside, what the bar painted.** Only the second involves
+resizing. The union of the old and new rects (`SearchDamageState::finish_overlay_frame`) is right, and was given wrong rects.
+
+### Task 284 findings
+
+- **Fault 1, on every frame since the rect was introduced: the bar's top and left edges were outside it.** This is the more
+  important of the two. `expand_by_shadow_margin` added `Shadow::margin()` to the bar's rect, but that margin is **negative** on the
+  sides the shadow is offset away from. The popup shadow is offset by `[6, 10]` with a blur of 8, so the rect **shrank**, by 6 pt
+  at the top and 2 pt at the left, resize or not. The top and left borders lie in those strips, and the 1 px safety pad does
+  not reach them. The function has one caller, the search bar, and it is the only use of `Shadow::margin()` in `freminal/src`.
+- **Fault 2, on a frame that resizes the bar: egui reports a rect that is not where it drew.** egui 0.38.1 places an `Area` from
+  **last frame's** size (`AreaState::left_top_pos`), then reports a rect made from the **new** size and the same pivot
+  (`Prepared::end`). It asks for another frame only after a sizing pass, so a later resize gets none. For a `LEFT_TOP` pivot the size
+  cancels out; the search bar's pivot is `RIGHT_TOP`.
+
+Measured by drawing the real bar without a window, `x` in points, pane edge at 800:
+
+| Frame                                  | Reported | Painted |
+| -------------------------------------- | -------- | ------- |
+| Grow, `1/2` to `1/90000`               | 453–806  | 480–835 |
+| Shrink, `1/90000` to `1/2`             | 482–806  | 451–777 |
+| Shrink, "No matches" to `1/90000`      | 453–806  | 431–786 |
+| Settled, `1/2` (fault 1 only)          | 482–806  | 480–806 |
+| Settled, any counter, `y` (fault 1)    | 10–76    | 4–76    |
+
+What each direction of fault 2 leaves on screen:
+
+- **Shrink strands a strip on the left.** The next frame's damage starts at the new left edge (482), so 451 to 482 is never erased.
+- **Grow cuts off the right end** until the next frame: a partial present clips egui's shapes to the damage region. The
+  overhang is stranded only if other damage in that frame widened the region.
+
+"No matches" is **wider** than `1/90000`, so the maintainer's case is probably a shrink: the old left border stays behind.
+A scroll repairs both faults because the terminal's own damage covers the stale pixels.
+
+### Task 284 rulings
+
+- **`R284.1`** (maintainer) A rule plus the one fix. No shared layer that remembers previous rectangles, and the other
+  surfaces do not become bounded. The search bar is the only surface that is both bounded and placed late by egui. The others
+  are presented in Full while visible, and pane title bars take their rect from `pane_rects`. The maintainer checked by hand
+  that neither the command palette nor the command history shows the symptom.
+- **`R284.2`** (orchestrator) Never by forcing Full.
+- **`R284.3`** (orchestrator) Fault 1 is fixed here too, and recorded as a fault of its own.
+- **`R284.4`** (orchestrator) The damage rect comes from the inner popup `Frame`'s own rect, united with its shadow's. The bar asks
+  for a follow-up frame when the drawn and reported positions differ by more than one physical pixel; without that threshold,
+  rounding could ask for frames forever.
+
+### Task 284 subtasks
+
+- **284.1 — This section and the `MASTER_PLAN.md` rows.** **Done.**
+- **284.2 — Both fixes, with tests.** `search.rs`. **Done.**
+  - `expand_by_shadow_margin` returns the rect united with the shadow-expanded one, so it can never be smaller than its input.
+  - `show_search_bar` takes `paint_rect` from the popup `Frame`'s response, not the `Area`'s.
+  - `changes_in` is zero when the drawn and reported top-left corners differ by more than one physical pixel, on either axis. The
+    caller already passes it to `PaneRenderCache::request_repaint_after`.
+  - Tests: everything painted lies inside `paint_rect` when growing, when shrinking and when settled; a resize asks for a frame at
+    once, and that frame puts the bar back at its anchor; a settled bar does not ask; the shadow helper never shrinks a rect.
+    Each fails without the fix it covers.
+- **284.3 — The rule and the egui assumption.** `freminal-damage-model`, and A18 in `EGUI_UPGRADE_ASSUMPTIONS.md`. The rule names
+  the blind spot of its own check: egui's `Popup` sets a pivot that a search for `.pivot(` does not find. **Done.**
+- **284.4 — Changelog fragment.** **Done.**
+- **284.5 — Close-out.** Review of the whole branch, full verification, the pixel harness and `check-windows`. **Done.**
+
+### Task 284 break-checks
+
+| Put back or removed                     | Tests that fail                                                   |
+| --------------------------------------- | ----------------------------------------------------------------- |
+| Fault 1, the shadow margin alone        | the settled bar, the resizing bar and the shadow helper           |
+| Fault 2, the `Area`'s rect              | the resizing bar                                                  |
+| The follow-up frame                     | the resize that asks for one, and the dead search thread          |
+| The one-pixel threshold                 | the direct test of `is_out_of_place` only                         |
+
+**The threshold is a precaution.** A settled bar's two positions agree exactly in every case tried (four panes, seven scale
+factors), so without the threshold the bar would not ask for frames today.
+
+One existing test changed. When the search thread dies, the bar grows to say "Search unavailable", so it now asks for a frame
+that puts it back in place (`a_thread_that_dies_with_a_corpus_waiting_leaves_search_unavailable`).
+
+### Task 284 cleanup entries
+
+- **`284.C1` — a long test was killed at nextest's limit** in one of this task's full runs. The machine was overloaded, and the
+  test does not draw a search bar. Added to `FUTURE_PLANS.md` B.134, which has the same cause in another test. **Scheduled there.**
+
+### Task 284 final review
+
+Nothing blocking. Every finding was fixed in 284.5:
+
+- **R1** — this document's summary table had no row for the task.
+- **R2** — A18 and a comment said that the reported rect is always where the next frame draws. It is not for a bar held at the
+  window's edge, which asks for a frame that moves nothing. It asks once per resize and does not loop.
+- **R3** — the follow-up is normally two frames in the real app, because egui adds one of its own to settle.
+- **R4** — the changed search-thread test did not check that its frame comes at once.
+- **R5 to R8** — a missing entry in the break-check table, context menus described too broadly in the skill, a reference to a
+  subtask this branch does not have, and the heading of B.134.
+
+**Not seen on a screen.** The pixel harnesses pass but do not draw the search bar, and nobody has yet looked at the fix in a real
+window. The steps: fill the scrollback, search for `\w` with Regex on, then change the query so that the counter gets wider and narrower.
+The border must be whole each time, without scrolling.
 
 ---
 
