@@ -1174,7 +1174,7 @@ Update this section as tasks complete:
 | 288  | 2027-01-01 | 2027-01-01 | CI runs the repository markdown config, and so does the hook; MD060 back; PR #823                         |
 | 289  | 2027-01-01 | 2027-01-01 | a reported directory is refused over 4096 bytes and shared; 2.69 GiB -> 9.6 MiB; PR #827                  |
 | 276  | 2026-12-31 | 2027-01-01 | every reader of the history copes with several widths; 8 faults a fresh reviewer found; PR #826           |
-| 292  | 2027-01-01 |            | a repeated toast refreshes the one showing; origin pane on OSC 52 and notifications; R292.1-.5, R292.7    |
+| 292  | 2027-01-01 |            | a repeated toast refreshes the one showing; origin pane on OSC 52 and notifications; R292.1-R292.7        |
 
 ---
 

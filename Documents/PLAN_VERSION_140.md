@@ -11071,7 +11071,8 @@ names only selections the platform lacks, raises no toast.
 
 The toast carries only the number of bytes, so the `c` and `p` toasts read exactly the same: "An application copied 11
 bytes to the clipboard." For a `p` write that text is inaccurate, and was before this task. All three toasts are therefore
-one toast now, and the merge hides nothing they said. The wording is `292.C1`.
+one toast now, and the merge hides nothing they said. The wording stays as it is (`R292.6`,
+`292.C1`).
 
 ### Task 292: a count that is not fully explained
 
@@ -11104,6 +11105,12 @@ not show what happened in the reported session.
   each toast raised, never for each frame, and in full only when five toasts are already showing. Against a frame of
   16.7 ms that is not a cost. The +54% is large only because the thing measured is tiny; the 15% threshold stands in for a
   real cost, and here there is none. Same reasoning as `R262.8`.
+- **`R292.6`** (maintainer, 2027-01-01) The toast for a write to PRIMARY **keeps its wording for now**. It says "An
+  application copied N bytes to the clipboard", which is wrong, and was wrong before this task: coalescing did not introduce
+  it. Correcting it, to "Primary selection updated" for example, would make its text differ from the clipboard toast. The
+  three writes of one copy would then no longer be one toast but two, which is most of what prompted the task. The choice is
+  one toast with the wrong wording on record, over accurate wording and two toasts. The price is known: on Linux a user is
+  not told that their primary selection was written as well as their clipboard.
 - **`R292.7`** (maintainer) The slower repeat is **accepted: 46 ns before, 58 ns after, so about 12 ns more** (+28%). It is
   paid once for each repeat, never for each frame, and it buys not redrawing every window when nothing visible changed.
 
@@ -11125,7 +11132,7 @@ not show what happened in the reported session.
   - Tests were added for a repeat after a hover, for eviction, and for `reach` in the comparison.
   - The PRIMARY wording had no entry (`292.C1`), and this section had no measurement.
 
-- **292.5, 292.6 — Record.** **Done** (2027-01-01): this section, `R292.5`, and the renumbering to B.153.
+- **292.5, 292.6 — Record.** **Done** (2027-01-01, `e7190362`, `5b190659`): this section, `R292.5`, and the renumbering to B.153.
 - **292.7 — Second review.** **Done** (2027-01-01, `3f43a070`): a fresh reviewer over 292.4, whose changes no one else had read.
   Nothing blocking, nine findings, all handled.
   - Two behaviours had no test that could fail, which the reviewer proved by breaking them: that Reset Terminal restarts the
@@ -11147,7 +11154,8 @@ not show what happened in the reported session.
 - **292.11 — Guard the push benchmark.** **Done** (2027-01-01, `68500a62`): `R292.5` and `R292.7` rest on `distinct` and
   `repeated` timing different work, which nothing checked. They did differ. Two tests now hold them to it; what can break
   them is under the measurement.
-- **292.12 — Record.** **Done** (2027-01-01): `R292.7`, and what keeps the two push benchmarks apart.
+- **292.12 — Record.** **Done** (2027-01-01, `a3e23b72`): `R292.7`, and what keeps the two push benchmarks apart.
+- **292.13 — Record.** **Done** (2027-01-01): `R292.6`, and the commit of each fix in the cleanup entries.
 
 Three tests failed before 292.3 and pass after it: `a_repeated_toast_is_shown_once_and_lives_from_the_repeat`,
 `a_repeat_brings_a_fading_toast_back_and_wakes_the_windows`, and the end-to-end
@@ -11169,25 +11177,25 @@ and takes no size or count from a program. The stack is capped at five, so the c
 - **`292.C1` — a write to PRIMARY says it went to the clipboard.** _Surface:_ working out whether the three toasts read
   alike. _Impact:_ small: the text is wrong for a write to PRIMARY alone, and was before this task. _Scope:_
   `Osc52ToastEvent::Wrote` and `osc52_toast_text`. _Approach:_ name the selection that was written. One opencode copy would
-  then show two toasts, one for each selection, so the wording is the maintainer's to decide. _Verification:_ a test of the
-  text for each selection, and the end-to-end test's expectation. _Status:_ not fixed here; scheduled as `FUTURE_PLANS.md`
-  B.153.
+  then show two toasts, one for each selection, which is why `R292.6` keeps the wording for now. _Verification:_ a test of
+  the text for each selection, and the end-to-end test's expectation. _Status:_ decided in `R292.6`: not changed here,
+  scheduled as `FUTURE_PLANS.md` B.153.
 
 - **`292.C2` — a click could act on a toast that had just moved under the pointer.** _Surface:_ second review. _Impact:_ a
   press in the same frame as a move was resolved against the new layout, so it could dismiss another toast, or tell a
   program its OSC 99 notification was clicked. Eviction and expiry could always cause it; `R292.4` made it easier. _Fix:_
   the press is resolved against what the window last drew. A press on a toast that had not been drawn yet does nothing.
-  _Status:_ fixed in 292.7, with tests.
+  _Status:_ fixed in 292.7 (`3f43a070`), with tests.
 - **`292.C3` — a clipboard toast from a window that gets no frames woke nobody.** _Surface:_ second review; older than this
   task. _Impact:_ with `allow_clipboard_write = "all"`, a write from a hidden window raised its toast after the pass had
   already woken the other windows, so it could expire unseen. _Fix:_ `on_frame_withheld` wakes the others afterwards, and
-  not the hidden one. _Status:_ fixed in 292.7. The choice of windows is tested; the call itself is not, since it needs a
-  live window handle.
+  not the hidden one. _Status:_ fixed in 292.7 (`3f43a070`). The choice of windows is tested, and since 292.8
+  (`3ec4ae59`) the order of raising and waking; the call itself is not, since it needs a live window handle.
 - **`292.C4` — a frame of another window lost a click on a toast.** _Surface:_ third review. _Impact:_ the press was kept on
   the stack, which all windows share, so a frame of window B ended a press held in window A. A fallback hid most of it
   until 292.7 removed that, after which clicks were often lost with two windows open, the buttons of OSC 99
-  notifications included. _Fix:_ each window keeps its own press, beside the layout it last drew. _Status:_ fixed in 292.8.
-  The test fails on 292.7.
+  notifications included. _Fix:_ each window keeps its own press, beside the layout it last drew. _Status:_ fixed in 292.8
+  (`3ec4ae59`). The test fails on 292.7.
 
 ### Task 292 measurement
 

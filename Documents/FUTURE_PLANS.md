@@ -3082,16 +3082,17 @@ ignored, never shortened. **Verification:** a test at the limit and one byte ove
 
 ### B.153 — The Toast for a Write to PRIMARY Says "Clipboard"
 
-**Severity: Low** | **Reference: Task 292, `292.C1`, 2027-01-01**
+**Severity: Low** | **Reference: Task 292, `292.C1`, `R292.6`, 2027-01-01**
 
 A program can write PRIMARY with OSC 52 (`p`) as well as the clipboard (`c`). Both show "Clipboard updated" and "An
 application copied N bytes to the clipboard.", which is wrong for PRIMARY alone.
 
-**Needs a decision first:** naming the selection makes the two texts differ, so an application that writes both for one copy
-shows two toasts where it now shows one. **Proposed text:** "Primary selection updated" and "An application copied N bytes to
+**Decided for now (`R292.6`):** the wording stays. Naming the selection makes the two texts differ, so an application that
+writes both for one copy would show two toasts where it now shows one. The maintainer chose one toast, knowing that on Linux
+a user is not told that their primary selection was written too. **Proposed text:** "Primary selection updated" and "An application copied N bytes to
 the primary selection." **Where:** `Osc52ToastEvent::Wrote` and `osc52_toast_text`. **Verification:** a test of the text for
-each selection, and the end-to-end test of three writes for one copy. **Trigger:** the maintainer's decision, or the next
-change to the OSC 52 toasts. **Scope:** Small.
+each selection, and the end-to-end test of three writes for one copy. **Trigger:** the next change to the OSC 52 toasts, above
+all one that could name both selections in a single toast. **Scope:** Small.
 
 ---
 
