@@ -1011,6 +1011,8 @@ impl SettingsModal {
             SettingsTab::Presets => {
                 let access = if self.read_only_reason.is_some() {
                     PresetsAccess::ReadOnly
+                } else if self.pending_close == PendingClose::Asking {
+                    PresetsAccess::BehindPrompt
                 } else {
                     PresetsAccess::Editable
                 };
@@ -1018,6 +1020,7 @@ impl SettingsModal {
                     ui,
                     &mut self.draft.presets,
                     &self.draft.custom_themes,
+                    ChromeShape::of(self.draft.chrome.profile),
                     access,
                 );
                 self.presets_editor

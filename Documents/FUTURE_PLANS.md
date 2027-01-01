@@ -3022,6 +3022,9 @@ to 93 minutes. **Scope:** Small.
 
 ### B.124 — Each Preset in the Settings List Is Its Own Tab Stop
 
+**Status: closed by Task 262 (v0.14.0, subtask 262.5).** The list is one Tab stop, and moving in it with the arrow
+keys also selects (`R262.3`).
+
 **Severity: Low** | **Reference: Task 79 (`R79.18`), found by reading**
 
 The Presets tab draws its list with one `selectable_label` per preset (`show_list` in `settings_presets.rs`),

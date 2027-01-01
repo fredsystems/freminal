@@ -1,0 +1,6 @@
+kind = "changed"
+area = "ui"
+summary = "In Settings, the Presets list is now one stop for the Tab key: the arrow keys, Home and End move through it and show each preset."
+details = """
+Before, every preset was a stop of its own. The list also has the same rows as the theme lists.
+"""

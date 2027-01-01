@@ -18,17 +18,23 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use egui::{ComboBox, Key, Response, TextEdit, TextStyle, TextWrapMode, Ui, WidgetText};
+use egui::{ComboBox, Id, Key, Response, TextEdit, TextStyle, TextWrapMode, Ui, WidgetText};
 use freminal_common::config::BellMode;
 use freminal_common::custom_theme::CustomThemesConfig;
 use freminal_common::preset::{EnvFault, Preset, PresetEnv, PresetsConfig};
 
+use super::chrome_paint::row::{RowState, item_row_with_stop};
+use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
+use super::one_stop_list::{Listening, Use, list_inputs, one_stop_list};
 use super::settings_scroll::{SCROLL_HINT, keep_in_view, scroll_by_keys};
 use super::settings_theme::{theme_choices, theme_label};
 
 /// The choice that leaves a key out of the preset.
 const GLOBAL_CHOICE: &str = "Use the global setting";
+
+/// Keeps what the list of presets remembers apart from other lists.
+const LIST_SALT: &str = "presets_list";
 
 /// What a value shows as where it cannot be revealed.
 const MASKED_VALUE: &str = "••••••";
@@ -44,6 +50,9 @@ pub(super) enum PresetsAccess {
     Editable,
     /// The config is managed or read-only: the presets are only listed.
     ReadOnly,
+    /// A prompt is asking about the unsaved changes: the list is
+    /// [`Listening::Held`].
+    BehindPrompt,
 }
 
 /// Whether the environment values of the selected preset can be read.
@@ -323,12 +332,18 @@ impl PresetsEditor {
         ui: &mut Ui,
         presets: &mut PresetsConfig,
         custom_themes: &CustomThemesConfig,
+        shape: ChromeShape,
         access: PresetsAccess,
     ) {
-        match access {
-            PresetsAccess::Editable => self.show_editable(ui, presets, custom_themes),
-            PresetsAccess::ReadOnly => show_read_only(ui, presets, custom_themes),
-        }
+        let listening = match access {
+            PresetsAccess::Editable => Listening::Choosing,
+            PresetsAccess::BehindPrompt => Listening::Held,
+            PresetsAccess::ReadOnly => {
+                show_read_only(ui, presets, custom_themes);
+                return;
+            }
+        };
+        self.show_editable(ui, presets, custom_themes, shape, listening);
     }
 
     fn first_unresolved(&self, presets: &PresetsConfig) -> Option<(String, String)> {
@@ -417,10 +432,12 @@ impl PresetsEditor {
         ui: &mut Ui,
         presets: &mut PresetsConfig,
         custom_themes: &CustomThemesConfig,
+        shape: ChromeShape,
+        listening: Listening,
     ) {
         show_notes(ui);
         ui.add_space(8.0);
-        self.show_list(ui, presets);
+        self.show_list(ui, presets, shape, listening);
         ui.add_space(8.0);
         if let Some(name) = self.selected.clone() {
             ui.separator();
@@ -430,7 +447,15 @@ impl PresetsEditor {
     }
 
     /// The presets to pick from, and the buttons that add and remove them.
-    fn show_list(&mut self, ui: &mut Ui, presets: &mut PresetsConfig) {
+    ///
+    /// Moving to a preset with the keyboard selects it: that only shows it.
+    fn show_list(
+        &mut self,
+        ui: &mut Ui,
+        presets: &mut PresetsConfig,
+        shape: ChromeShape,
+        listening: Listening,
+    ) {
         let current = self
             .selected
             .clone()
@@ -444,19 +469,44 @@ impl PresetsEditor {
             ui.label(PURPOSE);
         }
         self.arrange(ui, presets);
-        let mut picked = None;
-        for name in &self.order {
-            let selected = self.selected.as_ref() == Some(name);
-            if keep_in_view(ui.selectable_label(selected, name))
-                .clickable()
-                .clicked()
-            {
-                picked = Some(name.clone());
-            }
-        }
-        if let Some(name) = picked {
+        let row_id = |name: &str| Id::unique((LIST_SALT, name));
+        let ([input], moved) = list_inputs(ui, [LIST_SALT], listening);
+        // Before the list is drawn, or for one frame the row left would still
+        // be the selected one.
+        if moved == Use::Used
+            && let Some(name) = self
+                .order
+                .iter()
+                .find(|name| input.focused_row() == Some(row_id(name)))
+                .cloned()
+        {
             self.select(&name);
         }
+        let rows: Vec<Id> = self.order.iter().map(|name| row_id(name)).collect();
+        let selected = self
+            .order
+            .iter()
+            .position(|name| self.selected.as_ref() == Some(name))
+            .unwrap_or(0);
+        let list = one_stop_list(
+            ui,
+            &self.order,
+            &rows,
+            selected,
+            input,
+            |ui, at, name, stop| {
+                let state = if at == selected {
+                    RowState::Selected
+                } else {
+                    RowState::Idle
+                };
+                item_row_with_stop(ui, shape, state, stop, name, |_| {})
+            },
+        );
+        if let Some(name) = list.picked().cloned() {
+            self.select(&name);
+        }
+        ui.add_space(4.0);
 
         ui.horizontal(|ui| {
             if keep_in_view(ui.button("Add")).clicked() {
@@ -974,6 +1024,10 @@ mod tests {
         painted: Vec<String>,
         /// Where each of `painted` was drawn.
         places: Vec<egui::Rect>,
+        /// What of each could be seen.
+        clips: Vec<egui::Rect>,
+        /// The rectangles painted, each with what of it could be seen.
+        frames: Vec<(egui::epaint::RectShape, egui::Rect)>,
         size: egui::Vec2,
         _dir: tempfile::TempDir,
     }
@@ -987,6 +1041,22 @@ mod tests {
             egui::epaint::Shape::Vec(shapes) => {
                 for inner in shapes {
                     collect_text(inner, into);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_frames(
+        shape: &egui::epaint::Shape,
+        clip: egui::Rect,
+        into: &mut Vec<(egui::epaint::RectShape, egui::Rect)>,
+    ) {
+        match shape {
+            egui::epaint::Shape::Rect(rect) => into.push((rect.clone(), clip)),
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    collect_frames(inner, clip, into);
                 }
             }
             _ => {}
@@ -1008,6 +1078,8 @@ mod tests {
                 tree: None,
                 painted: Vec::new(),
                 places: Vec::new(),
+                clips: Vec::new(),
+                frames: Vec::new(),
                 size: egui::vec2(900.0, 3000.0),
                 _dir: dir,
             };
@@ -1042,8 +1114,12 @@ mod tests {
                 let _ = modal.show_standalone(ui.ctx());
             });
             let mut texts = Vec::new();
+            self.clips.clear();
+            self.frames.clear();
             for clipped in &output.shapes {
                 collect_text(&clipped.shape, &mut texts);
+                self.clips.resize(texts.len(), clipped.clip_rect);
+                collect_frames(&clipped.shape, clipped.clip_rect, &mut self.frames);
             }
             (self.painted, self.places) = texts.into_iter().unzip();
             if let Some(tree) = output.platform_output.accesskit_update.take() {
@@ -1055,6 +1131,13 @@ mod tests {
         /// Let a popup or a change of focus finish.
         fn settle(&mut self) {
             for _ in 0..3 {
+                self.frame(Vec::new());
+            }
+        }
+
+        /// Let the longest scroll animation end: half a second of egui's clock.
+        fn finish_scrolling(&mut self) {
+            for _ in 0..30 {
                 self.frame(Vec::new());
             }
         }
@@ -1233,17 +1316,82 @@ mod tests {
                 .collect()
         }
 
-        /// The names Shift+Tab passes going up from the Add button.
-        fn rows_by_keys(&mut self, count: usize) -> Vec<String> {
+        /// Put the focus on the list's Tab stop: the one before the Add button.
+        fn enter_list(&mut self) {
             self.tab_to("Add");
-            let mut rows: Vec<String> = (0..count)
+            self.key_with(Key::Tab, Modifiers::SHIFT);
+        }
+
+        /// The names the down arrow passes from the top of the list.
+        fn rows_by_keys(&mut self, count: usize) -> Vec<String> {
+            self.enter_list();
+            self.key(Key::Home);
+            (0..count)
                 .map(|_| {
-                    self.key_with(Key::Tab, Modifiers::SHIFT);
-                    self.focused_name()
+                    let name = self.focused_name();
+                    self.key(Key::ArrowDown);
+                    name
                 })
-                .collect();
-            rows.reverse();
-            rows
+                .collect()
+        }
+
+        /// Select the preset `name` by the arrow keys.
+        fn pick(&mut self, name: &str) {
+            self.enter_list();
+            self.key(Key::Home);
+            for _ in 0..100 {
+                if self.focused_name() == name {
+                    return;
+                }
+                self.key(Key::ArrowDown);
+            }
+            panic!("the arrows never reached {name:?}");
+        }
+
+        /// The rows `AccessKit` calls selected, of the presets `names`.
+        fn selected(&self, names: &[&str]) -> Vec<String> {
+            let tree = self.tree.as_ref().expect("an accessibility tree");
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| node.toggled() == Some(egui::accesskit::Toggled::True))
+                .filter_map(|(_, node)| node.label())
+                .filter(|label| names.contains(label))
+                .map(str::to_owned)
+                .collect()
+        }
+
+        /// What the name box of the preset being edited holds.
+        fn edited(&self) -> String {
+            let tree = self.tree.as_ref().expect("an accessibility tree");
+            tree.nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.labelled_by()
+                        .iter()
+                        .filter_map(|id| self.node(*id))
+                        .any(|label| label.value().or_else(|| label.label()) == Some("Name:"))
+                })
+                .and_then(|(_, node)| node.value())
+                .unwrap_or_default()
+                .to_owned()
+        }
+
+        /// What the row called `name` is painted on, and what of that could be
+        /// seen: the last rectangle under its text.
+        fn row_frame(&self, name: &str) -> &(egui::epaint::RectShape, egui::Rect) {
+            let at = self.painted.iter().position(|painted| painted == name);
+            let text = self.places[at.expect("the row is painted")].center();
+            self.frames
+                .iter()
+                .rfind(|(frame, _)| frame.rect.contains(text))
+                .expect("a row is painted on a frame")
+        }
+
+        /// Whether the text `text` is painted whole and inside what its panel
+        /// shows.
+        fn in_view(&self, text: &str) -> bool {
+            let at = self.painted.iter().position(|painted| painted == text);
+            at.is_some_and(|at| self.clips[at].expand(0.5).contains_rect(self.places[at]))
         }
     }
 
@@ -1361,6 +1509,165 @@ mod tests {
         assert_eq!(window.rows(names), ["a", "b", "c"]);
     }
 
+    const LIST: &[&str] = &["a", "b", "c"];
+
+    #[test]
+    fn the_list_is_one_tab_stop_in_both_directions() {
+        let mut window = Window::open(ABC);
+        window.pick("b");
+
+        window.key(Key::Tab);
+        assert_eq!(window.focused_name(), "Add", "one Tab leaves it");
+        window.key_with(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(window.focused_name(), "b", "it is entered at its choice");
+        window.key_with(Key::Tab, Modifiers::SHIFT);
+        let before = window.focused_name();
+        assert!(!LIST.contains(&before.as_str()), "{before:?} is a row");
+        window.key(Key::Tab);
+        assert_eq!(window.focused_name(), "b");
+    }
+
+    /// In the very frame of the key: one row is selected, the focused one, and
+    /// the editor below is that preset's.
+    #[test]
+    fn an_arrow_selects_the_preset_it_moves_to_and_stops_at_the_ends() {
+        let mut window = Window::open(ABC);
+        window.enter_list();
+        for (key, expected) in [
+            (Key::ArrowUp, "a"),
+            (Key::ArrowDown, "b"),
+            (Key::ArrowDown, "c"),
+            (Key::ArrowDown, "c"),
+            (Key::ArrowUp, "b"),
+            (Key::End, "c"),
+            (Key::Home, "a"),
+        ] {
+            window.frame(vec![Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            assert_eq!(window.selected(LIST), [expected], "{key:?}");
+            assert_eq!(window.focused_name(), expected, "{key:?}");
+            assert_eq!(window.edited(), expected, "{key:?}");
+        }
+        assert!(!window.modal.has_unsaved_changes(), "nothing was changed");
+    }
+
+    #[test]
+    fn a_row_assistive_technology_focuses_is_selected() {
+        let mut window = Window::open(ABC);
+        let tree = window.tree.as_ref().expect("an accessibility tree");
+        let row = tree
+            .nodes
+            .iter()
+            .find_map(|(id, node)| (node.label() == Some("c")).then_some(*id));
+        let request = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: row.expect("the row of c"),
+            data: None,
+        };
+        window.frame(vec![Event::AccessKitActionRequest(request)]);
+        window.settle();
+
+        assert_eq!(window.focused_name(), "c");
+        assert_eq!(window.selected(LIST), ["c"]);
+        assert_eq!(window.edited(), "c");
+    }
+
+    #[test]
+    fn behind_the_close_prompt_neither_keys_nor_clicks_change_the_selection() {
+        let mut window = Window::open(ABC);
+        window.set("Shell:", "/bin/changed");
+        window.enter_list();
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+        assert!(window.shows("Discard"), "the prompt is up");
+
+        for key in [Key::ArrowDown, Key::End, Key::Enter, Key::Space] {
+            window.key(key);
+            assert_eq!(window.selected(LIST), ["a"], "{key:?}");
+            assert_eq!(window.focused_name(), "a", "{key:?}");
+        }
+        window.click("c");
+        assert_eq!(window.selected(LIST), ["a"]);
+        assert_eq!(window.edited(), "a");
+    }
+
+    #[test]
+    fn a_preset_reached_by_keys_is_scrolled_into_view() {
+        let names = (0..60).map(|n| format!("p{n:02}"));
+        let toml = names.fold(String::new(), |toml, name| {
+            toml + "[presets." + &name + "]\n"
+        });
+        let mut window = Window::open(&toml);
+        window.size = egui::vec2(600.0, 500.0);
+        window.settle();
+        assert!(!window.in_view("p59"), "setup: the list is longer");
+        window.enter_list();
+
+        window.key(Key::End);
+        window.finish_scrolling();
+        assert_eq!(window.focused_name(), "p59");
+        assert!(window.in_view("p59"));
+
+        window.key(Key::Home);
+        window.finish_scrolling();
+        assert!(window.in_view("p00"));
+    }
+
+    #[test]
+    fn a_name_too_long_for_its_row_is_cut_short_and_widens_nothing() {
+        let long = "long ".repeat(60);
+        let toml = format!("[presets.a]\n[presets.\"{long}\"]\n[presets.z]\n");
+        let mut window = Window::open(&toml);
+        window.size = egui::vec2(600.0, 1000.0);
+        window.settle();
+
+        window.assert_one_line(&long);
+        for text in [long.as_str(), "a", "z", "Add", "Duplicate", "Delete"] {
+            assert!(window.in_view(text), "{text:?}");
+        }
+    }
+
+    /// The selected row, and no other, has the accent fill. Each row has the
+    /// profile's corners and outline, and its frame is whole as far as the window's edge.
+    ///
+    /// This does not say that the colours can be told apart or read: that
+    /// depends on the theme, and is for a person to see.
+    #[test]
+    fn the_rows_are_painted_as_the_profile_has_them() {
+        for (profile, rounded) in [("modern", true), ("retro", false)] {
+            let mut window = Window::open(&format!("[chrome]\nprofile = \"{profile}\"\n{ABC}"));
+            // The app puts these on every frame's context, before Settings draws.
+            let chrome = window.load().chrome.profile.defaults();
+            let theme = freminal_common::themes::all_themes()[0];
+            let visuals = crate::gui::chrome_style::build_visuals(&chrome, theme, 1.0);
+            window.ctx.set_visuals(visuals);
+            for width in [600.0, 900.0] {
+                window.size = egui::vec2(width, 1000.0);
+                window.pick("b");
+                // Away from the list, so that no row has the focus's look.
+                window.key(Key::Tab);
+                let accent = window.ctx.global_style().visuals.selection.bg_fill;
+                for name in LIST {
+                    let (frame, clip) = window.row_frame(name);
+                    let what = format!("{profile}, {width}, {name}: {frame:?} in {clip:?}");
+                    assert_eq!(frame.fill == accent, *name == "b", "{what}");
+                    let corners = frame.corner_radius != egui::CornerRadius::ZERO;
+                    assert_eq!(corners, rounded, "{what}");
+                    let outlined = frame.stroke.color != egui::Color32::TRANSPARENT;
+                    assert_eq!(outlined, !rounded, "{what}");
+                    assert!(clip.expand(0.5).contains_rect(frame.rect), "{what}");
+                    assert!(frame.rect.width() > width - 40.0, "{what}");
+                }
+            }
+        }
+    }
+
     /// The refusal of `preset`'s name, as the status line words it.
     fn taken(preset: &str) -> String {
         refusal((preset.to_owned(), NameProblem::Taken.message().to_owned()))
@@ -1373,7 +1680,7 @@ mod tests {
     #[test]
     fn the_refusal_leaves_the_status_line_once_it_is_fixed() {
         let mut window = Window::open(TWO);
-        window.press("work");
+        window.pick("work");
         window.set("Name:", "home");
         window.apply();
         assert!(window.shows(&taken("work")));
@@ -1387,7 +1694,7 @@ mod tests {
     fn the_status_line_moves_on_to_what_still_blocks_saving() {
         let mut window = Window::open("[presets.a]\n[presets.b]\n[presets.c]\n");
         window.set("Name:", "c");
-        window.press("b");
+        window.pick("b");
         window.set("Name:", "c");
         window.apply();
         assert!(window.shows(&taken("a")));
@@ -1401,7 +1708,7 @@ mod tests {
     fn another_status_message_is_left_alone() {
         let mut window = Window::open(TWO);
         window.apply();
-        window.press("work");
+        window.pick("work");
         window.set("Name:", "home");
         window.set("Name:", "office");
         assert!(window.shows("Settings applied."));
@@ -1417,7 +1724,7 @@ mod tests {
     #[test]
     fn a_reload_takes_the_refusal_with_it() {
         let mut window = Window::open(TWO);
-        window.press("work");
+        window.pick("work");
         window.set("Name:", "home");
         window.apply();
         assert!(has_status(&window));
@@ -1634,7 +1941,7 @@ mod tests {
         let mut window = Window::open(WORK);
 
         window.press("Duplicate");
-        window.press("work");
+        window.pick("work");
         window.press("Duplicate");
         window.apply();
 
@@ -1652,7 +1959,7 @@ mod tests {
     fn delete_removes_the_preset_and_selects_its_neighbour() {
         let mut window = Window::open("[presets.a]\n[presets.b]\n[presets.c]\n");
 
-        window.press("b");
+        window.pick("b");
         window.press("Delete");
         // "c" followed "b", so it is the one edited next.
         window.set("Shell:", "/bin/after");
@@ -1706,11 +2013,11 @@ mod tests {
     #[test]
     fn a_name_another_preset_has_is_refused_until_it_is_fixed() {
         let mut window = Window::open(TWO);
-        window.press("work");
+        window.pick("work");
         window.set("Name:", "home");
         assert!(window.shows("It is still called \"work\"."));
         // Another preset is selected when the save is tried.
-        window.press("home");
+        window.pick("home");
 
         assert_nothing_saves(&mut window, "work", NameProblem::Taken.message());
 
@@ -1743,9 +2050,9 @@ mod tests {
     #[test]
     fn deleting_the_holder_of_a_name_gives_it_to_the_box_waiting_for_it() {
         let mut window = Window::open(TWO);
-        window.press("work");
+        window.pick("work");
         window.set("Name:", "home");
-        window.press("home");
+        window.pick("home");
 
         window.press("Delete");
         window.apply();
@@ -1918,7 +2225,7 @@ mod tests {
         let mut window = Window::open(ODD);
         let odd = window.presets().get("odd").cloned().expect("odd");
 
-        window.press("other");
+        window.pick("other");
         window.set("Shell:", "/bin/sh");
         window.apply();
 
@@ -1942,7 +2249,7 @@ mod tests {
     #[test]
     fn reset_reopen_and_reload_drop_what_was_typed() {
         let refused = |window: &mut Window| {
-            window.press("work");
+            window.pick("work");
             window.set("Name:", "home");
             assert!(window.shows("It is still called"));
         };
@@ -1987,7 +2294,7 @@ mod tests {
     #[test]
     fn a_reload_with_other_presets_shows_them() {
         let mut window = Window::open(TWO);
-        window.press("work");
+        window.pick("work");
 
         let reloaded = Config::from_toml_str("[presets.work]\nshell = \"/bin/new\"\n")
             .expect("the config loads");
@@ -2014,8 +2321,8 @@ mod tests {
         assert!(!window.shows("SECRET-ENV"));
 
         window.press("Show values");
-        window.press("b");
-        window.press("a");
+        window.pick("b");
+        window.pick("a");
         assert!(!window.shows("SECRET-ENV"), "selected another preset");
 
         window.press("Show values");

@@ -92,6 +92,11 @@ pub(super) struct ListInput {
 }
 
 impl ListInput {
+    /// The row that has the focus, as it was called when it was last drawn.
+    pub(super) const fn focused_row(self) -> Option<Id> {
+        self.focus
+    }
+
     /// Whether a row of this list has the focus, or had it until now.
     pub(super) const fn has_focus(self) -> bool {
         self.focus.is_some()
