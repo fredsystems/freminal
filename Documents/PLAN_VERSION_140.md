@@ -117,6 +117,7 @@ in this version is withheld pending the maintainer's approval.
 | 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
 | 280 | Dependency Bump Round                | Medium | Planned       | None                  |
 | 281 | A Shortcut Replaces the Default      | Small  | In progress   | None (was B.147)      |
+| 284 | Search Bar Border Left Behind        | Small  | In progress   | None; before 262      |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -9432,7 +9433,7 @@ A scroll repairs both faults because the terminal's own damage covers the stale 
 - **284.3 — The rule and the egui assumption.** `freminal-damage-model`, and A18 in `EGUI_UPGRADE_ASSUMPTIONS.md`. The rule names
   the blind spot of its own check: egui's `Popup` sets a pivot that a search for `.pivot(` does not find. **Done.**
 - **284.4 — Changelog fragment.** **Done.**
-- **284.5 — Close-out.** Review of the whole branch, full verification, the pixel harness and `check-windows`.
+- **284.5 — Close-out.** Review of the whole branch, full verification, the pixel harness and `check-windows`. **Done.**
 
 ### Task 284 break-checks
 
@@ -9440,19 +9441,35 @@ A scroll repairs both faults because the terminal's own damage covers the stale 
 | --------------------------------------- | ----------------------------------------------------------------- |
 | Fault 1, the shadow margin alone        | the settled bar, the resizing bar and the shadow helper           |
 | Fault 2, the `Area`'s rect              | the resizing bar                                                  |
-| The follow-up frame                     | the resize that asks for one                                      |
+| The follow-up frame                     | the resize that asks for one, and the dead search thread          |
 | The one-pixel threshold                 | the direct test of `is_out_of_place` only                         |
 
 **The threshold is a precaution.** A settled bar's two positions agree exactly in every case tried (four panes, seven scale
 factors), so without the threshold the bar would not ask for frames today.
 
-One existing test changed. When the search thread dies, the bar grows to say "Search unavailable", so it now asks for the one frame
+One existing test changed. When the search thread dies, the bar grows to say "Search unavailable", so it now asks for a frame
 that puts it back in place (`a_thread_that_dies_with_a_corpus_waiting_leaves_search_unavailable`).
 
 ### Task 284 cleanup entries
 
 - **`284.C1` — a long test was killed at nextest's limit** in one of this task's full runs. The machine was overloaded, and the
   test does not draw a search bar. Added to `FUTURE_PLANS.md` B.134, which has the same cause in another test. **Scheduled there.**
+
+### Task 284 final review
+
+Nothing blocking. Every finding was fixed in 284.5:
+
+- **R1** — this document's summary table had no row for the task.
+- **R2** — A18 and a comment said that the reported rect is always where the next frame draws. It is not for a bar held at the
+  window's edge, which asks for a frame that moves nothing. It asks once per resize and does not loop.
+- **R3** — the follow-up is normally two frames in the real app, because egui adds one of its own to settle.
+- **R4** — the changed search-thread test did not check that its frame comes at once.
+- **R5 to R8** — a missing entry in the break-check table, context menus described too broadly in the skill, a reference to a
+  subtask this branch does not have, and the heading of B.134.
+
+**Not seen on a screen.** The pixel harnesses pass but do not draw the search bar, and nobody has yet looked at the fix in a real
+window. The steps: fill the scrollback, search for `\w` with Regex on, then change the query so that the counter gets wider and narrower.
+The border must be whole each time, without scrolling.
 
 ---
 

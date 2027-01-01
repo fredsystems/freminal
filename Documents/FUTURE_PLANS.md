@@ -2386,7 +2386,7 @@ as the dialogs of Task 267 are.
 
 ---
 
-### B.134 — A Long Glyph Test Has Thin Headroom Under Its Time Limit
+### B.134 — Two Long Tests Have Thin Headroom Under Their Time Limit
 
 **Severity: Low** | **Reference: Task 267. Not a flaky test and not a fault in the test**
 

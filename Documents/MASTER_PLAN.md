@@ -399,7 +399,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 279 | Docs-Only PRs Skip the Clippy Hook          | `PLAN_VERSION_140.md` (Task 279)              | Complete    | None (from the PCC audit)     |
 | 280 | Dependency Bump Round                       | `PLAN_VERSION_140.md` (Task 280)              | Planned     | None                          |
 | 281 | A Shortcut Replaces the Default             | `PLAN_VERSION_140.md` (Task 281)              | In progress | None (was B.147)              |
-| 284 | Search Bar Border Left Behind               | `PLAN_VERSION_140.md` (Task 284)              | In progress | None; before Task 262.4       |
+| 284 | Search Bar Border Left Behind               | `PLAN_VERSION_140.md` (Task 284)              | In progress | None; before the rest of 262  |
 
 ---
 

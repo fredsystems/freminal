@@ -3024,8 +3024,10 @@ pub(super) mod tests {
         assert_eq!(window.requests, 0);
         // The bar changed width to say so, and is drawn once more to move into
         // place.
-        let asked_by: Vec<_> = window.idle().into_iter().map(|frame| frame.1).collect();
+        let drawn = window.idle();
+        let asked_by: Vec<_> = drawn.iter().map(|frame| frame.1).collect();
         assert_eq!(asked_by, ["timer"], "and nothing is left waiting");
+        assert!(drawn[0].0 < 1.5 * FRAME, "at once: {drawn:?}");
     }
 
     /// An idle terminal with a request held back for a waiting corpus: the

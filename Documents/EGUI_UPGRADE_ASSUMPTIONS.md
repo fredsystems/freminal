@@ -609,7 +609,13 @@ freminal therefore ignores the `Area`'s rect for damage. It relies on two things
 
 - the inner `Frame`'s response rect **is** where the frame was drawn;
 - the `Area`'s reported rect is where the _next_ frame will draw it, so a
-  difference between the two means that one more frame is needed.
+  difference between the two means that a follow-up frame is needed. The
+  exception is an area that egui holds inside the window (a pane narrower than
+  the bar): `Area::begin` moves it back, so the follow-up changes nothing. It
+  still happens only once per change of size.
+
+egui itself draws two frames for each immediate repaint request, the second to
+settle (`egui/src/context.rs`), so a resize costs two frames, not one.
 
 - **Our code:** `freminal/src/gui/search.rs` (`show_search_bar`,
   `expand_by_shadow_margin`).

@@ -138,6 +138,10 @@ fn expand_by_shadow_margin(frame_rect: Rect, shadow: Shadow) -> Rect {
 /// Whether a bar drawn at `drawn` must be drawn again to move to where its
 /// area reports it, at `reported`.
 ///
+/// A bar held at the window's edge, in a pane narrower than itself, stays
+/// where it was drawn. A change of its size then asks for a frame that moves
+/// nothing, once.
+///
 /// Only the top-left corners are compared, by more than one physical pixel on
 /// either axis. A settled bar matches exactly today; the allowance is there so
 /// that a rounding difference within a pixel, which no further frame would
@@ -683,8 +687,8 @@ pub fn show_search_bar(
     let drawn = area_response.inner;
     let paint_rect = expand_by_shadow_margin(drawn, popup_frame.shadow);
 
-    // The two differ when the size changed, which leaves the bar out of place
-    // until another frame, and egui does not ask for one.
+    // The two differ when the size changed, which normally leaves the bar out
+    // of place until another frame, and egui does not ask for one.
     if is_out_of_place(
         drawn,
         area_response.response.rect,

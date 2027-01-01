@@ -177,7 +177,7 @@ A bounded surface must:
 - include everything painted outside that rect. Use the **union** of the frame
   and its shadow rect: `Shadow::margin()` is negative on the sides the shadow
   is offset away from, so adding it alone cuts off the surface's own border;
-- ask for one more frame when it was drawn in the wrong place, with a
+- ask for a follow-up frame when it was drawn in the wrong place, with a
   threshold of one physical pixel so that rounding cannot ask forever;
 - have a test that the painted shapes' bounds lie inside the rect, both
   settled and on the frame that resizes it. That needs no GPU.
@@ -194,8 +194,8 @@ follows the rules above, and the command history (`command_history.rs`), which
 is presented in `Full` while it is visible. Classify any new hit.
 
 **The check has a blind spot.** egui's own `Popup` sets a pivot internally
-(`egui/src/containers/popup.rs`), so menus, combo boxes, context menus and
-tooltips never show up in that search. They are safe **today only because they
+(`egui/src/containers/popup.rs`), so menus, combo boxes, the tab bar's
+context menus and tooltips never show up in that search. They are safe **today only because they
 are presented in `Full` while visible**, like the command history. That is a
 property of the current damage code, not of egui. Before bounding any surface,
 check how it is placed; a clean search is not proof. `.anchor(` is not
