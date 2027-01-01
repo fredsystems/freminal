@@ -3093,6 +3093,8 @@ the cursor is hidden. Each flip, twice a second, counts as a change of the curso
 simulated seconds of an idle window, a blinking cursor drew 20 frames; a steady one, and a hidden one of either style,
 drew 1. The cost falls only on frames drawn for another reason: of 100 such frames in 10 seconds, about 20 presented one
 cell where they would have presented nothing.
+It can be more than one cell where another part of the window changed in the same frame: what is redrawn is one box round
+all the damage, so a needless cell far from the real change enlarges it.
 
 **Approach, not ruled:** hold the phase for a cursor that does not blink or is not shown, by the same test the scheduler
 uses, so that the two cannot disagree. **Verification:** a focused pane with a steady cursor, and one with a hidden one,
@@ -3181,15 +3183,18 @@ version and rescheduled then.
 2027-01-01). This is dropping files to paste their paths, which works without the kitty protocol, but it has
 the same blocker. Found by reading the code; not reproduced.
 
-- **Cause:** `handle_file_drop` asks where the pointer is. winit 0.30 sends no position during a file drag,
-  and egui forgets the last one when the pointer leaves the window.
+- **Cause:** `handle_file_drop` asks where the pointer is. winit 0.30 sends no position with a file drag,
+  and egui forgets the last one when the pointer leaves the window. X11 has one exception: winit sends the
+  pointer's position once when the window gains the keyboard focus, which can happen during a drag.
 - **Impact:** the "Drop files here" prompt may not appear, and a dropped file may be ignored. On native
   Wayland winit reports no file drags at all, so neither works there.
+- **Impact on X11 if the focus arrives during the drag** (from the source, not reproduced): that one position
+  is never updated, so the prompt can stay on the pane it names, and the files go there wherever they are let go.
 - **Fix:** the position that a winit with a drag-and-drop API supplies. If dropping must work before then,
   choosing a pane without a position (the focused one, say) is a change of behaviour and needs a ruling.
 - **Also needed then:** moving from one pane to another with a file held must draw a frame.
   `pointer_motion_needs_repaint` does not look at held files, so the prompt could stay on the pane it left.
-  It cannot happen while no position arrives.
+  It cannot happen while no moving position arrives.
 - **Verified by:** a real drag from a file manager on X11, Wayland, macOS and Windows.
 
 ---

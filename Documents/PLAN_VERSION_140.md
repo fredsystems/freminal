@@ -5927,8 +5927,8 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 - **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
-  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). **Still open: `262.C4`**, planned before 262.2 and not
-  done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
+  `262.C3`, `262.C5` and `262.C9` (done). **Still open: `262.C7`**, and `262.C4`,
+  planned before 262.2 and not done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -6038,7 +6038,18 @@ check of 262.2, in the `chrome_gallery` example. It is as old as the gallery; no
   windows of 200x200, 700x500, 1100x760 and 2500x1400. The columns never overlap, no painted shape but a soft
   shadow leaves its column, and at 1100 and wider the default geometry fits without scrolling. It fails on
   the old layout. Shapes scrolled out of view are not painted, so for them only the column's extent counts.
-- **Status: fixed in this task.**
+- **Status: open. The overlap is fixed, the gallery is not.** The maintainer's second check found samples
+  missing at ordinary widths, which the test cannot see: it checks where the columns are, not what can be
+  seen in them. Measured headless in Modern, the window width under which a sample is first cut off and
+  then gone, without scrolling:
+  - `Ctrl+Shift+T` in the list: 980 and 840 before, 970 and 900 now.
+  - The `Group` chip: 1080 and 1060 before, 890 and 860 now.
+- **Cause of what is left:** the least widths, 340 and 640, push the right side out of a window narrower than
+  about 1000. It can be scrolled to, but egui's scroll bars are invisible until the pointer is over the area.
+- **Not the product's widgets:** the tab bar's group chip is whole down to 310 and the Keybindings tab's
+  shortcuts down to 370.
+- **Scheduled:** this task, before 262.8, waiting for a ruling on how far to take it. Content disappearing in
+  very narrow windows is accepted.
 
 **`262.C8` — a focused pane's steady cursor still counts as blinking.** Found while testing `262.C5`:
 `effective_cursor_blink_phase` holds the phase still for an unfocused cursor only, so a steady or hidden
@@ -6066,7 +6077,9 @@ painter. The gap is older than 262.2.
 - **What it does not cover:** nothing runs the real `update()`, which needs a GL context. Deleting the one
   call left there passes every test, but fails clippy, which then finds the function unused. So that call
   is guarded by a lint, not by a test. **The guard holds only while there is exactly one call:** with a
-  second one, either could be deleted silently. The function's own documentation says so.
+  second one, either could be deleted silently. Dropping the delay it returns passed every check until the
+  function became `must_use`; now clippy reports that too. Nothing checks the arguments of the call. The
+  function's own documentation says all of this.
 - **Status: fixed in this task (`R262.10`).**
 
 **Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the

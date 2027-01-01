@@ -4664,12 +4664,10 @@ impl FreminalGui {
             // set with the same paint order as the pre-single-call
             // path, so this frame renders byte-identically to before.
             //
-            // Capture point justification (end): nothing between the
-            // broadcast-label loop above and here paints into the background
-            // layer either — this is the very next statement — so
+            // Capture point justification (end): the resize overlay above is
+            // the last thing the band paints into the background layer, so
             // `band_shape_end` is exactly the count after the pre-clear
-            // callback through the broadcast label, i.e. exactly the end of
-            // the band.
+            // callback through that overlay, i.e. exactly the end of the band.
             let band_shape_end = ctx.graphics(|g| {
                 g.get(egui::LayerId::background())
                     .map_or(band_shape_start, |list| list.all_entries().len())
@@ -8199,12 +8197,8 @@ mod popup_and_geometry_damage_tests {
         // Damage counts its y from the window's bottom edge.
         let over = frame.layout[0].1;
         let height = live.ctx.content_rect().height();
-        let expected = [
-            over.left(),
-            height - over.bottom(),
-            over.width(),
-            over.height(),
-        ];
+        let pane =
+            egui::Rect::from_min_size(egui::pos2(over.left(), height - over.bottom()), over.size());
         for (what, damage) in [("came", came), ("went", gone)] {
             let FrameDamage::Partial(rects) = &damage else {
                 panic!("the file {what}: expected only the pane, got {damage:?}");
@@ -8214,13 +8208,14 @@ mod popup_and_geometry_damage_tests {
             };
             let got = [rect.x, rect.y, rect.width, rect.height]
                 .map(|side| f32::value_from(side).expect("a small number"));
-            // Rounded outward, with a pixel of padding on each side.
-            for (got, expected) in got.into_iter().zip(expected) {
-                assert!(
-                    (got - expected).abs() <= 4.0,
-                    "the file {what}: {rect:?}, expected {expected:?} of {over:?}"
-                );
-            }
+            let got =
+                egui::Rect::from_min_size(egui::pos2(got[0], got[1]), egui::vec2(got[2], got[3]));
+            // Never less than the pane. Rounding outward and a pixel of
+            // padding make it a little more.
+            assert!(
+                got.contains_rect(pane) && pane.expand(2.0).contains_rect(got),
+                "the file {what}: {got:?}, expected {pane:?}"
+            );
         }
     }
 

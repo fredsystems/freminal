@@ -193,10 +193,12 @@ pub(super) fn resize_overlay_repaint_delay(
 /// unconditional 16ms would keep the window at 60fps regardless of what the
 /// pointer-motion suppression allowed.
 ///
-/// No test runs the frame that calls this, so only the unused-code lint
-/// notices if that call is lost, and only while it is the single call outside
-/// tests. Before adding a second one, cover both call sites with tests: with
-/// two, either could be deleted and nothing would fail.
+/// No test runs the frame that calls this, so two lints guard the call, and
+/// neither looks at its arguments. `must_use` notices a dropped delay. The
+/// unused-code lint notices a lost call, but only while it is the single one
+/// outside tests. Before adding a second, cover both call sites with tests:
+/// with two, either could be deleted and nothing would fail.
+#[must_use = "fold this into the frame's shortest repaint delay, or the overlay stays on screen"]
 pub(super) fn show_resize_overlay(
     ui: &egui::Ui,
     published: &mut PublishedFrameState,
@@ -1874,14 +1876,21 @@ mod resize_overlay_tests {
         });
         let ctx = egui::Context::default();
         let mut wake = None;
+        let area = egui::Rect::from_min_size(egui::pos2(30.0, 50.0), egui::vec2(400.0, 300.0));
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
             wake = show_resize_overlay(ui, &mut published, area, start + elapsed);
         });
         let shapes = std::mem::take(&mut output.shapes);
         output.drop_without_applying_deltas();
         let text = shapes.iter().find_map(|clipped| match &clipped.shape {
-            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            egui::Shape::Text(text) => {
+                let middle = text.galley.rect.translate(text.pos.to_vec2()).center();
+                assert!(
+                    middle.distance(area.center()) < 1.0,
+                    "in the middle of {area:?}: {middle:?}"
+                );
+                Some(text.galley.text().to_owned())
+            }
             _ => None,
         });
         let strongest = ctx
