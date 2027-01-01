@@ -15,6 +15,13 @@ Depends on v0.8.0. **Ships non-scriptable**: the event hook API (Task 84) lands 
 (v0.20.0), so SSH v1 has no scripting hooks; hook integration is retrofitted when Task 84
 lands.
 
+**Two smaller tasks were added on 2027-01-01** (Tasks 290 and 291), neither of them remote
+work: bundling the example shaders with a picker, and making the Settings window useful where
+the config file cannot be written. They are here because they are small, ready to describe, and
+gate nothing — not because they belong to the codename. If v0.15.0 is split or reordered they
+travel freely; **the codename no longer describes the whole version**, and renaming it is a
+one-line edit while the version is still a stub.
+
 ---
 
 ## Task Summary
@@ -22,6 +29,8 @@ lands.
 | #   | Feature                      | Scope      | Status | Depends On |
 | --- | ---------------------------- | ---------- | ------ | ---------- |
 | 86  | SSH Integration + Remote Mux | Very Large | Stub   | v0.8.0     |
+| 290 | Bundled Shaders and Picker   | Medium     | Stub   | None       |
+| 291 | Session-Scoped Settings      | Medium     | Stub   | None       |
 
 Task 86 absorbs `FUTURE_PLANS.md` items B.1 (Remote Mux) and B.7 (SSH Integration).
 
@@ -55,6 +64,157 @@ Open questions (decide at activation):
   documents the manual fallbacks (`infocmp -x xterm-freminal | ssh HOST -- tic -x -`)._
 - Minimum viable first ship vs. full feature set. SSH may itself slip into more than one
   version if scope balloons during design — decompose conservatively at activation.
+
+---
+
+## Task 290 — Bundled Shaders and Picker
+
+Ship the example shaders inside the application, give the shader setting a picker rather than a
+bare path field, and grow the bundled set toward shaders someone would actually drive a terminal
+with.
+
+### Why this is two different sizes of work
+
+**Part A, bundling and the picker, is small and bounded.** Four files totalling about 5 kB, one
+config representation, one picker control, one compile test. It could ship on its own.
+
+**Part B, expanding the set, has no natural end.** "More cool stuff" is open-ended design, and
+every bundled shader becomes a standing obligation: it must compile on every GL version and
+platform freminal supports, and a broken one ships broken. Part B should never hold a release.
+
+Split them at activation if the parts want different versions.
+
+### The claim that is currently false
+
+`config_example.toml` line 286 says **"Bundled examples can be found in `shaders/examples/`"**.
+They are not bundled. The four files (`bloom.frag`, `crt.frag`, `grayscale.frag`,
+`retro_amber.frag`) live in the repository, and `shaders/` appears nowhere in `flake.nix` or
+`nix/`, so **no installed build has them at all** — a packaged user reading that line finds
+nothing. Part A makes the sentence true.
+
+### Embed in the binary, not install as files
+
+Recommended and durable: `include_str!` them. No path resolution, no per-format packaging step
+for Nix, deb, rpm, Homebrew, the macOS app bundle and Windows alike, and a bundled shader can
+never be missing, moved or edited into a broken state. The cost — adding one needs a rebuild — is
+right, because they are part of the product rather than user data. At about 5 kB the size is not
+an argument either way.
+
+### The picker's shape
+
+One control listing `None`, then the bundled shaders by name, then a final entry that reveals a
+path field for the user's own file. **Wording proposal: `Custom file…`** — the ellipsis signals
+that more input is needed, and it names the thing rather than its provider, which is what reads
+oddly about "user provided". `None` must stay reachable; today it is the absence of a path.
+
+### What a fullscreen pass cannot do
+
+The shader is one fullscreen post-process pass with the uniforms `config_example.toml` documents.
+Anything needing per-pane or per-cell knowledge — dimming only the inactive pane, tinting one
+pane's background — is **not available to it**. Recorded so activation does not plan one.
+
+### Candidates for Part B, to be chosen at activation and not decided here
+
+Leaning on usability, as asked, with fun kept deliberately rather than by accident:
+
+- **Colour-vision-deficiency correction** (daltonisation for deuteranopia, protanopia,
+  tritanopia). The strongest usability candidate by some distance, a real accessibility feature,
+  and related to Task 89. Also the one most easily done badly: it must be a correct transform,
+  not a plausible-looking tint.
+- **Warm / night tint** — reduce blue without a separate screen-tinting tool.
+- **Contrast or gamma lift** for a bright room, and a dim pass for a dark one.
+- **Text sharpening** — a light unsharp mask for crispness at small sizes.
+- **Vignette** — draw the eye to the centre.
+- **Restrained phosphor glow** — the subtle half of `crt.frag`, usable all day.
+- Fun, kept: film grain, and the existing demos stay.
+
+### Obligations a new bundled shader brings
+
+- **A test that every bundled shader compiles**, in the existing `check-gl-pixel` harness. That
+  test is what makes the set safe to grow.
+- The config representation is a **named domain enum with a custom-path variant**, never a bool
+  and never a bare string that might be either (`freminal-state-representation`), and it needs
+  the full `ConfigPartial` / `apply_partial` wiring or it silently does nothing
+  (`freminal-config-options`).
+- `cargo xtask site-data` exports the config reference; if the bundled names become part of it,
+  the exporter has to name them (`freminal-site-data`).
+- If the picker previews live, `freminal-pending-visual-preview` governs it — a field on
+  `VisualPreview`, never a new `Preview*` / `Revert*` pair.
+- The user docs and `config_example.toml`'s shader section both change here
+  (`freminal-user-docs`).
+
+### Open questions for Task 290
+
+- The config representation: a separate `bundled` key, or a scheme on `path`. It must round-trip.
+- The final wording of the custom entry, and whether `None` is shown as `None` or `Off`.
+- Whether the picker previews live.
+- Which shaders ship, and whether Part B is one task or several.
+
+---
+
+## Task 291 — Session-Scoped Settings When the Config Is Not Writable
+
+Make the Settings window useful where the config file cannot be written — a Home Manager or
+NixOS-generated config in the Nix store being the case that prompted this — by applying changes
+to the running session, marking them unmistakably as not persistent, and handing the user the
+text to put into their real configuration.
+
+### Today it does nothing at all
+
+`freminal/src/gui/settings.rs` calls `config::save_config`, and on failure sets
+`status_message = "Save failed: {e}"` and returns `SettingsAction::None`. So against a read-only
+config, Apply changes **neither the file nor the session**. It is a complete dead end rather than
+a partial one, which is why the window is not merely limited there but useless.
+
+### Detect writability, never the distribution
+
+The condition is **"the config file, or its parent, cannot be written"**. That covers Home
+Manager, a read-only mount, a root-owned file, and `--config` pointing into the store. Detecting
+NixOS would be both fragile and wrong in two directions: a NixOS user with a hand-written config
+in `~/.config` should still get normal saving, and a non-Nix user with a read-only file should
+still get the session mode.
+
+### Making it unmistakable
+
+A modal, a banner, or both was the maintainer's framing. Recommended, to settle at activation:
+
+- **A persistent banner in the Settings window** for as long as the mode is active. A modal fires
+  once and is gone; the banner stays true while the window is open.
+- **The action's label says so** — "Apply for this session" rather than "Apply".
+- A one-time modal on top of those is fine. The banner is the part that cannot be missed.
+
+### Closing the loop is the point
+
+The stated goal is to decide what you like in real time and then edit the real configuration. So
+the mode must offer **the text to copy**: the changed settings as TOML, at minimum.
+
+Converting to Home Manager attributes is a **candidate, not a commitment** — it would tie freminal
+to another project's option names and carry its own upkeep. TOML is always correct, and the
+Home Manager module takes the same keys, so a user pastes it with little translation.
+
+### The parts that make this bigger than a banner
+
+- **Every save path needs the same treatment.** Tasks 78 and 79 added presets and a theme editor
+  that write files. Left alone they become a second and third dead end.
+- **Hot reload interacts.** The config can be reloaded when the file changes — which is exactly
+  what a `nixos-rebuild` does underneath a running session holding session-scoped changes. The
+  changes must not be silently lost, and must not silently win. Decide which at activation and
+  say so in the interface.
+- **Visual previews already work this way.** `freminal-pending-visual-preview` means drafted
+  appearance previews before Apply; session-scoped apply is that idea extended past the window's
+  lifetime and should reuse it rather than grow a parallel path.
+
+### Not a new config option
+
+The mode is a consequence of the filesystem, not a preference. A `[settings]` toggle for it would
+be a setting that a read-only config cannot change.
+
+### Open questions for Task 291
+
+- What happens to session changes when the file changes underneath.
+- Whether Home Manager attribute output is in scope, or TOML only.
+- Whether the mode should also be reachable deliberately, for testing the Settings window without
+  a read-only config — which today needs a separate instance.
 
 ---
 
