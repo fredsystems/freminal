@@ -147,7 +147,7 @@ tar = "0.4.47"
 tauri-winrt-notification = "0.8.1"
 tempfile = "3.27.0"
 test-log = { version = "0.2.21", features = ["trace"] }
-thiserror = "2.0.30"
+thiserror = "2.0.31"
 time = "0.3.55"
 toml = "1.2.3"
 tracing = "0.1.45"
