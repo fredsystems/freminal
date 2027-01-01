@@ -140,7 +140,9 @@ impl<'a> From<&'a str> for RowList<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) enum Anchor {
     /// The position `selected` in the filtered list: no row has been shown
-    /// there yet, or the filter text just changed.
+    /// there yet, the filter text just changed, or the row there is one of the
+    /// list's own, highlighted only because no entry matches
+    /// ([`FilterHighlight::ReturnsToFirst`]).
     #[default]
     Position,
     /// The row of this entry, wherever it is now.
@@ -354,7 +356,8 @@ pub(super) enum FilterHighlight {
     /// has of its own ([`RowKey::Fixed`]) unless nothing else matches. The
     /// list also opens there, unless it is given a row to open on. While no
     /// entry matches, the first that arrives is highlighted, unless the user
-    /// has moved the highlight to a row of the list's own.
+    /// has moved the highlight to a row of the list's own or the highlighted
+    /// entry was removed ([`Anchor::Removed`]).
     ReturnsToFirst,
 }
 

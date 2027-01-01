@@ -12276,12 +12276,13 @@ The band of the wrong colour the maintainer saw afterwards is a separate defect,
   - An empty list does not repaint while idle, and the scroll does not act against the user's own. Both were read in the
     code and not measured.
   - This holds while no list has a second row of its own or one that is unavailable, and the palette's rows do not come and
-    go by themselves. **Check that again when Task 293's change to the file is merged with this one.**
+    go by themselves. **Checked again on the rebase over Task 293**, which changed how wide lists are and not their rows:
+    "No preset" is the only row that is a list's own, the preset rows are always available, and the palette lists a fixed
+    set of actions.
 - **298.C2 — Two doc comments in `select_list.rs` leave out a case.** Found by the review of 298.6. No behaviour is wrong.
   `FilterHighlight::ReturnsToFirst` does not say that nothing is highlighted after the highlighted row was removed, and
   `Anchor::Position` does not say that it also holds while a row of the list's own is highlighted only because nothing
-  else matches. **Scheduled in this task**, when the branch is rebased after Task 293, which is editing the file. Checked by
-  reading.
+  else matches. **Fixed** (2027-01-01), after the rebase over Task 293, which was editing the file.
 - **298.C1 — A filter can land on a preset that is no longer configured.** Found by the review of 298.5. A pane uses "preset",
   which is renamed "preset work" in Settings. Typing `pre` in Switch Preset highlights "preset", marked as no longer
   configured, and Enter changes nothing. **Closed as accepted behaviour** (`R298.4`): nothing is to be fixed.
