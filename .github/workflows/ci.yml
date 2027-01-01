@@ -290,7 +290,7 @@ jobs:
         with:
           toolchain: nightly
       # --- Install Nix ---
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
         with:
           # `xtask coverage` runs `cargo llvm-cov nextest`.
           tool: cargo-llvm-cov,cargo-nextest
@@ -409,7 +409,7 @@ jobs:
           TOOLCHAIN: ${{ steps.toolchain.outputs.name }}
         run: echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
       # `xtask test` runs the suite under cargo-nextest.
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -495,7 +495,7 @@ jobs:
           TOOLCHAIN: ${{ steps.toolchain.outputs.name }}
         run: echo "RUSTUP_TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
         with:
           tool: cargo-deny
       - run: cargo deny --locked check
