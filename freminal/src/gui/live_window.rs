@@ -1003,6 +1003,43 @@ mod tests {
     }
 
     #[test]
+    fn the_question_over_an_ended_last_pane_is_drawn_and_keeps_the_keys() {
+        use crate::gui::close_guard::CloseScope;
+        use crate::gui::consent::ClosePrompt;
+        use crate::gui::frame_drain::{DeadPaneOutcome, process_dead_panes};
+        use crate::gui::pane_exit::ChildInput;
+        use crate::gui::panes::PaneLife;
+        use crate::gui::restored_session::RestoredSession;
+
+        let mut live = Live::new(1);
+        let id = live.focused();
+        let pane = live.pane_mut(id);
+        pane.ended = Some(ChildInput::Received);
+        pane.life = PaneLife::CloseRequested;
+        live.win.consent.open_close(ClosePrompt {
+            scope: CloseScope::WindowUnsavedSettings,
+            running: Vec::new(),
+        });
+        // A prompt's first frame only measures it.
+        live.settle();
+
+        for _ in 0..2 {
+            assert_eq!(
+                process_dead_panes(&mut live.win, &mut RestoredSession::new()),
+                DeadPaneOutcome::Continue
+            );
+            let ran = live.frame(text_and_enter("x"));
+            assert!(ran.shows("Force Close"));
+        }
+
+        assert!(
+            live.win.consent.has_window_close(),
+            "not answered by typing"
+        );
+        assert_eq!(live.typed_to_panes(), Vec::<u8>::new());
+    }
+
+    #[test]
     fn keys_sent_in_one_frame_are_each_matched_to_their_own_events() {
         let mut live = running(b"\x1b[=10;1u");
         live.strokes(&[

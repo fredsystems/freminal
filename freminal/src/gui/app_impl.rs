@@ -2323,6 +2323,10 @@ impl FreminalGui {
                 }
             }
 
+            if let Some(owner) = self.window_asking_about_settled_settings() {
+                handle.request_repaint(owner);
+            }
+
             // If the modal closed, close the OS window. Every way a
             // Settings session ends is routed through here (or, for the
             // owning window's Discard, calls the same helper), so the
@@ -2637,6 +2641,7 @@ impl FreminalGui {
         // Closing the active tab reveals a hidden one, so the same helper records
         // which panes are shown before any snapshot is loaded for drawing (see
         // `close_dead_panes_and_record_visibility`).
+        self.withdraw_settled_settings_question(window_id, &mut win);
         match close_dead_panes_and_record_visibility(&mut win, &mut self.restored_session) {
             DeadPaneOutcome::Continue => {}
             DeadPaneOutcome::CloseWindow => {
@@ -4081,8 +4086,12 @@ impl FreminalGui {
 
                 // A key, drop or recalled command for a held pane's ended
                 // program marked it to close above; the next frame closes it,
-                // so make sure that frame runs.
-                win.follow_up.request_for_held_close(pane.life);
+                // so make sure that frame runs. A pane that waits for the
+                // answer to a close prompt needs none: the answer brings its
+                // own, and asking here would run frames without end.
+                if !win.consent.has_window_close() {
+                    win.follow_up.request_for_held_close(pane.life);
+                }
 
                 // Focus transfer: a non-active pane is focused either
                 // by an explicit left-click or (when focus-follows-mouse is
@@ -5740,6 +5749,7 @@ impl FreminalGui {
             host.request_user_attention(window_id, egui::UserAttentionType::Informational);
         }
 
+        self.withdraw_settled_settings_question(window_id, &mut win);
         let outcome = close_dead_panes_and_record_visibility(&mut win, &mut self.restored_session);
         if outcome == DeadPaneOutcome::Continue {
             if let Some(facts) = win.last_viewport_facts.as_mut() {

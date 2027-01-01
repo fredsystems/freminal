@@ -5,6 +5,7 @@ use freminal_common::buffer_states::consent::ConsentDecision;
 use super::{BroadcastPrompt, ConsentOutcome, ConsentRequest};
 use crate::gui::FreminalGui;
 use crate::gui::close_guard::CloseScope;
+use crate::gui::frame_drain::hold_ended_panes;
 use crate::gui::window::PerWindowState;
 
 /// Whether the Settings OS window still has to be torn down after a confirmed
@@ -65,7 +66,9 @@ impl FreminalGui {
     /// Apply what the user decided about a consent prompt.
     ///
     /// `Idle` and every cancellation change nothing: a declined prompt leaves
-    /// the state it asked about as it was.
+    /// the state it asked about as it was. One exception: declining to close
+    /// the window keeps a last pane whose program has ended, which would
+    /// otherwise ask for the same close at once.
     pub(in crate::gui) fn apply_consent_outcome(
         &mut self,
         outcome: &ConsentOutcome,
@@ -95,6 +98,12 @@ impl FreminalGui {
             }
             ConsentOutcome::ConfirmedForSession(ConsentRequest::Protocol(prompt)) => {
                 prompt.answer(ConsentDecision::AllowedForSession);
+                SettingsTeardown::NotNeeded
+            }
+            ConsentOutcome::Cancelled(ConsentRequest::Close(prompt))
+                if prompt.scope.closes_window() =>
+            {
+                hold_ended_panes(win);
                 SettingsTeardown::NotNeeded
             }
             // Only a protocol prompt offers "allow for this session".
