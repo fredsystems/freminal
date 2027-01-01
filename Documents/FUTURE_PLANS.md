@@ -2296,6 +2296,12 @@ that copying the cells between margins one by one cannot come back unnoticed. Be
 an input that sent sized text needs a much higher limit, and with margins at half the width of the
 screen that copying would be missed. Once the scan is gone, the two limits can be one.
 
+**Blocks that are still there cost more** (Task 82, 2026-12-31, in a release build). Blocks of scale 3 sent between margins
+four columns apart wrap at nearly every character and scroll the region each time; most of the time is in
+`swap_row_columns`. 64 KB took 0.65 s on a 400x100 screen, against about 0.02 s without margins. It grows in proportion to
+the bytes (128 KB: 1.28 s) and nearly to the rows (25 rows: 0.21 s, 400 rows: 2.40 s), and hardly with the columns.
+`hint_targets` charges such input more, so that it does not time out; take that charge away again if this gets cheap.
+
 **Why it is low, and not an advisory.** It costs a fixed number of reads for each scroll, in the pane
 that sent the output, and Task 274's limit on a batch of output already bounds how long that pane
 can stand still.
@@ -2421,6 +2427,10 @@ overloaded.
 fixed matrix of cases one after another, about 25 seconds of CPU time, and nothing in it waits on a clock. Run with its 39 neighbours
 at a load of about 50 it took 21, 21 and 26 seconds, and the next full suite passed. To win the time back, split the matrix
 into several tests.
+
+**Both seen again on 2026-12-31 (Task 82),** in a full suite run beside a fuzz replay at a load average of 158. By themselves
+they use 22 and 16 seconds of processor time. The whole suite passed when it was run alone at a load of 72 to 86. Task 262
+has since split the second test into six (`262.C2`, PR #797).
 
 **What to keep from it:** these are the first tests to be killed when a machine is overloaded, so look at the load before
 looking at the test. If it is killed at low load, that is a new finding, and is root-caused then.
@@ -3010,6 +3020,34 @@ Tab stop with the arrow keys moving inside it and know nothing about themes. Mov
 use them, and convert `show_list` from `selectable_label`. Decide whether moving also selects, since selecting a preset here only shows it.
 **Trigger:** the next work on that list. Task 262 may take it if it rewrites the list anyway.
 **Scope:** Small.
+
+---
+
+### B.147 — A Configured Shortcut Adds to the Default Instead of Replacing It
+
+**Status: closed by Task 281 (v0.14.0, PR #800).** Found as `82.C5`. The task's section in the plan has what was wrong,
+which was more than `82.C5` found, and what a configured shortcut does now.
+
+---
+
+### B.149 — Clearing a Blank Screen Writes Every Cell Again
+
+**Severity: Low** | **Reference: Task 82, `82.C10`, 2026-12-31**
+
+With a background colour set, each `CSI ? 1049 h` builds every row of the alternate screen anew, also when that screen is
+already blank (`clear_alternate_screen`, from `switch_to_alternate_cleared`). One request costs about 65 µs on a 400x100
+screen in a release build, so 33 KB of them take 0.27 s, against 0.004 s without the colour. By callgrind about 69% is
+building the rows and 30% dropping the old ones. Erasing the display (`CSI 0 J`, `1 J`, `2 J`) has a like cost.
+
+**Why it is low:** a real program clears the screen once for each picture, and Task 274's limit on a batch of output keeps
+the pane answering.
+
+**In the fuzz targets:** `hint_targets` charges these sequences by the cells they clear. `terminal_state` does not: 64 KB of
+`CSI 2 J` took 10.3 s there. Its inputs end at 32 KB, so it stays under the limit of 25 s.
+
+**Approach, not ruled:** reuse the rows that are there, and skip a row that is already blank in the same colour.
+**Verification:** a benchmark of repeated clears with a colour, at 80x24 and 400x100. **Trigger:** a time-out of
+`terminal_state`, or the next change to erasing or to the alternate screen. **Scope:** Small.
 
 ---
 

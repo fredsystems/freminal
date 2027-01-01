@@ -51,7 +51,8 @@ use crate::gui::program_status_watch::ProgramStatusLook;
 use crate::gui::tab_groups::{TabGroup, TabGroupId};
 use crate::gui::tabs::{Tab, TabId, TabManager};
 use crate::gui::terminal::cursor_appearance::EchoState;
-use crate::gui::window_overlay::OverlayPresence;
+use crate::gui::view_state::ViewState;
+use crate::gui::window_overlay::{OverlayPresence, OverlayState};
 use freminal_terminal_emulator::snapshot::ProgramStatusEntry;
 
 /// Number of frames after window creation during which chrome is always
@@ -946,6 +947,25 @@ pub enum OpenPopup {
     ContextMenu(PaneId),
     /// The command-history palette of this pane.
     CommandHistory(PaneId),
+    /// Hints mode in this pane. Its labels and footer are painted by the egui
+    /// painter and their rectangles are not recorded, so the frame that closes
+    /// it is presented in full.
+    Hints(PaneId),
+}
+
+impl OpenPopup {
+    /// The popups that are open in the pane `id` with the state `view`.
+    pub fn of_pane(id: PaneId, view: &ViewState) -> impl Iterator<Item = Self> {
+        [
+            view.context_menu_pos.map(|_| Self::ContextMenu(id)),
+            view.command_history
+                .is_open
+                .then_some(Self::CommandHistory(id)),
+            view.hints.is_open().then_some(Self::Hints(id)),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// Whether a menu-bar dropdown was expanded when the menu bar was drawn.
@@ -1439,6 +1459,8 @@ pub struct PaneForegroundOverlayInputs {
     pub context_menu_open: bool,
     /// `pane.view_state.command_history.is_open`.
     pub command_history_open: bool,
+    /// Whether `pane.view_state.hints` is open.
+    pub hints: OverlayState,
     /// `pane.render_cache.hover_tooltip_active()` -- the `Order::Tooltip`
     /// URL-hover tooltip.
     pub hover_tooltip_active: bool,
@@ -1452,6 +1474,7 @@ pub struct PaneForegroundOverlayInputs {
 pub fn pane_forces_foreground_overlay_open(inputs: PaneForegroundOverlayInputs) -> bool {
     inputs.context_menu_open
         || inputs.command_history_open
+        || inputs.hints == OverlayState::Open
         || inputs.hover_tooltip_active
         || inputs.search_overlay_safety == crate::gui::search::SearchOverlaySafety::TooltipMayEscape
 }
@@ -1584,6 +1607,7 @@ mod tests {
         PaneForegroundOverlayInputs {
             context_menu_open: false,
             command_history_open: false,
+            hints: OverlayState::Closed,
             hover_tooltip_active: false,
             search_overlay_safety: SearchOverlaySafety::Bounded,
         }
@@ -1592,6 +1616,15 @@ mod tests {
     #[test]
     fn nothing_open_and_bounded_search_does_not_force_open() {
         assert!(!pane_forces_foreground_overlay_open(no_overlay_inputs()));
+    }
+
+    #[test]
+    fn hints_mode_alone_forces_open() {
+        let inputs = PaneForegroundOverlayInputs {
+            hints: OverlayState::Open,
+            ..no_overlay_inputs()
+        };
+        assert!(pane_forces_foreground_overlay_open(inputs));
     }
 
     /// The headline property: a *bounded* search

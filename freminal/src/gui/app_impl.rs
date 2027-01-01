@@ -33,6 +33,7 @@ use super::frame_drain::{
     drain_command_finished_events, drain_frame_window_commands,
     drain_window_commands_without_frame, process_dead_panes,
 };
+use super::frame_wake::{FrameRequest, frame_wake};
 use super::geometry_interop;
 use super::hidden_sizing;
 use super::hover_focus::{
@@ -40,6 +41,7 @@ use super::hover_focus::{
     record_active_pane_at_frame_end, shown_pane, title_bar_press,
 };
 use super::layout_ops::{PendingLayoutWindow, SourcedLayout};
+use super::link_open::LinkRoute;
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::osc99::WindowMinimized;
 use super::pane_grid;
@@ -664,10 +666,12 @@ fn stage_frame_damage(
         // full pane tree.
         let context_menu_open = pane.view_state.context_menu_pos.is_some();
         let command_history_open = pane.view_state.command_history.is_open;
+        let hints = PaneSurface::Hints.state(&pane.view_state);
         foreground_overlay_open |= chrome_damage::pane_forces_foreground_overlay_open(
             chrome_damage::PaneForegroundOverlayInputs {
                 context_menu_open,
                 command_history_open,
+                hints,
                 hover_tooltip_active: pane.render_cache.hover_tooltip_active(),
                 search_overlay_safety: pane.render_cache.search_overlay_safety(),
             },
@@ -675,12 +679,10 @@ fn stage_frame_damage(
         // Read after the pane was drawn, so a popup that closed during its own
         // draw pass is already absent; the chrome-damage snapshot diffs this
         // set against the previous frame's.
-        if context_menu_open {
-            pane_popups.push(chrome_damage::OpenPopup::ContextMenu(*pane_id));
-        }
-        if command_history_open {
-            pane_popups.push(chrome_damage::OpenPopup::CommandHistory(*pane_id));
-        }
+        pane_popups.extend(chrome_damage::OpenPopup::of_pane(
+            *pane_id,
+            &pane.view_state,
+        ));
         if *pane_id == active_pane_id {
             active_pane_damage = Some(pane.render_cache.last_frame_cursor_damage.clone());
         }
@@ -3284,7 +3286,7 @@ impl FreminalGui {
             // knowable but not wired into chrome damage, so they are boundable
             // with work and fall back to a full present through
             // `ChromeSignals::any_overlay_open`.
-            let terminal_hold = self.hold_terminals(&win, keyboard, overlays_at_start);
+            let terminal_hold = self.ready_terminals(&mut win, keyboard, overlays_at_start);
             let ui_overlay_open = terminal_hold != TerminalHold::Free;
 
             // ── Pane border drag-to-resize ───────────────────────────
@@ -3892,21 +3894,28 @@ impl FreminalGui {
                             &present_region_for_panes,
                             split_border_hover,
                             &mut pane.life,
-                            keyboard.input_of(pane_id, PaneSurface::SearchBar),
+                            keyboard,
                         )
                     });
                 #[cfg(feature = "frame-profiling")]
                 {
                     phase_panes_this_frame += pane_show_start.elapsed();
                 }
+                let mut outcome = show_result.inner;
+                self.handle_pane_requests(
+                    window_id,
+                    pane_id,
+                    &mut outcome,
+                    &win.terminal_widget.links,
+                    &win.repaint_handle,
+                    &mut all_deferred_actions,
+                );
                 let PaneShowOutcome {
                     left_clicked,
                     middle_click_paste,
-                    copy_notice,
-                    deferred_actions,
                     reset_refused,
-                } = show_result.inner;
-                all_deferred_actions.extend(deferred_actions);
+                    ..
+                } = outcome;
                 if reset_refused == ResetRefusal::PaneHeld {
                     win.refused_resets.push(pane_id);
                 }
@@ -3957,8 +3966,6 @@ impl FreminalGui {
                 // gate.
                 win.published
                     .publish_pane_hover_targets(pane_id, &pane.render_cache.hover_targets);
-
-                self.raise_copy_toast(copy_notice, window_id, pane_id);
 
                 // Drain any egui-blocked raw key events queued
                 // this frame (keypad operators/directional, media,
@@ -5462,11 +5469,42 @@ impl FreminalGui {
         })
     }
 
+    /// Do what a pane's frame asks of the window: open the address hints mode
+    /// gave, queue its actions on `deferred`, raise its copy toast, and say
+    /// which links asked for in this window have failed to open, each on the
+    /// pane that asked.
+    pub(super) fn handle_pane_requests<F: FrameRequest>(
+        &self,
+        window_id: WindowId,
+        pane_id: panes::PaneId,
+        outcome: &mut PaneShowOutcome,
+        links: &LinkRoute,
+        repaint: &Arc<OnceLock<(F, WindowId)>>,
+        deferred: &mut Vec<freminal_common::keybindings::KeyAction>,
+    ) {
+        if let Some(address) = outcome.open_address.take() {
+            links.open(pane_id, address, frame_wake(Arc::clone(repaint)));
+        }
+        deferred.append(&mut outcome.deferred_actions);
+        self.raise_copy_toast(outcome.copy_notice, window_id, pane_id);
+        for (asked_by, failure) in links.take_failures() {
+            // The address is a program's text, so it is not repeated.
+            self.toasts.borrow_mut().push_positioned(
+                crate::gui::toast::ToastKind::Error,
+                "Link not opened",
+                Some(format!("Not opened: {}.", failure.words())),
+                crate::gui::toast::ToastPlacement::pane_centered_in_origin_window(
+                    window_id, asked_by,
+                ),
+            );
+        }
+    }
+
     /// Raise the toast a copy outcome calls for, centered on the copy's pane
     /// (the toast layout falls back to the window when that pane is not on
     /// screen). Every copy outcome of a frame goes through here, so a failure
     /// and a success in the same frame each get their own toast.
-    fn raise_copy_toast(
+    pub(super) fn raise_copy_toast(
         &self,
         notice: panes::copy_request::CopyNotice,
         window_id: WindowId,
@@ -8438,6 +8476,27 @@ mod popup_and_geometry_damage_tests {
         assert_nothing_presented(
             &composed(&gui, &mut win, &frame),
             "the idle frame after the palette closed",
+        );
+    }
+
+    // The labels and footer are painted by the egui painter, and no pane's
+    // own damage covers them.
+    #[test]
+    fn the_frame_that_closes_hints_mode_presents() {
+        let (gui, mut win) = settled();
+
+        view_state(&mut win).hints.open();
+        let frame = quiet_frame(&win);
+        assert_presents(&composed(&gui, &mut win, &frame), "hints open");
+
+        view_state(&mut win).hints.close();
+        assert_presents(
+            &composed(&gui, &mut win, &frame),
+            "the frame that closes hints mode",
+        );
+        assert_nothing_presented(
+            &composed(&gui, &mut win, &frame),
+            "the idle frame after hints mode closed",
         );
     }
 

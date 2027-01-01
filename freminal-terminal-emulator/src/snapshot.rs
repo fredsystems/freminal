@@ -59,6 +59,7 @@ use freminal_common::{
         row_number::RowNumber,
         tchar::TChar,
         word_characters::WordCharacters,
+        wrap_gap::{WrappedHead, wrap_gap_joins},
     },
     colors::{
         ColorPalette, ColorSetting, CursorColors, DynamicColorOverrides, ResolvedColors,
@@ -914,6 +915,30 @@ impl TerminalSnapshot {
         self.image_placeholder_runs.as_deref().unwrap_or(&[])
     }
 
+    /// Whether the soft-wrapped row after window row `upper` continues its
+    /// text with nothing in between, given the number of columns `upper` has
+    /// cells in and the first cell of the lower row as `(width, text)`, `None`
+    /// when that row is empty.
+    ///
+    /// The buffer's whole-word resolution applies the same rule (see
+    /// `Buffer::resolve_word_around`): a row only wraps once it is full, so its
+    /// last cell reaches the wrap column (the terminal's width, halved on a
+    /// double-width row). A gap is columns whose trailing blanks were erased,
+    /// and a copy of the text pads them with blanks, so the text is parted
+    /// there; a gap of one before a wide glyph is the glyph that did not fit
+    /// and moved whole.
+    #[must_use]
+    pub fn joins_over_wrap(&self, upper: usize, used: usize, head: Option<(usize, TChar)>) -> bool {
+        let wrap_column = match self.visible_line_widths.get(upper) {
+            Some(width) if width.is_double_width() => (self.term_width / 2).max(1),
+            _ => self.term_width,
+        };
+        wrap_gap_joins(
+            wrap_column.saturating_sub(used),
+            head.map_or(WrappedHead::Ordinary, wrapped_head),
+        )
+    }
+
     /// Construct a blank snapshot suitable as the initial value for an
     /// `ArcSwap<TerminalSnapshot>` before the PTY thread has produced any
     /// real data.
@@ -998,9 +1023,87 @@ impl TerminalSnapshot {
     }
 }
 
+/// What the lower row's first cell, `(width, text)`, is as the head of a wrap.
+///
+/// The snapshot carries a text sizing block's top row as its text over the
+/// block's whole width, and every lower row of it as a space over the same
+/// width. So an entry two or more columns wide with text is a wide glyph or a
+/// block's top-left cell, and a blank one is a lower row of a tall block.
+const fn wrapped_head((width, text): (usize, TChar)) -> WrappedHead {
+    if text.is_selection_blank() {
+        WrappedHead::Ordinary
+    } else if width == 2 {
+        WrappedHead::WideGlyph
+    } else if width > 2 {
+        WrappedHead::BlockOrigin { columns: width }
+    } else {
+        WrappedHead::Ordinary
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freminal_buffer::row::LineWidth;
+
+    /// A snapshot 10 columns wide whose first window row has the width `upper`.
+    fn ten_columns(upper: LineWidth) -> TerminalSnapshot {
+        let mut snap = TerminalSnapshot::empty();
+        snap.term_width = 10;
+        snap.visible_line_widths = Arc::new(vec![upper]);
+        snap
+    }
+
+    #[test]
+    fn a_full_row_joins_the_row_that_wraps_from_it() {
+        let snap = ten_columns(LineWidth::Normal);
+        assert!(snap.joins_over_wrap(0, 10, Some((1, TChar::Ascii(b'a')))));
+    }
+
+    #[test]
+    fn a_gap_before_a_narrow_cell_parts_the_rows() {
+        let snap = ten_columns(LineWidth::Normal);
+        assert!(!snap.joins_over_wrap(0, 9, Some((1, TChar::Ascii(b'a')))));
+    }
+
+    #[test]
+    fn a_wide_glyph_that_did_not_fit_explains_a_gap_of_one() {
+        let snap = ten_columns(LineWidth::Normal);
+        let wide = Some((2, TChar::from('中')));
+        assert!(snap.joins_over_wrap(0, 9, wide));
+        assert!(!snap.joins_over_wrap(0, 8, wide));
+    }
+
+    #[test]
+    fn a_block_that_did_not_fit_explains_a_gap_narrower_than_it() {
+        let snap = ten_columns(LineWidth::Normal);
+        let block = Some((4, TChar::Ascii(b'a')));
+        assert!(snap.joins_over_wrap(0, 7, block));
+        assert!(!snap.joins_over_wrap(0, 6, block));
+    }
+
+    #[test]
+    fn a_blank_wide_cell_explains_no_gap() {
+        // A lower row of a tall block.
+        let snap = ten_columns(LineWidth::Normal);
+        assert!(!snap.joins_over_wrap(0, 9, Some((2, TChar::Space))));
+        assert!(!snap.joins_over_wrap(0, 9, Some((4, TChar::Space))));
+    }
+
+    #[test]
+    fn a_double_width_row_wraps_at_half_the_width() {
+        let snap = ten_columns(LineWidth::DoubleWidth);
+        let narrow = Some((1, TChar::Ascii(b'a')));
+        assert!(snap.joins_over_wrap(0, 5, narrow));
+        assert!(!snap.joins_over_wrap(0, 4, narrow));
+    }
+
+    #[test]
+    fn an_empty_lower_row_explains_no_gap() {
+        let snap = ten_columns(LineWidth::Normal);
+        assert!(snap.joins_over_wrap(0, 10, None));
+        assert!(!snap.joins_over_wrap(0, 9, None));
+    }
 
     #[test]
     fn empty_snapshot_shows_the_primary_screen() {

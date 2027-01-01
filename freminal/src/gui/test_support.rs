@@ -751,7 +751,10 @@ impl ShowHarness {
                 &self.present_region,
                 super::terminal::SplitBorderHover::Clear,
                 &mut pane_life,
-                super::select_list::ListInput::Takes,
+                super::window_overlay::KeyboardOwner::Pane(
+                    PaneId::first(),
+                    super::window_overlay::PaneSurface::SearchBar,
+                ),
             );
         });
         let lock_glyph = super::icons::ChromeIcon::Lock.glyph();

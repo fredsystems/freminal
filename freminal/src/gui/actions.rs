@@ -1243,6 +1243,13 @@ impl super::FreminalGui {
                     warn!("ShowCommandHistory: active tab has no active pane");
                 }
             }
+            KeyAction::EnterHintsMode => {
+                if let Some(pane) = win.tabs.active_tab_mut().active_pane_mut() {
+                    PaneSurface::Hints.open(&mut pane.view_state);
+                } else {
+                    warn!("EnterHintsMode: active tab has no active pane");
+                }
+            }
             KeyAction::SearchNext => {
                 let tab = win.tabs.active_tab_mut();
                 let Some(pane) = tab.active_pane_mut() else {
@@ -1508,12 +1515,6 @@ impl super::FreminalGui {
                     return;
                 };
                 pane.ligature_toggle.toggle(pane.preset.ligatures(global));
-            }
-            // This has no behaviour yet. A user may already have bound it,
-            // so it must do nothing quietly and cost no frame.
-            KeyAction::EnterHintsMode => {
-                trace!("{action:?} is not available yet");
-                return;
             }
             KeyAction::ReloadConfig => {
                 trace!(
@@ -3252,13 +3253,15 @@ mod follow_up_tests {
     }
 
     #[test]
-    fn actions_without_behaviour_yet_request_nothing() {
+    fn entering_hints_mode_opens_it_on_the_focused_pane_and_requests_a_frame() {
         let (mut gui, mut win) = app_with_window(1);
 
         assert_eq!(
             follow_up_after(&mut gui, &mut win, KeyAction::EnterHintsMode),
-            FollowUpFrame::NotNeeded
+            FollowUpFrame::Needed
         );
+        let pane = win.tabs.active_tab().active_pane().expect("an active pane");
+        assert!(pane.view_state.hints.is_open());
     }
 
     #[test]

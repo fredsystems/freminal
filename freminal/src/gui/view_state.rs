@@ -12,6 +12,7 @@
 //! See the `freminal-architecture` skill for the lock-free architecture
 //! invariants this struct exists to satisfy.
 
+use super::hints::HintsMode;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, OnceLock},
@@ -2364,9 +2365,12 @@ pub struct ViewState {
     /// `recent_commands` (live OSC 133 captures) at render time.
     pub command_history: CommandHistoryState,
 
-    /// Which of the pane's search bar and command-history list was opened
-    /// last, or clicked since while the pane was unfocused. When both are
-    /// open, that one has the keyboard.
+    /// Hints mode: picking something on the screen with two letters.
+    pub(super) hints: HintsMode,
+
+    /// Which of the pane's surfaces was opened last, or clicked since while
+    /// the pane was unfocused. When several are open, that one has the
+    /// keyboard.
     pub(super) last_opened_surface: PaneSurface,
 
     // ── Kitty animated image playback ──────────────────
@@ -2491,6 +2495,7 @@ impl Default for ViewState {
             cursor_blink_reset_pending: true,
             search_state: SearchState::default(),
             command_history: CommandHistoryState::default(),
+            hints: HintsMode::default(),
             last_opened_surface: PaneSurface::default(),
             image_anim_clocks: HashMap::new(),
             selection_committed_this_frame: false,

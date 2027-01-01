@@ -3726,52 +3726,585 @@ Neither excluded feature is needed: rows are still searched one at a time, in on
 Absorbs `FUTURE_PLANS.md` B.3. A keybinding enters hints mode, every detected pattern is labelled
 with a two-letter tag, and typing the tag copies or opens the target.
 
-What recon established:
+### Task 82 activation pass: corrections to the recon
 
-- **Only URLs are detected today** — `(?-u)(?:https?://|file://|ftp://|mailto:)[^\s\x00-\x1f\x7f]+`
-  (`url_detect.rs:87`), with right-to-left trailing-punctuation trimming and bracket balancing
-  (`:175-199`). Nothing detects file paths, git hashes, IPs or numbers.
-- Detection runs on the **PTY thread inside flatten**, cached per row in `RowCacheEntry`
-  (`flatten.rs:2748`, `:2761`), and only over the visible window — scrollback is never scanned.
-  There is **no cap** on match count or match length.
-- **Matches are neither `RowNumber`s nor screen coordinates.** They are flat character-index
-  ranges in one snapshot's `visible_chars`, carried as `FormatTag.url` with `url_tag_indices`
-  (`snapshot.rs:254`, `:420`). So a hints mode scoped to the visible window has no row-addressing
-  problem at all — but it also cannot ride on `FormatTag.url` for non-URL patterns, because that
-  field means "this is a link".
-- **The open path is already well gated.** `classify_link` (`link_open.rs:148`) is pure and
-  refuses everything but `http`, `https`, `ftp`, a restricted `mailto`, and `file:` under strict
-  rules: empty or `localhost` host, absolute path, no UNC forms, and a refusal for ~60
-  `LAUNCHER_EXTENSIONS` after percent-decoding and stripping trailing dots, spaces and NTFS
-  stream suffixes. `decide_open` adds a unix execute-bit `stat` on a worker thread so a hung mount
-  cannot stall the GUI. Every hint-opened target goes through this, so hints inherit Ctrl+click's
-  gates.
-- **No `[security]` option gates link opening** — the allow-list is hardcoded, and the module
-  notes that confirmation for other schemes awaits the shared consent prompt (Task 133), which is
-  not wired to links. The eight existing `[security]` options cover clipboard, kitty file
-  transfer, window ops and the password indicator; none covers opening files or running commands.
-- **There is no `$EDITOR` path anywhere in the codebase.**
-- Detection has no fuzz target (`terminal_state.rs` reaches it only indirectly through
-  `build_snapshot`), and `classify_link` is not directly fuzzed.
+Read against `91ddb587`; nothing was run. The recon that stood here was wrong or out of date in six
+places:
 
-Reuses: the URL regex and snapshot data as-is, `link_open::open_link` for opening,
-`WindowHandle::set_clipboard_text(SelectionKind, String)` (`freminal-windowing/src/lib.rs:1095`)
-for copying with a PRIMARY/CLIPBOARD choice, and Task 260's overlay seam. Builds new: detectors
-for the other pattern kinds, a label allocator and typed-key state machine, and glyph-drawing for
-the labels — the search highlight paints background rects only.
+- **There is a row-addressing problem.** One snapshot has none, as the recon said, but the mode stays
+  open across many. If output scrolls while a tag is being typed, an index from the first snapshot names
+  other text. Targets are therefore held by `RowNumber` (`R82.3`).
+- **Hints do not inherit all of Ctrl+click's protection.** `classify_link` gates the scheme. It cannot
+  tell the user that an OSC 8 link's text says one thing and its address another. Hovering shows the
+  address and a hint does not (`R82.5`).
+- **File paths were in two places.** B.3 lists them, and "Not activated" forbids folding Task 83a's
+  detection into this task (`R82.2`).
+- **`268.C4` is scheduled, not fixed.** A detected URL cut off by the window's bottom edge carries a
+  shortened address.
+- **URL detection does have caps.** The recon said that match length and count had none. Task 268 added
+  8,192 bytes for a URL, 8,192 for a row and 65,536 for a wrapped line.
+- **Copying has a simpler route than the one named.** The right-click menu's Copy URL uses egui's
+  `copy_text` and reports `CopyNotice::Copied`. Hints do the same, so `set_clipboard_text` is not needed.
 
-Open for the lead (`Q82.x`): which thread the new detectors run on, and whether they run on demand
-at hints entry (GUI-side over `visible_chars`, costing nothing per frame) or per flatten; the
-pattern registry (built-in versus user regex, which would be a second user-regex trust surface);
-the label alphabet; and the action per pattern kind. **An action beyond "copy" or "open a URL" —
-opening a file in an editor, running a command — needs a `[security]` option, a trust-boundary
-review and the maintainer's decision; it is not the lead's to choose.**
+What still holds: URLs reach the GUI as `FormatTag.url`, which cannot carry other kinds because it means
+"this is a link"; every opened target goes through `link_open::open_link`; nothing in the codebase starts
+an editor. The snapshot also carries `row_joins` and `join_below_window`, so wrapped lines can be put
+together without asking the PTY thread.
 
-Inherited from Task 260: the `EnterHintsMode` action exists unbound; this task binds it to
-Ctrl+Shift+E (`R260.5`) and gives it its behaviour.
+### Task 82 rulings
 
-New detectors act on untrusted terminal text, so `freminal-fuzz-coverage` applies: a fuzz target
-is expected, and the caps the current URL path lacks are named constants with boundary tests.
+By the orchestrator, 2026-12-31.
+
+- **`R82.1` — the new kinds are detected on the GUI thread, once, as the mode opens.** URLs stay eager and
+  are read from the tags (`R140.7`). That ruling's reasoning does not carry over: URL detection also serves
+  hover, clicks and the right-click menu, while the new kinds serve hints alone. Per flatten they would
+  charge every user for every changed row and need a new snapshot field. The cost that remains is real: the
+  user waits for this scan. 82.2 measures it before any UI exists, and a hostile window that does not fit in
+  a frame goes back to the orchestrator.
+- **`R82.2` — no file paths. Confirmed by the maintainer, 2026-12-31:** path detection stays with Task 83a. The
+  guard under "Not activated" is newer and more specific than B.3. **The detectors are a registry because of
+  this.** An audit of whether to expand auto-detection at all is under way, and file paths may come out of it
+  as a kind registered for hints, not as detection that always runs. A new kind must then be one variant and
+  one entry, with no change to the search, the targets, the tags or the surface. **Later the same day the
+  audit reported and the maintainer declined Task 83a,** so nothing is waiting to be registered. The registry
+  stays, because it is how the four kinds are written.
+- **`R82.3` — a target is what was on screen when the mode opened, followed by `RowNumber`.** A tag goes when
+  its text is no longer there. No tag is ever added, moved or ranked again: a tag that changes meaning under
+  the user's fingers is worse than one that disappears. The mode closes on a reflow, a change of screen or
+  pane, and when no tag is left. Closing on any output would make it useless beside a spinner. **When it closes
+  was amended by `R82.15`.**
+- **`R82.4` — the tag copies; Shift on the second letter opens a link. Confirmed by the maintainer,
+  2026-12-31,** over opening by default as kitty does. A mistyped tag must not launch anything. The choice
+  stays one branch.
+- **`R82.5` — opening shows the address and waits for Enter when a link's text differs from its address.**
+  **Amended by `R82.17`: it does so for every link.**
+  Escape cancels. Copying takes the address. The confirmation is part of the hints surface, not a new dialog.
+- **`R82.6` — tags are always two letters,** home row first, given to the targets nearest the bottom first. A
+  footer counts the targets that got none. On a layout with no Latin letters the key's physical position
+  counts. There is no config option in this version.
+- **`R82.7` — no user-defined patterns.** They would be a second place where user regexes meet untrusted text.
+- **`R82.8` — 82.6 waits for Task 269 to merge.** Nothing under `fuzz/` is edited before that.
+- **`R82.9` — `keyboard_after(EnterHintsMode)` is `MayMove`.** With `Stays`, a slow frame that holds the
+  shortcut and `as` types `as` into the shell. Two things follow. Text carried over to the next frame has no
+  key record, so the mode reads text events as well as keys. And Shift may still be down from Ctrl+Shift+E,
+  so only Shift on the second letter counts; Caps Lock and carried capitals mean copy.
+- **`R82.10` — the new detectors do not use the `regex` crate.** Its documentation gives `O(m * n^2)` as the
+  worst case for iterating over matches, the class of fault Task 268 removed. They are written by hand, read
+  each byte a fixed number of times, and have named limits.
+- **`R82.11` — with nothing to label, the mode still opens and its footer says so.** If it stayed closed, the
+  tag's letters would go to the shell.
+- **`R82.12` — a target that continues past the top or bottom of the window gets no tag,** so that a hint
+  never copies part of something. The user documentation says so, because a URL on screen with no tag looks
+  like a bug.
+- **`R82.13` — the number of targets in a window has its own limit, beside the limits on bytes.** Measured by the
+  audit of auto-detection: a limit on bytes also limits how many URLs come out, because a URL is long, but
+  does not do so for short targets. A number of four digits and a blank are five bytes, so 262,144 bytes can
+  hold 52,428 of them. The footer tells "more targets than tags" from "not everything was searched".
+- **`R82.14` — clean room.** The detectors come from the data formats alone. kitty is GPLv3 and freminal is MIT, so
+  no pattern of kitty's is read or used, including any that a web search shows.
+- **`R82.15` — amends `R82.3`: output never closes the mode.** When the last tag goes, on a reflow, and on a change
+  of screen, the tags go, the mode stays open, and the footer says that nothing is left to pick. Only Escape, a
+  click, a scroll or a change of pane closes it, besides picking something. Closing it because of output puts the
+  user's next key into the shell, which is the fault that Tasks 266 and 267 fixed in this version: a program that
+  clears the screen between the two letters of a tag would make the second one a shell command. The cost is one key
+  to leave an empty mode. **Flagged for the maintainer, and reversible:** the old behaviour is a small change.
+- **`R82.16` — the footer offers Enter only when Enter works** (orchestrator). When something covers the address on
+  both sides of the pane, the footer says that instead of the question.
+  By the same rule (lead), hints mode draws nothing while something else, such as a dialog, has the keyboard: typing a
+  tag or pressing Enter would not do what it says. It is drawn again when the keyboard comes back. An Enter meant for
+  a dialog must not be able to open a link.
+  **Accepted exception, one frame:** a toast appearing in the same frame as the offer still shows it for that frame,
+  with the next frame refusing and correcting. The test that the offer and Enter agree in every state does not cover
+  that frame; a test of its own does.
+- **`R82.17` — amends `R82.5`: a link is never opened by its tag alone. The address is always shown, and Enter opens
+  it** (orchestrator, 2026-12-31). `R82.5` let a link open in one step when its text was its address, and the code
+  compared the bytes in the cells. The program chooses those bytes, and what the user can see is not the same thing.
+  The review of the branch got each of these to open a misleading address with no question:
+  - **Hidden text.** `https://bank.example`, then `@evil.example/` concealed or in the colour of its background, opens
+    `https://bank.example@evil.example/`.
+  - **A look-alike letter.** `paypal` with a Cyrillic `а` opens the other host.
+  - **A hidden row.** The second row of a wrapped link is folded away or under the footer of hints mode, and ends in
+    `@evil.example/`.
+
+  Terminal output is untrusted input, and `freminal-trust-boundary` names opening a URL as a dangerous action. Finding
+  every way to hide text instead is a list with no end: an image drawn over a link is one more that nobody has tested.
+  The price is one key for each link, the same bargain as the consent prompts. **Before proposing that links open in
+  one step again, answer all of the cases above.**
+
+### Task 82 subtasks
+
+In order. 82.3, 82.4 and 82.5 may share a commit if the dead-code lint requires it. Hints are a third
+`PaneSurface`, beside the search bar and command history, and follow the same rules for who has the keyboard.
+
+**Every subtask** leaves these green, has each test proved by breaking the code it covers, and leaves files
+outside its scope alone. An implementer who needs another file, or finds a choice this section does not make,
+stops and reports. It does not commit or start the next subtask.
+
+```text
+cargo xtask test
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo machete
+cargo xtask check-docs
+```
+
+| #      | Deliverable                                            | Status   |
+| ------ | ------------------------------------------------------ | -------- |
+| 82.1   | Detectors for the new kinds                            | Done     |
+| 82.2   | Targets from a snapshot, and what they cost            | Done     |
+| 82.3   | Tags, typed keys and following the text                | Done     |
+| 82.4   | The surface: labels, footer, keyboard                  | Done     |
+| 82.5   | The action, its shortcut, copy and open                | Done     |
+| 82.C2  | A mode that output cannot close, and a truthful footer | Done     |
+| 82.C3  | The other findings of the first branch review          | Done     |
+| 82.C4  | Links whose text only seems to be the address          | Done     |
+| 82.C5  | A configured shortcut adds to the default              | Task 281 |
+| 82.C6  | The findings of the recheck                            | Done     |
+| 82.C7  | A tag on a blank part of a link                        | Done     |
+| 82.C8  | The findings of the second review                      | Done     |
+| 82.C9  | The findings of the recheck                            | Done     |
+| 82.C10 | Clearing the screen in the fuzz target                 | Done     |
+| 82.6   | Fuzz target (after Task 269, `R82.8`)                  | Done     |
+| 82.7   | Docs, changelog, branch review                         | Done     |
+
+#### 82.1 — Detectors for the new kinds
+
+- **Files:** new `freminal-buffer/src/hint_detect.rs`; one `mod` line in `freminal-buffer/src/lib.rs`.
+- **Types:** `HintKind { Ipv6, Ipv4, Hash, Number }`; `HintMatch { kind, byte_start, byte_end }`, half open.
+  A private `Detector` holds a kind, `in_run: fn(u8) -> bool`, `max_run_bytes` and
+  `accept: fn(&[u8]) -> Option<usize>`, which returns how many bytes from the run's start are the match.
+  `DETECTORS` lists them in order of precedence, as `HintKind` does. A new kind is a variant and an entry
+  (`R82.2`): the size of the stack buffer is worked out from `DETECTORS`, and no code outside a kind's own
+  entry names that kind.
+- **Functions:** `find_hints_bytes(&[u8]) -> Vec<HintMatch>`, a call of
+  `find_hints_with(len, byte_at: impl FnMut(usize) -> u8)`. The second is public so that a test or a fuzz
+  target can count the reads. `MAX_READS_PER_BYTE` is 2 for each detector: once to split
+  the text, once to copy a run. (It was 4 in the first contract, too loose to notice an extra read.)
+- **Method:** each detector splits the text once into the longest runs of its own bytes, trims `.` from both
+  ends of a run, skips a run over `max_run_bytes` without looking inside it, and otherwise copies it to a
+  buffer on the stack for `accept`. A run is never shortened to fit. Matches come out ascending and do not
+  overlap: where two overlap, the detector listed first wins, by one merge of two sorted lists.
+- **Runs.** A word byte is an ASCII letter, a digit or `_`. Every byte above `0x7f` ends a run, so that a frame
+  or quotation mark beside a match does not hide it. The limit is on the trimmed run.
+
+  | Kind   | Bytes of a run            | Accepted when                                               | Limit |
+  | ------ | ------------------------- | ----------------------------------------------------------- | ----- |
+  | Ipv6   | word bytes, `.`, `:`, `%` | see below                                                   | 62    |
+  | Ipv4   | word bytes, `.`           | `Ipv4Addr` parses it                                        | 15    |
+  | Hash   | word bytes, `.`           | 7 to 64 hex digits of one case, at least a letter and digit | 64    |
+  | Number | word bytes, `.`           | 4 to 64 digits and nothing else                             | 64    |
+
+  For Ipv6, one trailing `:` that is not part of `::` is dropped (`from fe80::1: icmp_seq`). A zone after `%`
+  is 1 to 15 word bytes or `.` and stays part of the match, because the address does not work without it.
+  `Ipv6Addr` parses the rest, which also has to hold a digit, so that `a::b` in source code is not an address.
+  The longest address with a zone is 61 bytes; the limit has one more for that trailing `:`.
+- **Constants:** `MIN_HASH_BYTES`, `MAX_HASH_BYTES`, `MIN_NUMBER_BYTES`, `MAX_NUMBER_BYTES`, `MAX_IPV4_BYTES`,
+  `MAX_IPV6_BYTES`, `MAX_IPV6_ZONE_BYTES`, each with its reason.
+- **Tests:** each kind accepted and refused; each limit exactly met and one byte over, with nothing shorter
+  reported; each precedence; text around a match (`pid=12345,` `127.0.0.1:8080` `[::1]:8080` `(abc1234)`
+  `│abc1234│`). The reads are counted for at least: one run of 1 MB, single-byte runs, a run of dots, digits
+  then dots, `:` and `%` alone, and matches packed as close as they can be. A count at two lengths shows that
+  it is linear. The search takes the list of detectors as an argument inside the module, and a test runs it
+  with a kind of detector that is not registered, to show that adding one needs no other change.
+- **Known misses, stated in the module's documentation:** an abbreviated hash with no letter is a number, and
+  one with no digit is not found; nor is an IPv6 address with no decimal digit, such as `dead::beef`.
+- **Accepted:** each kind splits the text by its own bytes, so a run that one kind refuses can hold a match of
+  another. `2001:db8:::` is no address, and the number `2001` in it is reported.
+- **Limit of the registry:** a run ends at a blank and at every byte above `0x7f`. File paths that hold either would
+  need more than a new entry.
+
+#### 82.2 — Targets from a snapshot, and what they cost
+
+- **Files:** new `freminal-terminal-emulator/src/hints/`; its `mod` line; `benches/buffer_benches.rs` there.
+- **Types:** `HintTarget { kind, content, shown, cells }`. `HintTargetKind` is `Link` or
+  `Detected(HintKind)`. Whether a link's text is its address stays private (`R82.17`).
+  `HintContent` is `Address(Arc<Url>)` or `Text(String)`: an address is never copied per target, because
+  20,000 links of 8 KB would then need 160 MB. `shown` is the text on screen. `cells` is one
+  `HintCells { row: RowNumber, columns: Range<usize> }` for each row, in order. `HintPresence` is `Shown` or
+  `Gone`.
+- **Functions:** `find_hints(&TerminalSnapshot) -> HintTargets { targets, search }`, with `targets` from the top
+  down. `HintSearch` is `Complete`, or `Incomplete` when a limit below, or the rule of one target for each
+  cell, left something out. And `presences(targets, &TerminalSnapshot) -> Vec<HintPresence>`, which is `Shown`
+  only for a target whose every cell is in the window with the same text and the same link. It takes all the
+  targets at once so that they share one limit on addresses.
+- **Lines:** rows are joined by `row_joins`, with a blank between them where `wrap_gap_joins` says that they do
+  not meet. The window is every row the snapshot holds, extra fold rows included.
+- **Text sizing blocks:** `visible_chars` holds the block's text at its top left cell and a blank on its other
+  rows. One cell can therefore hold a target and other text, so two private fields say where `shown` starts in
+  the text of the cells and how long that text is, and `presences` compares both. It stops reading a target as
+  soon as its cells hold more text than they did. A cell belongs to one target: a later match
+  that shares a cell with an earlier one is left out.
+- **Links:** neighbouring cells of one line with the same link are one target, whatever their colours. Links are
+  compared by `Arc::ptr_eq` before `==`, which reads the whole address when they are equal. A link whose text is
+  all blank is no target: there is nothing on screen to label, and the lower rows of a tall linked block would
+  each be one. A detected match
+  that shares a cell with a link is dropped; that is not a loss, so it does not make the search `Incomplete`.
+- **Edges (`R82.12`):** when the first row continues a line above the window, or `join_below_window` says that the
+  last row continues below it, a target is dropped if there is no blank between it and that edge. Touching the
+  edge is not the test, because trimming hides it: `fe80::1:` at the edge gives `fe80::1`, and `:2` may be
+  below. A link whose text differs from its address is kept, since its address is whole. Dropping a target
+  here does not make the search `Incomplete`: the user documentation explains it.
+- **Limits on bytes, links included:** a line with a row over `MAX_ROW_SCAN_BYTES`, or over
+  `MAX_WRAPPED_LINE_SCAN_BYTES` in all, has no targets. `MAX_HINT_SCAN_BYTES` (262,144) covers the window:
+  lines are searched from the bottom up, and the first that does not fit ends the search. An ASCII window of
+  400 by 100 is 40,000 bytes. Links are included because one cell can hold a block with 4,096 bytes of text:
+  without the limit, the text of links alone could reach 160 MB. A line's size is found from the lengths of
+  its texts, without reading them.
+- **Limit on addresses read:** `MAX_HINT_ADDRESS_BYTES` (8 MiB) covers the equal addresses, held as separate copies,
+  that one call compares. A program that sends an 8 KB address again for each of 40,000 cells would otherwise
+  have 328 MB read, by `find_hints` and again by `presences` for each new snapshot. Past the limit `find_hints`
+  ends the search, and `presences` says `Gone`. A 200-byte address sent again for each cell of a 400 by 100
+  window is within it. The pair of copies found equal last is remembered
+  (82.C8, 82.C9), so a new copy under a target is read once.
+- **Limit on the count (`R82.13`):** `MAX_HINT_TARGETS` (4,096) covers the window, links included. The targets
+  nearest the bottom are kept, and the search ends once there is one more than that. No more than that are
+  built, however many a line has. It is above the 676 tags
+  for two reasons: targets in a fold are dropped later and must not use up the tags, and a 200 by 50 window
+  packed with four-digit numbers holds 2,000, which the footer can still count exactly.
+- **Tests:** wide characters, clusters, text sizing blocks, double-width rows, wraps with and without a gap,
+  scrollback, extra fold rows and the alternate screen; both edges, with a trimmed match at each; each limit
+  and one over, with `search` asserted on both sides; which targets the limit on the count keeps; `presences`
+  after scrolling, eviction, an overwrite and a change of link under the same text.
+- **Measure:** `bench_hint_targets` with `prose`, `dense_targets`, `dense_links`, `one_link_resent` (one long
+  address sent again for each cell, so that every comparison reads it) and `over_limit`, at 200x50 and
+  400x100, with callgrind counts. **Gate (`R82.1`):** the results go to the orchestrator before 82.3 starts if
+  the worst case would not fit in a frame.
+
+- **Result: the gate is met.** Milliseconds and millions of instructions for one call, on a machine that other
+  lanes were loading (load average 27 to 51 on 32 cores). The first version took about 17 ms for
+  `one_link_resent` at 400x100, which is why addresses have a limit.
+
+  | Case                           | 200x50 ms | 200x50 M | 400x100 ms | 400x100 M |
+  | ------------------------------ | --------- | -------- | ---------- | --------- |
+  | `prose`                        | 0.05      | 1.3      | 0.10       | 2.6       |
+  | `dense_targets`                | 0.46      | 7.9      | 1.14       | 26.3      |
+  | `dense_links`                  | 0.54      | 9.4      | 1.40       | 25.7      |
+  | `one_link_resent`              | 0.28      | 7.5      | 1.12       | 22.6      |
+  | `one_link_resent_within_limit` | 0.25      | 6.1      | 1.10       | 19.2      |
+  | `over_limit`                   | 3.47      | 95.8     | 3.34       | 95.8      |
+  | `presence_676`                 | 0.08      | 2.8      | 0.14       | 5.2       |
+  | `presence_resent`              | 0.15      | 3.2      | 0.37       | 9.0       |
+
+#### 82.C1 — The rule for the head of a wrap is written twice
+
+- **Found:** 82.2. `wrapped_head` and the gap before a wrap are worked out in `freminal/src/gui/selection_unit.rs`
+  and again in `freminal-terminal-emulator/src/hints/mod.rs`.
+- **Impact:** a change to one would make a double click and a hint disagree about where a wrapped word ends.
+- **Fix:** one function over a snapshot in `freminal-terminal-emulator`, used by both; no change of behaviour. The
+  tests of both callers stay as they are.
+- **Done** in its own commit, before 82.3: `TerminalSnapshot::joins_over_wrap`.
+
+#### 82.3 — Tags, typed keys and following the text
+
+- **Files:** new `freminal/src/gui/hints/`; the `mod` line in `gui/mod.rs`. `ViewState` gets its field in 82.4.
+- **Tags:** `HintTag`, two letters. `TAG_LETTERS` is the 26 letters, home row first. Tags go to the targets from
+  the last one up. Of `n` targets, tags use only the first `ceil(sqrt(n))` letters, so up to 81 targets need
+  the home row alone. `MAX_HINT_TAGS` is 676. The rest are counted.
+- **State:** `HintsState::open(HintTargets, &TerminalSnapshot, may_label)`, where `may_label` answers for each target
+  whether it can have a tag (82.4 refuses those in a fold; they are not counted as having none). It holds the
+  tagged targets, the count without a tag, `HintSearch`, the first letter typed, the stage, the reason of the
+  last refusal, and the screen and reflow generation it opened on.
+- **Stages:** `Choosing`, or `Confirming`, which holds the address itself. Confirming is about that address and no
+  longer about the screen, so nothing on the screen ends it. Escape in either stage closes the mode.
+- **Keys:** `HintInput` is a key, which is a letter with its Shift state, `Backspace`, `Enter` or `Escape`, and
+  whether it is a first press or a repeat. A repeat does nothing, so that holding `a` does not pick `aa`.
+  `HintEffect` is `Stay`, `Close`, `Copy(String)` or `Open(String)`; the last two close the mode. A letter that
+  fits no tag does nothing. If every tag with the typed first letter disappears, that letter stays typed: the
+  next one must not be taken for a first letter. Backspace takes the first letter back. One function maps Shift
+  to copy or open (`R82.4`). Shift on something that is not a link copies it. Shift on a link that
+  `classify_link` refuses keeps the mode open, clears the typed letter and holds the reason until the next key.
+- **Following:** `follow(&TerminalSnapshot)` applies `R82.3`, as amended by `R82.15`, while `Choosing`. It does no work while
+  the text, the tags and the place of the window are the ones it last looked at; the text alone is not enough,
+  because a link can change under the same text and the window can scroll over rows that read the same. Any newer
+  reflow generation takes every tag, although some only move rows.
+- **Tests:** all without drawing, and every rule above from both sides.
+- The dead-code lint rejects this file until 82.4 and 82.5 use it, so it is committed with them.
+
+#### 82.4 — The surface
+
+- **Files:** `hints/`; `view_state.rs`; `window_overlay.rs`; `terminal/widget.rs`; `chrome_damage.rs`;
+  `app_impl.rs`; `live_window.rs`; the tests in other files that list every `PaneSurface`.
+- **Opening:** `ViewState` holds `HintsMode`: `Closed`, `Opening` or `Open(Box<HintsState>)`.
+  `PaneSurface::Hints.open(view)` sets `Opening`, which has the keyboard already. The first `show` of the pane
+  after that has the snapshot and its `FoldLayout`, and searches then. A target gets a tag when one of its rows
+  is on the screen; its label goes on the first such row.
+- **Where:** in `TerminalWidget::show`, as the search bar, because that is where the layout and the cell size are.
+  The parameter that says what the search bar may do with the keyboard becomes one value that says it for both
+  surfaces. `PaneShowOutcome` gains the address to open, and `app_impl.rs` opens it, so that `Live` can record it.
+  A copy uses `copy_text` and the notice that Copy URL uses.
+- **Labels:** the tag in the chrome's fixed-width font, no taller than a cell, on an opaque fill with a contrast
+  that every theme gives. A double-width row doubles the column. A label stays inside the terminal's rectangle.
+  Once a first letter is typed, only the tags that start with it are drawn. While confirming, none is drawn.
+- **Footer,** in words, at the bottom of the pane, or at the top if it would cover fewer tags there. The side is
+  chosen when the footer is first drawn and then kept, so that it does not jump while a tag is typed:
+  - how to copy, open and leave; or that nothing on the screen can be picked;
+  - the first letter, once typed; the last refusal, in words;
+  - after a `Complete` search, how many have no tag, if any; after an `Incomplete` one, that the screen holds more
+    than was searched, with no number that could be read as a total;
+  - while confirming, the address, and that Enter opens it and Escape leaves.
+- **The address to confirm** is text that a program chose, shown so that the user can judge it:
+  - every character that is not printable ASCII is shown percent-encoded, which is how RFC 3987 writes such an
+    address as a URI. So a character that reverses the text cannot disguise it, and a letter that only looks Latin
+    does not pass for one.
+  - what says where it goes is never cut: the authority of `http`, `https` and `ftp`, and everything before `?` or
+    `#` for `mailto` and `file`. Otherwise `https://bank.example:aaaa…@evil.example` would show the wrong host. A
+    link for which that part is over `MAX_CONFIRM_TARGET_BYTES` (512) is refused, with its own reason. What
+    follows it may be cut at the end, and what is cut is counted. Openers skip any number of slashes and
+    backslashes before the authority, so the authority starts after all of them.
+  - Enter opens only an address that an earlier frame showed in full. One frame can hold both the letter that asks
+    and an Enter typed for something else, and a pane can be too small for the question. A pane that is too small
+    says so instead of asking, and Enter then does nothing.
+  - An address that something is drawn over was not shown in full. A program can raise a toast with words of its own,
+    and the pane's search bar can be on the same side. If the question is covered, it moves to the other side of the
+    pane; if it is covered on both, Enter does nothing until it is clear, and the footer says so (`R82.16`).
+- **Input:** one function turns the frame's events into `HintInput`s. A letter comes from a text event. Its Shift
+  state and whether it is a repeat come from the key press just before it; text with no key press before it was
+  carried over from an earlier frame, and is a first press without Shift. A letter that is not ASCII is replaced
+  by the letter at the key's physical position, if it has one. A chord types nothing. The events are taken out of
+  the frame, so that egui does not move its focus with them.
+- **Leaving:** a press of any mouse button on the pane, a turn of the wheel over it, or the pane losing the focus.
+  That press or turn does nothing else. Effects that end the mode are carried out only while the surface has the
+  keyboard.
+- **Damage:** full while open, as command history: BOUNDABLE-WITH-WORK, since the labels' rectangles are not
+  recorded. `OpenPopup::Hints(PaneId)` makes the frame that closes it present what it erases. No cost while closed.
+- **Tests:** the events to inputs, with Caps Lock, a non-Latin layout, a carried letter, a chord and a held key; the
+  footer's words in every state; the address with a reversing character, a look-alike letter and a long user name;
+  the limit and one over. Through `live_window.rs`: label positions with folds, double-width rows and scrollback;
+  what leaves the mode; no key reaches the program or a broadcast pane, in the opening frame, the closing frame, or
+  when held; the cases that `live_window.rs` runs for every surface also run for hints.
+
+#### 82.5 — The action, its shortcut, copy and open
+
+- **Files:** `freminal-common/src/keybindings.rs`; `actions.rs`; `action_applicability.rs`;
+  `keyboard_handoff.rs`; `command_palette.rs` (tests); `live_window.rs`; `config_example.toml`; `app_impl.rs`
+  for the copy notice.
+- **Change:** Ctrl+Shift+E (Cmd+Shift+E on macOS); the arm that opens the surface; `Applies` whenever the focused
+  pane exists; `MayMove`. The action leaves the shared "does nothing yet" arms and their three tests, and the
+  published description says what it does. Opening goes only through `link_open`.
+- **Typed ahead:** a tag typed in the same slow frame as the shortcut picks its target (`R82.9`), and none of it
+  reaches the program. Shift is not carried out of that frame, so a link typed ahead is copied and never
+  opened.
+- **Tests:** two go from key presses to the effect, one with a config file through the production loader and one
+  through the palette with nothing bound. Each ends at the clipboard and at the open request, which the test
+  captures so that no browser starts, and **asserts that the program in the pane received nothing.**
+
+#### 82.C2 — A mode that output cannot close, and a truthful footer
+
+- **Found:** `Q82.9`, and the orchestrator's reading of the report on 82.5. **Impact:** a key typed for a tag could
+  reach the shell; the footer offered an Enter that did nothing.
+- **Scope:** `freminal/src/gui/hints/`. **Scheduled:** before 82.7.
+- **Change:** `R82.15` and `R82.16`. What the footer says stays true as the screen changes: one that opened with
+  nothing to pick does not claim that nothing can be picked now, and once the tags have gone it gives no count of
+  targets without one.
+- **Tests:** for each of the last tag going, a reflow and a change of screen: typed letters, Enter included, reach
+  no program, nothing is copied, and Escape still leaves. In every state of the question, whether the footer offers
+  Enter and whether Enter opens agree.
+
+#### 82.C3 — The other findings of the first branch review
+
+- **Found:** the review of `91ddb587..97d2e9fd`, R2 to R10. **Scheduled:** before 82.7 is committed.
+- **R2.** A link typed before any tag was drawn opened. Until a frame has drawn the tags, Shift copies.
+- **R3.** A `file:` link that is refused only by the check of the file itself closed the mode and said nothing. The
+  user is told, without that check moving to the GUI thread.
+- **R4.** No test covered the line of `app_impl.rs` that opens a link. `App` and `Live` handle what a pane asks for in
+  one shared function, and tests replace the opener.
+- **R5.** The count of targets without a tag went stale. It goes with the first change on the screen.
+- **R6.** A mode asked for in a pane that then left the screen opened when the pane came back. It is dropped.
+- **R7, R8.** The documentation names the main Enter key, the limits on a search, the hashes and addresses that are not
+  found, and the longest address that can be confirmed. **R9, R10.** Out-of-date text here, and a badly wrapped comment.
+- **What tests still do not reach:** no test runs `App::update`, so removing its call of the shared function
+  (`handle_pane_requests`) fails none. The same is true of every other call made there. Hands-on steps 2 to 4 cover it.
+- **Accepted:** if the window is closed before a link fails to open, the toast is lost. The log has the failure.
+
+#### 82.C4 — Links whose text only seems to be the address
+
+- **Found:** the same review, R1, **blocking.** `R82.5` lets a link open at once when its text is its address, and the
+  code compares the bytes in the cells. What the user sees can differ: text that is concealed, or in the colour of its
+  background; a look-alike letter; a row that is folded away or under the footer. Each then opened
+  `https://bank.example@evil.example/` or the like with no question. Plain text is enough, since detected URLs are
+  treated the same.
+- **Fix (`R82.17`):** every link is asked about. There is one path, through the confirmation of 82.5, so its rules for
+  showing an address are in one place. Whether the text is the address is no longer part of what `find_hints` returns,
+  so nothing can decide on it.
+
+#### 82.C5 — A configured shortcut adds to the default instead of replacing it
+
+- **Found:** writing the documentation in 82.7. **Not hints mode's:** every action did it. **Fixed by Task 281** (PR #800;
+  it was `FUTURE_PLANS.md` B.147), which also found that the Settings window showed a combination as bound when another
+  action had won it. The user documentation of hints mode says only what is true before and after that change.
+
+#### 82.C6 — The findings of the recheck
+
+- **Found:** a recheck by the same reviewer of `97d2e9fd..21206b16`, because 82.C3 and 82.C4 came after the first review
+  and the second covers only the fuzz target. R1 to R10 are closed; it reran its own cases for R1, R2, R3, R4 and R6.
+- **R11.** "Link not opened" could be said long after the link had opened: the launcher may run the browser itself, and
+  returns a failure when that crashes later. A failure of the launcher is told only within 5 seconds of asking it.
+  **Accepted:** one that takes longer to fail is only logged.
+- **R12.** No test covered the wake that shows a late failure. **R13.** The failure was shown in every window; it is
+  shown in the one that asked. **R14.** Out-of-date text in `link_open.rs`, 82.2 and 82.5. **R15.** The limit of 512
+  counts the address as it is shown, and the documentation says so.
+
+#### 82.C7 — A tag on a blank part of a link
+
+- **Found:** building 82.6. **Scheduled:** with it. The cells of a link can begin or end with blanks: `OSC 8` around
+  padded text, or the lower rows of a text sizing block that wrapped. Its tag was then on the blank, which can be under
+  other text.
+- **Fix:** a link's target begins and ends with text. Blanks inside it stay, and picking it gives what it gave. A regression
+  test for each case, and an oracle in `hint_targets`.
+- **Accepted:** one link over wrapped blocks can have two tags. Both give its address.
+
+#### 82.C8 — The findings of the second review
+
+- **Found:** the second review, of `abdc1977` and `39297081` only (82.C6, 82.C7 and 82.6). R16 to R23.
+- **R16, a fault of 82.2 that users can meet.** A detected URL is a new copy each time its row is searched again.
+  `presences` compared the copy with the address it held once for each cell, so the cost was the square of the URL's
+  length, and past the limit on address bytes the answer was `Gone`. One plain URL of 3,019 characters lost its tag with
+  the next output, and so did one of nine of 1,019. **Fix:** a copy already found equal is known by its
+  pointer (as 82.C9 left it).
+- **R17.** The target reached that case and excused it: its rule for when the limit can be met also took every cell to
+  hold its own copy. It counts the copies that are on the screen. The claim that no input reaches the limit was wrong.
+- **R18.** The seeds for the limits on a window and a line met the limit on a row first. **R19.** No oracle saw a target
+  that was missing, or checked what `HintSearch` says. **R20.** No scaling shape has a link with many blanks at an end.
+- **R21.** No test showed a late failure on the pane that asked when another pane is handled. **R22.** No input sent a link
+  with an `id`. **R23.** `frame_wake` is not about links, and has a module of its own.
+- **Every planted fault that nothing in the fuzz crate caught** is run again. Each is caught there, or the target names the
+  production test that catches it.
+- **Done.** `find_hints` had the same pattern for two copies that take turns, and is fixed with it. Eleven faults that
+  nothing had caught, or only an oracle, were run again, each by itself: nine are caught by a seed or the scaling test.
+  The limit on address bytes switched off, and `presences` reading past the length a target had, are caught by production
+  tests only (`one_comparison_over_the_address_limit_ends_the_search`, `a_target_whose_cells_grew_is_not_read_to_the_end`).
+- **Not asked by the oracles, and said so in the target:** hashes, IPv6 addresses and detected URLs that are missing, and
+  `Incomplete` said without a reason.
+
+#### 82.C9 — The findings of the recheck
+
+- **Found:** the recheck of 82.C8 (`27cd31b0..64627a53`), which closed R16 to R23. R24 to R29.
+- **R24. Nine bytes of input timed the target out** (limit 25 s): text sizing blocks between margins a few columns apart.
+  The cost is the emulator's own (`FUTURE_PLANS.md` B.146). Once margins are set, a byte counts three times toward the
+  size of an input, and each row a block can scroll ten bytes more. The slowest inputs between margins went from 76 s to 3.5 s.
+- **R25. The fix of R16 made hostile screens up to 4.9 times slower.** It kept a set of pairs. It keeps the last pair, which
+  covers the cases a real screen has; three copies that take turns are read at every change again. Median of three alternating passes, in microseconds, at a load average of 3 to 22:
+
+  | Case at 400x100                | Before 82.C8 | 82.C8 | Now   |
+  | ------------------------------ | ------------ | ----- | ----- |
+  | `presence_resent`              | 346          | 1,574 | 367   |
+  | `one_link_resent_within_limit` | 1,044        | 2,303 | 958   |
+  | `one_link_resent`              | 1,417        | 1,679 | 1,326 |
+
+  The other cases are within 7%, but for one reading of `dense_links` at 21%. Three more alternating passes put it within
+  2% at both sizes (load average 5 to 13).
+- **R26.** Nothing in the fuzz crate noticed a target whose text had moved past its edges, or a pair known by one copy
+  only. Seeds for each. **R27.** The target claimed more than its oracle asks. **R28.** The oracle could count less than
+  `presences` reads, and call a right answer wrong. **R29.** The work figures were measured again.
+
+#### 82.C10 — Clearing the screen in the fuzz target
+
+- **Found:** the recheck of 82.C9, which closed R24 to R29. R30. Twelve bytes of input took 20.5 s of the 25 s allowed, by
+  asking for the alternate screen 8,000 times. R31 was a claim in 82.C9 that was too wide, now corrected there.
+- **Fix:** of every kind of output the target can send, the costly ones are erasing the display and `?1049h`, with a
+  background colour set (the slowest took 40.6 s). Each counts one byte more for every 100 cells of the grid. Of about
+  1,200 inputs built to be slow, none takes over 2 s. The emulator's own cost is `FUTURE_PLANS.md` B.149.
+- **No fourth review:** the change is to the fuzz target's input format only. The task lead read it.
+
+#### 82.6 — Fuzz target
+
+- **Files:** `fuzz/`; `xtask/src/fuzz/` for the registration of a counted target and a dictionary. Nothing outside those: a
+  need for a new production API stops the subtask.
+- **Target `hint_targets`,** repeat-count kind, counted, without the GUI crate. An input is a grid and steps. Each step
+  sends text, links and control sequences, scrolls or resizes, and takes a snapshot. `find_hints` runs on each, and
+  `presences` of the targets found first runs on every later one.
+- **Asserted after every step,** against a plain second reading of the snapshot:
+  - targets come from the top down, lie in the window, share no cell, and are at most `MAX_HINT_TARGETS`;
+  - `shown` is exactly the text of the cells. A detected target is what its kind says (the addresses parse with
+    `std::net`) and no cell of it has a link; each cell of a link has the link whose address picking it gives;
+  - every target is `Shown` on the snapshot it came from. Later, `Shown` is never said of other text or another link,
+    and `Gone` is never said of a target that is still there, unless the limit on address bytes can have been met;
+  - a target that may go on past the top or bottom of the window is not found (`R82.12`);
+  - the counted work of each call is at most a fixed amount plus a multiple of what it reads.
+- **Scaling:** `find_hints` and `presences` join `fuzz/tests/scaling/` over every shape there, with new shapes for what
+  the detectors look for: digits, dots, colons and hexadecimal letters, many short targets, and a mix.
+- **Not covered, and says so.** The counter does not see inside the precompiled standard library, so it misses the
+  comparing of long addresses that are sent again for every cell, the costliest case found in 82.2. The target's module
+  comment names the tests that guard it, in `freminal-terminal-emulator/src/hints/tests.rs`:
+  `equal_copies_of_an_address_are_read_up_to_the_limit`, `one_comparison_over_the_address_limit_ends_the_search`,
+  `the_address_limit_covers_all_lines_of_a_call`, `a_target_is_shown_up_to_the_address_limit` and
+  `the_targets_of_one_call_share_the_address_limit`.
+- **Seeds:** one for each kind and edge. A test runs each through the target's own decoder and asserts the targets that
+  its name says; one that is meant to be refused is listed with its error.
+- **Recorded in the Done note:** a run's time, exec/s, `cov` and `ft`; and the largest sizes it reached (bytes of a line
+  and of a window, targets, cells of one target), because a covered line does not show that a cost was exercised.
+
+- **Done,** with 82.C8 to 82.C10. Run of 601 s in the default sandbox, from the seeds: 20,932 executions at 34/s (load
+  average 2 to 6), `cov` 13,817, `ft` 58,122, slowest input 1.2 s, no finding. **No production fault was found by
+  fuzzing.** 82.C7 was seen while writing a seed; the long URL of 82.C8 was found by the reviewer, in a case the target
+  had excused. The sizes and the work below are the largest over this run and the one before it.
+  - **Largest sizes reached,** in bytes that are searched: 8,174 in a row (limit 8,192), 65,400 in a line (65,536), 261,608
+    in a window (262,144), and 4,096 targets (4,096). An earlier figure of 580,905 for a window counted text that the limit
+    on a row keeps from being searched.
+  - **Comparing addresses is hardly exercised:** at most 12,116 bytes in a call, of 8 MiB. Whether an input can reach that
+    limit is not known. The production tests that the target names hold it.
+  - **Work:** `find_hints` is held to 20,000 + 200 for each item and `presences` to 10,000 + 20; the closest measured
+    calls are at 44% and 50% of that. The scaling test uses the same bounds, and a planted quadratic trips both.
+  - **Breaks:** `presences` ignoring the link, two targets in one cell, columns off by one, and the cut-off rule removed are
+    each found by an oracle and by a seed. The first two needed a seed that was not there at first. A detector that
+    re-reads its run passed every seed, and is found by the scaling test and by a time-out of the target.
+  - **Accepted:** `presences` reads a row from its first column for each target on it. Hints mode follows at most 676
+    targets, and only when the text has changed.
+  - **Nightly:** 3 minutes, from the 28 of `terminal_state`.
+
+#### 82.7 — Docs, changelog, branch review
+
+- **Files:** `docs/`, `changelog.d/hints-mode.toml`, this section.
+- **Change:** user documentation, with `R82.12` stated; the changelog entry; hands-on steps for the maintainer;
+  `ci`, `check-windows`, `check-macos`, `site-data`, `changelog check`; Callgrind on the code that runs while the
+  mode is closed.
+- **Two reviews, by plan** (orchestrator): 82.7 starts before Task 269 merges. The first covers the whole branch
+  without 82.6. The second covers the fuzz target alone, and says so.
+- **Callgrind, with hints mode closed.** Instructions per headless frame of the terminal widget, release build, an
+  uncommitted probe on both sides, two runs each that agree within 0.5%. `91ddb587` against `1cd7c42e`. The machine was
+  busy with other lanes, which does not move these counts.
+
+  | Frame                 | Before  | After   | Change |
+  | --------------------- | ------- | ------- | ------ |
+  | Nothing changed       | 29,985  | 30,412  | +1.4%  |
+  | One line rewritten    | 208,121 | 209,204 | +0.5%  |
+  | A new line scrolls in | 102,316 | 102,827 | +0.5%  |
+  | Snapshot only         | 22,238  | 22,712  | +2.1%  |
+
+  **The last row is over the 2% that needs an explanation, and it is not freminal's.** No function of freminal's costs
+  more; 427 of the 474 are in `memcpy`, where a `realloc` of glibc's moves its block in about every second frame
+  instead of growing it in place. With glibc held to one arena (`glibc.malloc.arena_max=1`) the two builds give 22,196
+  and 22,198. `Cell` and `Row` did not change. The first row is not zero, so part of the allowance is spent already for
+  anything later that adds to it.
+
+### Task 82 hands-on steps
+
+**No one has seen any of this on screen yet.** It is known from tests that draw frames without a window. For the
+maintainer's validation run of v0.14.0. All of it is new.
+
+**Setup.** Paste both lines at once. The `clear` takes the command itself off the screen:
+
+```sh
+clear; printf 'https://example.com/a 192.0.2.7 fe80::1 deadbeef1 12345\n'; \
+  printf '\033]8;;https://example.com/hidden\033\\a link with other text\033]8;;\033\\\n'
+```
+
+1. **Look.** _Do:_ press `Ctrl+Shift+E`, over a light theme and over a dark one. _Expect:_ a tag on each of the six
+   targets (the prompt may add more), each on the first cell of its target, none taller than a row, all easy to read,
+   and a footer that hides none of them.
+2. **Copy.** _Do:_ type the tag on `192.0.2.7`, then paste. _Expect:_ a "Copied to clipboard" notice, the address at the
+   prompt, and nothing of the tag there.
+3. **Open.** _Do:_ enter the mode and type the tag of the first link with Shift on the second letter. _Expect:_ the
+   footer shows `https://example.com/a`, and the browser opens it only after Enter. **One key more than you may expect:
+   see `R82.17`.** Do it again and press Escape: nothing opens.
+4. **An address you cannot see.** _Do:_ the same with "a link with other text". _Expect:_ the footer shows
+   `https://example.com/hidden`. Then print `printf 'https://bank.example\033[8m@evil.example/\033[0m\n'` and pick that
+   link. _Expect:_ the footer shows all of it, with `@evil.example/`.
+5. **Output while it is open.** _Do:_ run `sleep 5; clear`, enter the mode before the screen clears, type one letter,
+   wait, and type more letters and Enter. _Expect:_ the tags go, the footer says that nothing is left to pick, and the
+   shell gets none of it. Escape leaves. **This is `R82.15`, which is yours to reverse.**
+6. **Leave.** _Do:_ enter the mode and click in the pane; again, and turn the wheel; again, and focus another pane.
+   _Expect:_ each leaves, and does nothing else on the first two.
+7. **The palette.** _Do:_ press `Ctrl+Shift+P`, type `hints`, press Enter and pick a tag. _Expect:_ as in step 2.
 
 ---
 

@@ -47,11 +47,7 @@ use freminal_terminal_emulator::{
     snapshot::{ResolvedSelectionUnit, TerminalSnapshot, UnitResolution},
 };
 
-use freminal_common::buffer_states::{
-    tchar::TChar,
-    word_characters::WordScan,
-    wrap_gap::{WrappedHead, wrap_gap_joins},
-};
+use freminal_common::buffer_states::{tchar::TChar, word_characters::WordScan};
 
 use crate::gui::terminal::primary_selection::{PrimarySelectionPolicy, publish_settled_selection};
 use crate::gui::view_state::{
@@ -100,50 +96,6 @@ fn word_bounds(
         hi += 1;
     }
     (lo, hi)
-}
-
-/// Whether a word continues from window row `upper` onto the row that
-/// soft-wraps from it, given the last column its last cell reaches and the
-/// width of the lower row's first cell.
-///
-/// The buffer's whole-word resolution applies the same rule (see
-/// `Buffer::resolve_word_around`): a row only wraps once it is full, so the
-/// last cell reaches the wrap column (the terminal's width, halved on a
-/// double-width row). A gap is columns whose trailing blanks were erased, and
-/// a copy of the text pads them with blanks, so the word stops there; a gap of
-/// one before a wide glyph is the glyph that did not fit and moved whole.
-fn wraps_over_gap(
-    snap: &TerminalSnapshot,
-    upper: usize,
-    upper_end: usize,
-    lower_first: (usize, TChar),
-) -> bool {
-    let wrap_width = match snap.visible_line_widths.get(upper) {
-        Some(width) if width.is_double_width() => (snap.term_width / 2).max(1),
-        _ => snap.term_width,
-    };
-    wrap_gap_joins(
-        wrap_width.saturating_sub(upper_end.saturating_add(1)),
-        wrapped_head(lower_first),
-    )
-}
-
-/// What the lower row's first cell, `(width, text)`, is as the head of a wrap.
-///
-/// The snapshot carries a block's top row as its text over the block's whole
-/// width and every lower row of it as a space over the same width, so an entry
-/// two or more columns wide with text is a wide glyph or a block's top-left
-/// cell, and a blank one is a lower row of a tall block.
-const fn wrapped_head((width, text): (usize, TChar)) -> WrappedHead {
-    if text.is_selection_blank() {
-        WrappedHead::Ordinary
-    } else if width == 2 {
-        WrappedHead::WideGlyph
-    } else if width > 2 {
-        WrappedHead::BlockOrigin { columns: width }
-    } else {
-        WrappedHead::Ordinary
-    }
 }
 
 /// How a unit found inside the snapshot window relates to the window's edges.
@@ -320,7 +272,7 @@ impl WindowUnit {
             if !is_word_cell(snap, &prev, prev.len() - 1, WordScan::Backward) {
                 break;
             }
-            if !wraps_over_gap(snap, row - 1, last_start + last_width - 1, lower_first) {
+            if !snap.joins_over_wrap(row - 1, last_start + last_width, Some(lower_first)) {
                 break;
             }
             let boundary =
@@ -353,7 +305,7 @@ impl WindowUnit {
             if !is_word_cell(snap, &next, 0, WordScan::Forward) {
                 break;
             }
-            if !wraps_over_gap(snap, row, end_col, (first_width, first_text)) {
+            if !snap.joins_over_wrap(row, end_col + 1, Some((first_width, first_text))) {
                 break;
             }
             let stop = (0..next.len()).find(|&i| !is_word_cell(snap, &next, i, WordScan::Forward));

@@ -27,7 +27,7 @@ use tempfile::TempDir;
 use super::sandbox::Sandbox;
 
 /// The targets that count work: those whose harness starts the counter.
-const COUNTED_TARGETS: [&str; 2] = ["consumer_work", "terminal_state"];
+const COUNTED_TARGETS: [&str; 3] = ["consumer_work", "hint_targets", "terminal_state"];
 
 /// The targets that link the GUI crate: those the fuzz crate's manifest builds
 /// only with [`GUI_FEATURE`].

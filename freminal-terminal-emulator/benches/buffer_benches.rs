@@ -52,6 +52,7 @@ use freminal_common::buffer_states::{
 use freminal_terminal_emulator::{
     MAX_REFLOW_LOG_ENTRIES, ReflowGeneration,
     ansi::FreminalAnsiParser,
+    hints::{HintPresence, HintSearch, HintTarget, MAX_HINT_ADDRESS_BYTES, find_hints, presences},
     input::{
         EncodeModes, FunctionKeyNumber, FunctionalKey, KeyEvent, KeyEventType, KeyId, KeyModifiers,
         KeypadKey, TerminalInputPayload, TextKey,
@@ -3663,6 +3664,238 @@ fn cluster_clock_probe(_c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------
+// Hints: the links and detected targets of one window
+// (`hints::find_hints`), and asking whether they are still there
+// (`hints::presences`).
+//
+// The snapshot is built outside the timed code. Every fixture asserts
+// that it holds what its name says.
+// ---------------------------------------------------------------
+
+/// The tags that two letters give, the most targets that are followed.
+const HINT_TAGS: usize = 676;
+
+#[derive(Clone, Copy)]
+enum HintScreen {
+    /// Ordinary text with a few targets.
+    Prose,
+    /// Four-digit numbers packed as close as they can be.
+    DenseTargets,
+    /// Every cell a link of its own.
+    DenseLinks,
+    /// The longest address, sent again for every cell. The colour alternates
+    /// so that the cells stay separate runs, each with its own copy, and every
+    /// comparison of neighbours reads the address. The search ends at the
+    /// limit on those reads.
+    OneLinkResent,
+    /// The same with an address just short enough for the whole window to be
+    /// compared within that limit.
+    OneLinkResentWithinLimit,
+    /// More text than the window limit: two text sizing blocks of 4000 bytes
+    /// on every row.
+    OverLimit,
+}
+
+/// The length of address whose comparisons, one for each cell of the window,
+/// just fit [`MAX_HINT_ADDRESS_BYTES`].
+const fn within_limit(width: usize, height: usize) -> usize {
+    MAX_HINT_ADDRESS_BYTES / (width * height - 1)
+}
+
+/// A row of one link whose address, `len` bytes long, is sent for every cell.
+fn resent_row(out: &mut String, len: usize, width: usize) {
+    let address = format!("http://e/{}", "a".repeat(len - 9));
+    for column in 0..width {
+        let colour = 31 + column % 2;
+        write!(out, "\x1b[{colour}m\x1b]8;;{address}\x1b\\x").unwrap();
+    }
+}
+
+fn hint_row(screen: HintScreen, row: usize, width: usize, height: usize) -> String {
+    let mut out = String::new();
+    match screen {
+        HintScreen::Prose => {
+            out.push_str("the quick brown fox jumps over the lazy dog and runs on");
+            if row % 5 == 0 {
+                write!(out, " at 10.0.{row}.1 pid {}", 10_000 + row).unwrap();
+            }
+            out.truncate(width);
+            out.push_str("\r\n");
+        }
+        HintScreen::DenseTargets => {
+            for column in 0..width / 5 {
+                write!(out, "{} ", 1000 + (row * 7 + column) % 9000).unwrap();
+            }
+        }
+        HintScreen::DenseLinks => {
+            for column in 0..width {
+                let address = if column % 2 == 0 { "a:b" } else { "a:c" };
+                write!(out, "\x1b]8;;{address}\x1b\\x").unwrap();
+            }
+        }
+        HintScreen::OneLinkResent => resent_row(&mut out, 8192, width),
+        HintScreen::OneLinkResentWithinLimit => {
+            resent_row(&mut out, within_limit(width, height), width);
+        }
+        HintScreen::OverLimit => {
+            let text = "1234 ".repeat(800);
+            write!(out, "\x1b]66;w=7;{text}\x1b\\").unwrap();
+            write!(out, "\x1b]66;w=7;{text}\x1b\\\r\n").unwrap();
+        }
+    }
+    out
+}
+
+fn hint_snapshot(screen: HintScreen, width: usize, height: usize) -> TerminalSnapshot {
+    let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+    let _ = emulator.set_win_size(width, height, 8, 16);
+    // A row that ends in CR LF must not scroll the first one away.
+    let rows = match screen {
+        HintScreen::Prose | HintScreen::OverLimit => height - 1,
+        HintScreen::DenseTargets
+        | HintScreen::DenseLinks
+        | HintScreen::OneLinkResent
+        | HintScreen::OneLinkResentWithinLimit => height,
+    };
+    for row in 0..rows {
+        emulator.handle_incoming_data(hint_row(screen, row, width, height).as_bytes());
+    }
+    let snapshot = emulator.build_snapshot();
+    assert_eq!(snapshot.max_scroll_offset, 0, "all of it is shown");
+
+    let found = find_hints(&snapshot);
+    let (targets, search) = (found.targets.len(), found.search);
+    let cells = width * height;
+    match screen {
+        HintScreen::Prose => {
+            assert_eq!(targets, 2 * height.div_ceil(5));
+            assert_eq!(search, HintSearch::Complete);
+        }
+        HintScreen::DenseTargets => {
+            assert_eq!(targets, (cells / 5).min(4096));
+            assert_eq!(search == HintSearch::Incomplete, cells / 5 > 4096);
+        }
+        HintScreen::DenseLinks => {
+            assert_eq!(targets, 4096);
+            assert_eq!(search, HintSearch::Incomplete);
+        }
+        HintScreen::OneLinkResent | HintScreen::OneLinkResentWithinLimit => {
+            if matches!(screen, HintScreen::OneLinkResent) {
+                assert_eq!(targets, 0);
+                assert_eq!(search, HintSearch::Incomplete);
+            } else {
+                assert_eq!(targets, 1, "one wrapped line, one link");
+                assert_eq!(search, HintSearch::Complete);
+            }
+            let links: Vec<_> = snapshot
+                .visible_tags
+                .iter()
+                .filter_map(|tag| tag.url.as_ref())
+                .collect();
+            assert_eq!(links.len(), cells, "a run for every cell");
+            assert!(
+                links
+                    .windows(2)
+                    .all(|pair| !std::sync::Arc::ptr_eq(pair[0], pair[1])),
+                "every neighbouring pair is two copies"
+            );
+        }
+        HintScreen::OverLimit => {
+            // 262,144 bytes are 32 rows of 8,000, one target for each block.
+            assert_eq!(targets, 64);
+            assert_eq!(search, HintSearch::Incomplete);
+        }
+    }
+    snapshot
+}
+
+/// The one link of a window, found with its address sent once, and the screen
+/// as it is after the same text is written again with a copy for every cell.
+fn resent_presence_fixture(width: usize, height: usize) -> (TerminalSnapshot, Vec<HintTarget>) {
+    let (mut emulator, _rx) = TerminalEmulator::new_headless(None);
+    let _ = emulator.set_win_size(width, height, 8, 16);
+    let len = within_limit(width, height);
+    let once = format!(
+        "\x1b]8;;http://e/{}\x1b\\{}",
+        "a".repeat(len - 9),
+        "x".repeat(width * height)
+    );
+    emulator.handle_incoming_data(once.as_bytes());
+    let targets = find_hints(&emulator.build_snapshot()).targets;
+    assert_eq!(targets.len(), 1);
+
+    emulator.handle_incoming_data(b"\x1b[H");
+    for row in 0..height {
+        let text = hint_row(HintScreen::OneLinkResentWithinLimit, row, width, height);
+        emulator.handle_incoming_data(text.as_bytes());
+    }
+    let snapshot = emulator.build_snapshot();
+    assert_eq!(snapshot.max_scroll_offset, 0, "all of it is shown");
+    assert_eq!(snapshot.url_tag_indices.len(), width * height);
+    assert_eq!(presences(&targets, &snapshot), [HintPresence::Shown]);
+    (snapshot, targets)
+}
+
+fn bench_hint_targets(c: &mut Criterion) {
+    const SIZES: [(usize, usize); 2] = [(200, 50), (400, 100)];
+    const CASES: [(&str, HintScreen); 6] = [
+        ("prose", HintScreen::Prose),
+        ("dense_targets", HintScreen::DenseTargets),
+        ("dense_links", HintScreen::DenseLinks),
+        ("one_link_resent", HintScreen::OneLinkResent),
+        (
+            "one_link_resent_within_limit",
+            HintScreen::OneLinkResentWithinLimit,
+        ),
+        ("over_limit", HintScreen::OverLimit),
+    ];
+
+    let mut group = c.benchmark_group("bench_hint_targets");
+    group.throughput(Throughput::Elements(1));
+    for (width, height) in SIZES {
+        let size = format!("{width}x{height}");
+        for (name, screen) in CASES {
+            let id = BenchmarkId::new(name, &size);
+            // Building a fixture is costly, so only for the IDs that run.
+            let mut snapshot = None;
+            group.bench_function(id, |b| {
+                let snapshot = snapshot.get_or_insert_with(|| hint_snapshot(screen, width, height));
+                b.iter(|| std::hint::black_box(find_hints(std::hint::black_box(snapshot))));
+            });
+        }
+
+        let mut fixture = None;
+        group.bench_function(BenchmarkId::new("presence_676", &size), |b| {
+            let (snapshot, targets) = fixture.get_or_insert_with(|| {
+                let snapshot = hint_snapshot(HintScreen::DenseTargets, width, height);
+                let mut targets = find_hints(&snapshot).targets;
+                // The ones nearest the bottom, which are the ones labelled.
+                let targets: Vec<HintTarget> = targets.split_off(targets.len() - HINT_TAGS);
+                assert!(
+                    presences(&targets, &snapshot)
+                        .iter()
+                        .all(|&presence| presence == HintPresence::Shown)
+                );
+                (snapshot, targets)
+            });
+            b.iter(|| {
+                std::hint::black_box(presences(targets.iter(), std::hint::black_box(snapshot)))
+            });
+        });
+
+        let mut fixture = None;
+        group.bench_function(BenchmarkId::new("presence_resent", &size), |b| {
+            let (snapshot, targets) =
+                fixture.get_or_insert_with(|| resent_presence_fixture(width, height));
+            b.iter(|| {
+                std::hint::black_box(presences(targets.iter(), std::hint::black_box(snapshot)))
+            });
+        });
+    }
+    group.finish();
+}
+
+// ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
 criterion_group!(
@@ -3705,6 +3938,7 @@ criterion_group!(
         bench_search_corpus,
         bench_search_corpus_100k,
         bench_cluster_text,
+        bench_hint_targets,
         cluster_clock_probe,
 );
 

@@ -1,0 +1,13 @@
+kind = "added"
+area = "ui"
+summary = "Hints mode copies or opens links, IP addresses, hashes and numbers on screen from the keyboard."
+details = """
+Press `Ctrl+Shift+E` (`Cmd+Shift+E` on macOS), or choose Hints Mode from the command palette. Everything that can be
+picked gets a two-letter tag.
+
+- Type a tag to copy what it marks.
+- To open a link, hold Shift for the second letter. The link does not open yet: its address is shown, and `Enter` opens
+  it. What a link says on screen can differ from where it goes.
+- `Escape`, a mouse click or the mouse wheel leaves the mode.
+- To use another shortcut, bind `enter_hints_mode` under `[keybindings]`.
+"""

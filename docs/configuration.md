@@ -219,6 +219,58 @@ To use another shortcut, bind the `open_command_palette` action:
 open_command_palette = "Ctrl+Alt+P"
 ```
 
+## Copy or open something on screen with the keyboard
+
+Hints mode puts a two-letter tag on everything in the focused pane that you may want to pick:
+
+- links, both the ones a program marks as links and web addresses in plain text
+- IPv4 and IPv6 addresses
+- hashes, such as Git commit names, of 7 to 64 characters
+- numbers of 4 to 64 digits
+
+Press `Ctrl+Shift+E` (`Cmd+Shift+E` on macOS), or run Hints Mode from the command palette. Then:
+
+- **To copy,** type the two letters of a tag.
+- **To open a link,** hold Shift while you type the second letter. Freminal shows you the address. Press
+  Enter to open it, or Escape to leave without opening it. With anything that is not a link, Shift makes
+  no difference and the tag copies.
+- **To take back the first letter,** press Backspace.
+- **To leave,** press Escape, click in the pane, turn the mouse wheel over it or move to another pane.
+
+Always look at the address before you press Enter. The text of a link can say something else than
+where it goes, and a program can hide part of it. Characters outside plain English letters, digits
+and punctuation are shown as codes such as `%D0%B0`, so that an address cannot pass for another one.
+Copying gives you the address as it is. Only the main Enter key opens a link, not the one on the
+number pad.
+
+Some links are never opened, such as one to a file that would run as a program, or one where the
+part of the address that says where it goes is over 512 characters long as shown. Freminal tells you
+why.
+
+What you type goes to hints mode until you leave it, and not to your shell. Output does not end the
+mode. If a target is overwritten or scrolls away, its tag goes and the others keep theirs. New output
+gets no tags; leave the mode and enter it again to tag it.
+
+Something you can see may have no tag:
+
+- It starts above the top of the pane or goes on below the bottom. You would copy only a part of it.
+- It is inside a folded command block.
+- It is a file path. Hints mode does not pick those.
+- It is an abbreviated hash with no digit in it, or an IPv6 address with no decimal digit, such as
+  `dead::beef`. These look too much like ordinary words and code.
+- It is in a very long line, or the pane holds more text than hints mode searches at once. It searches
+  from the bottom up.
+- There are more than 676 targets. The ones nearest the bottom get the tags.
+
+To use another shortcut, bind the `enter_hints_mode` action:
+
+```toml
+[keybindings]
+enter_hints_mode = "Ctrl+Alt+E"
+```
+
+To have no shortcut, set `enter_hints_mode = "none"`. Hints Mode is then still in the command palette.
+
 ## Turn ligatures on or off in one pane
 
 `[font] ligatures`, or the `ligatures` key of a pane's [preset](#presets), decides whether a pane

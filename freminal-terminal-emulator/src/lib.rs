@@ -27,6 +27,7 @@ pub mod ansi_components;
 mod draw_hold;
 pub mod error;
 
+pub mod hints;
 pub mod input;
 pub mod interface;
 pub mod io;

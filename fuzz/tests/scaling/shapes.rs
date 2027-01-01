@@ -68,6 +68,11 @@ fn linked(link_bytes: usize, n: usize) -> Vec<u8> {
     format!("\x1b]8;;{url}\x1b\\{}\x1b]8;;\x1b\\\x1b[0m", styled(n)).into_bytes()
 }
 
+/// `text` as one link.
+fn one_link(text: &str) -> Vec<u8> {
+    format!("\x1b]8;;http://a.b/\x1b\\{text}\x1b]8;;\x1b\\").into_bytes()
+}
+
 /// `n` OSC 133 command blocks, each a prompt, a command and a line of output.
 fn command_blocks(n: usize) -> Vec<u8> {
     "\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\ls\r\n\x1b]133;C\x1b\\out\r\n\x1b]133;D;0\x1b\\"
@@ -181,6 +186,78 @@ pub const SHAPES: &[Shape] = &[
         base: 4_000,
         layout: Layout::ManyLines,
         bytes: command_blocks,
+        link_bytes: no_link,
+    },
+    // What the hint detectors look for. The sizes keep a line under the limit on
+    // its bytes and the targets of a screen under theirs at `4N`, so that
+    // neither hides growth.
+    Shape {
+        name: "digits in one wrapped line (N digits)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| cycle("0123456789", n).into_bytes(),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "dots in one wrapped line (N dots)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| ".".repeat(n).into_bytes(),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "colons in one wrapped line (N colons)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| ":".repeat(n).into_bytes(),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "hexadecimal letters in one wrapped line (N letters)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| cycle("abcdef", n).into_bytes(),
+        link_bytes: no_link,
+    },
+    // The blanks at the ends of a link are no part of its target, which is
+    // found by walking them.
+    Shape {
+        name: "one link over blanks and then text (N blanks)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| one_link(&format!("{}x", " ".repeat(n))),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "one link over text and then blanks (N blanks)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| one_link(&format!("x{}", " ".repeat(n))),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "short targets in one wrapped line (N targets)",
+        base: 1_000,
+        layout: Layout::OneLine,
+        bytes: |n| "1234 ".repeat(n).into_bytes(),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "short lines with a target each (N lines)",
+        base: 1_000,
+        layout: Layout::ManyLines,
+        bytes: |n| "1234\r\n".repeat(n).into_bytes(),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "every kind of target in one wrapped line (N of each)",
+        base: 200,
+        layout: Layout::OneLine,
+        bytes: |n| {
+            "10.0.0.1 fe80::1 abc1234 1234 http://a.b/x "
+                .repeat(n)
+                .into_bytes()
+        },
         link_bytes: no_link,
     },
 ];
