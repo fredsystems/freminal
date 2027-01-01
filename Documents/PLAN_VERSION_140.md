@@ -5904,26 +5904,37 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
   1. _The move._ `one_stop_list.rs` holds the lists, with `list_inputs` for what the Theme tab did to read the
      keys for its four. No test of either tab or of the theme editor was changed, and all passed.
   2. _The Presets list._ Its rows are `item_row_with_stop`. The arrows, Home and End select, in the frame of
-     the key. So does a screen reader's request to focus a row. The tab's older tests pressed Tab to reach a
+     the key. So does a screen reader's request to focus a row, except behind the prompt. The tab's older tests pressed Tab to reach a
      preset; they now use the arrows, and check what they did before.
-- **Behind the prompt about unsaved changes** the list holds still, as the theme lists do: no key and no click
-  changes the selection. Before, a click did.
+- **Behind the prompt about unsaved changes** the list holds still, as the theme lists do: no key and no click on
+  a row changes the selection. Before, a click did. Add, Duplicate and Delete below it still act, as they did
+  before this subtask; whether they should is the orchestrator's to rule.
+- **The focus shows as a ring inside a selected row** (`item_row_with_stop`). Here the row with the focus is
+  always the selected one, and a selected row looked the same with the focus as without, so Tab arriving could
+  not be seen. The theme lists and the theme editor's gain the ring too. It is drawn in the padding: nothing moves.
+- **Focus and selection stay together.** A reload selects the first preset, and a save refused from the prompt
+  selects the one to fix. A focus in the list then goes to that row.
 - **A name too long for its row** is cut with an ellipsis. Before, it wrapped and its row grew. The name box
   holds it whole.
 - **Not changed:** a managed or read-only config lists its presets as plain text, as before.
 - **Damage:** none. The Settings window always presents in full.
-- **Tests mutated:** 14 deliberate breakages, all caught. The first run let one through, a list drawn in the
-  other profile's shape: corners come from the style, so the test now checks the outline too.
-- **What the tests cannot see, left to the hand checks:** whether the selected, hovered and resting rows can be
-  told apart and read in a given theme; whether the list looks like the theme lists; how scrolling to a row
-  feels; anything drawn over a row.
+- **Tests mutated:** 27 deliberate breakages, 25 caught. The review found eight the first tests let through, among
+  them text in the colour of its row, rows overlapping by 5 points, and the next preset's environment values
+  shown for one frame. Six of those are now caught. The two that are not:
+  - a row identified by its place and not its name. No visible effect was found: the focus now goes to the
+    selected row in any case;
+  - a value written to the log. No test looks for it; no such call exists.
+- **What the tests cannot see, left to the hand checks:** whether the selected, hovered, focused and resting
+  rows can be told apart and read in a given theme; whether the list looks like the theme lists; how scrolling
+  to a row feels; anything drawn over a row.
 
 **Hand checks for 262.5.** Open Settings, Presets, with at least three presets. Each line says what a failure
 looks like.
 
-1. _One stop._ Press Tab from the tab strip until a preset is highlighted, then Tab once more. **Fails if** the
-   next stop is another preset and not "Add", or if Shift+Tab from "Add" lands anywhere but the selected preset.
-2. _The arrows._ In the list press Down past the last preset, Up past the first, Home and End. **Fails if** the
+1. _One stop._ Click in the "Name" box, then press Shift+Tab until a thin ring appears inside the highlighted preset, and Tab
+   once. **Fails if** no ring appears, if it is hard to see in Modern or in Retro, if it crosses the name, or if
+   that Tab goes to another preset and not to "Add".
+2. _The arrows._ With the ring in the list press Down past the last preset, Up past the first, Home and End. **Fails if** the
    highlight leaves the list or wraps round, if two rows are highlighted even for a moment, or if the name
    box below shows another preset than the highlighted row.
 3. _The look._ Compare with the lists on the Theme tab, in Modern and in Retro, and in a dark and a light
@@ -5933,10 +5944,14 @@ looks like.
    cursor is not a hand, if anything in the list moves, or if the click selects another row.
 5. _Renaming._ Select the first preset and type a new name that sorts last. **Fails if** its row moves while you
    type, or does not move to its place once you press Tab.
-6. _The prompt._ Change something, put the highlight in the list, and close the window so that it asks about
-   unsaved changes. Press Down and click another preset. **Fails if** the selection changes.
-7. _Narrow._ Make the window about 600 wide and give a preset a very long name. **Fails if** the name does not
-   end in an ellipsis, if its row is taller than the others, or if a horizontal scroll bar appears.
+6. _The prompt._ Change a preset's command, go back to the list with Shift+Tab so that the ring shows, and close
+   the window so that it asks about unsaved changes. Press Down, then click the right end of another row.
+   **Fails if** the selection or the ring moves.
+7. _Narrow._ Give a preset a very long name and make the window narrower than it opens. **Fails if** the name does
+   not end in an ellipsis, if its row is taller than the others, or if a horizontal scroll bar appears along the
+   bottom of the tab. The one under the tab names is there anyway.
+8. _Reload._ With the ring on the last preset, choose Session, then Reload Config in a terminal window, and go
+   back to Settings. **Fails if** two rows are highlighted, or if the next Down does not start from the highlighted one.
 
 #### 262.6 — Settings: tab pills, one heading style, one help-text style
 

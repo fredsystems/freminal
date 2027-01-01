@@ -3023,7 +3023,7 @@ to 93 minutes. **Scope:** Small.
 ### B.124 — Each Preset in the Settings List Is Its Own Tab Stop
 
 **Status: closed by Task 262 (v0.14.0, subtask 262.5).** The list is one Tab stop, and moving in it with the arrow
-keys also selects (`R262.3`).
+keys also selects (`R262.3`). The shared code is now in `one_stop_list.rs`.
 
 **Severity: Low** | **Reference: Task 79 (`R79.18`), found by reading**
 

@@ -493,7 +493,8 @@ impl PresetsEditor {
             &self.order,
             &rows,
             selected,
-            input,
+            // A reload, or a name that stops a save, selects without the list.
+            input.focus_follows_chosen(),
             |ui, at, name, stop| {
                 let state = if at == selected {
                     RowState::Selected
@@ -1012,8 +1013,11 @@ mod tests {
     use egui::accesskit::{Node, NodeId, TreeUpdate};
     use egui::{Event, Key, Modifiers};
     use freminal_common::config::{self, Config};
+    use freminal_common::gui_theme::StyleProfile;
 
     use super::*;
+    use crate::gui::chrome_paint::surface::SurfaceLook;
+    use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
     use crate::gui::settings::{SettingsModal, SettingsTab};
 
     struct Window {
@@ -1028,6 +1032,8 @@ mod tests {
         clips: Vec<egui::Rect>,
         /// The rectangles painted, each with what of it could be seen.
         frames: Vec<(egui::epaint::RectShape, egui::Rect)>,
+        /// The colour and font size of each of `painted`.
+        inks: Vec<(egui::Color32, f32)>,
         size: egui::Vec2,
         _dir: tempfile::TempDir,
     }
@@ -1041,6 +1047,26 @@ mod tests {
             egui::epaint::Shape::Vec(shapes) => {
                 for inner in shapes {
                     collect_text(inner, into);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_inks(shape: &egui::epaint::Shape, into: &mut Vec<(egui::Color32, f32)>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => {
+                let format = text.galley.job.sections.first().map(|first| &first.format);
+                let color = format
+                    .map(|format| format.color)
+                    .filter(|&color| color != egui::Color32::PLACEHOLDER);
+                let size = format.map_or(0.0, |format| format.font_id.size);
+                let color = text.override_text_color.or(color);
+                into.push((color.unwrap_or(text.fallback_color), size));
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for inner in shapes {
+                    collect_inks(inner, into);
                 }
             }
             _ => {}
@@ -1080,6 +1106,7 @@ mod tests {
                 places: Vec::new(),
                 clips: Vec::new(),
                 frames: Vec::new(),
+                inks: Vec::new(),
                 size: egui::vec2(900.0, 3000.0),
                 _dir: dir,
             };
@@ -1116,10 +1143,12 @@ mod tests {
             let mut texts = Vec::new();
             self.clips.clear();
             self.frames.clear();
+            self.inks.clear();
             for clipped in &output.shapes {
                 collect_text(&clipped.shape, &mut texts);
                 self.clips.resize(texts.len(), clipped.clip_rect);
                 collect_frames(&clipped.shape, clipped.clip_rect, &mut self.frames);
+                collect_inks(&clipped.shape, &mut self.inks);
             }
             (self.painted, self.places) = texts.into_iter().unzip();
             if let Some(tree) = output.platform_output.accesskit_update.take() {
@@ -1387,6 +1416,24 @@ mod tests {
                 .expect("a row is painted on a frame")
         }
 
+        /// Ask for the focus on the widget called `name` as assistive
+        /// technology does.
+        fn request_focus(&mut self, name: &str) {
+            let tree = self.tree.as_ref().expect("an accessibility tree");
+            let widget = tree
+                .nodes
+                .iter()
+                .find_map(|(id, node)| (node.label() == Some(name)).then_some(*id));
+            let request = egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Focus,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: widget.expect("the widget is there"),
+                data: None,
+            };
+            self.frame(vec![Event::AccessKitActionRequest(request)]);
+            self.settle();
+        }
+
         /// Whether the text `text` is painted whole and inside what its panel
         /// shows.
         fn in_view(&self, text: &str) -> bool {
@@ -1559,19 +1606,7 @@ mod tests {
     #[test]
     fn a_row_assistive_technology_focuses_is_selected() {
         let mut window = Window::open(ABC);
-        let tree = window.tree.as_ref().expect("an accessibility tree");
-        let row = tree
-            .nodes
-            .iter()
-            .find_map(|(id, node)| (node.label() == Some("c")).then_some(*id));
-        let request = egui::accesskit::ActionRequest {
-            action: egui::accesskit::Action::Focus,
-            target_tree: egui::accesskit::TreeId::ROOT,
-            target_node: row.expect("the row of c"),
-            data: None,
-        };
-        window.frame(vec![Event::AccessKitActionRequest(request)]);
-        window.settle();
+        window.request_focus("c");
 
         assert_eq!(window.focused_name(), "c");
         assert_eq!(window.selected(LIST), ["c"]);
@@ -1593,7 +1628,9 @@ mod tests {
             assert_eq!(window.focused_name(), "a", "{key:?}");
         }
         window.click("c");
+        window.request_focus("b");
         assert_eq!(window.selected(LIST), ["a"]);
+        assert_eq!(window.focused_name(), "a");
         assert_eq!(window.edited(), "a");
     }
 
@@ -1627,45 +1664,133 @@ mod tests {
         window.size = egui::vec2(600.0, 1000.0);
         window.settle();
 
-        window.assert_one_line(&long);
+        let height = |name| window.row_frame(name).0.rect.height();
+        assert!((height(&long) - height("a")).abs() < 0.5, "one line");
         for text in [long.as_str(), "a", "z", "Add", "Duplicate", "Delete"] {
             assert!(window.in_view(text), "{text:?}");
         }
     }
 
-    /// The selected row, and no other, has the accent fill. Each row has the
-    /// profile's corners and outline, and its frame is whole as far as the window's edge.
+    /// Give `window` the look the app gives Settings with `profile`.
+    fn dress(window: &Window, profile: StyleProfile) {
+        let gui_theme = profile.defaults();
+        let theme = &freminal_common::themes::CATPPUCCIN_MOCHA;
+        window.ctx.global_style_mut(|style| {
+            style.visuals = build_visuals(&gui_theme, theme, 1.0);
+            apply_chrome_spacing(style, &gui_theme);
+        });
+    }
+
+    /// The frame an item of `profile` has in `look`.
+    fn item_frame(window: &Window, profile: StyleProfile, look: SurfaceLook) -> egui::Frame {
+        let ctx = egui::Context::default();
+        ctx.set_global_style(window.ctx.global_style());
+        let mut frame = egui::Frame::NONE;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            frame = ChromeShape::of(profile).item_frame(ui, look);
+        })
+        .drop_without_applying_deltas();
+        frame
+    }
+
+    /// The selected row, and no other, is painted as a selected item of
+    /// `profile`. Every row's frame is whole and reaches the edge of what is
+    /// shown, no row is on another, and the names are in the style's size and
+    /// not in the colour of what they are on.
     ///
-    /// This does not say that the colours can be told apart or read: that
-    /// depends on the theme, and is for a person to see.
+    /// This does not say that the colours are easy to tell apart or to read:
+    /// that depends on the theme, and is for a person to see.
+    fn assert_rows_look_like(window: &Window, profile: StyleProfile, selected: &str) {
+        let style = window.ctx.global_style();
+        let size = style.text_styles[&TextStyle::Button].size;
+        let mut above = f32::NEG_INFINITY;
+        for name in LIST {
+            let (frame, clip) = window.row_frame(name);
+            let what = format!("{profile:?}, {name}: {frame:?} in {clip:?}");
+            let look = if *name == selected {
+                SurfaceLook::Selected
+            } else {
+                SurfaceLook::Idle
+            };
+            let expected = item_frame(window, profile, look);
+            assert_eq!(frame.fill, expected.fill, "{what}");
+            assert_eq!(frame.stroke, expected.stroke, "{what}");
+            assert_eq!(frame.corner_radius, expected.corner_radius, "{what}");
+
+            assert!(clip.expand(0.5).contains_rect(frame.rect), "{what}");
+            assert!((frame.rect.right() - clip.right()).abs() < 1.0, "{what}");
+            assert!(frame.rect.top() >= above, "on the row above: {what}");
+            above = frame.rect.bottom();
+
+            let at = window.painted.iter().position(|painted| painted == name);
+            let (ink, drawn_size) = window.inks[at.expect("the row is painted")];
+            assert!((drawn_size - size).abs() < 0.1, "{drawn_size}: {what}");
+            let paper = if frame.fill == egui::Color32::TRANSPARENT {
+                style.visuals.panel_fill
+            } else {
+                frame.fill
+            };
+            assert_ne!(ink, paper, "{what}");
+            assert_eq!(ink.a(), 255, "{what}");
+        }
+    }
+
     #[test]
     fn the_rows_are_painted_as_the_profile_has_them() {
-        for (profile, rounded) in [("modern", true), ("retro", false)] {
-            let mut window = Window::open(&format!("[chrome]\nprofile = \"{profile}\"\n{ABC}"));
-            // The app puts these on every frame's context, before Settings draws.
-            let chrome = window.load().chrome.profile.defaults();
-            let theme = freminal_common::themes::all_themes()[0];
-            let visuals = crate::gui::chrome_style::build_visuals(&chrome, theme, 1.0);
-            window.ctx.set_visuals(visuals);
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let mut window = Window::open(ABC);
+            window.modal.set_active_tab(SettingsTab::Ui);
+            window.settle();
+            if profile == StyleProfile::Retro {
+                // Drafted, not applied: the window shows the draft.
+                window.click("Modern");
+                window.click("Retro");
+                // Or it rests on a row, which then looks hovered.
+                window.frame(vec![Event::PointerGone]);
+            }
+            window.modal.set_active_tab(SettingsTab::Presets);
+            dress(&window, profile);
             for width in [600.0, 900.0] {
                 window.size = egui::vec2(width, 1000.0);
                 window.pick("b");
                 // Away from the list, so that no row has the focus's look.
                 window.key(Key::Tab);
-                let accent = window.ctx.global_style().visuals.selection.bg_fill;
-                for name in LIST {
-                    let (frame, clip) = window.row_frame(name);
-                    let what = format!("{profile}, {width}, {name}: {frame:?} in {clip:?}");
-                    assert_eq!(frame.fill == accent, *name == "b", "{what}");
-                    let corners = frame.corner_radius != egui::CornerRadius::ZERO;
-                    assert_eq!(corners, rounded, "{what}");
-                    let outlined = frame.stroke.color != egui::Color32::TRANSPARENT;
-                    assert_eq!(outlined, !rounded, "{what}");
-                    assert!(clip.expand(0.5).contains_rect(frame.rect), "{what}");
-                    assert!(frame.rect.width() > width - 40.0, "{what}");
-                }
+                assert_rows_look_like(&window, profile, "b");
             }
         }
+    }
+
+    /// Tab arriving at the list changes what is painted on the selected row.
+    #[test]
+    fn the_focus_can_be_seen_in_the_list() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let mut window = Window::open(ABC);
+            dress(&window, profile);
+            window.pick("b");
+            let (focused, _) = window.row_frame("b").clone();
+            window.key(Key::Tab);
+            assert_eq!(window.focused_name(), "Add");
+            let (rest, _) = window.row_frame("b").clone();
+            assert_ne!(focused, rest, "{profile:?}");
+        }
+    }
+
+    /// What selects a preset without the list takes a focus in the list along,
+    /// so that the next arrow starts from the row that is highlighted.
+    #[test]
+    fn a_reload_takes_a_focus_in_the_list_to_the_selected_row() {
+        let mut window = Window::open(ABC);
+        window.pick("b");
+        let reloaded = Config::from_toml_str(ABC).expect("the config loads");
+
+        window.modal.sync_from_config(&reloaded);
+        window.settle();
+
+        assert_eq!(window.selected(LIST), ["a"]);
+        assert_eq!(window.focused_name(), "a");
+        window.key(Key::ArrowDown);
+        assert_eq!(window.selected(LIST), ["b"]);
+        assert_eq!(window.focused_name(), "b");
     }
 
     /// The refusal of `preset`'s name, as the status line words it.
@@ -2329,6 +2454,29 @@ mod tests {
         window.reopen();
         assert!(window.shows("TOKEN"));
         assert!(!window.shows("SECRET-ENV"), "Settings reopened");
+    }
+
+    /// In the very frame of the key, before which the values were shown.
+    #[test]
+    fn an_arrow_never_shows_the_values_of_the_preset_it_moves_to() {
+        let mut window = Window::open(concat!(
+            "[presets.a]\nenv = { ONE = \"SECRET-A\" }\n",
+            "[presets.b]\nenv = { TWO = \"SECRET-B\" }\n",
+        ));
+        window.press("Show values");
+        window.enter_list();
+        assert!(window.shows("SECRET-A"), "setup");
+
+        window.frame(vec![Event::Key {
+            key: Key::ArrowDown,
+            physical_key: Some(Key::ArrowDown),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+
+        assert_eq!(window.edited(), "b");
+        assert!(!window.shows("SECRET"), "{:?}", window.painted);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 
 use crate::gui::hover_cursor::HoverAffordance;
 
-use super::surface::{ChromeShape, SurfaceLook, clipped_row};
+use super::surface::{ChromeShape, SurfaceLook, clipped_row, item_stroke_width};
 
 /// What a row is, apart from where the pointer is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,19 @@ fn row_ink(ui: &egui::Ui, shape: ChromeShape, look: SurfaceLook) -> egui::Color3
     }
 }
 
+/// Draw a ring in `ink` just inside the border of the item at `rect`. It is in
+/// the item's padding, so nothing moves.
+fn focus_ring(ui: &egui::Ui, shape: ChromeShape, rect: egui::Rect, ink: egui::Color32) {
+    let inset = item_stroke_width(ui) + 1.0;
+    ui.painter().rect_stroke(
+        rect.shrink(inset),
+        egui::epaint::CornerRadiusF32::from(shape.item_radius(ui))
+            - egui::epaint::CornerRadiusF32::same(inset),
+        egui::Stroke::new(1.0, ink),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// Draw one row of a list, as wide as `ui` has room for, and return its
 /// response.
 ///
@@ -83,7 +96,8 @@ fn row_ink(ui: &egui::Ui, shape: ChromeShape, look: SurfaceLook) -> egui::Color3
 /// row with nothing there passes `|_| {}`.
 ///
 /// Under the pointer, or with the keyboard focus, an idle row takes the hover
-/// fill; a selected one stays as it is. A disabled row is faded and never
+/// fill. A selected one keeps its own, and the focus puts a ring inside it: in
+/// a list where moving also selects, nothing else says the focus is there. A disabled row is faded and never
 /// reports a click.
 pub(in crate::gui) fn item_row(
     ui: &mut egui::Ui,
@@ -161,6 +175,9 @@ fn draw_row(
         let ink = row_ink(ui, shape, look);
         let content = rect - margin;
         ui.painter().add(shape.item_frame(ui, look).paint(content));
+        if state == RowState::Selected && response.has_focus() {
+            focus_ring(ui, shape, rect, ink);
+        }
 
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(content));
         let style = inside.style_mut();
@@ -311,6 +328,33 @@ mod tests {
         };
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn the_focus_shows_on_a_selected_row_and_moves_nothing() {
+        for profile in PROFILES {
+            let ctx = styled(profile, &CATPPUCCIN_MOCHA);
+            let what = (profile, RowState::Selected);
+            let rest = row(&ctx, what, ("name", None), Vec::new());
+            ctx.memory_mut(|memory| memory.request_focus(rest.response.id));
+            let focused = row(&ctx, what, ("name", None), Vec::new());
+
+            assert_eq!(focused.response.rect, rest.response.rect, "{profile:?}");
+            assert_eq!(focused.texts[0].pos, rest.texts[0].pos, "{profile:?}");
+            assert_eq!(focused.rects.len(), rest.rects.len() + 1, "{profile:?}");
+            let fill = focused.rects[0].fill;
+            let ring = &focused.rects[focused.rects.len() - 1];
+            let text = focused.texts[0].visual_bounding_rect();
+            assert_eq!(ring.fill, egui::Color32::TRANSPARENT, "{profile:?}");
+            assert!(ring.stroke.width >= 1.0, "{profile:?}");
+            assert_ne!(ring.stroke.color, fill, "{profile:?}");
+            assert_eq!(ring.stroke.color.a(), 255, "{profile:?}");
+            assert!(focused.response.rect.contains_rect(ring.rect), "{ring:?}");
+            assert!(
+                ring.rect.shrink(1.0).contains_rect(text),
+                "{ring:?} on {text:?}"
+            );
+        }
     }
 
     #[test]

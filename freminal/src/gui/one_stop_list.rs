@@ -89,12 +89,30 @@ pub(super) struct ListInput {
     /// The row an Enter or Space chose.
     chose: Option<Id>,
     listening: Listening,
+    keeps: FocusKeeps,
+}
+
+/// Which row keeps the focus when it is in the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusKeeps {
+    /// The one that has it, for as long as its item is there.
+    ItsRow,
+    /// The chosen one.
+    ToTheChosen,
 }
 
 impl ListInput {
     /// The row that has the focus, as it was called when it was last drawn.
     pub(super) const fn focused_row(self) -> Option<Id> {
         self.focus
+    }
+
+    /// Give a focus that is in the list to the chosen row, whichever has it.
+    pub(super) const fn focus_follows_chosen(self) -> Self {
+        Self {
+            keeps: FocusKeeps::ToTheChosen,
+            ..self
+        }
     }
 
     /// Whether a row of this list has the focus, or had it until now.
@@ -121,7 +139,10 @@ pub(super) fn one_stop_list<'a, T>(
     let at_row = |wanted: Id| rows.iter().position(|&id| id == wanted);
     // The row given the focus must be the stop when it is next drawn, or it
     // gives the focus up.
-    let focused_at = input.focus.and_then(at_row);
+    let focused_at = input
+        .focus
+        .and_then(at_row)
+        .filter(|&at| input.keeps == FocusKeeps::ItsRow || at == chosen);
     let lost = input.focus.is_some() && focused_at.is_none();
     let stop = focused_at.unwrap_or(chosen);
     let mut keyed = input.chose.and_then(at_row).and_then(|at| items.get(at));
@@ -213,6 +234,7 @@ pub(super) fn list_inputs<const N: usize>(
             .and_then(|(at, row)| (at == list).then(|| row_id(list, row)).flatten()),
         chose: keys.chose[list].and_then(|row| row_id(list, row)),
         listening,
+        keeps: FocusKeeps::ItsRow,
     });
     (inputs, keys.moved)
 }
