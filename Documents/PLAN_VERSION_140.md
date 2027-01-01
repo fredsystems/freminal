@@ -12224,12 +12224,13 @@ The band of the wrong colour the maintainer saw afterwards is a separate defect,
       opening, filtering and presets that arrive, in `FilterHighlight::ReturnsToFirst`.
     - Every shortcut of an action is shown and not only one; "the preset's theme" and not "its"; and the read-only view
       scrolls by keys also without presets.
-    - If presets were there, and all go and come back while the list is open, nothing is highlighted until the user moves
-      or types. That is the list's rule for a highlighted row that is removed.
+    - If the highlighted row is a preset that goes and comes back while the list is open, nothing is highlighted until the
+      user moves or types. That is the list's rule for a highlighted row that is removed. The row of a pane's own preset
+      stays when the preset goes, as "no longer configured", and keeps the highlight.
 - **298.4 — Branch review of 298.1 and 298.2.** **Done** (2027-01-01): nothing blocking, two should-fix and seven nits.
   - **The first preset ever added was not highlighted.** With no presets, the list stays open and says how to add one. When
     it arrived, "No preset" was highlighted: drawing a list with no rows pulls the highlight to the top. Fixed in the
-    picker, with a test that failed before. It is `R298.1`'s defect again, in a list opened before any preset existed: the
+    picker, with a test that failed before; 298.5 is the rule as it stands. It is `R298.1`'s defect again, in a list opened before any preset existed: the
     first fix covered presets that exist, which was the case in mind, and not presets that have just come to exist.
   - Hand check 3 could not fail, because step 2 chose the first preset. Step 2 now chooses the second.
   - The reopening tests also press Enter, so the row in view is the one it chooses, and the switch list's checks that
@@ -12237,6 +12238,29 @@ The band of the wrong colour the maintainer saw afterwards is a separate defect,
   - Corrected here: the break-checks came from a filtered run, one changed test was not listed, a task number did not
     resolve on this branch, and the limits of the end-to-end tests were not said. A comment in `widget.rs` claimed too much.
   - Open until the pull request exists: its number goes into `changelog.d/presets.toml`.
+
+- **298.5 — The highlight rule, reviewed once more.** **Done** (2027-01-01). The rule had been fixed three times, and each
+  fix was wrong in a case its author had not pictured: presets that come to exist while the list is open, then a filter
+  typed before they do. A fresh reviewer was given that history and the states to go through, and found two more:
+  - **"No preset" kept the highlight when a matching preset arrived.** With `pre` typed and only "No preset" matching, it
+    was highlighted for want of anything else, and the list then treated it as chosen. It now gives way to the first
+    preset that matches, as `R298.3` says, unless the user moved to it by key. Someone who typed "no preset" on purpose
+    loses the highlight if a preset with that in its name arrives at that moment.
+  - **A preset that arrived could be highlighted out of view.** egui keeps the place a list was scrolled to while it has no
+    rows, so Enter could choose a row nobody saw. The fix is in the shared list, since New Tab with Preset had it too. It
+    was there before this task.
+  - **One test now goes through the cases instead of naming them.** It runs every sequence of up to three changes to the
+    filter and the presets, for a pane with and without a preset of its own, and compares what Enter chooses with a model
+    of the rule. It found the first of these two by another route than the reviewer's. It leaves out the arrow keys, which
+    have a test of their own, and the scroll position.
+  - The command palette is unaffected: each of its rows is an entry, so the rule lands on its first row as before. The
+    reviewer checked that in the code, for each way the palette can come to have no row highlighted.
+  - Hand check 7 could seem to fail, since a preset just added sets nothing. It now gives the preset a theme.
+- **298.C1 — A filter can land on a preset that is no longer configured.** Found by the review of 298.5. A pane uses "preset",
+  which is renamed "preset work" in Settings. Typing `pre` in Switch Preset highlights "preset", marked as no longer
+  configured, and Enter changes nothing. No ruling covers it. Recommended: leave it, as the row says what it is and the
+  pane does have that preset. **Needs the orchestrator's ruling**; if it is to change, it goes after Task 293, which is
+  editing `select_list.rs`.
 
 **Tests changed on purpose.** These held the old landing row, and `R298.1` replaces it:
 
@@ -12268,6 +12292,10 @@ Each was made by itself, against every test of the `freminal` crate, about 7,300
 | A pane does not fill its own background          | 4: both shortcuts', and two of the fill itself      |
 | A list does not scroll to its highlight on open  | 6, in the three files with such a list              |
 | The switch list holds on to the first preset     | 1, a preset added before the list is drawn          |
+| "No preset" counts as chosen for want of others  | 1, every sequence of changes                        |
+| Arriving rows are not scrolled to the highlight  | 1, that they are in view                            |
+| A list highlights a neighbour of a removed row   | 7, every sequence of changes among them             |
+| Up with typed text does not count as a move      | 1, a highlight moved to "No preset" by key          |
 
 For 298.3, against the 370 tests of the crate with `settings` in their name:
 
@@ -12299,7 +12327,7 @@ the global one.
 4. Press Up until "No preset" is highlighted, then Enter. **Fails if** the pane does not return to the global theme.
 5. Press `Ctrl+Shift+Alt+P`, type `pre`, with a preset called "preset". **Fails if** "No preset" is highlighted.
 6. Press `Ctrl+Shift+Alt+T`, then Enter. **Fails if** no tab opens, or it opens in the global theme.
-7. Open Settings, Presets, and press Add. Do not resize the window. **Fails if** the text that says how to use a preset is
+7. Open Settings, Presets, and press Add. Do not resize the window, and give the preset a dark theme. **Fails if** the text that says how to use a preset is
    not in view, if it shows a shortcut that is not the one you have set, or if following it does not put the new preset on
    a pane.
 
