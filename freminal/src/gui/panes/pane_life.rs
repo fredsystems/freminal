@@ -12,8 +12,11 @@
 //! text or paste to the child asks it first.
 //!
 //! A pane without that policy is held too when closing it would have closed its
-//! window and the user declined that.  Its PTY thread has ended, so unlike the
-//! other it can only be looked at and closed, not scrolled or searched.
+//! window and the user declined that ([`Pane::keep_if_ended`]).  From then on
+//! the two do not differ.
+
+use freminal_common::send_or_log;
+use freminal_terminal_emulator::io::InputEvent;
 
 use super::Pane;
 use crate::gui::pane_exit::PaneDeath;
@@ -99,6 +102,21 @@ impl PaneLife {
 }
 
 impl Pane {
+    /// Hold this pane open if it waits to close, because the user declined to
+    /// close the window along with it, and have its PTY thread show how the
+    /// program ended if it does not show that yet.
+    pub(in crate::gui) fn keep_if_ended(&mut self) {
+        if self.life != PaneLife::CloseRequested {
+            return;
+        }
+        self.life = PaneLife::Held;
+        send_or_log!(
+            self.input_tx,
+            InputEvent::KeepEndedPane,
+            "Failed to ask an ended pane's PTY thread to keep it"
+        );
+    }
+
     /// [`PaneLife::gate_input`] for this pane.
     pub const fn gate_input(&mut self) -> PaneInputGate {
         self.life.gate_input()
@@ -292,6 +310,28 @@ mod tests {
         tx.send(PaneDeath::Held(ChildInput::Never)).unwrap();
         assert_eq!(pane.poll_exit(), PaneExit::Close);
         assert_eq!(pane.life, PaneLife::CloseRequested);
+    }
+
+    #[test]
+    fn only_a_pane_that_waits_to_close_is_kept() {
+        for (life, expected, requests) in [
+            (PaneLife::Running, PaneLife::Running, 0),
+            (PaneLife::Held, PaneLife::Held, 0),
+            (PaneLife::CloseRequested, PaneLife::Held, 1),
+        ] {
+            let (mut pane, _tx) = pane_with_death_sender();
+            let (input_tx, input_rx) = crossbeam_channel::unbounded();
+            pane.input_tx = input_tx;
+            pane.life = life;
+            pane.keep_if_ended();
+            assert_eq!(pane.life, expected, "{life:?}");
+            let sent: Vec<_> = input_rx.try_iter().collect();
+            assert_eq!(sent.len(), requests, "{life:?}");
+            assert!(
+                sent.iter()
+                    .all(|event| matches!(event, InputEvent::KeepEndedPane))
+            );
+        }
     }
 
     #[test]

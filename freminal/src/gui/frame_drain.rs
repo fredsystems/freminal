@@ -492,16 +492,15 @@ fn last_pane_ended(win: &PerWindowState) -> DeadPaneOutcome {
 }
 
 /// Keep the panes of `win` that wait to close, after the user declined to close
-/// the window: each is held open with its last output until the next key.
+/// the window: each is held open with its last output until the next key, as
+/// with `--hold`.
 pub(super) fn hold_ended_panes(win: &mut PerWindowState) {
     for tab in win.tabs.iter_mut() {
         let Ok(panes) = tab.pane_tree.iter_panes_mut() else {
             continue;
         };
         for pane in panes {
-            if pane.life == panes::PaneLife::CloseRequested {
-                pane.life = panes::PaneLife::Held;
-            }
+            pane.keep_if_ended();
         }
     }
 }

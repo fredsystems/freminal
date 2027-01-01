@@ -331,6 +331,13 @@ pub enum InputEvent {
     /// so every mode and screen is reset the way an in-band reset resets it.
     /// Nothing is written back to the child.
     ResetTerminal,
+    /// Keep the pane open although its program has ended and it was to close.
+    ///
+    /// Sent when the user declines to close the window along with its last
+    /// pane. The PTY thread shows how the program ended, as it does at once
+    /// for a pane started with `--hold`. It does so once: a pane that already
+    /// shows it, or whose program still runs, ignores this.
+    KeepEndedPane,
     /// The user changed the cursor shape/blink Settings while a pane was
     /// already running.
     ///
