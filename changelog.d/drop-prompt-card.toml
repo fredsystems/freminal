@@ -1,0 +1,7 @@
+kind = "changed"
+area = "ui"
+summary = "The prompt shown while files are held over a pane follows the theme and leaves the terminal visible behind it."
+details = """
+"Drop files here" is now on a solid card, and the terminal is only lightly dimmed. Before, it was white text over a dark
+overlay, whatever the theme.
+"""

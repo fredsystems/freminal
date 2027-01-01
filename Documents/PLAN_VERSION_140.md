@@ -5767,6 +5767,9 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **`R262.6` (maintainer) — the resize readout becomes a theme card**: theme fill, rounded, chrome font,
   fading as now. It closes `261.C5`. It must not become a toast: no placement, category, routing field or
   `push_positioned`. It is drawn during a drag, so its cost per frame is compared with what it replaces.
+- **`R262.7` (maintainer, 2027-01-01) — the live re-facing stays** (answers `Q262.1`). A drafted font
+  previews everywhere, the Settings window included. It already behaves that way, and the maintainer
+  likes it. Nothing changes.
 
 ### Task 262 breakdown (2026-12-31)
 
@@ -5798,6 +5801,52 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
   whose readout half 96.4 already fixed and whose `pty.rs` half is outside this task.
 - **Verified by:** contrast tests; the fade reaches zero; the shown size is still never under two columns; the
   readout's cost per frame against the box it replaces.
+- **Status: the overlay is done (2027-01-01); the readout waits on `Q262.2`.**
+- **Built:** `card_label` in `chrome_paint/card_label.rs` is the one painter. `drop_prompt.rs` uses it over
+  a scrim of the theme's background at 40%. The scrim, the card and its shadow stay inside the pane.
+- **Contrast of the text on the card:** at least 4.5:1 in all 27 themes, the same in both profiles. Lowest:
+  `solarized-light` 4.99, `everforest-light` 5.18, `solarized-dark` 5.61, `ayu-light` 5.99. Straight on a
+  scrim those first three would need 96, 94 and 93% opacity; a test holds that too.
+- **Damage:** nothing changes. Every frame with the readout on screen, and the one that removes it, is
+  already presented in full, so the card's shadow is covered. The overlay has a gap of its own (`262.C5`).
+
+**Open (`Q262.2`): the readout's card costs more than 2% over the box while the size stands still.** The
+new benchmark `size_readout_bench` times a whole frame that holds only the readout (an empty one is
+1.6 µs). Medians of five interleaved passes on a quiet machine, two for the last column:
+
+| Benchmark  | Old box | Card    | Change | Card without its shadow |
+| ---------- | ------- | ------- | ------ | ----------------------- |
+| `dragging` | 6.59 µs | 5.88 µs | -11%   | 5.52 µs                 |
+| `fading`   | 6.52 µs | 3.42 µs | -48%   | 2.89 µs                 |
+| `steady`   | 2.44 µs | 3.41 µs | +40%   | 2.80 µs                 |
+
+- `dragging` changes the size on every frame; `steady` repeats one size, as most frames of a slow drag do
+  and as the readout does while it lingers.
+- The rise is the shadow, the border and the accessibility node. Without all three the card costs what the
+  box did (2.47 µs), so no trimming that keeps them gets under 2%.
+- It is 1 µs of a 16.7 ms frame, 0.006%. **Recommendation: accept it as it is.**
+
+**Hand checks for 262.2.** Each line says what a failure looks like.
+
+1. _The prompt, in the gallery._ Run `cargo run -p freminal --example chrome_gallery` and scroll to "Prompt
+   shown while files are held over a pane". Step through `solarized-light`, `everforest-light`,
+   `solarized-dark` and your own theme, in Modern and in Retro. **Fails if** the words are hard to read over
+   either the black or the white half, if the small text under the scrim can no longer be made out, or if
+   any shadow or border shows outside the black and white area.
+2. _The prompt, in a pane._ **It cannot pass yet, and this is not new.** Under native Wayland the window
+   toolkit reports no file drags at all. Elsewhere `262.C5` and `262.C6` keep the prompt off the screen.
+   Repeat on macOS, or under X11 with `env -u WAYLAND_DISPLAY freminal`, once those are fixed: split the
+   tab, hold a file over one pane. **Fails if** the prompt is not centred in that pane, if it touches the
+   other pane, or if it stays after the file is dragged away.
+3. _The readout_ (once `Q262.2` is answered). Drag a window edge slowly, then quickly, over a screen full
+   of bright text. **Fails if** the numbers jump sideways as they change, lag behind the edge, or leave any
+   trace of the card or its shadow behind, above all below and to the right of it.
+4. _The fade._ Let go and watch: it holds for about 0.65 s, then fades for 0.25 s. **Fails if** it blinks
+   out instead of fading, if the text, border or shadow outlasts the card, or if a faint outline remains.
+5. _The smallest size._ Make the window as narrow as it goes. **Fails if** the readout ever shows 1 or 0
+   columns.
+6. _The styles._ Repeat 3 and 4 in Retro and in a light theme. **Fails if** the card is white on black in a
+   light theme, if Retro has round corners, or if Retro's text is not in the terminal's font.
 
 #### 262.3 — Picker rows in the chrome idiom
 
@@ -5926,7 +5975,31 @@ one full run.
 - **Verified by:** the case count before and after, and the time of the slowest part.
 - **Scheduled:** the first subtask on the restyle branch, before 262.2.
 
-**Open for the maintainer (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
+**`262.C5` — a file held over an idle pane shows nothing.** Found by 262.2. The prompt is painted, but no
+damage signal knows about it, so an idle window's frame is decided as `FrameDamage::None` and never
+presented. Taking the file away has the same gap. It is older than 262.2.
+
+- **Impact:** the prompt appears only if something else repaints the window, and can then stay behind. With
+  a blinking cursor only the cursor's cells are presented.
+- **Confirmed:** in the frame-damage tests' harness: pointer over the pane, a hovered file, idle window,
+  result `None`.
+- **Fix:** a signal that files are held over the window, in `app_impl.rs`, set while they are and on the
+  frame after. Classification: `BOUNDABLE-WITH-WORK` (the pane's rectangle); a full present is enough here.
+- **Verified by:** that test, turned round, for the first frame, a later one and the one after the file goes.
+- **Scheduled:** this task, before 262.8. It needs leave to change `app_impl.rs`.
+
+**`262.C6` — a drag from another program may never count as over the pane.** Found by 262.2, by reading the
+code and not reproduced. `handle_file_drop` asks for the pointer's position, and winit 0.30 sends none
+during a file drag; egui forgets the last one when the pointer leaves the window.
+
+- **Impact:** the prompt would not appear, and a dropped file could be ignored, unless a pointer position
+  arrives in the same frame as the drop.
+- **Fix:** reproduce it first, on X11 and macOS. If it holds, decide which pane gets the files without a
+  position; the focused pane is the candidate. That is a change of behaviour and needs a ruling.
+- **Verified by:** a real drag from a file manager on each platform that reports one.
+- **Scheduled:** this task, with `262.C5`, which it would otherwise hide.
+
+**Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
 does the menus and tabs of the terminal windows. In Modern only the sample and the window's few
 monospace fields change. **As built, the whole window follows.** Recommendation: keep it. The

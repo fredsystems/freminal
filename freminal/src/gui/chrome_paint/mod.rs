@@ -18,7 +18,9 @@
 //! dividers and group line are in `tab_geometry`.
 
 pub(in crate::gui) mod badge;
+pub(in crate::gui) mod card_label;
 pub(in crate::gui) mod close_button;
+pub(in crate::gui) mod drop_prompt;
 pub(in crate::gui) mod pane_border;
 pub(in crate::gui) mod pane_title_bar;
 pub(in crate::gui) mod row;

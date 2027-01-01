@@ -28,7 +28,7 @@
 //! `Documents/DESIGN_DECISIONS.md`, "UI Chrome Styling and Bundled Assets".
 
 use freminal::gui::chrome_preview::{
-    GalleryTabState, gallery_chip, gallery_group, gallery_list, gallery_tab,
+    GalleryTabState, gallery_chip, gallery_drop_prompt, gallery_group, gallery_list, gallery_tab,
 };
 use freminal::gui::chrome_style::build_visuals;
 use freminal_common::gui_theme::{GuiTheme, StyleProfile};
@@ -262,6 +262,10 @@ impl ChromeGallery {
                 ui.add_space(6.0);
                 ui.label("Card with a list (hover and click the rows; the fourth is disabled)");
                 let _ = gallery_list(ui, profile, &mut self.selected_row);
+
+                ui.add_space(6.0);
+                ui.label("Prompt shown while files are held over a pane");
+                let _ = gallery_drop_prompt(ui);
 
                 ui.add_space(6.0);
                 ui.label("Bordered panel (corner radius + stroke)");
