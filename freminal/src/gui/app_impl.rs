@@ -2645,8 +2645,11 @@ impl FreminalGui {
                 // the deferred key-action dispatch) run later in `update()`,
                 // after this point, so nothing has been requested yet this
                 // frame. Any request already pending from a previous frame
-                // simply survives on `win` and is drained on the next one —
-                // moot here anyway, since this window is closing.
+                // simply survives on `win` and is drained on the next one.
+                //
+                // Nothing is drawn, which is only right because the next frame
+                // is not sent here again if the close is refused: the refusal's
+                // prompt is then drawn (see `last_pane_ended`).
                 self.windows.insert(window_id, win);
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 self.wake_toast_displays(handle);

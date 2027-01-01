@@ -41,6 +41,7 @@ use std::collections::VecDeque;
 
 use freminal_common::buffer_states::consent::{ConsentId, ConsentNotAsked};
 
+use crate::gui::close_guard::CloseScope;
 use crate::gui::panes::PaneId;
 
 pub(in crate::gui) use broadcast::BroadcastPrompt;
@@ -461,6 +462,30 @@ impl ConsentQueue {
         });
     }
 
+    /// Whether a question about closing the whole window waits for an answer.
+    pub(in crate::gui) fn has_window_close(&self) -> bool {
+        self.entries.iter().any(|entry| match &entry.request {
+            ConsentRequest::Close(prompt) => prompt.scope.closes_window(),
+            ConsentRequest::Broadcast(_)
+            | ConsentRequest::Paste(_)
+            | ConsentRequest::Protocol(_) => false,
+        })
+    }
+
+    /// Drop the question whether to close the window despite its running
+    /// commands, unanswered, because none of them runs any more.
+    ///
+    /// The question about unsaved settings stays: it does not depend on what
+    /// the panes do.
+    pub(in crate::gui) fn withdraw_window_close_over_commands(&mut self) {
+        self.entries.retain(|entry| match &entry.request {
+            ConsentRequest::Close(prompt) => prompt.scope != CloseScope::Window,
+            ConsentRequest::Broadcast(_)
+            | ConsentRequest::Paste(_)
+            | ConsentRequest::Protocol(_) => true,
+        });
+    }
+
     /// Ask for confirmation before pasting a flagged payload.
     ///
     /// The paste prompt has one slot, like the others. A `Safe` analysis never
@@ -768,7 +793,6 @@ pub(in crate::gui) fn headless_frame_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::close_guard::CloseScope;
     use crate::gui::tabs::TabId;
     use crate::gui::test_support::tap;
     use freminal_common::buffer_states::consent::ConsentAnswer;
@@ -1028,6 +1052,37 @@ mod tests {
             ConsentOutcome::Confirmed(ConsentRequest::Close(close_prompt(CloseScope::Window)))
         );
         assert!(!queue.is_open());
+    }
+
+    #[test]
+    fn only_a_question_about_the_window_counts_as_a_window_close() {
+        for (scope, expected) in [
+            (CloseScope::Window, true),
+            (CloseScope::WindowUnsavedSettings, true),
+            (CloseScope::Pane(PaneId::first()), false),
+            (CloseScope::Tab(TabId::first()), false),
+        ] {
+            let mut queue = ConsentQueue::default();
+            assert!(!queue.has_window_close(), "nothing is asked yet");
+            queue.open_broadcast(prompt(1));
+            queue.open_close(close_prompt(scope.clone()));
+            assert_eq!(queue.has_window_close(), expected, "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_question_about_running_commands_is_withdrawn() {
+        for (scope, expected) in [
+            (CloseScope::Window, 1),
+            (CloseScope::WindowUnsavedSettings, 2),
+            (CloseScope::Pane(PaneId::first()), 2),
+        ] {
+            let mut queue = ConsentQueue::default();
+            queue.open_broadcast(prompt(1));
+            queue.open_close(close_prompt(scope.clone()));
+            queue.withdraw_window_close_over_commands();
+            assert_eq!(queue.entries.len(), expected, "{scope:?}");
+        }
     }
 
     #[test]

@@ -99,6 +99,23 @@ impl Pane {
         self.life.gate_input()
     }
 
+    /// Keep this pane open after its child ended, showing the last output.
+    ///
+    /// The next input aimed at the pane closes it ([`PaneLife::gate_input`]).
+    pub const fn hold_open(&mut self) {
+        self.life = PaneLife::Held;
+        self.forget_child_pid();
+    }
+
+    /// Forget the pid of a child that has been reaped.
+    ///
+    /// The pid may be reused by an unrelated process, so nothing may read
+    /// `/proc/<pid>/cwd` for it: new tabs, splits and layout saves start from
+    /// the working directory the pane last reported instead.
+    const fn forget_child_pid(&mut self) {
+        self.child_pid = None;
+    }
+
     /// Poll this pane's death channel once and decide whether the pane closes.
     ///
     /// [`PaneDeath::Closed`] closes it.  [`PaneDeath::Held`] marks it held and
@@ -118,11 +135,7 @@ impl Pane {
                 if self.life == PaneLife::Running {
                     self.life = PaneLife::Held;
                 }
-                // The child has been reaped, so its pid may be reused by an
-                // unrelated process; nothing may read `/proc/<pid>/cwd` for it
-                // (new tabs, splits and layout saves start from the working
-                // directory the pane last reported instead).
-                self.child_pid = None;
+                self.forget_child_pid();
             }
             Err(_) => {}
         }
