@@ -75,15 +75,6 @@ pub(in crate::gui) enum WindowCloseGuard {
     Vetoed,
 }
 
-/// Whether closing a window would lose edits its Settings window holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UnsavedSettings {
-    /// It owns a Settings window with unsaved edits.
-    Present,
-    /// It owns none, or there is nothing unsaved in it.
-    Absent,
-}
-
 /// The label used when no better command name is available.
 const UNKNOWN_COMMAND: &str = "<unknown command>";
 
@@ -419,44 +410,37 @@ impl super::FreminalGui {
         self.gather_running_for_window(win)
     }
 
-    /// Whether closing window `window_id` would lose unsaved settings.
-    fn owns_unsaved_settings(&self, window_id: freminal_windowing::WindowId) -> UnsavedSettings {
-        if self.settings_owner == Some(window_id) && self.settings_modal.has_unsaved_changes() {
-            UnsavedSettings::Present
-        } else {
-            UnsavedSettings::Absent
-        }
-    }
-
     /// Withdraw the question about losing unsaved settings from `win`, the
-    /// window `window_id`, once there is nothing left to lose: the edit was
-    /// saved or dropped in the Settings window while the question waited.
+    /// window `window_id`, once it has no Settings window any more: the edit
+    /// was saved or dropped there while the question waited.
     ///
     /// Left in place it would say something false, keep a window whose last
     /// program ended from closing, and, confirmed later, discard an edit made
     /// since from another window.
-    pub(in crate::gui) fn withdraw_settled_settings_question(
+    ///
+    /// Settings being open with nothing unsaved is not enough. A value dragged
+    /// past the saved one matches it for a moment, and closing the window then
+    /// would take Settings away under the user's hand.
+    fn withdraw_settled_settings_question(
         &self,
         window_id: freminal_windowing::WindowId,
         win: &mut super::window::PerWindowState,
     ) {
-        if self.owns_unsaved_settings(window_id) == UnsavedSettings::Absent {
+        if self.settings_owner != Some(window_id) || !self.settings_modal.is_open {
             win.consent.withdraw_unsaved_settings_close();
         }
     }
 
-    /// The window that still asks about unsaved settings although there are
-    /// none left. It learns that only in a pass of its own, so the Settings
-    /// window wakes it.
-    pub(in crate::gui) fn window_asking_about_settled_settings(
-        &self,
-    ) -> Option<freminal_windowing::WindowId> {
-        let owner = self.settings_owner?;
-        let asks = self
-            .windows
-            .get(&owner)
-            .is_some_and(|win| win.consent.has_unsaved_settings_close());
-        (asks && self.owns_unsaved_settings(owner) == UnsavedSettings::Absent).then_some(owner)
+    /// Close the dead panes of `win`, the window `window_id`, and say whether
+    /// the window must close too. Every pass over a window goes through here,
+    /// so a close question whose reason has gone never outlives it.
+    pub(in crate::gui) fn close_ended_panes(
+        &mut self,
+        window_id: freminal_windowing::WindowId,
+        win: &mut super::window::PerWindowState,
+    ) -> super::frame_drain::DeadPaneOutcome {
+        self.withdraw_settled_settings_question(window_id, win);
+        super::app_impl::close_dead_panes_and_record_visibility(win, &mut self.restored_session)
     }
 
     /// Run the close-on-running-command guard for closing window `window_id`.
@@ -1138,19 +1122,32 @@ mod last_pane_tests {
     }
 
     #[test]
-    fn settling_the_edit_closes_the_window_whose_shell_has_ended() {
+    fn closing_settings_closes_the_window_whose_shell_has_ended() {
         let (mut gui, _pane) = refused_for_settings();
         assert_eq!(pass(&mut gui), Pass::Drawn);
-        assert_eq!(gui.window_asking_about_settled_settings(), None);
 
         gui.settings_modal.is_open = false;
-        assert_eq!(
-            gui.window_asking_about_settled_settings(),
-            Some(window()),
-            "the Settings window wakes it"
+        let sink = RecordingSink::default();
+        gui.end_settings_session(&sink, None);
+        assert!(
+            sink.requests().contains(&window()),
+            "the window learns of it in a pass of its own, so it is woken"
         );
 
         assert_eq!(pass(&mut gui), Pass::Closed);
+    }
+
+    #[test]
+    fn a_draft_that_matches_the_saved_config_for_a_moment_closes_nothing() {
+        let (mut gui, _pane) = refused_for_settings();
+        let config = gui.config.clone();
+        gui.settings_modal.open(&config, Vec::new());
+        assert!(gui.settings_modal.is_open, "setup");
+        assert!(!gui.settings_modal.has_unsaved_changes(), "setup");
+
+        assert_eq!(pass(&mut gui), Pass::Drawn);
+
+        assert!(gui.windows[&window()].consent.has_window_close());
     }
 
     #[test]

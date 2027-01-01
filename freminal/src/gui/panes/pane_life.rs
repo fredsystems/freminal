@@ -107,8 +107,8 @@ impl Pane {
     /// Poll this pane's death channel once and decide whether the pane closes.
     ///
     /// [`PaneDeath::Closed`] closes it.  [`PaneDeath::Held`] marks it held and
-    /// keeps it, unless the user already asked to close it.  Either is recorded in [`Pane::ended`].  A pane marked
-    /// [`PaneLife::CloseRequested`] closes.
+    /// keeps it, unless the user already asked to close it.  Either is recorded
+    /// in [`Pane::ended`].  A pane marked [`PaneLife::CloseRequested`] closes.
     ///
     /// The child has been reaped either way, so its pid may be reused by an
     /// unrelated process and is forgotten: nothing may read `/proc/<pid>/cwd`

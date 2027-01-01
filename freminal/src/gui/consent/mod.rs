@@ -486,14 +486,6 @@ impl ConsentQueue {
         })
     }
 
-    /// Whether the question about closing a window that would lose unsaved
-    /// settings waits for an answer.
-    pub(in crate::gui) fn has_unsaved_settings_close(&self) -> bool {
-        self.entries
-            .iter()
-            .any(ConsentEntry::is_unsaved_settings_close)
-    }
-
     /// Drop the question about closing a window that would lose unsaved
     /// settings, unanswered.
     pub(in crate::gui) fn withdraw_unsaved_settings_close(&mut self) {
@@ -1160,10 +1152,10 @@ mod tests {
         queue.open_close(close_prompt(CloseScope::WindowUnsavedSettings));
 
         queue.retain_running_in_close(|_| false);
-        assert!(queue.has_unsaved_settings_close());
+        assert!(queue.has_window_close());
 
         queue.withdraw_unsaved_settings_close();
-        assert!(!queue.has_unsaved_settings_close());
+        assert!(!queue.has_window_close());
         assert_eq!(queue.entries.len(), 1, "the other prompt stays");
 
         queue.open_close(close_prompt(CloseScope::Window));
