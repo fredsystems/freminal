@@ -42,10 +42,20 @@ fn palettes() -> &'static [&'static ThemePalette] {
     themes::all_themes()
 }
 
-/// The width the controls are laid out in, in points: what their widgets need.
-const CONTROLS_WIDTH: f32 = 275.0;
+/// The least room a control's value and label are given beside its slider, in
+/// points. Where they need more, as in Retro, the column is as wide as they are.
+const CONTROL_LABELS_WIDTH: f32 = 175.0;
 
-/// Room enough for the widest tab or chip the preview draws, in points.
+/// How long the controls' sliders are in a window with `room` points of width.
+/// egui gives a slider one length whatever room there is, and the sliders are
+/// what makes the control column as wide as it is.
+fn control_slider_length(room: f32) -> f32 {
+    egui::remap_clamp(room, 600.0..=1000.0, 50.0..=100.0)
+}
+
+/// Room enough for the widest tab or chip the preview draws at either profile's
+/// own geometry, in points. Larger spacing and padding can need a little more,
+/// and then the preview scrolls sideways.
 const PILL_ROOM: f32 = 150.0;
 
 /// Start a new line of a wrapped row unless it has room for another tab or
@@ -104,22 +114,26 @@ impl ChromeGallery {
         });
     }
 
-    /// Draw both columns side by side, and return where each one is.
+    /// Draw both columns side by side. Returns where the controls are, where the
+    /// preview is, and the part of the window that shows them.
     ///
-    /// The preview has the room the controls leave, and follows the window. What
+    /// Both follow the window: the controls a little, by their sliders, and the
+    /// preview by all the room they leave. What
     /// does not fit scrolls, with bars that always show: egui's own are
     /// invisible until the pointer is over the area, so that nothing tells of
     /// what is out of view.
-    fn columns(&mut self, ui: &mut egui::Ui) -> [egui::Rect; 2] {
+    fn columns(&mut self, ui: &mut egui::Ui) -> [egui::Rect; 3] {
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         let room = ui.available_width() - ui.spacing().scroll.allocated_width();
-        egui::ScrollArea::both()
+        let scrolled = egui::ScrollArea::both()
             .auto_shrink(false)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     let controls = ui.vertical(|ui| {
-                        ui.set_width(CONTROLS_WIDTH);
+                        let slider = control_slider_length(room);
+                        ui.spacing_mut().slider_width = slider;
+                        ui.set_width(CONTROL_LABELS_WIDTH + slider);
                         self.controls(ui);
                     });
                     let taken = controls.response.rect.width() + ui.spacing().item_spacing.x;
@@ -130,8 +144,9 @@ impl ChromeGallery {
                     [controls.response.rect, preview.response.rect]
                 })
                 .inner
-            })
-            .inner
+            });
+        let [controls, preview] = scrolled.inner;
+        [controls, preview, scrolled.inner_rect]
     }
 
     /// Draw the control column (left): profile, geometry, palette, mode.
@@ -430,25 +445,42 @@ fn main() -> Result<(), freminal_windowing::Error> {
 mod tests {
     use super::{ChromeGallery, StyleProfile};
 
-    /// A text of every sample in the preview, and of the controls.
-    const SAMPLES: [&str; 17] = [
-        "Controls",
-        "corner_radius",
-        "bg_opacity",
-        "Default",
-        "Apply",
-        "Right-click me",
-        "Active tab",
-        "Hovered tab",
-        "Inactive tab",
-        "Bell tab",
-        "Group",
-        "Collapsed",
-        "128",
-        "Work",
-        "Ctrl+Shift+T",
-        "Drop files here",
-        "Notification text",
+    /// The texts of every sample in the preview and of some of the controls,
+    /// with how often each is painted. The list's longest row is here by its key
+    /// binding, since its label is meant to be cut short.
+    const SAMPLES: [(&str, usize); 32] = [
+        ("Controls", 1),
+        ("corner_radius", 1),
+        ("bg_opacity", 1),
+        ("Default", 1),
+        ("Cancel", 1),
+        ("Apply", 1),
+        ("Option 1", 1),
+        ("value", 1),
+        ("Right-click me", 1),
+        ("Active tab", 2),
+        ("Hovered tab", 1),
+        ("Inactive tab", 2),
+        ("Bell tab", 1),
+        ("Group", 1),
+        ("Collapsed", 3),
+        ("3", 1),
+        ("12", 1),
+        ("128", 1),
+        ("Work", 1),
+        ("New tab", 1),
+        ("Ctrl+Shift+T", 1),
+        ("Split pane to the right", 1),
+        ("Ctrl+Shift+E", 1),
+        ("Rename tab", 1),
+        ("Reopen the last closed tab", 1),
+        ("Ctrl+Shift+Z", 1),
+        ("Ctrl+Alt+Shift+L", 1),
+        ("Drop files here", 1),
+        ("Panel content sits inside a stroked, rounded frame.", 1),
+        ("Notification text", 1),
+        ("x", 1),
+        ("the quick brown fox", 1),
     ];
 
     /// One text as it was painted.
@@ -474,13 +506,13 @@ mod tests {
 
     /// Where the columns are in a window `width` points wide and tall enough
     /// for everything, and every text painted, once the layout has settled.
-    fn draw(profile: StyleProfile, width: f32) -> ([egui::Rect; 2], Vec<Painted>) {
+    fn draw(profile: StyleProfile, width: f32) -> ([egui::Rect; 3], Vec<Painted>) {
         let mut gallery = ChromeGallery {
             draft: profile.defaults(),
             ..ChromeGallery::default()
         };
         let ctx = egui::Context::default();
-        let mut drawn = ([egui::Rect::NOTHING; 2], Vec::new());
+        let mut drawn = ([egui::Rect::NOTHING; 3], Vec::new());
         for _ in 0..3 {
             gallery.restyle(&ctx);
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1600.0));
@@ -488,9 +520,9 @@ mod tests {
                 screen_rect: Some(window),
                 ..Default::default()
             };
-            let mut columns = [egui::Rect::NOTHING; 2];
+            let mut layout = [egui::Rect::NOTHING; 3];
             let output = ctx.run_ui(raw, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| columns = gallery.columns(ui));
+                egui::CentralPanel::default().show(ui, |ui| layout = gallery.columns(ui));
             });
             let mut painted = Vec::new();
             for clipped in &output.shapes {
@@ -501,24 +533,30 @@ mod tests {
                 );
             }
             output.drop_without_applying_deltas();
-            drawn = (columns, painted);
+            drawn = (layout, painted);
         }
         drawn
     }
 
     /// What is wrong with the gallery in a window `width` points wide: samples
-    /// that are not wholly visible without scrolling sideways, and columns that
-    /// overlap.
+    /// missing or not wholly in view without scrolling sideways, a preview wider
+    /// than the view, and columns that overlap.
     fn faults(profile: StyleProfile, width: f32) -> Vec<String> {
-        let ([controls, preview], painted) = draw(profile, width);
+        let ([controls, preview, visible], painted) = draw(profile, width);
         let mut faults = Vec::new();
         if controls.right() > preview.left() {
             faults.push(format!("{controls:?} overlaps {preview:?}"));
         }
-        for sample in SAMPLES {
-            let mut found = painted.iter().filter(|p| p.text == sample).peekable();
-            if found.peek().is_none() {
-                faults.push(format!("{sample:?} is not painted"));
+        if preview.right() > visible.right() + 0.5 {
+            faults.push(format!("{preview:?} is cut by {visible:?}"));
+        }
+        for (sample, times) in SAMPLES {
+            let found: Vec<_> = painted.iter().filter(|p| p.text == sample).collect();
+            if found.len() != times {
+                faults.push(format!(
+                    "{sample:?} is painted {} times, not {times}",
+                    found.len()
+                ));
             }
             for p in found {
                 if p.cut_short || !p.clip.expand(0.5).contains_rect(p.bounds) {
@@ -534,6 +572,9 @@ mod tests {
 
     /// From 800 points up, every sample can be seen whole without scrolling
     /// sideways. Narrower windows may lose some: nothing is promised there.
+    ///
+    /// This knows where things are, not how they look. A sample painted over, or
+    /// in the colour of what is behind it, passes; only a person sees that.
     #[test]
     fn every_sample_is_visible_in_a_window_of_ordinary_width() {
         for profile in [StyleProfile::Modern, StyleProfile::Retro] {

@@ -5852,9 +5852,9 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 
 1. _The prompt, in the gallery._ Run `cargo run -p freminal --example chrome_gallery`.
    - Drag the window between its opening width and about 800, from either edge. **Fails if** any sample is
-     cut off or missing at the right, if the preview covers the controls, or if no scroll bar shows
+     cut off, missing, covered or unreadable, if the preview covers the controls, or if no scroll bar shows
      (`262.C7`). Much narrower than that, losing content is accepted.
-   - Scroll to "Prompt shown while files are held over a pane". Step through `solarized-light`,
+   - Scroll down to "Prompt shown while files are held over a pane". **Fails if** it cannot be reached. Step through `solarized-light`,
      `everforest-light`, `solarized-dark` and your own theme, in Modern and in Retro. **Fails if** the words
      are hard to read over either the black or the white half, if the small text under the scrim can no
      longer be made out, or if any shadow or border shows outside the black and white area.
@@ -6039,35 +6039,43 @@ check of 262.2, in the `chrome_gallery` example. It is as old as the gallery; no
   The overlap went, but nothing shrank in a window narrower than about 1000, so the right side slid out of
   it. It could be scrolled to, but egui's scroll bars are invisible until the pointer is over the area. Its
   test checked where the columns were, not what could be seen in them, so the maintainer found it.
-- **Second fix (`R262.11`):** the controls take the 275 points their widgets need; the preview follows the
-  window; tabs and chips start a new line when the next one may not fit; the scroll bars always show.
+- **Second fix (`R262.11`):** the controls took 275 points, or the 293 their widgets need in Retro; the
+  preview follows the window; tabs and chips start a new line when the next one may not fit; the scroll bars always show.
 - **Why 150 points are kept free, and plain wrapping is not enough:** egui only learns a tab's or chip's width
   after drawing it, so a plain wrapped row squeezed the `Group` chip into what was left of the line instead of
   moving it to the next one. The row therefore ends itself when less than 150 points are left, which is room
   for the widest tab or chip the gallery draws. Do not replace this with plain wrapping.
 - **Measured, the width from which a sample is whole without scrolling sideways:**
 
-| Sample                      | Style  | Original layout | First fix | Second fix |
-| --------------------------- | ------ | --------------- | --------- | ---------- |
-| `Ctrl+Shift+T` in the list  | Modern | 990             | 980       | 570        |
-| `Ctrl+Shift+T` in the list  | Retro  | 1130            | 980       | 645        |
-| `Group` chip in the tab row | Modern | 1090            | 900       | under 570  |
-| `Group` chip in the tab row | Retro  | 1260            | 970       | under 645  |
+| Sample                      | Style  | Original layout | First fix | Second fix | Now       |
+| --------------------------- | ------ | --------------- | --------- | ---------- | --------- |
+| `Ctrl+Shift+T` in the list  | Modern | 990             | 980       | 570        | 520       |
+| `Ctrl+Shift+T` in the list  | Retro  | 1130            | 980       | 645        | 595       |
+| `Group` chip in the tab row | Modern | 1140            | 900       | under 570  | 315       |
+| `Group` chip in the tab row | Retro  | 1270            | 970       | under 645  | 335       |
 
+- **Everything at once** is whole from 555 in Modern and 630 in Retro (602 and 677 after the second fix). The label of a disabled row in the list
+  is the first thing to be cut short below that.
 - **Verified by:** a test in the example, which the suite runs: in both styles, at each 50 points from 800 to
-  1400, a text of every sample is painted, whole, and inside what the window shows, and the columns do not
-  overlap. Both earlier layouts fail it. Narrower windows are promised nothing (maintainer). That the scroll
-  bars show is not tested.
+  1400, every sample's texts are painted as often as they should be, whole, and in view; the preview is no
+  wider than the view; the columns do not overlap. Both earlier layouts fail it. Narrower windows are
+  promised nothing (maintainer).
+- **What the test cannot see, left to hand check 1:** whether the scroll bars show and the gallery scrolls
+  down, and how things look: a sample painted over, or in the colour of what is behind it, passes.
+- **At the largest spacing and padding** the sliders allow, the preview can be a few points too wide. Accepted.
 - **Not the product's widgets:** the tab bar's group chip is whole down to 310 and the Keybindings tab's
   shortcuts down to 370.
-- **The control column keeps its width while the preview gives way, and loses nothing by it.** The maintainer
-  accepted the preview and asked about this. Measured from 1100 points down to 200: every control is whole and
-  clear of the preview until the window is about as narrow as the column itself. The first thing cut is the
-  end of the `menu_corner_radius` label, at 300 in Modern and 315 in Retro, and it can be scrolled to.
-- **Why it does not shrink:** the sliders set the width, and egui gives a slider a fixed length (100 points),
+- **The control column kept its width while the preview gave way, and lost nothing by it.** The maintainer
+  accepted the preview and asked about this. Measured from 1100 points down to 200: every control was whole
+  and clear of the preview until the window was about as narrow as the column itself, at 300 in Modern and
+  315 in Retro, and what was cut then could be scrolled to.
+- **Why it did not shrink:** the sliders set the width, and egui gives a slider a fixed length (100 points),
   whatever room there is. Laid out in 150 points the column stayed 275 wide in Modern and 293 in Retro.
-  Letting widgets fill the column would change nothing; only a shorter `slider_width` narrows it (50 points
-  of slider gave 50 points of column). Not done: it is a matter of taste, and waits for a ruling.
+  Letting widgets fill the column changes nothing.
+- **Third fix (maintainer asked twice, taste only):** the sliders are given their length from the window's
+  width, 100 points down to 50. The column goes from 275 to 225 in Modern and from 293 to 243 in Retro as the
+  window goes from about 1020 to 620, and the preview has the room it gives up ("Now" in the table). No test
+  asserts that the column shrinks.
 - **Status: fixed in this task.**
 
 **`262.C8` — a focused pane's steady cursor still counts as blinking.** Found while testing `262.C5`:

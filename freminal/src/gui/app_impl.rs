@@ -8194,9 +8194,10 @@ mod popup_and_geometry_damage_tests {
         let gone = next(&[]);
         assert_nothing_presented(&next(&[]), "after the file");
 
-        // Damage counts its y from the window's bottom edge.
-        let over = frame.layout[0].1;
-        let height = live.ctx.content_rect().height();
+        // Damage is in pixels, and counts its y from the window's bottom edge.
+        let scale = live.ctx.pixels_per_point();
+        let over = frame.layout[0].1 * scale;
+        let height = live.ctx.content_rect().height() * scale;
         let pane =
             egui::Rect::from_min_size(egui::pos2(over.left(), height - over.bottom()), over.size());
         for (what, damage) in [("came", came), ("went", gone)] {
