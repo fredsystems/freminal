@@ -73,7 +73,8 @@ const fn title(scope: &CloseScope) -> &'static str {
 /// guard has nothing to list, just the unsaved-edits warning.
 fn banner(scope: &CloseScope, running_count: usize) -> String {
     if matches!(scope, CloseScope::WindowUnsavedSettings) {
-        return "Settings has unsaved changes. Closing this window will discard them.".to_owned();
+        return "Closing this window also closes Settings and discards any unsaved changes."
+            .to_owned();
     }
     let running = format!(
         "{running_count} pane{} {} a running command. Close anyway?",
@@ -194,7 +195,7 @@ mod tests {
     fn banner_unsaved_settings_ignores_running_count() {
         assert_eq!(
             banner(&CloseScope::WindowUnsavedSettings, 0),
-            "Settings has unsaved changes. Closing this window will discard them."
+            "Closing this window also closes Settings and discards any unsaved changes."
         );
     }
 

@@ -22,6 +22,10 @@
 //! began executing. A block that only saw `OSC 133 A` (the prompt was drawn
 //! but nothing was run, then Ctrl-C) is *not* counted as running, which
 //! avoids spurious "command running" prompts on an idle prompt.
+//!
+//! A pane whose program has ended runs nothing, whatever its last block says: a
+//! shell that ends from inside a command (`exit`, `exec`, a kill) never reports
+//! that command as finished, so the block stays `Running` for good.
 
 use std::time::{Duration, SystemTime};
 
@@ -99,6 +103,34 @@ fn running_elapsed(blocks: &[CommandBlock], now: SystemTime) -> Option<Duration>
     now.duration_since(anchor).ok()
 }
 
+/// What closing a pane would interrupt, as far as its markers tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaneCommand {
+    /// Nothing: the shell waits at a prompt, or the pane's program has ended.
+    Nothing,
+    /// A command that is executing.
+    Running,
+    /// The program has never sent an OSC 133 prompt marker, so nobody can tell.
+    Unknown,
+}
+
+/// What closing `pane` would interrupt.
+///
+/// Reads the pane's latest snapshot via `ArcSwap` (lock-free).
+fn pane_command(pane: &Pane) -> PaneCommand {
+    if pane.ended.is_some() {
+        return PaneCommand::Nothing;
+    }
+    let snap = pane.arc_swap.load();
+    if blocks_have_running_command(&snap.command_blocks) {
+        PaneCommand::Running
+    } else if blocks_are_unknown(&snap.command_blocks) {
+        PaneCommand::Unknown
+    } else {
+        PaneCommand::Nothing
+    }
+}
+
 /// Build a [`RunningCommandInfo`] for `pane` if it has a running command.
 ///
 /// Reads the pane's latest snapshot via `ArcSwap` (lock-free). Returns `None`
@@ -108,8 +140,7 @@ pub(in crate::gui) fn pane_running_command(
     tab_id: TabId,
     tab_name: &str,
 ) -> Option<RunningCommandInfo> {
-    let snap = pane.arc_swap.load();
-    if !blocks_have_running_command(&snap.command_blocks) {
+    if pane_command(pane) != PaneCommand::Running {
         return None;
     }
 
@@ -124,14 +155,14 @@ pub(in crate::gui) fn pane_running_command(
         tab_id,
         tab_name: tab_name.to_owned(),
         command,
-        elapsed: running_elapsed(&snap.command_blocks, SystemTime::now()),
+        elapsed: running_elapsed(&pane.arc_swap.load().command_blocks, SystemTime::now()),
     })
 }
 
-/// Returns `true` if `pane` has never received an OSC 133 prompt marker (its
-/// command status is unknown). Used when `[close_guard] unknown_blocks = true`.
+/// Returns `true` if `pane`'s program runs and has never sent an OSC 133 prompt
+/// marker (its command status is unknown). Used when `[close_guard] unknown_blocks = true`.
 pub(in crate::gui) fn pane_is_unknown(pane: &Pane) -> bool {
-    blocks_are_unknown(&pane.arc_swap.load().command_blocks)
+    pane_command(pane) == PaneCommand::Unknown
 }
 
 /// Collect the running (and optionally unknown) commands across `panes`, all
@@ -194,6 +225,16 @@ pub(in crate::gui) enum CloseScope {
     /// unsaved config edits rather than a running foreground command, and
     /// resolving it also tears down the settings OS window.
     WindowUnsavedSettings,
+}
+
+impl CloseScope {
+    /// Whether confirming a prompt of this scope closes the window itself.
+    pub(in crate::gui) const fn closes_window(&self) -> bool {
+        match self {
+            Self::Window | Self::WindowUnsavedSettings => true,
+            Self::Pane(_) | Self::Tab(_) | Self::Group { .. } => false,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -369,6 +410,39 @@ impl super::FreminalGui {
         self.gather_running_for_window(win)
     }
 
+    /// Withdraw the question about losing unsaved settings from `win`, the
+    /// window `window_id`, once it has no Settings window any more: the edit
+    /// was saved or dropped there while the question waited.
+    ///
+    /// Left in place it would say something false, keep a window whose last
+    /// program ended from closing, and, confirmed later, discard an edit made
+    /// since from another window.
+    ///
+    /// Settings being open with nothing unsaved is not enough. A value dragged
+    /// past the saved one matches it for a moment, and closing the window then
+    /// would take Settings away under the user's hand.
+    fn withdraw_settled_settings_question(
+        &self,
+        window_id: freminal_windowing::WindowId,
+        win: &mut super::window::PerWindowState,
+    ) {
+        if self.settings_owner != Some(window_id) || !self.settings_modal.is_open {
+            win.consent.withdraw_unsaved_settings_close();
+        }
+    }
+
+    /// Close the dead panes of `win`, the window `window_id`, and say whether
+    /// the window must close too. Every pass over a window goes through here,
+    /// so a close question whose reason has gone never outlives it.
+    pub(in crate::gui) fn close_ended_panes(
+        &mut self,
+        window_id: freminal_windowing::WindowId,
+        win: &mut super::window::PerWindowState,
+    ) -> super::frame_drain::DeadPaneOutcome {
+        self.withdraw_settled_settings_question(window_id, win);
+        super::app_impl::close_dead_panes_and_record_visibility(win, &mut self.restored_session)
+    }
+
     /// Run the close-on-running-command guard for closing window `window_id`.
     ///
     /// A window the user already confirmed a force close for proceeds, and
@@ -389,6 +463,16 @@ impl super::FreminalGui {
         }
         if origin == WindowCloseOrigin::QuitAll && !self.config.close_guard.guard_app_quit {
             return WindowCloseGuard::Proceed;
+        }
+        // A program may have ended since the window's last pass, and an ended
+        // one is no reason to refuse.
+        if let Some(win) = self.windows.get_mut(&window_id) {
+            for tab in win.tabs.iter_mut() {
+                for pane in tab.pane_tree.iter_panes_mut().into_iter().flatten() {
+                    // The window's next pass closes the pane, if it has one.
+                    let _ = pane.poll_exit();
+                }
+            }
         }
         let Some(win) = self.windows.get(&window_id) else {
             return WindowCloseGuard::Proceed;
@@ -765,5 +849,360 @@ mod tests {
             Some(CloseScope::Window),
             "the confirmation prompt is queued"
         );
+    }
+}
+
+#[cfg(test)]
+mod last_pane_tests {
+    //! Closing a window whose last program has ended, and refusing to: every
+    //! test takes the two steps the app takes, a pass that polls the panes and,
+    //! when it asks for the window to close, the close request it leads to.
+
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use crossbeam_channel::Sender;
+    use freminal_common::buffer_states::ftcs::MarkerKey;
+    use freminal_common::buffer_states::row_number::RowNumber;
+    use freminal_common::config::Config;
+    use freminal_notify::PlainSink;
+    use freminal_windowing::WindowId;
+
+    use super::*;
+    use crate::gui::FreminalGui;
+    use crate::gui::consent::{ConsentOutcome, ConsentRequest, headless_frame};
+    use crate::gui::pane_exit::{ChildInput, PaneDeath};
+    use crate::gui::panes::{PaneInputGate, PaneLife};
+    use crate::gui::test_support::{RecordingSink, gui_with_windows, pane_mut};
+
+    /// What a pane's markers say when its program ends.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Markers {
+        /// The shell ended from inside a command, as `exit` does in bash and
+        /// zsh: the command started and never finished.
+        OpenCommand,
+        /// No marker was ever sent.
+        Absent,
+    }
+
+    fn window() -> WindowId {
+        WindowId::for_test(1)
+    }
+
+    /// An app with one window of `tabs` tabs, each pane saying `markers`, and
+    /// per pane its id and the sender that reports its program's end.
+    fn app(
+        config: &Config,
+        tabs: u64,
+        markers: Markers,
+    ) -> (FreminalGui, Vec<(PaneId, Sender<PaneDeath>)>) {
+        let (mut gui, panes) = gui_with_windows(config, &[tabs]);
+        let panes = panes[0]
+            .iter()
+            .map(|(id, _)| {
+                let (death_tx, death_rx) = crossbeam_channel::bounded(1);
+                let pane = pane_mut(&mut gui, window(), *id);
+                pane.pty_dead_rx = death_rx;
+                pane.child_pid = Some(4242);
+                if markers == Markers::OpenCommand {
+                    let mut block =
+                        CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal("a"));
+                    block.output_start_row = Some(RowNumber::new(1));
+                    let mut snapshot = (**pane.arc_swap.load()).clone();
+                    snapshot.command_blocks = vec![block].into();
+                    pane.arc_swap.store(Arc::new(snapshot));
+                }
+                (*id, death_tx)
+            })
+            .collect();
+        (gui, panes)
+    }
+
+    fn guarded() -> Config {
+        let mut config = Config::default();
+        config.close_guard.enabled = true;
+        config
+    }
+
+    fn end(death: &Sender<PaneDeath>) {
+        death
+            .send(PaneDeath::Closed(ChildInput::Received))
+            .expect("the pane listens for its program's end");
+    }
+
+    /// Give the window an open Settings window with an edit nobody applied.
+    fn edit_settings(gui: &mut FreminalGui) {
+        let config = gui.config.clone();
+        gui.settings_modal.open_with_unsaved_edit(&config);
+        gui.settings_owner = Some(window());
+        assert!(gui.settings_modal.has_unsaved_changes(), "setup");
+    }
+
+    /// What came of one pass.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Pass {
+        /// The window asked for no close, so a frame draws it.
+        Drawn,
+        /// The window asked to close and did.
+        Closed,
+        /// The window asked to close and was refused, so nothing was drawn.
+        Refused,
+    }
+
+    fn pass(gui: &mut FreminalGui) -> Pass {
+        let host = RecordingSink::default();
+        gui.withheld_frame_pass(window(), None, &host, Instant::now(), |_| {
+            PlainSink::nowhere()
+        });
+        if host.close_requests().is_empty() {
+            Pass::Drawn
+        } else if gui.on_close_requested(window()) {
+            Pass::Closed
+        } else {
+            Pass::Refused
+        }
+    }
+
+    /// Draw the window's prompt twice, as it is never answered by the frame
+    /// that first shows it, press `key` in the second, and apply the answer.
+    fn press(gui: &mut FreminalGui, key: egui::Key, modifiers: egui::Modifiers) -> ConsentOutcome {
+        let mut win = gui.windows.remove(&window()).expect("the window exists");
+        let ctx = egui::Context::default();
+        headless_frame(&mut win.consent, &ctx, Vec::new());
+        let event = egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let outcome = headless_frame(&mut win.consent, &ctx, vec![event]);
+        let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            gui.apply_consent_outcome(&outcome, &mut win, ui, window());
+        });
+        // No painter here: defuse the `TexturesDelta` drop-bomb.
+        full_output.textures_delta.clear();
+        gui.windows.insert(window(), win);
+        outcome
+    }
+
+    /// End the Settings session with nothing left unsaved.
+    fn settle_settings(gui: &mut FreminalGui) {
+        gui.settings_modal.is_open = false;
+        gui.settings_owner = None;
+    }
+
+    #[test]
+    fn a_shell_that_ends_inside_a_command_closes_its_window() {
+        let (mut gui, panes) = app(&guarded(), 1, Markers::OpenCommand);
+        assert!(
+            !gui.on_close_requested(window()),
+            "setup: the guard refuses while the program runs"
+        );
+        let (mut gui_idle, panes_idle) = app(&guarded(), 1, Markers::OpenCommand);
+
+        end(&panes[0].1);
+        end(&panes_idle[0].1);
+
+        assert_eq!(pass(&mut gui_idle), Pass::Closed);
+        assert_eq!(
+            pass(&mut gui),
+            Pass::Closed,
+            "the question whether to end the command is withdrawn with it"
+        );
+        assert!(gui.windows.is_empty());
+    }
+
+    #[test]
+    fn an_ended_program_without_markers_closes_its_window_when_unknown_panes_are_guarded() {
+        let mut config = guarded();
+        config.close_guard.unknown_blocks = true;
+        let (mut gui, panes) = app(&config, 1, Markers::Absent);
+        assert!(!gui.on_close_requested(window()), "setup: guarded");
+
+        end(&panes[0].1);
+
+        assert_eq!(pass(&mut gui), Pass::Closed);
+    }
+
+    #[test]
+    fn the_last_of_two_tabs_closes_the_window() {
+        let (mut gui, panes) = app(&guarded(), 2, Markers::OpenCommand);
+
+        end(&panes[1].1);
+        assert_eq!(pass(&mut gui), Pass::Drawn, "one tab is left");
+        assert_eq!(gui.windows[&window()].tabs.tab_count(), 1);
+
+        end(&panes[0].1);
+        assert_eq!(pass(&mut gui), Pass::Closed);
+    }
+
+    #[test]
+    fn an_ended_program_does_not_excuse_one_that_runs() {
+        let (mut gui, panes) = app(&guarded(), 2, Markers::OpenCommand);
+        pane_mut(&mut gui, window(), panes[1].0).ended = Some(ChildInput::Received);
+
+        assert!(!gui.on_close_requested(window()), "the close is refused");
+
+        let ConsentOutcome::Cancelled(ConsentRequest::Close(prompt)) =
+            press(&mut gui, egui::Key::Escape, egui::Modifiers::NONE)
+        else {
+            panic!("a close prompt is shown");
+        };
+        let listed: Vec<PaneId> = prompt.running.iter().map(|info| info.pane_id).collect();
+        assert_eq!(listed, [panes[0].0], "only the running one is listed");
+    }
+
+    /// An app whose only program has just ended while Settings holds an edit,
+    /// after the pass whose close was refused for it.
+    fn refused_for_settings() -> (FreminalGui, PaneId) {
+        let (mut gui, panes) = app(&guarded(), 1, Markers::OpenCommand);
+        edit_settings(&mut gui);
+        end(&panes[0].1);
+        assert_eq!(pass(&mut gui), Pass::Refused, "the edit would be lost");
+        (gui, panes[0].0)
+    }
+
+    #[test]
+    fn a_refused_close_leaves_the_window_drawn_until_it_is_answered() {
+        let (mut gui, pane) = refused_for_settings();
+
+        for n in 0..3 {
+            assert_eq!(pass(&mut gui), Pass::Drawn, "pass {n}");
+        }
+
+        assert!(gui.windows[&window()].consent.has_window_close());
+        let pane = pane_mut(&mut gui, window(), pane);
+        assert_eq!(pane.child_pid, None, "the reaped pid may be reused");
+    }
+
+    #[test]
+    fn declining_the_close_keeps_the_ended_pane_until_the_next_key() {
+        let (mut gui, pane) = refused_for_settings();
+        assert_eq!(pass(&mut gui), Pass::Drawn);
+
+        let outcome = press(&mut gui, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(matches!(outcome, ConsentOutcome::Cancelled(_)));
+        settle_settings(&mut gui);
+        for n in 0..3 {
+            assert_eq!(pass(&mut gui), Pass::Drawn, "pass {n}");
+        }
+        assert!(!gui.windows[&window()].consent.is_open(), "not asked again");
+        assert_eq!(pane_mut(&mut gui, window(), pane).life, PaneLife::Held);
+
+        assert_eq!(
+            pane_mut(&mut gui, window(), pane).gate_input(),
+            PaneInputGate::CloseHeldPane
+        );
+        assert_eq!(pass(&mut gui), Pass::Closed);
+    }
+
+    #[test]
+    fn a_key_to_the_kept_pane_asks_again_while_the_edit_is_unsaved() {
+        let (mut gui, pane) = refused_for_settings();
+        assert_eq!(pass(&mut gui), Pass::Drawn);
+        press(&mut gui, egui::Key::Escape, egui::Modifiers::NONE);
+
+        pane_mut(&mut gui, window(), pane).gate_input();
+
+        assert_eq!(pass(&mut gui), Pass::Refused);
+        assert_eq!(pass(&mut gui), Pass::Drawn);
+        assert!(gui.windows[&window()].consent.has_window_close());
+    }
+
+    #[test]
+    fn confirming_the_close_closes_the_window() {
+        let (mut gui, _pane) = refused_for_settings();
+        assert_eq!(pass(&mut gui), Pass::Drawn);
+
+        let outcome = press(&mut gui, egui::Key::Enter, egui::Modifiers::CTRL);
+        assert!(matches!(outcome, ConsentOutcome::Confirmed(_)));
+
+        assert!(gui.on_close_requested(window()), "nothing refuses now");
+    }
+
+    #[test]
+    fn closing_settings_closes_the_window_whose_shell_has_ended() {
+        let (mut gui, _pane) = refused_for_settings();
+        assert_eq!(pass(&mut gui), Pass::Drawn);
+
+        gui.settings_modal.is_open = false;
+        let sink = RecordingSink::default();
+        gui.end_settings_session(&sink, None);
+        assert!(
+            sink.requests().contains(&window()),
+            "the window learns of it in a pass of its own, so it is woken"
+        );
+        assert_eq!(gui.settings_owner, None);
+
+        assert_eq!(pass(&mut gui), Pass::Closed);
+    }
+
+    #[test]
+    fn a_draft_that_matches_the_saved_config_for_a_moment_closes_nothing() {
+        let (mut gui, _pane) = refused_for_settings();
+        let config = gui.config.clone();
+        gui.settings_modal.open(&config, Vec::new());
+        assert!(gui.settings_modal.is_open, "setup");
+        assert!(!gui.settings_modal.has_unsaved_changes(), "setup");
+
+        assert_eq!(pass(&mut gui), Pass::Drawn);
+
+        assert!(gui.windows[&window()].consent.has_window_close());
+    }
+
+    #[test]
+    fn a_settled_question_does_not_outlive_the_edit_while_the_shell_runs() {
+        let (mut gui, panes) = app(&guarded(), 1, Markers::Absent);
+        edit_settings(&mut gui);
+        assert!(!gui.on_close_requested(window()), "the edit would be lost");
+
+        // Settings now belongs to another window, with an edit of its own.
+        gui.settings_owner = Some(WindowId::for_test(2));
+        assert_eq!(pass(&mut gui), Pass::Drawn);
+        assert!(!gui.windows[&window()].consent.is_open());
+
+        end(&panes[0].1);
+        assert_eq!(pass(&mut gui), Pass::Closed);
+        assert!(gui.settings_modal.has_unsaved_changes(), "not touched");
+    }
+
+    #[test]
+    fn a_program_that_ended_since_the_last_pass_does_not_refuse_the_close() {
+        let (mut gui, panes) = app(&guarded(), 2, Markers::OpenCommand);
+        end(&panes[0].1);
+        end(&panes[1].1);
+
+        assert!(gui.on_close_requested(window()));
+    }
+
+    #[test]
+    fn a_prompt_goes_when_the_command_it_lists_ends_and_the_window_stays() {
+        // Closed with its tab, and held open by its policy.
+        for death in [PaneDeath::Closed, PaneDeath::Held] {
+            let (mut gui, panes) = app(&guarded(), 2, Markers::OpenCommand);
+            pane_mut(&mut gui, window(), panes[1].0).ended = Some(ChildInput::Received);
+            assert!(!gui.on_close_requested(window()), "one still runs");
+
+            panes[0]
+                .1
+                .send(death(ChildInput::Received))
+                .expect("the pane listens");
+
+            assert_eq!(pass(&mut gui), Pass::Drawn);
+            assert!(!gui.windows[&window()].consent.is_open());
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_command_still_running_is_drawn_too() {
+        // Whatever refuses a close, and however it came to ask about this pane,
+        // the question must be drawn rather than asked again.
+        let (mut gui, panes) = app(&guarded(), 1, Markers::OpenCommand);
+        pane_mut(&mut gui, window(), panes[0].0).life = PaneLife::CloseRequested;
+
+        assert_eq!(pass(&mut gui), Pass::Refused);
+        assert_eq!(pass(&mut gui), Pass::Drawn);
+        assert!(gui.windows[&window()].consent.has_window_close());
     }
 }

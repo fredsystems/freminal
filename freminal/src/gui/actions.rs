@@ -1690,7 +1690,7 @@ impl super::FreminalGui {
         };
         // The close is performed by the next frame's dead-pane poll, so make
         // sure that frame runs.
-        win.follow_up.request_for_held_close(life);
+        win.follow_up.request_for_held_close(life, &win.consent);
     }
 
     /// Send `payload` to the specific pane identified by `target`, regardless
@@ -1716,7 +1716,7 @@ impl super::FreminalGui {
             warn!("Paste: target pane no longer exists; dropping paste");
             return;
         };
-        win.follow_up.request_for_held_close(life);
+        win.follow_up.request_for_held_close(life, &win.consent);
     }
 
     /// Deliver a paste the user made on pane `source` of `tab`: to `source`

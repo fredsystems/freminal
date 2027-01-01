@@ -599,6 +599,15 @@ impl SettingsModal {
         self.key_recording = KeyRecordingState::Recording { action };
     }
 
+    /// Open the modal on a writable file, with an edit nobody has applied.
+    #[cfg(test)]
+    pub(super) fn open_with_unsaved_edit(&mut self, live_config: &Config) {
+        self.open(live_config, Vec::new());
+        self.read_only_reason = None;
+        self.draft.ui.background_opacity =
+            (self.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
+    }
+
     /// Request to close the modal, consulting the dirty state.
     ///
     /// Returns `true` if the modal may close immediately (no pending edits),

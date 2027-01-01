@@ -211,14 +211,14 @@ impl AttentionFocusTracker {
 /// decision back to the caller as a named enum rather than a bare `bool`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DeadPaneOutcome {
-    /// No dead pane emptied the window's last tab this frame; `update`
-    /// continues processing the frame as normal.
+    /// The window stays: no dead pane emptied its last tab, or one did and a
+    /// question about closing the window waits for an answer. `update`
+    /// continues processing the frame as normal, which draws that question.
     Continue,
-    /// The last pane in the window's last tab died, so that tab was
-    /// closed and the window itself must now close. The caller owns
-    /// `self.windows` and `ctx`, so it must reinsert `win` into
-    /// `self.windows` and issue `ViewportCommand::Close` before returning
-    /// — `process_dead_panes` touches neither.
+    /// The last pane in the window's last tab died, and the window itself
+    /// must now close. The caller owns `self.windows` and `ctx`, so it must
+    /// reinsert `win` into `self.windows` and issue `ViewportCommand::Close`
+    /// before returning — `process_dead_panes` touches neither.
     CloseWindow,
 }
 
@@ -348,9 +348,12 @@ pub(super) fn drain_command_finished_events(
 /// in reverse order so closing one does not shift the tab indices of the
 /// others still pending. For each dead pane: close just the pane; if it
 /// was the tab's last pane, close the tab; if that tab was the window's
-/// last tab, return [`DeadPaneOutcome::CloseWindow`] immediately and stop
+/// last tab, return what [`last_pane_ended`] decides immediately and stop
 /// processing further dead panes — the caller owns `self.windows` and
 /// `ctx`, so it performs the reinsert-and-close dance itself.
+///
+/// A close prompt stops listing the panes whose program has ended, and goes
+/// when it lists none.
 ///
 /// Each pane whose program ended by itself, closed or held open, is recorded
 /// in `restored_session`, which decides what a save may do.
@@ -382,6 +385,8 @@ pub(super) fn process_dead_panes(
             }
         }
     }
+
+    forget_ended_in_close_prompt(win);
 
     for (tab_idx, pane_id) in dead_panes.into_iter().rev() {
         // Try to close just the dead pane within its tab.
@@ -433,9 +438,7 @@ pub(super) fn process_dead_panes(
             Err(panes::PaneError::CannotCloseLastPane) => {
                 // Last pane in tab — close the entire tab.
                 if win.tabs.tab_count() <= 1 {
-                    // Last tab in this window — report to the caller so it
-                    // can close the window.
-                    return DeadPaneOutcome::CloseWindow;
+                    return last_pane_ended(win);
                 }
                 // A background tab was only made active above so it could be
                 // operated on; the tab sliding into its slot is not shown.
@@ -465,6 +468,55 @@ pub(super) fn process_dead_panes(
     }
 
     DeadPaneOutcome::Continue
+}
+
+/// Decide what happens to a window whose last pane is to close.
+///
+/// The window closes with it. Whoever is asked to close it may refuse, though,
+/// and ask the user first, by queuing a prompt on the window. **A refusal must
+/// leave the user able to answer it.** A caller told to close the window draws
+/// nothing and reads no input, so telling it that again while the prompt waits
+/// would leave a blank window that neither a key nor the window manager can
+/// close. So while such a prompt waits, the window is drawn as usual, with the
+/// prompt in it.
+///
+/// The pane still wants to close, so this is decided again on every pass: the
+/// window closes as soon as the prompt is confirmed, or withdrawn because its
+/// reason has gone. Declining it keeps the pane (see [`hold_ended_panes`]).
+fn last_pane_ended(win: &PerWindowState) -> DeadPaneOutcome {
+    if win.consent.has_window_close() {
+        DeadPaneOutcome::Continue
+    } else {
+        DeadPaneOutcome::CloseWindow
+    }
+}
+
+/// Keep the panes of `win` that wait to close, after the user declined to close
+/// the window: each is held open with its last output until the next key.
+pub(super) fn hold_ended_panes(win: &mut PerWindowState) {
+    for tab in win.tabs.iter_mut() {
+        let Ok(panes) = tab.pane_tree.iter_panes_mut() else {
+            continue;
+        };
+        for pane in panes {
+            if pane.life == panes::PaneLife::CloseRequested {
+                pane.life = panes::PaneLife::Held;
+            }
+        }
+    }
+}
+
+/// Drop from the window's close prompt every pane that has ended or gone.
+fn forget_ended_in_close_prompt(win: &mut PerWindowState) {
+    if !win.consent.is_open() {
+        return;
+    }
+    let tabs = &win.tabs;
+    win.consent.retain_running_in_close(|id| {
+        tabs.iter()
+            .find_map(|tab| tab.pane_tree.find(id))
+            .is_some_and(|pane| pane.ended.is_none())
+    });
 }
 
 /// OSC-derived events collected by [`drain_window_manipulation_commands`]
@@ -848,10 +900,11 @@ mod tests {
     // `PerWindowState`, which the shared fixtures in `test_support` build
     // (`gui_with_windows`). Its acknowledgement of the surviving pane, in a
     // visible and in a background tab, is tested in `actions.rs`
-    // (`follow_up_tests`). Closing a window's last pane or tab through it
-    // (`DeadPaneOutcome::CloseWindow`) and the recording event are not tested
-    // there. The reverse-order / stable-tab-id-restore invariant it relies on
-    // is covered at the `TabManager` level by `tabs.rs`'s
+    // (`follow_up_tests`). Closing a window's last pane through it, and what
+    // happens when that close is refused, is tested in `close_guard.rs`
+    // (`last_pane_tests`). The recording event is not tested there. The
+    // reverse-order / stable-tab-id-restore invariant it relies on is covered
+    // at the `TabManager` level by `tabs.rs`'s
     // `close_tab_before_active_shifts_left` and
     // `close_tab_at_active_selects_successor`.
 

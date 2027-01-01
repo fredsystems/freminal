@@ -1486,6 +1486,11 @@ impl freminal_windowing::App for FreminalGui {
             // reverted.
             if let Some((proxy, _)) = self.windows.values().find_map(|w| w.repaint_handle.get()) {
                 proxy.request_repaint(window_id);
+                // A hidden Settings window may not get that update for a
+                // while, and its owner may be asking about the edit.
+                if let Some(owner) = self.settings_owner {
+                    proxy.request_repaint(owner);
+                }
                 return false;
             }
             // No terminal window is left to wake the Settings window from.
@@ -2332,7 +2337,6 @@ impl FreminalGui {
                 self.end_settings_session(handle, None);
                 self.persist_window_state();
                 self.settings_window_id = None;
-                self.settings_owner = None;
                 handle.close_window(window_id);
             }
             // The Settings window's test buttons push to the shared toast
@@ -2637,7 +2641,7 @@ impl FreminalGui {
         // Closing the active tab reveals a hidden one, so the same helper records
         // which panes are shown before any snapshot is loaded for drawing (see
         // `close_dead_panes_and_record_visibility`).
-        match close_dead_panes_and_record_visibility(&mut win, &mut self.restored_session) {
+        match self.close_ended_panes(window_id, &mut win) {
             DeadPaneOutcome::Continue => {}
             DeadPaneOutcome::CloseWindow => {
                 // Reinserts without draining `win.lifecycle_requests`.
@@ -2645,8 +2649,11 @@ impl FreminalGui {
                 // the deferred key-action dispatch) run later in `update()`,
                 // after this point, so nothing has been requested yet this
                 // frame. Any request already pending from a previous frame
-                // simply survives on `win` and is drained on the next one —
-                // moot here anyway, since this window is closing.
+                // simply survives on `win` and is drained on the next one.
+                //
+                // Nothing is drawn, which is only right because the next frame
+                // is not sent here again if the close is refused: the refusal's
+                // prompt is then drawn (see `last_pane_ended`).
                 self.windows.insert(window_id, win);
                 ctx.send_viewport_cmd(ViewportCommand::Close);
                 self.wake_toast_displays(handle);
@@ -4079,7 +4086,8 @@ impl FreminalGui {
                 // A key, drop or recalled command for a held pane's ended
                 // program marked it to close above; the next frame closes it,
                 // so make sure that frame runs.
-                win.follow_up.request_for_held_close(pane.life);
+                win.follow_up
+                    .request_for_held_close(pane.life, &win.consent);
 
                 // Focus transfer: a non-active pane is focused either
                 // by an explicit left-click or (when focus-follows-mouse is
@@ -5737,7 +5745,7 @@ impl FreminalGui {
             host.request_user_attention(window_id, egui::UserAttentionType::Informational);
         }
 
-        let outcome = close_dead_panes_and_record_visibility(&mut win, &mut self.restored_session);
+        let outcome = self.close_ended_panes(window_id, &mut win);
         if outcome == DeadPaneOutcome::Continue {
             if let Some(facts) = win.last_viewport_facts.as_mut() {
                 let (cell_w, cell_h) = win.terminal_widget.cell_size();

@@ -6116,6 +6116,19 @@ painter. The gap is older than 262.2.
   deleted silently. The function's own documentation says all of this.
 - **Status: fixed in this task (`R262.10`).**
 
+**`262.C10` — emphasised text is invisible on dark themes.** Found by Task 294 (its `294.C1`), in a screenshot
+of the close prompt; ruled into this task and into v0.14.0 by `R294.3`. It is on `main`.
+
+- **Impact:** every label drawn with `.strong()`. In the close prompts that is the question itself. In the
+  unsaved-Settings prompt it is the whole question, so the user sees a title and buttons and nothing asked. The
+  same call draws the heading of the protocol, paste and broadcast prompts, and names and group titles in
+  Settings.
+- **Cause:** egui draws strong text in the active widget's text colour. `build_visuals` (`chrome_style.rs`)
+  sets that to `OnAccent`, which is made for the accent fill and is dark on a dark theme's surface.
+- **Approach:** one way to draw emphasised chrome text, in the chrome text colour, used by every such label.
+- **Verified by:** a contrast test over every theme, and a headless look at each prompt.
+- **Status: open.** In v0.14.0.
+
 **Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
 does the menus and tabs of the terminal windows. In Modern only the sample and the window's few
@@ -11519,6 +11532,178 @@ These constants are not tied to each other, so the tests of the fixture check th
 
 The tests push sixteen times, two rounds of the titles. One `repeated` push would prove nothing: the toast it repeats starts
 as the oldest, so evicting it and adding it again leaves the same titles as a refresh.
+
+---
+
+## Task 294 — A Dead Last Pane Strands Its Window
+
+**In v0.14.0** (2027-01-01), by the maintainer's decision. They typed `exit` in the only pane and got a blank window that
+neither a key nor the compositor's close could remove. **Not pushed until their hands-on smoke check passes** (below).
+
+### Task 294 findings
+
+The close was requested and refused on every frame. The event loop was healthy throughout: 423 frames in about 10 seconds.
+
+1. **The command never finishes.** bash and zsh report a command as finished from the _next_ prompt, and after `exit` there
+   is none. The last command block stays `Running`. `exec` and a killed shell do the same.
+2. **The close is requested.** `process_dead_panes` reports that the window must close.
+3. **The close guard refuses it**, counting the ended shell's `exit` as a running command, and queues its prompt.
+4. **The prompt is never drawn.** The frame returned before any drawing whenever the last pane had ended, so the next frame
+   asked for the close again. The compositor's close goes through the same guard.
+
+**Two halves, neither enough alone:**
+
+- **The wrong refusal is old and has shipped.** It probably dates from the guard itself (v0.9.0); only v0.13.4 was run. There
+  it showed a prompt with a Force Close button: annoying, but answerable.
+- **The stranding is new and unreleased.** `265.C7` (`2286b6e2`) made a pane's wish to close permanent, so that a poll by
+  a caller that closes nothing does not lose it. That is correct in itself. It also removed the one frame on which the
+  prompt could be drawn, which turned an answerable prompt into an unanswerable one.
+
+A correct change exposed a latent fault. Without this task, v0.14.0 would have been the first release to strand a window.
+
+**A second route led to the same dead end through different code:** unsaved Settings edits, in a window whose last shell
+exits. Found by reading, then confirmed by running it: `main` strands there too.
+
+**Not affected:** a pane or tab that is not the window's last, Ctrl-D, `SIGHUP` at an idle prompt, and closing at an idle prompt.
+
+**fish closed cleanly, and is not at fault.** In a recording of `exit`, fish sends `C` and then `D;0`; bash and zsh send `C`
+and nothing after it. fish has a hook that runs after every command (`fish_postexec`), even one that ends the shell. So
+fish lacks no marker, and bash and zsh are the ones that leave the command open. There is no parity gap to file.
+
+**Do not "fix" this in the shell scripts instead.** Having bash and zsh send `D` as they exit would be more exact, but could not
+replace this fix, because no shell can report its own `exec` or being killed.
+
+### Task 294 rulings
+
+- **`R294.1`** (orchestrator) Fix both: which panes count as running, and what a refusal does. **A refusal must leave the user
+  able to answer it.** The guard's policy is unchanged.
+- **`R294.2`** (orchestrator; confirmed by the maintainer, `R294.5`) Declining the close leaves the ended pane
+  held, showing its last output, as `--hold` does. The next key closes it.
+- **`R294.3`** (orchestrator) `294.C1` goes to Task 262, in v0.14.0, as `262.C10`.
+- **`R294.4`** (orchestrator) `294.C2` does not go to Task 262: it is a window-sizing fault, and that task is a styling
+  retrofit. It is `FUTURE_PLANS.md` B.155.
+- **`R294.5`** (maintainer) `R294.2` stands: declining a close and losing the output would be worse than an inert pane. But it
+  was justified by `--hold`, and that obliges the same behaviour: the kept pane must say that its program ended, and allow
+  scrolling, searching and copying. That is `294.C3`, fixed properly and not on this branch.
+- **`R294.6`** (task lead) A prompt whose reason has gone is withdrawn: every program it lists has ended, or the Settings window
+  that held the edit has closed. A last pane that was only waiting for the answer then closes its window. Settings being
+  open with nothing unsaved is **not** enough: a slider dragged past the saved value would quit freminal mid-drag.
+
+### Task 294 subtasks
+
+- **294.1 — Both halves.** **Done** (2027-01-01, `508d767e`). `pane_command` (`close_guard.rs`) answers `Nothing` for an ended
+  pane, and every scope of the guard asks it. `last_pane_ended` (`frame_drain.rs`) keeps the window drawn while a question
+  about closing it waits, for the frame path and the frameless one alike. A kept pane with no PTY thread left records its
+  size instead of logging an error on every later frame.
+- **294.2 — Branch review.** **Done** (2027-01-01). Nothing blocking; four should-fix findings and five nits, of which seven are
+  fixed in `99e9c63a` and two are `294.C3`:
+  - R1, a regression in 294.1: an edit settled in Settings left its question behind, and the window then stayed open for it.
+    The question is withdrawn, and the Settings window wakes the window that asks.
+  - R2 and R3: a prompt went on listing a program that had ended, and the guard counted one that had ended since the last pass.
+  - R4: the changelog said "always". R7: comments that no longer held. R8: a test that draws the prompt over an ended pane.
+  - R9, older: confirming a settled question could discard an edit made since from another window. Closed by R1's fix.
+  - R5 and R6: `294.C3`.
+- **294.3 — Second review, of 294.2.** **Done** (2027-01-01). Nothing blocking; two should-fix findings and four nits, all fixed:
+  - S1: three lines of 294.2 had no test. Each now sits where it is tested and both passes share it: `close_ended_panes`,
+    `FollowUpFrame::request_for_held_close` and `end_settings_session`.
+  - S2: the window closed as soon as the draft matched the saved config, even for a moment. Now `R294.6`.
+  - S3 to S6: this section's count, its reason for the welcome window, its claim about the breaks, and a comment's wrapping.
+- **294.4 — Third review, of 294.3.** **Done** (2027-01-01). Nothing blocking or should-fix; four nits, all fixed: the question
+  is worded to stay true after Apply, closing a hidden Settings window wakes its owner, the session's end releases the owner
+  itself so that no caller can do it too early, and the welcome-window line above the smoke steps. **These last fixes
+  (`58849a24`) are tested but have had no review**, by the orchestrator's decision: the full suite passes on them, and `exit`,
+  the declined close over `sleep` and the three Settings runs were repeated on their build.
+- **294.5 — The maintainer's smoke check.** Open. It gates the push.
+
+**How it was proved.** Ten deliberate breaks each fail at least one test: an ended pane counted again, the early return
+restored, declining that keeps nothing, an ended program left in the prompt, a settled question kept, a clean draft taken
+for a closed Settings window, no wake when Settings closes, a frame requested while the prompt waits, no poll before the
+guard, and an over-broad fix under which nothing ever counts as running.
+
+The release build was then driven under a private headless sway, in every scenario that stranded and every one that must
+still refuse. The whole set last ran on `a571a304`. With a prompt waiting the
+process used no measurable CPU in 5 seconds; `main` used about 4 seconds of CPU time in the same 5.
+
+**Fuzzing.** Not applicable: no parser, cap or buffer invariant changes. The state is GUI life cycle, covered by the tests.
+
+### Task 294 smoke check
+
+One monitor is enough for every step. Step 4 needs two freminal windows, and steps 9
+and 10 the Settings window beside the terminal.
+Use the release build of this branch and the repository's own file, in which the close guard is on:
+
+```bash
+<path to the build> --config /home/fred/GitHub/freminal/config.toml
+```
+
+The line that matters is `enabled = true` under `[close_guard]`, which is also the default. No step needs another value. A
+welcome window opens first if you have never dismissed it; dismiss it. Start freminal again for each step,
+from another terminal, so that you can see whether the process ends: the other terminal's prompt comes back.
+
+**Before you start: an empty gap inside a prompt is not a failure of this fix.** On a dark theme the sentence inside these prompts
+is drawn in a dark colour and cannot be seen. That fault is older than this task, is on `main` too, and is `262.C10`. In steps
+6 to 8 the title still says what is asked. In steps 9 and 10 the missing sentence is the whole question, so you see a box with
+a title and buttons and nothing between them. Judge those steps by whether the box appears and answers, not by its text.
+
+**Must close:**
+
+- **1. One pane.** Type `exit`. _Pass:_ the window goes and the prompt comes back. _Fail:_ a blank window stays, or a "Close —
+  Running Commands" prompt appears.
+- **2. Two tabs.** Ctrl+Shift+T, type `exit`, then `exit` again. _Pass:_ the first closes one tab and leaves the other shell
+  usable; the second closes the window. _Fail:_ the first takes the whole window, or the second leaves it blank.
+- **3. Two panes.** Ctrl+Shift+| to split, then as step 2. _Pass and fail:_ as step 2, for panes.
+- **4. Two windows.** Ctrl+Shift+N, type `exit` in one. _Pass:_ that window goes, and the other still runs what you type. _Fail:_
+  the first stays blank, or both go.
+- **5. Ctrl-D, and a hang-up.** Press Ctrl-D at an empty prompt. Start again, run `echo $$`, and from another terminal
+  `kill -HUP` that number. _Pass:_ the window goes both times. _Fail:_ it stays, or a prompt appears.
+
+**Must still refuse.** The most important steps: they fail if the fix lets everything close.
+
+- **6. The compositor's close on a running command.** Run `sleep 600`, then close the window with your compositor's key. _Pass:_
+  "Close — Running Commands" appears; Escape dismisses it and `sleep` still runs (Ctrl-C returns to the prompt). _Fail:_ the
+  window closes at once, or nothing visible happens.
+- **7. The same, confirmed.** As step 6, then Ctrl+Enter or Force Close. _Pass:_ the window goes. _Fail:_ it stays, goes blank,
+  or asks again.
+- **8. The pane-close key.** Split, run `sleep 600`, press Ctrl+Shift+W. _Pass:_ the prompt appears, and confirming closes only that
+  pane. _Fail:_ the pane closes without asking, or the other pane goes too.
+
+**A refusal that can be answered.** This is the second route, and it can be reached by hand:
+
+- **9. Unsaved Settings.** Press Ctrl+Shift+, and untick "Enable Ligatures" on the Font tab. Do **not** press Apply or OK: they
+  write to the file. Go back to the terminal window and type `exit`. _Pass:_ "Close — Unsaved Settings" appears over the last
+  output. Then, in order:
+  - Escape: the prompt goes, and the terminal stays with its last output. _Fail:_ it goes blank, or the prompt comes straight back.
+  - Any letter: the prompt appears again, because the edit is still unsaved. _Fail:_ nothing happens, or the window closes.
+  - Ctrl+Enter: both windows go and the process ends. _Fail:_ either window stays.
+- **10. The edit undone instead.** As step 9 up to the prompt, but leave it unanswered and go to Settings. Tick "Enable
+  Ligatures" again. _Pass:_ nothing closes, and the prompt stays. Then close the Settings window. _Pass:_ the terminal window
+  goes too, by itself. _Fail:_ the terminal window goes while Settings is still open, or stays after it has closed.
+
+**Also known:** after Escape in step 9 the terminal looks like a live shell but is not one, and cannot be scrolled, searched or
+copied from. That is `294.C3`, to be fixed separately.
+
+### Task 294 cleanup entries
+
+`294.C1` and `294.C2` were found while checking this task and are on `main`.
+
+- **`294.C1` — emphasised text is invisible on dark themes.** Moved to **Task 262** as `262.C10`, in v0.14.0 (`R294.3`).
+- **`294.C2` — the Settings window stays stretched after a resize while it is not focused.** Moved to `FUTURE_PLANS.md` **B.155**
+  (`R294.4`).
+- **`294.C3` — a pane kept by declining the close is not what `--hold` keeps.** _Surface:_ the branch review.
+  - _What a `--hold` pane does today:_ its PTY thread outlives the program. It prints a line saying that the program ended and
+    how, and goes on answering scrolling, searching, copying and resizing. The next key closes the pane.
+  - _What this pane does:_ its PTY thread ended with the program, because nothing said then that the pane would be kept. Its
+    last screen stays and the next key closes it. Nothing says that the program ended, and scrolling, searching and copying
+    do nothing. A resize does not reflow the text.
+  - _The gap:_ the exit line, and a thread that still answers.
+  - _Impact:_ only after declining the unsaved-settings question, but then a dead pane passes for a live shell.
+  - _Scope:_ the PTY thread's end for a pane without a hold policy, and the GUI's handling of a pane it keeps. Not the guard, and
+    not when a window closes.
+  - _Approach, not ruled:_ let that thread go on serving the pane as for `--hold` until the GUI drops it, and write the exit line
+    once the pane is kept. A pane that simply closes must not close later, or leave a thread behind.
+  - _Verification:_ on a kept pane, the exit line shows, and scrolling, searching and copying work, in a test and by hand; a pane
+    that closes at once leaves no thread.
+  - _Status:_ not fixed here (`R294.5`). The orchestrator is getting it a task number and a version.
 
 ---
 

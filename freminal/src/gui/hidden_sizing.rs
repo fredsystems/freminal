@@ -378,7 +378,8 @@ impl HiddenSizing {
             let cell_px = self.cell_px_of(pane_id, cells.active);
             if let Err(e) = send_resize(tabs, pane_id, grid, cell_px) {
                 // A send only fails when the channel is disconnected: the
-                // pane is dead and the dead-pane drain reaps it.
+                // pane's program has ended. The dead-pane drain reaps it,
+                // unless the user chose to keep the window.
                 debug!("Hidden-pane resize for {pane_id} not sent, its channel is closed: {e}");
                 // A pane that cannot be sent to would only hold its slot until
                 // the in-flight timeout.

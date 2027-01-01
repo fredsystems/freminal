@@ -25,6 +25,7 @@
 //! so an idle frame, one that dispatched no action and drained nothing, never
 //! requests one and the idle frame count does not rise.
 
+use crate::gui::consent::ConsentQueue;
 use freminal_windowing::{WindowHandle, WindowId};
 
 use super::panes::PaneLife;
@@ -78,8 +79,12 @@ impl FollowUpFrame {
     /// ended program marks the pane [`PaneLife::CloseRequested`]; the close
     /// itself is performed by the next frame's dead-pane poll, so that frame
     /// must run rather than wait for whatever else might schedule one.
-    pub(super) const fn request_for_held_close(&mut self, life: PaneLife) {
-        if matches!(life, PaneLife::CloseRequested) {
+    ///
+    /// A pane that waits for the answer to a question in `consent` about
+    /// closing the window needs none: the answer brings its own frame, and
+    /// requesting one from every frame until then would never stop.
+    pub(super) fn request_for_held_close(&mut self, life: PaneLife, consent: &ConsentQueue) {
+        if life == PaneLife::CloseRequested && !consent.has_window_close() {
             self.request();
         }
     }
@@ -118,6 +123,8 @@ impl super::FreminalGui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::close_guard::CloseScope;
+    use crate::gui::consent::ClosePrompt;
     use crate::gui::test_support::{RecordingSink, gui_with_windows};
     use freminal_common::config::Config;
 
@@ -131,9 +138,25 @@ mod tests {
             (PaneLife::CloseRequested, FollowUpFrame::Needed),
         ] {
             let mut follow_up = FollowUpFrame::default();
-            follow_up.request_for_held_close(life);
+            follow_up.request_for_held_close(life, &ConsentQueue::default());
             assert_eq!(follow_up, owed, "{life:?}");
         }
+    }
+
+    /// Every frame sees the pane that waits for the answer, so a request from
+    /// each would redraw the window without end.
+    #[test]
+    fn a_pane_waiting_for_the_answer_to_a_window_close_owes_no_frame() {
+        let mut consent = ConsentQueue::default();
+        consent.open_close(ClosePrompt {
+            scope: CloseScope::WindowUnsavedSettings,
+            running: Vec::new(),
+        });
+        let mut follow_up = FollowUpFrame::default();
+
+        follow_up.request_for_held_close(PaneLife::CloseRequested, &consent);
+
+        assert_eq!(follow_up, FollowUpFrame::NotNeeded);
     }
 
     #[test]

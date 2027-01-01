@@ -3117,6 +3117,16 @@ present nothing across a blink boundary; a blinking one still does. **Trigger:**
 
 ---
 
+### B.155 — The Settings Window Stays Stretched After a Resize While Unfocused
+
+**Severity: Low** | **Reference: Task 294, `294.C2`, 2027-01-01**
+
+In a tiling compositor, resizing the terminal window beside an unfocused Settings window resizes Settings too. It does not
+redraw: its last frame is shown scaled to the new size. Seen under a headless sway, where it was still wrong 6 seconds
+later. Whether focusing the window repairs it was not checked. Cosmetic.
+
+---
+
 ## Category C — Remaining Master Plan Tasks
 
 These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are
