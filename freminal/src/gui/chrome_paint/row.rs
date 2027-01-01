@@ -75,8 +75,15 @@ fn row_ink(ui: &egui::Ui, shape: ChromeShape, look: SurfaceLook) -> egui::Color3
 
 /// Draw a ring in `ink` just inside the border of the item at `rect`. It is in
 /// the item's padding, so nothing moves.
+///
+/// A hard item's border is in `ink` too. One point between them can be rounded
+/// away on a display with one pixel to the point, so there are two.
 fn focus_ring(ui: &egui::Ui, shape: ChromeShape, rect: egui::Rect, ink: egui::Color32) {
-    let inset = item_stroke_width(ui) + 1.0;
+    let gap = match shape {
+        ChromeShape::Soft => 1.0,
+        ChromeShape::Hard => 2.0,
+    };
+    let inset = item_stroke_width(ui) + gap;
     ui.painter().rect_stroke(
         rect.shrink(inset),
         egui::epaint::CornerRadiusF32::from(shape.item_radius(ui))
@@ -97,8 +104,8 @@ fn focus_ring(ui: &egui::Ui, shape: ChromeShape, rect: egui::Rect, ink: egui::Co
 ///
 /// Under the pointer, or with the keyboard focus, an idle row takes the hover
 /// fill. A selected one keeps its own, and the focus puts a ring inside it: in
-/// a list where moving also selects, nothing else says the focus is there. A disabled row is faded and never
-/// reports a click.
+/// a list where moving also selects, nothing else says the focus is there. A
+/// disabled row is faded and never reports a click.
 pub(in crate::gui) fn item_row(
     ui: &mut egui::Ui,
     shape: ChromeShape,
@@ -354,6 +361,21 @@ mod tests {
                 ring.rect.shrink(1.0).contains_rect(text),
                 "{ring:?} on {text:?}"
             );
+
+            // Clear of the border, by more where the border can be seen.
+            let border = &focused.rects[0];
+            let least = if border.stroke.color == egui::Color32::TRANSPARENT {
+                1.0
+            } else {
+                2.0
+            };
+            let inside = border.rect.shrink(border.stroke.width + least - 0.01);
+            assert!(inside.contains_rect(ring.rect), "{ring:?} in {border:?}");
+            // And as far from it round the corners as along the sides.
+            let inset = ring.rect.left() - border.rect.left();
+            let round = (f32::from(border.corner_radius.nw) - inset).max(0.0);
+            let drawn = f32::from(ring.corner_radius.nw);
+            assert!((drawn - round).abs() <= 0.5, "{ring:?} in {border:?}");
         }
     }
 

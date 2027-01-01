@@ -5904,8 +5904,8 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
   1. _The move._ `one_stop_list.rs` holds the lists, with `list_inputs` for what the Theme tab did to read the
      keys for its four. No test of either tab or of the theme editor was changed, and all passed.
   2. _The Presets list._ Its rows are `item_row_with_stop`. The arrows, Home and End select, in the frame of
-     the key. So does a screen reader's request to focus a row, except behind the prompt. The tab's older tests pressed Tab to reach a
-     preset; they now use the arrows, and check what they did before.
+     the key. So does a screen reader's request to focus a row, except behind the prompt. The tab's older
+     tests pressed Tab to reach a preset; they now use the arrows, and check what they did before.
 - **Behind the prompt about unsaved changes** the list holds still, as the theme lists do: no key and no click on
   a row changes the selection. Before, a click did. Add, Duplicate and Delete below it still act, as they did
   before this subtask; whether they should is the orchestrator's to rule.
@@ -5918,12 +5918,16 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
   holds it whole.
 - **Not changed:** a managed or read-only config lists its presets as plain text, as before.
 - **Damage:** none. The Settings window always presents in full.
-- **Tests mutated:** 27 deliberate breakages, 25 caught. The review found eight the first tests let through, among
+- **Tests mutated:** 31 deliberate breakages, 29 caught. The first review found eight the first tests let through, among
   them text in the colour of its row, rows overlapping by 5 points, and the next preset's environment values
   shown for one frame. Six of those are now caught. The two that are not:
   - a row identified by its place and not its name. No visible effect was found: the focus now goes to the
     selected row in any case;
   - a value written to the log. No test looks for it; no such call exists.
+- **The second review** found Retro's ring touching the row's border on two sides at 100% scale, both being one
+  colour, and the ring's test blind to it. The gap is now 2 points there, and the test checks it and the corners.
+- **Accepted:** a Tab pressed in the very frame of a reload only moves the focus to the selected row. A reload
+  comes from another window, and the next Tab works.
 - **What the tests cannot see, left to the hand checks:** whether the selected, hovered, focused and resting
   rows can be told apart and read in a given theme; whether the list looks like the theme lists; how scrolling
   to a row feels; anything drawn over a row.
@@ -5931,11 +5935,11 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 **Hand checks for 262.5.** Open Settings, Presets, with at least three presets. Each line says what a failure
 looks like.
 
-1. _One stop._ Click in the "Name" box, then press Shift+Tab until a thin ring appears inside the highlighted preset, and Tab
-   once. **Fails if** no ring appears, if it is hard to see in Modern or in Retro, if it crosses the name, or if
-   that Tab goes to another preset and not to "Add".
-2. _The arrows._ With the ring in the list press Down past the last preset, Up past the first, Home and End. **Fails if** the
-   highlight leaves the list or wraps round, if two rows are highlighted even for a moment, or if the name
+1. _One stop._ Click in the "Name" box, then press Shift+Tab until a thin ring appears inside the highlighted
+   preset, and Tab once. **Fails if** no ring appears, if it is hard to see in Modern or in Retro, if it crosses
+   the name or runs into the row's border on any side, or if that Tab goes to another preset and not to "Add".
+2. _The arrows._ With the ring in the list press Down past the last preset, Up past the first, Home and End.
+   **Fails if** the highlight leaves the list or wraps round, if two rows are highlighted even for a moment, or if the name
    box below shows another preset than the highlighted row.
 3. _The look._ Compare with the lists on the Theme tab, in Modern and in Retro, and in a dark and a light
    theme. **Fails if** the rows differ in height, corners, outline or spacing, if you cannot tell the selected
@@ -5947,7 +5951,7 @@ looks like.
 6. _The prompt._ Change a preset's command, go back to the list with Shift+Tab so that the ring shows, and close
    the window so that it asks about unsaved changes. Press Down, then click the right end of another row.
    **Fails if** the selection or the ring moves.
-7. _Narrow._ Give a preset a very long name and make the window narrower than it opens. **Fails if** the name does
+7. _Narrow._ Give a preset without environment variables a very long name and make the window narrower than it opens. **Fails if** the name does
    not end in an ellipsis, if its row is taller than the others, or if a horizontal scroll bar appears along the
    bottom of the tab. The one under the tab names is there anyway.
 8. _Reload._ With the ring on the last preset, choose Session, then Reload Config in a terminal window, and go
