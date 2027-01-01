@@ -265,6 +265,8 @@ pub(super) struct Ran {
     pub(super) copied: Vec<String>,
     /// The pointer's shape.
     pub(super) cursor: egui::CursorIcon,
+    /// What assistive technology is told, if the test turned that on.
+    pub(super) accessibility: Option<egui::accesskit::TreeUpdate>,
     /// How soon egui wants the next frame.
     pub(super) next_frame_in: Duration,
 }
@@ -543,12 +545,6 @@ impl Live {
             .flat_map(|viewport| &viewport.commands)
             .filter(|command| matches!(command, egui::ViewportCommand::RequestPaste))
             .count();
-        let next_frame_in = output
-            .viewport_output
-            .values()
-            .map(|viewport| viewport.repaint_delay)
-            .min()
-            .unwrap_or(Duration::MAX);
         let seen = seen_in(&mut output, self.screen);
         output.drop_without_applying_deltas();
         Ran {
@@ -561,7 +557,8 @@ impl Live {
             opened: std::mem::take(&mut *self.opened.borrow_mut()),
             copied: seen.copied,
             cursor: seen.cursor,
-            next_frame_in,
+            accessibility: seen.accessibility,
+            next_frame_in: seen.next_frame_in,
         }
     }
 
@@ -782,14 +779,24 @@ struct Seen {
     rects: Vec<Rect>,
     copied: Vec<String>,
     cursor: egui::CursorIcon,
+    accessibility: Option<egui::accesskit::TreeUpdate>,
+    next_frame_in: Duration,
 }
 
 fn seen_in(output: &mut egui::FullOutput, screen: Rect) -> Seen {
+    let next_frame_in = output
+        .viewport_output
+        .values()
+        .map(|viewport| viewport.repaint_delay)
+        .min()
+        .unwrap_or(Duration::MAX);
     let rects = painted_rects(output);
     let painted = painted_texts(output, screen);
     Seen {
         copied: copied_texts(output),
         cursor: output.platform_output.cursor_icon,
+        accessibility: output.platform_output.accesskit_update.take(),
+        next_frame_in,
         texts: painted
             .iter()
             .filter(|text| text.clip.contains(text.rect.center()))

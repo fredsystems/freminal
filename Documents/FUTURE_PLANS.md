@@ -3158,10 +3158,18 @@ Two smaller faults of the pickers, both measured: at a fractional scale the righ
 window, and while a window is made wider the right end of a centred picker is blank for one frame. `293.C4` and `293.C5`
 in `PLAN_VERSION_140.md` say why, and how each could be fixed.
 
-**Where:** the `set_min_width` calls in `welcome.rs`, `search.rs` and `settings.rs`, and `max_height` in `show_rows`. **Approach:** measure each first;
-then cap it by the room there is, as `set_list_width` does. The search bar also feeds its rect to the damage model, so
-its change needs `freminal-damage-model`. **Verification:** tests like those in `picker_width_tests.rs`. **Trigger:** the
-next change to any of these surfaces, or a report. **Scope:** Small.
+**No window has a least size.** `window_attributes` in `freminal-windowing/src/event_loop.rs` sets none, for terminal
+windows or for Settings. Nothing keeps a window out of the range where a picker cannot fit: in a window 40 pt wide the
+palette is 52 pt wide (measured). A window that narrow holds no usable terminal either, so no surface gets a compact layout
+for it (`R293.5`).
+
+**Where:** `window_attributes`; the `set_min_width` calls in `welcome.rs`, `search.rs` and `settings.rs`; and
+`max_height` in `show_rows`. **Approach:** set a least window size first, which is one line, and check which of the faults
+above are left. A compositor may ignore it, as a tiling one can. Then measure each remaining surface and cap it by the
+room there is, as `set_list_width` does. The search bar also feeds its rect to the damage model, so its change needs
+`freminal-damage-model`. **Verification:** a test of the window attributes, tests like those in `picker_width_tests.rs`, and
+one drag by hand. **Trigger:** the next change to window creation or to any of these surfaces, or a report.
+**Scope:** Small.
 
 ---
 

@@ -11813,6 +11813,12 @@ the figures are Modern / Retro.
   picker narrower.
 - **`R293.3`** (task lead) The palette's choice is made in the palette, not in `item_row`, which Settings and the theme
   editor also use.
+- **`R293.4`** (orchestrator) A test that needs a cut shortcut **searches for a width that cuts it**. One width was fixed
+  for "Ctrl+Shift+T"; on macOS the same shortcut is "⌘⇧T", which fitted, so the test failed there.
+- **`R293.5`** (orchestrator) **No compact layout, and no test below 100 pt.** The maintainer accepted in `262.C7` that
+  content disappears at extreme widths. The fix for that range is a least window size, in `FUTURE_PLANS.md` B.154.
+- **`R293.6`** (orchestrator) A test that speaks of assistive technology **reads the accessibility tree**. The one for the
+  history list's title compared only what was painted, and would have passed with the title missing from the tree.
 
 **Damage.** No trigger is added or changed. An open picker already makes the whole frame present, and the added frame is
 an ordinary egui repaint request, made only when the picker's size changed.
@@ -11834,10 +11840,14 @@ an ordinary egui repaint request, made only when the picker's size changed.
   history list's title is again added before its "X", the order assistive technology reads them in.
   A third pass, over the fixes of the second alone, found nothing blocking. Two tests were too weak and are now proved by
   undoing what they guard: the allowance above, and a single pane being widened. Scheduled: `293.C4` and `293.C5`.
+- **293.4 — Two tests that did not measure what they claimed.** **Done** (2027-01-01), per `R293.4` and `R293.6`. With the
+  macOS shortcuts forced on, the old tooltip test failed as it did on macOS, no other picker test did, and the new one
+  passes and still catches an unreadable tooltip. The title test fails when the title is painted but not in the tree, and
+  when the button is read first. freminal does not pass the tree to the system yet; that is Task 89.
 
 ### Task 293 hands-on steps
 
-**No one has tried any of this by hand yet** (2027-01-01). "Before" is `main` at `e2a3ce27`. Use a floating window, so that
+**The maintainer's hand check passed** (2027-01-01). "Before" is `main` at `e2a3ce27`. Use a floating window, so that
 it can be made narrow, with one pane and the menu bar on. Do steps 1 to 3 in both style profiles (Settings, UI).
 
 **If time is short, do step 1, in both style profiles.** Only a person can judge how a real drag looks. While the window is

@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use egui::accesskit::{NodeId, Role, TreeUpdate};
 use egui::{Key, Pos2, Rect, vec2};
 use freminal_common::gui_theme::StyleProfile;
 use freminal_common::keybindings::KeyAction;
@@ -417,22 +418,36 @@ fn an_open_picker_comes_to_rest_at_every_scale() {
     }
 }
 
+/// A palette in the widest window that cuts `shortcut` short, and where the
+/// shortcut is. How wide that is depends on the platform's way to write it.
+fn palette_cutting(profile: StyleProfile, shortcut: &str) -> (Live, Rect) {
+    let mut live = opened(Picker::Palette, profile, 400.0);
+    for width in (100_u16..400).rev() {
+        resize(&mut live, f32::from(width));
+        let shown = live.settle();
+        let cut = shown
+            .painted
+            .iter()
+            .find(|text| text.text == shortcut && text.elided);
+        if let Some(cut) = cut {
+            return (live, cut.rect);
+        }
+    }
+    panic!("{profile:?}: no window cuts {shortcut:?} short");
+}
+
 /// The tooltip of a cut shortcut is not in the selected row's text colour.
 #[test]
 fn a_cut_shortcut_says_all_of_itself_under_the_pointer() {
     for profile in PROFILES {
-        let mut live = opened(Picker::Palette, profile, 160.0);
-        let shown = live.settle();
-        let shortcut = live
+        let shortcut = Live::new(1)
             .gui
             .binding_map
             .combo_for(KeyAction::NewTab)
             .expect("bound by default")
             .display_platform();
-        let cut = shown.painted.iter().find(|text| text.text == shortcut);
-        let cut = cut.expect("the shortcut is drawn");
-        assert!(cut.elided, "{profile:?}");
-        let over = vec![egui::Event::PointerMoved(cut.rect.center())];
+        let (mut live, cut) = palette_cutting(profile, &shortcut);
+        let over = vec![egui::Event::PointerMoved(cut.center())];
         live.frame(over);
         let shown = (0..20)
             .map(|_| live.frame(Vec::new()))
@@ -464,16 +479,39 @@ fn the_history_list_of_a_split_stays_inside_a_window_while_it_is_resized() {
     }
 }
 
-/// Assistive technology reads them in the order they are added.
+/// The names of the nodes under `node`, in the order assistive technology
+/// reads them. The runs of glyphs inside a label are not names of their own.
+fn read_out(tree: &TreeUpdate, node: NodeId) -> Vec<String> {
+    let found = tree.nodes.iter().find(|(id, _)| *id == node);
+    let (_, node) = found.expect("the node is in the tree");
+    let name = (node.role() != Role::TextRun)
+        .then(|| node.label().or_else(|| node.value()))
+        .flatten()
+        .map(str::to_owned);
+    let below = node.children().iter().flat_map(|id| read_out(tree, *id));
+    name.into_iter().chain(below).collect()
+}
+
 #[test]
 fn the_history_lists_title_comes_before_its_close_button() {
-    let mut live = opened(Picker::History, StyleProfile::Modern, 100.0);
-    let shown = live.settle();
-    let at = |label: &str| {
-        let text = shown.painted.iter().position(|text| text.text == label);
-        text.expect("it is drawn")
-    };
-    let (title, close) = (at("Command history"), at("X"));
-    assert!(title < close);
-    assert!(shown.painted[title].rect.right() < shown.painted[close].rect.left());
+    for profile in PROFILES {
+        // Wide enough for the whole title, and too narrow for it.
+        for width in [300.0, 100.0] {
+            let mut live = opened(Picker::History, profile, width);
+            live.ctx.enable_accesskit();
+            let shown = live.settle();
+
+            let tree = shown.accessibility.as_ref().expect("a tree");
+            let list = PaneSurface::CommandHistory.area_id(live.focused());
+            let read = read_out(tree, list.accesskit_id());
+            let heading: Vec<&str> = read.iter().map(String::as_str).take(2).collect();
+            assert_eq!(heading, ["Command history", "X"], "{profile:?}: {read:?}");
+
+            let place = |label: &str| {
+                let text = shown.painted.iter().find(|text| text.text == label);
+                text.expect("it is drawn").rect
+            };
+            assert!(place("Command history").right() < place("X").left());
+        }
+    }
 }
