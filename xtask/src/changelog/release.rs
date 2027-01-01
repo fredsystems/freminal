@@ -167,8 +167,9 @@ fn order_problem(version: &semver::Version, released: &[ReleasedVersion]) -> Opt
 /// The text of a version file, with its keys in the documented order.
 ///
 /// The keys of an entry are written as `kind`, `area`, `summary`, `details`,
-/// `migration`, `platforms`, `prs`, `issues`, `advisories`; those that are
-/// absent or empty are left out. Empty `highlights` are written as `''''''`.
+/// `migration`, `platforms`, `prs`, `issues`, `advisories`, `no_advisory`;
+/// those that are absent or empty are left out. Empty `highlights` are written
+/// as `''''''`.
 #[must_use]
 pub fn version_file_text(released: &ReleasedVersion) -> String {
     let mut out = String::new();
@@ -217,6 +218,9 @@ fn push_entry(out: &mut String, entry: &Entry) {
     }
     if !entry.advisories.is_empty() {
         push_line(out, "advisories", &string_list(&entry.advisories));
+    }
+    if let Some(reason) = &entry.no_advisory {
+        push_line(out, "no_advisory", &text_value(reason));
     }
 }
 
@@ -906,7 +910,8 @@ mod tests {
     fn an_entry_is_written_with_every_key_in_order() {
         let entry = entry_of(
             "details = \"More.\"\nmigration = \"Do this.\"\nplatforms = [\"linux\", \"macos\"]\n\
-             prs = [625, 627]\nissues = [3]\nadvisories = [\"GHSA-8f32-mj37-fw6v\"]\n",
+             prs = [625, 627]\nissues = [3]\nadvisories = [\"GHSA-8f32-mj37-fw6v\"]\n\
+             no_advisory = \"None.\"\n",
         );
         assert_eq!(
             version_file_text(&version_with(vec![entry])),
@@ -923,7 +928,8 @@ mod tests {
              platforms = [\"linux\", \"macos\"]\n\
              prs = [625, 627]\n\
              issues = [3]\n\
-             advisories = [\"GHSA-8f32-mj37-fw6v\"]\n"
+             advisories = [\"GHSA-8f32-mj37-fw6v\"]\n\
+             no_advisory = \"None.\"\n"
         );
     }
 
@@ -937,6 +943,7 @@ mod tests {
             "prs",
             "issues",
             "advisories",
+            "no_advisory",
             "roadmap",
         ] {
             assert!(!text.contains(key), "{key} in {text}");
@@ -1059,6 +1066,7 @@ mod tests {
         first.prs = vec![1, 18_446_744_073_709_551_615];
         first.issues = vec![7];
         first.advisories = vec!["GHSA-8f32-mj37-fw6v".to_owned()];
+        first.no_advisory = Some("Quotes \" and \\ and ''' in a reason.".to_owned());
         let mut file = version_with(vec![first, entry_of("")]);
         file.roadmap = vec!["v0.11.0".to_owned(), "v0.11.1".to_owned()];
         file.highlights = markdown_text();

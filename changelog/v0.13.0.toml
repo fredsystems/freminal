@@ -295,3 +295,4 @@ A crafted sequence could also force an unsolicited terminal-version reply into t
 program's input.
 '''
 prs = [534]
+no_advisory = "Fixed in freminal's own code; no advisory was published for it."

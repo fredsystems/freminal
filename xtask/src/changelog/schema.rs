@@ -237,6 +237,11 @@ pub struct Entry {
     /// GitHub security advisory ids.
     #[serde(default)]
     pub advisories: Vec<String>,
+    /// Why a security entry has no advisory of freminal's own, for example
+    /// because the flaw is in a dependency that has its own. A note for the
+    /// check only: it is neither rendered nor exported.
+    #[serde(default)]
+    pub no_advisory: Option<String>,
 }
 
 /// An [`Entry`] read from `changelog.d/`, with the name of the file it came from.
@@ -347,9 +352,19 @@ pub fn entry_problems(entry: &Entry, patterns: &Patterns) -> Vec<String> {
             ));
         }
     }
+    if entry.no_advisory.is_some() {
+        if !entry.advisories.is_empty() {
+            problems
+                .push("`no_advisory` and `advisories` cannot both be set; remove one".to_owned());
+        }
+        if entry.kind != Kind::Security {
+            problems.push("`no_advisory` belongs only on a `security` entry".to_owned());
+        }
+    }
     for (name, text) in [
         ("details", entry.details.as_deref()),
         ("migration", entry.migration.as_deref()),
+        ("no_advisory", entry.no_advisory.as_deref()),
     ] {
         if let Some(text) = text {
             if text.trim().is_empty() {
@@ -471,6 +486,7 @@ mod tests {
         assert_empty(&parsed.prs);
         assert_empty(&parsed.issues);
         assert_empty(&parsed.advisories);
+        assert_eq!(parsed.no_advisory, None);
         assert_eq!(parsed.details, None);
         assert_eq!(parsed.migration, None);
         assert_empty(&entry_problems(&parsed, &patterns()));
@@ -683,6 +699,61 @@ mod tests {
                 1,
                 "{bad}"
             );
+        }
+    }
+
+    /// The problems of a `security` entry that also has the keys in `extra`.
+    fn security_problems_of(extra: &str) -> Vec<String> {
+        let mut parsed = entry(extra).unwrap();
+        parsed.kind = Kind::Security;
+        entry_problems(&parsed, &patterns())
+    }
+
+    #[test]
+    fn a_security_entry_may_say_why_it_has_no_advisory() {
+        let extra = "no_advisory = \"The flaw is in a dependency.\"\n";
+        assert_eq!(
+            entry(extra).unwrap().no_advisory.as_deref(),
+            Some("The flaw is in a dependency.")
+        );
+        assert_empty(&security_problems_of(extra));
+    }
+
+    #[test]
+    fn a_reason_beside_an_advisory_is_a_problem() {
+        let problems = security_problems_of(
+            "advisories = [\"GHSA-8f32-mj37-fw6v\"]\nno_advisory = \"None.\"\n",
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("cannot both be set"), "{problems:?}");
+    }
+
+    #[test]
+    fn a_reason_on_an_entry_that_is_not_security_is_a_problem() {
+        let problems = problems_of("no_advisory = \"None.\"\n");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("`security`"), "{problems:?}");
+    }
+
+    #[test]
+    fn a_blank_reason_is_a_problem() {
+        for blank in ["", "   ", "\\n\\n", " \\t\\n "] {
+            let problems = security_problems_of(&format!("no_advisory = \"{blank}\"\n"));
+            assert_eq!(problems.len(), 1, "{blank:?}: {problems:?}");
+            assert!(problems[0].contains("no_advisory") && problems[0].contains("blank"));
+        }
+    }
+
+    #[test]
+    fn a_reason_must_pass_the_published_text_rules() {
+        for (reason, expected) in [
+            ("See Task 12.", "no_advisory"),
+            ("Only <b>bold</b>.", "backticks"),
+        ] {
+            let problems = security_problems_of(&format!("no_advisory = \"{reason}\"\n"));
+            assert_eq!(problems.len(), 1, "{reason}: {problems:?}");
+            assert!(problems[0].contains("no_advisory"), "{problems:?}");
+            assert!(problems[0].contains(expected), "{problems:?}");
         }
     }
 

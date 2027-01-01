@@ -9974,7 +9974,7 @@ that input reliable, checks it against GitHub, and has Deploy write the result b
 
 ### Task 285 subtasks
 
-- **285.1a — The `no_advisory` field and the released data.** Scope: `xtask/src/changelog/schema.rs`,
+- **285.1a — The `no_advisory` field and the released data.** Done (2026-12-31). Scope: `xtask/src/changelog/schema.rs`,
   `xtask/src/changelog/release.rs`, `changelog/v0.13.0.toml`, `changelog/v0.13.2.toml`,
   `changelog/v0.13.3.toml`, `changelog/v0.13.4.toml`,
   `changelog.d/notifications-dbus-unknown-header.toml`, `changelog.d/zbus-advisory.toml`,
@@ -10005,8 +10005,11 @@ that input reliable, checks it against GitHub, and has Deploy write the result b
   - an id an earlier version names still has no patched version;
   - an id listed as unfixed has a patched version.
 
+  Versions compare by SemVer precedence, and a range that does not parse is an error.
+
   It applies when the workspace version equals the newest version file's, which is a release being
-  prepared. On a beta it says that it checked nothing and why. It runs in a job `ci-success` needs.
+  prepared. On a beta it says that it checked nothing and why. It runs as a step of
+  `ci.yml`'s `build-and-check` job, which `ci-success` needs.
 - **285.3 — `cargo xtask advisories apply <VERSION>`.** Runs every rule of 285.2 over every id before
   the first write. Then, per id: skip when the patched version is already this one; otherwise send the
   whole `vulnerabilities` array as it was read, with that one field changed, read the advisory back and

@@ -425,7 +425,7 @@ regions.
   freminal stores at most about 1 MiB for the pane and the program waits in its write until the
   pause ends. Nothing it wrote is lost.
 
-- **Terminal emulation:** A file transfer that sends a symlink with an extreme modification time no longer crashes the pane.
+- **Terminal emulation:** A file transfer that sends a symlink with an extreme modification time no longer crashes the pane. ([GHSA-93vx-v3f5-73cq](https://github.com/fredsystems/freminal/security/advisories/GHSA-93vx-v3f5-73cq))
 
   A program in the terminal (or a remote host) could send a symlink whose modification time was far
   outside the range the system can store, and freminal's handling of that pane's output stopped with a
