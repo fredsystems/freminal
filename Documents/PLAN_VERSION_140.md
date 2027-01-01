@@ -11097,7 +11097,9 @@ not show what happened in the reported session.
 - **`R292.4`** (task lead) A repeated toast moves to the newest place on the stack. 292.3 first left it where it was, and
   the branch review showed why that is wrong: "enabled", "disabled", "enabled" ended with "disabled" as the last line; a
   message repeated often enough held the first place and could keep newer toasts from ever being drawn; and a toast that
-  had just been repeated was still the first to be evicted. The cost is that it changes place when others are showing.
+  had just been repeated was still the first to be evicted. The cost is that it changes place when others are showing, and
+  that in a window without room for the whole stack a repeat can take a toast out of view and let an older one in.
+  Accepted by the maintainer.
 - **`R292.5`** (maintainer) The slower push is **accepted: 47 ns before, 72 ns after, so 25 ns more**. It is paid once for
   each toast raised, never for each frame, and in full only when five toasts are already showing. Against a frame of
   16.7 ms that is not a cost. The +54% is large only because the thing measured is tiny; the 15% threshold stands in for a
@@ -11110,8 +11112,8 @@ not show what happened in the reported session.
 - **292.2 — Carry the origin.** **Done** (2027-01-01, `4075d63e`): OSC 52 writes and blocked reads, OSC 9 / OSC 777,
   finished commands and program-status notices. Only "Test Notification" in Settings has none, since no pane caused it.
 - **292.3 — Coalesce.** **Done** (2027-01-01, `29b86a72`): `ToastStack::refresh_repeat`. A repeat does not play the entry
-  animation again. It wakes the windows that draw toasts, because a toast that had begun to fade returns to full opacity;
-  if it had not, that costs one spare frame. A toast past its lifetime that no frame has removed yet is not reused.
+  animation again. It wakes the windows that draw toasts, because a toast that had begun to fade returns to full opacity
+  (292.7 narrowed this to a repeat that changes what is drawn). A toast past its lifetime that no frame has removed yet is not reused.
 - **292.4 — Branch review.** **Done** (2027-01-01, `f715fe2f`): no blocking finding, eleven others, all handled.
   - The place on the stack (`R292.4`).
   - Reset Terminal in an ended pane had its own "already shown" check, which skipped the push and so never restarted the
@@ -11120,6 +11122,25 @@ not show what happened in the reported session.
   - The changelog claimed too much; the toast skill and six comments were out of date.
   - Tests were added for a repeat after a hover, for eviction, and for `reach` in the comparison.
   - The PRIMARY wording had no entry (`292.C1`), and this section had no measurement.
+
+- **292.5, 292.6 — Record.** **Done** (2027-01-01): this section, `R292.5`, and the renumbering to B.153.
+- **292.7 — Second review.** **Done** (2027-01-01, `5b190659`): a fresh reviewer over 292.4, whose changes no one else had read.
+  Nothing blocking, nine findings, all handled.
+  - Two behaviours had no test that could fail, which the reviewer proved by breaking them: that Reset Terminal restarts the
+    toast, and that moving a toast wakes the windows. Both have one now.
+  - A repeat wakes the windows only if the toast moved or looks different. Holding Reset Terminal, or a program repeating
+    one message, no longer costs every window a frame each time.
+  - Two older faults, `292.C2` and `292.C3`.
+  - Comments, the toast skill and the changelog now mention the move.
+
+- **292.8 — Third review.** **Done** (2027-01-01, `3ec4ae59`): the same reviewer over 292.7. One blocking finding and four
+  nits, all fixed.
+  - **292.7 lost clicks when two windows were open** (`292.C4`).
+  - Reset Terminal asked for an extra frame that showed nothing new. The stack's change record wakes the windows instead.
+  - The order of the clipboard work for a hidden window is tested, a test that could not fail now can, and two comments
+    were tidied.
+- **292.9 — Fourth review.** **Done** (2027-01-01, `0b8cc187`): the same reviewer over 292.8. Nothing blocking, two nits:
+  a test that a held Reset Terminal key owes no extra frame, and a comment's wrapping.
 
 Three tests failed before 292.3 and pass after it: `a_repeated_toast_is_shown_once_and_lives_from_the_repeat`,
 `a_repeat_brings_a_fading_toast_back_and_wakes_the_windows`, and the end-to-end
@@ -11145,6 +11166,22 @@ and takes no size or count from a program. The stack is capped at five, so the c
   text for each selection, and the end-to-end test's expectation. _Status:_ not fixed here; scheduled as `FUTURE_PLANS.md`
   B.153.
 
+- **`292.C2` — a click could act on a toast that had just moved under the pointer.** _Surface:_ second review. _Impact:_ a
+  press in the same frame as a move was resolved against the new layout, so it could dismiss another toast, or tell a
+  program its OSC 99 notification was clicked. Eviction and expiry could always cause it; `R292.4` made it easier. _Fix:_
+  the press is resolved against what the window last drew. A press on a toast that had not been drawn yet does nothing.
+  _Status:_ fixed in 292.7, with tests.
+- **`292.C3` — a clipboard toast from a window that gets no frames woke nobody.** _Surface:_ second review; older than this
+  task. _Impact:_ with `allow_clipboard_write = "all"`, a write from a hidden window raised its toast after the pass had
+  already woken the other windows, so it could expire unseen. _Fix:_ `on_frame_withheld` wakes the others afterwards, and
+  not the hidden one. _Status:_ fixed in 292.7. The choice of windows is tested; the call itself is not, since it needs a
+  live window handle.
+- **`292.C4` — a frame of another window lost a click on a toast.** _Surface:_ third review. _Impact:_ the press was kept on
+  the stack, which all windows share, so a frame of window B ended a press held in window A. A fallback hid most of it
+  until 292.7 removed that, after which clicks were often lost with two windows open, the buttons of OSC 99
+  notifications included. _Fix:_ each window keeps its own press, beside the layout it last drew. _Status:_ fixed in 292.8.
+  The test fails on 292.7.
+
 ### Task 292 measurement
 
 Release builds of `5914abf2` and `f715fe2f`, each in its own tree, run in turn on an idle machine. Another program loaded the
@@ -11163,10 +11200,25 @@ machine during the second "after" run, so the figures it touched are not used an
 | `program_status_watch_flood_256`       | 1.407 / 1.406 / 1.409 us | 1.445 / - / 1.453 us     | +3%                          |
 | `program_status_watch_flood_evict_256` | 3.668 / 3.824 / 3.490 us | 3.529 / - / 3.516 us     | -4% to +1%                   |
 
-**One result is over the 15% threshold, and it reproduced in all three passes:** pushing a toast that repeats nothing onto a
+292.7 and 292.8 changed the push again, so it was measured again on the final code (`0b8cc187`) in two more passes. Another
+program loaded the machine during the first "before" run, which is not used.
+
+| Benchmark             | Before (pass 5) | After (4 / 5)  | Change   |
+| --------------------- | --------------- | -------------- | -------- |
+| `toast_push/distinct` | 46.3 ns         | 72.0 / 72.1 ns | **+56%** |
+| `toast_push/repeated` | 45.5 ns         | 58.2 / 58.1 ns | **+28%** |
+
+**Two results are over the 15% threshold.**
+
+**A toast that repeats nothing.** It reproduced in every pass: pushing a toast that repeats nothing onto a
 full stack takes 25 to 26 ns longer. That is the comparison with the five toasts already there, and the benchmark makes it as
 dear as it can be (equal lengths, and titles that differ only in the last character). It is paid once for each toast raised,
 never for each frame. Accepted in `R292.5`.
+
+**A toast that repeats one already showing** takes about 12 to 13 ns longer, 58 ns against 46 ns. It was within the threshold
+after 292.4 (49 ns). The rest is 292.7 working out whether the repeat changes what is drawn, and it pays for itself: when
+nothing changes, no window draws a frame for it. `R292.5` was given before this and does not name it, so it is open for the
+maintainer.
 
 ---
 
