@@ -1,8 +1,9 @@
 kind = "fixed"
 area = "notifications"
-summary = "A message that is already showing in the window is no longer stacked a second time when it is repeated."
+summary = "An in-window message that is already showing is no longer stacked a second time when it is repeated."
 details = """
-The toast that is showing stays up for its full time again instead. One copy in an application
+The message that is showing stays up for its full time again instead. One copy in an application
 that writes the clipboard several times, as some do with OSC 52, showed the same "Clipboard
-updated" message once for each write. The same message from two panes still shows twice.
+updated" message once for each write. The same clipboard message or notification from two panes
+still shows twice, and OSC 99 notifications still follow the program that sent them.
 """

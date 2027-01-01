@@ -2872,19 +2872,6 @@ mod tests {
     }
 
     #[test]
-    fn has_toast_at_matches_an_origin_window_placement_only_exactly() {
-        let window = WindowId::for_test(1);
-        let pane = PaneId::first();
-        let narrow = ToastPlacement::pane_centered_in_origin_window(window, pane);
-        let wide = ToastPlacement::pane_centered(window, pane);
-        let mut stack = ToastStack::default();
-        stack.push_positioned(ToastKind::Info, "reset", None, narrow);
-
-        assert!(stack.has_toast_at(narrow, "reset"));
-        assert!(!stack.has_toast_at(wide, "reset"));
-    }
-
-    #[test]
     fn layout_positioned_falls_back_when_the_origin_pane_is_gone() {
         let window = WindowId::for_test(1);
         let mut stack = ToastStack::default();

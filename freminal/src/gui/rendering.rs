@@ -1294,13 +1294,13 @@ mod window_manipulation_reply_tests {
         drain_commands_with(commands, test_osc99_context())
     }
 
-    /// The OSC 99 context the plain [`drain_commands`] uses: window 1, the
-    /// first pane, focused and visible.
     /// The window and pane of [`test_osc99_context`].
     fn test_origin() -> (WindowId, PaneId) {
         (WindowId::for_test(1), PaneId::first())
     }
 
+    /// The OSC 99 context the plain [`drain_commands`] uses: window 1, the
+    /// first pane, focused and visible.
     fn test_osc99_context() -> Osc99PaneContext {
         let mut ids = PaneIdGenerator::new(0);
         Osc99PaneContext {

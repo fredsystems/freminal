@@ -52,8 +52,9 @@ use super::toast::{ToastKind, ToastPlacement, ToastStack};
 
 /// A fully-formed notification ready to be routed.
 ///
-/// Produced by the OSC 9 / OSC 777 path (`handle_window_manipulation`) and
-/// the command-finished path (the per-pane drain in `update()`), then handed
+/// Produced by the OSC 9 / OSC 777 path (`handle_window_manipulation`), the
+/// command-finished path (the per-pane drain in `update()`) and the
+/// program-status watch (`program_status_watch`), then handed
 /// to [`NotificationRouter::route`].
 #[derive(Debug, Clone)]
 pub(super) struct NotificationRequest {

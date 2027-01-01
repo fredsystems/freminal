@@ -1065,10 +1065,10 @@ impl super::FreminalGui {
     ///
     /// A pane that has since closed, is running again, or is about to close
     /// (the next frame's death poll closes a `CloseRequested` pane) gets none,
-    /// and a pane gets at most one: repeats within the frame are collapsed, and
-    /// so is a refusal while that pane's earlier toast is still on screen, so
-    /// holding the key does not stack toasts. A follow-up frame is requested
-    /// only when a toast was pushed. It only ever raises toasts and never sends
+    /// and a pane gets at most one a frame. A refusal while that pane's earlier
+    /// toast is still on screen keeps that toast up for longer, so holding the
+    /// key does not stack toasts. A follow-up frame is requested only when a
+    /// toast was raised. It only ever raises toasts and never sends
     /// a reset.
     pub(super) fn raise_held_pane_reset_toasts(
         &self,
@@ -1101,16 +1101,6 @@ impl super::FreminalGui {
             // Reset Terminal acts on the active pane of the window it came
             // from, so no other window can say which pane the toast is about.
             let placement = ToastPlacement::pane_centered_in_origin_window(window_id, pane_id);
-            // A failed `try_borrow` reads as "not shown", which cannot stack
-            // toasts: `route_freminal_toast`'s own `try_borrow_mut` fails
-            // under the same conflict and drops the push.
-            let already_shown = self
-                .toasts
-                .try_borrow()
-                .is_ok_and(|stack| stack.has_toast_at(placement, HELD_PANE_RESET_TITLE));
-            if already_shown {
-                continue;
-            }
             self.route_freminal_toast(
                 FreminalToastCategory::HeldPaneReset,
                 ToastKind::Info,
