@@ -980,10 +980,27 @@ impl Buffer {
         if !above_is_tall {
             return;
         }
-        for hit in self.tall_block_hits(seam, 0..self.width) {
+        let hits = self.tall_block_hits(seam, 0..self.width);
+        if !hits.is_empty() {
+            self.restore_tall_neighbour(seam - 1);
+        }
+        for hit in hits {
             if self.boundary_above(hit) == BlockBoundary::Crossed {
                 self.erase_tall_block_whole(hit);
             }
+        }
+    }
+
+    /// Restore row `row_idx` if it may hold a cell of a tall block, before the
+    /// hits of the row next to it are tested against it. Once for all the hits:
+    /// a test for every hit must not unpack a block each time.
+    fn restore_tall_neighbour(&mut self, row_idx: usize) {
+        if self
+            .rows
+            .get(row_idx)
+            .is_some_and(|row| row.blocks() == RowBlocks::Tall)
+        {
+            self.ensure_decompressed(row_idx..row_idx + 1);
         }
     }
 
@@ -997,7 +1014,8 @@ impl Buffer {
     /// rows and leave its top rows in the scrollback. Either way the question
     /// is only about this boundary, and the block crosses it exactly when the
     /// rows on both sides are its own, which the row found and the one above
-    /// it settle. A packed row is read without being restored.
+    /// it settle. The row above is read in place, so the caller restores it
+    /// first ([`Buffer::restore_tall_neighbour`]).
     fn boundary_above(&self, hit: TallBlockHit) -> BlockBoundary {
         let Some((above, expected)) = hit
             .at_row
@@ -1014,8 +1032,8 @@ impl Buffer {
         {
             return BlockBoundary::Clear;
         }
-        let held = self
-            .row_cells_for_read(above)
+        let held = self.rows[above]
+            .cells()
             .get(hit.start_col)
             .and_then(Cell::multicell);
         if held == Some(expected) {
@@ -1030,7 +1048,8 @@ impl Buffer {
     /// the cell at the block's left edge. The mirror of
     /// [`Buffer::boundary_above`], and for the same reason: DECALN can
     /// overwrite a block's lower rows and leave its top rows, so the geometry
-    /// alone cannot say that the row below is still the block's.
+    /// alone cannot say that the row below is still the block's. The row below
+    /// is read in place, as the row above is.
     fn boundary_below(&self, hit: TallBlockHit) -> BlockBoundary {
         let below = hit.at_row + 1;
         let Some(expected) = hit
@@ -1048,8 +1067,8 @@ impl Buffer {
         {
             return BlockBoundary::Clear;
         }
-        let held = self
-            .row_cells_for_read(below)
+        let held = self.rows[below]
+            .cells()
             .get(hit.start_col)
             .and_then(Cell::multicell);
         if held == Some(expected) {
@@ -1248,7 +1267,17 @@ impl Buffer {
             self.erase_tall_blocks_found_in(row_idx, cols.clone());
         }
         // A block that reaches past the edge opposite the lines that leave.
-        for hit in self.tall_block_hits(edge, cols) {
+        let hits = self.tall_block_hits(edge, cols);
+        if !hits.is_empty() {
+            let neighbour = match direction {
+                IndexDirection::Up => edge.checked_add(1),
+                IndexDirection::Down => edge.checked_sub(1),
+            };
+            if let Some(neighbour) = neighbour {
+                self.restore_tall_neighbour(neighbour);
+            }
+        }
+        for hit in hits {
             // Going up, the edge is the region's last row, and every hit is on
             // it.
             let boundary = match direction {
@@ -1433,6 +1462,8 @@ impl Buffer {
 mod cell_edit_tear_tests;
 #[cfg(test)]
 mod overwrite_tests;
+#[cfg(test)]
+mod packed_neighbour_tests;
 mod resize;
 #[cfg(test)]
 mod scroll_room_tests;

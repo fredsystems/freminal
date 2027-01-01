@@ -113,6 +113,8 @@ mod margin_scroll_move_tests;
 mod margin_scroll_wide_tests;
 mod multicell;
 #[cfg(test)]
+mod packed_row_lookup_tests;
+#[cfg(test)]
 mod placeholder_runs_tests;
 mod placement_rescale;
 #[cfg(test)]

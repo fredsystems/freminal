@@ -83,7 +83,7 @@ fn red() -> FormatTag {
     tag
 }
 
-fn target(buf: &Buffer) -> PrevCellRef {
+fn target(buf: &mut Buffer) -> PrevCellRef {
     buf.previous_cell_for_attach()
         .unwrap_or_else(|| panic!("expected a previous cell"))
 }
@@ -92,7 +92,7 @@ fn target(buf: &Buffer) -> PrevCellRef {
 
 #[test]
 fn an_empty_buffer_has_no_previous_cell() {
-    let buf = Buffer::new(10, 3);
+    let mut buf = Buffer::new(10, 3);
     assert_eq!(buf.previous_cell_for_attach(), None);
 }
 
@@ -100,7 +100,7 @@ fn an_empty_buffer_has_no_previous_cell() {
 fn the_previous_cell_is_the_one_left_of_the_cursor() {
     let mut buf = Buffer::new(10, 3);
     write(&mut buf, "abc");
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     assert_eq!((prev.row, prev.col), (0, 2));
     assert_eq!(prev.text, TChar::from('c'));
     assert_eq!(prev.width, CellWidth::Single);
@@ -108,7 +108,7 @@ fn the_previous_cell_is_the_one_left_of_the_cursor() {
 
     // Positional: moving the cursor moves the answer.
     buf.set_cursor_pos(Some(1), None);
-    assert_eq!(target(&buf).text, TChar::from('a'));
+    assert_eq!(target(&mut buf).text, TChar::from('a'));
 }
 
 #[test]
@@ -124,7 +124,7 @@ fn a_stored_blank_is_a_previous_cell() {
     let mut buf = Buffer::new(10, 3);
     write(&mut buf, "a b");
     buf.set_cursor_pos(Some(2), None);
-    assert_eq!(target(&buf).text, TChar::Space);
+    assert_eq!(target(&mut buf).text, TChar::Space);
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn the_pending_wrap_state_looks_at_the_last_column() {
     let mut buf = Buffer::new(5, 3);
     write(&mut buf, "abcde");
     assert_pending_at(&buf, 4, 0);
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     assert_eq!((prev.row, prev.col), (0, 4));
     assert_eq!(prev.text, TChar::from('e'));
 }
@@ -144,7 +144,7 @@ fn the_cursor_at_column_zero_of_a_soft_wrapped_row_looks_at_the_row_above() {
     assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine);
     buf.set_cursor_pos(Some(0), None);
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     assert_eq!((prev.row, prev.col), (0, 4));
     assert_eq!(prev.text, TChar::from('e'));
 }
@@ -181,7 +181,7 @@ fn the_left_margin_of_a_soft_wrapped_row_looks_at_the_last_cell_within_the_margi
 
     // The cursor is back at the left margin, as after a later cursor move.
     buf.set_cursor_pos(Some(2), Some(1));
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     assert_eq!(
         (prev.row, prev.col),
         (0, 7),
@@ -197,7 +197,7 @@ fn a_mark_at_the_left_margin_after_a_margin_wrap_attaches_above() {
     write(&mut buf, "abcdefg");
     buf.set_cursor_pos(Some(2), Some(1));
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     let mark = attach(&mut buf, "f\u{0301}", CellWidth::Single);
     buf.apply_attach(prev, mark);
 
@@ -215,7 +215,7 @@ fn a_wide_character_ending_at_the_right_margin_resolves_to_its_head() {
     assert_eq!(buf.rows()[1].join, RowJoin::ContinueLogicalLine);
     buf.set_cursor_pos(Some(2), Some(1));
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     assert_eq!((prev.row, prev.col), (0, 6), "the head, not the filler");
     assert_eq!(prev.width, CellWidth::Double);
 }
@@ -257,7 +257,7 @@ fn full_width_declrmm_margins_keep_column_zero_behaviour() {
     write(&mut buf, "abcdef");
     buf.set_cursor_pos(Some(0), Some(1));
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     assert_eq!((prev.row, prev.col), (0, 4));
     assert_eq!(prev.text, TChar::from('e'));
 }
@@ -268,7 +268,7 @@ fn a_wide_continuation_resolves_to_its_head() {
     buf.insert_clusters(&[single('a'), double('\u{4e2d}')]);
     assert_eq!(buf.cursor().pos.x, 3);
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     assert_eq!((prev.row, prev.col), (0, 1), "the head, not the filler");
     assert_eq!(prev.width, CellWidth::Double);
     assert_eq!(prev.text, TChar::from('\u{4e2d}'));
@@ -283,7 +283,7 @@ fn a_non_widening_attach_rewrites_the_text_and_leaves_the_cursor() {
     write(&mut buf, "ab");
     buf.set_format(FormatTag::default());
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     let attach = attach(&mut buf, "b\u{301}", CellWidth::Single);
     assert_eq!(
         buf.apply_attach(prev, attach),
@@ -307,7 +307,7 @@ fn an_attach_marks_the_row_dirty() {
     let _ = buf.visible_as_tchars_and_tags(0);
     assert!(!buf.rows()[0].dirty, "flattening cleans the row");
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     let attach = attach(&mut buf, "b\u{301}", CellWidth::Single);
     buf.apply_attach(prev, attach);
 
@@ -329,7 +329,7 @@ fn widening_with_room_takes_the_next_column_and_moves_the_cursor() {
     current.colors.color = TerminalColor::Blue;
     buf.set_format(current);
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     let attach = attach(&mut buf, "a\u{FE0F}", CellWidth::Double);
     buf.apply_attach(prev, attach);
 
@@ -359,7 +359,7 @@ fn widening_over_a_wide_character_erases_it_whole() {
     buf.insert_clusters(&[single('a'), double('\u{4e2d}'), single('z')]);
     buf.set_cursor_pos(Some(1), None);
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     assert_eq!(prev.text, TChar::from('a'));
     let attach = attach(&mut buf, "a\u{FE0F}", CellWidth::Double);
     buf.apply_attach(prev, attach);
@@ -422,7 +422,7 @@ fn widening_over_a_sixel_placement_deletes_it() {
     assert!(buf.placements().iter().any(|p| p.key.image_id == id));
     buf.set_cursor_pos(Some(1), None);
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     let attach = attach(&mut buf, "a\u{FE0F}", CellWidth::Double);
     buf.apply_attach(prev, attach);
 
@@ -444,7 +444,7 @@ fn widening_in_the_last_column_moves_the_cell_to_the_next_row() {
     buf.set_format(FormatTag::default());
     assert_pending_at(&buf, 4, 0);
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     let attach = attach(&mut buf, "e\u{FE0F}", CellWidth::Double);
     buf.apply_attach(prev, attach);
 
@@ -474,7 +474,7 @@ fn widening_in_the_last_column_with_autowrap_off_overwrites_the_last_two_columns
     write(&mut buf, "abcde");
     assert_pending_at(&buf, 4, 0);
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     let attach = attach(&mut buf, "e\u{FE0F}", CellWidth::Double);
     buf.apply_attach(prev, attach);
 
@@ -508,7 +508,7 @@ fn widening_in_the_last_column_below_the_bottom_margin_does_not_wrap() {
     let rows_before = buf.rows().len();
     let y_before = buf.cursor().pos.y;
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     let attach = attach(&mut buf, "e\u{FE0F}", CellWidth::Double);
     buf.apply_attach(prev, attach);
 
@@ -528,7 +528,7 @@ fn widening_a_soft_wrapped_rows_last_cell_from_the_next_row_moves_it_there() {
     write(&mut buf, "abcdef");
     buf.set_cursor_pos(Some(0), None);
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     assert_eq!((prev.row, prev.col), (0, 4));
     let attach = attach(&mut buf, "e\u{FE0F}", CellWidth::Double);
     buf.apply_attach(prev, attach);
@@ -547,7 +547,7 @@ fn narrowing_blanks_the_continuation_and_steps_the_cursor_back() {
     buf.insert_clusters(&[double('\u{1F600}'), single('x')]);
     buf.set_cursor_pos(Some(2), None);
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     assert_eq!(prev.width, CellWidth::Double);
     let attach = attach(&mut buf, "\u{1F600}\u{FE0E}", CellWidth::Single);
     buf.apply_attach(prev, attach);
@@ -571,7 +571,7 @@ fn narrowing_leaves_the_cursor_alone_when_it_is_not_after_the_character() {
     write(&mut buf, "x");
     buf.set_cursor_pos(Some(0), None);
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     assert_eq!((prev.row, prev.col), (0, 3));
     let attach = attach(&mut buf, "\u{1F600}\u{FE0E}", CellWidth::Single);
     buf.apply_attach(prev, attach);
@@ -586,7 +586,7 @@ fn narrowing_a_character_at_the_right_edge_ends_the_pending_wrap() {
     buf.insert_clusters(&[single('a'), single('b'), single('c'), double('\u{1F600}')]);
     assert_pending_at(&buf, 4, 0);
 
-    let prev = target(&buf);
+    let prev = target(&mut buf);
     let attach = attach(&mut buf, "\u{1F600}\u{FE0E}", CellWidth::Single);
     buf.apply_attach(prev, attach);
 
@@ -850,7 +850,7 @@ fn snapshot(buf: &Buffer) -> Vec<Vec<(String, CellRole)>> {
 fn an_attach_to_a_row_that_does_not_exist_is_ignored() {
     let mut buf = Buffer::new(10, 3);
     write(&mut buf, "e");
-    let mut prev = target(&buf);
+    let mut prev = target(&mut buf);
     prev.row = 99;
     let attach = attach(&mut buf, "e\u{301}", CellWidth::Single);
     let before = snapshot(&buf);
@@ -864,7 +864,7 @@ fn an_attach_to_a_row_that_does_not_exist_is_ignored() {
 fn an_attach_past_the_stored_cells_is_ignored() {
     let mut buf = Buffer::new(10, 3);
     write(&mut buf, "e");
-    let mut prev = target(&buf);
+    let mut prev = target(&mut buf);
     prev.col = 7;
     let attach = attach(&mut buf, "e\u{301}", CellWidth::Single);
     let before = snapshot(&buf);
@@ -878,7 +878,7 @@ fn an_attach_past_the_stored_cells_is_ignored() {
 fn an_attach_naming_a_wide_continuation_is_ignored() {
     let mut buf = Buffer::new(10, 3);
     buf.insert_clusters(&[double('\u{4e2d}')]);
-    let mut prev = target(&buf);
+    let mut prev = target(&mut buf);
     assert_eq!(prev.col, 0);
     prev.col = 1;
     let attach = attach(&mut buf, "\u{4e2d}\u{301}", CellWidth::Double);
