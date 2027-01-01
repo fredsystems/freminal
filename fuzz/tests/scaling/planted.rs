@@ -3,6 +3,7 @@
 
 use std::hint::black_box;
 
+use freminal_fuzz::hint_targets::limits::{Call, check};
 use freminal_fuzz::work::WorkCounter;
 
 use crate::limits::{Check, Limit, Sample, failed_checks};
@@ -56,6 +57,38 @@ fn samples(counter: &mut WorkCounter, run: fn(usize)) -> [Sample; 3] {
     })
 }
 
+/// Every byte of one run read again from its start, as a detector that does
+/// not keep its place would.
+fn rereading(n: usize) {
+    for step in 0..n {
+        for earlier in 0..step {
+            black_box(earlier);
+        }
+    }
+}
+
+/// The bounds of the `hint_targets` fuzz target let the linear loop through and
+/// stop the quadratic one.
+fn check_the_hint_bounds(counter: &mut WorkCounter) {
+    let good = samples(counter, linear);
+    let bad = samples(counter, rereading);
+    for call in [Call::Find, Call::Presences] {
+        for sample in good {
+            assert_eq!(
+                check(call, sample.work, sample.items),
+                Ok(()),
+                "linear loop: {sample:?}"
+            );
+        }
+        for sample in bad {
+            assert!(
+                check(call, sample.work, sample.items).is_err(),
+                "a quadratic passed the bound of {call:?}: {sample:?}"
+            );
+        }
+    }
+}
+
 /// Check that each planted loop fails exactly the check that is meant to see
 /// it, and that the linear one passes.
 ///
@@ -63,6 +96,8 @@ fn samples(counter: &mut WorkCounter, run: fn(usize)) -> [Sample; 3] {
 ///
 /// If any of them does not.
 pub fn check_the_checks(counter: &mut WorkCounter) {
+    check_the_hint_bounds(counter);
+
     let good = samples(counter, linear);
     assert_eq!(failed_checks(good, LIMIT), [], "linear loop: {good:?}");
 

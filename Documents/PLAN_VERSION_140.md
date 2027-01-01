@@ -3855,7 +3855,8 @@ cargo xtask check-docs
 | 82.C4 | Links whose text only seems to be the address          | Done        |
 | 82.C5 | A configured shortcut adds to the default              | B.147       |
 | 82.C6 | The findings of the recheck                            | Done        |
-| 82.6  | Fuzz target (after Task 269, `R82.8`)                  | Planned     |
+| 82.C7 | A tag on a blank part of a link                        | Done        |
+| 82.6  | Fuzz target (after Task 269, `R82.8`)                  | Done        |
 | 82.7  | Docs, changelog, branch review                         | Done        |
 
 #### 82.1 — Detectors for the new kinds
@@ -4135,20 +4136,56 @@ cargo xtask check-docs
   shown in the one that asked. **R14.** Out-of-date text in `link_open.rs`, 82.2 and 82.5. **R15.** The limit of 512
   counts the address as it is shown, and the documentation says so.
 
+#### 82.C7 — A tag on a blank part of a link
+
+- **Found:** building 82.6. **Scheduled:** with it. The cells of a link can begin or end with blanks: `OSC 8` around
+  padded text, or the lower rows of a text sizing block that wrapped. Its tag was then on the blank, which can be under
+  other text.
+- **Fix:** a link's target begins and ends with text. Blanks inside it stay, and picking it gives what it gave. A regression
+  test for each case, and an oracle in `hint_targets`.
+- **Accepted:** one link over wrapped blocks can have two tags. Both give its address.
+
 #### 82.6 — Fuzz target
 
-- **After Task 269 merges (`R82.8`).** **Files:** `fuzz/`, and `xtask/src/fuzz/` if a dictionary is added.
-- **Change:** target `hint_targets`: bytes to an emulator, its snapshot, `find_hints`, then more bytes and
-  `presences`. **It asserts** that a target's `shown` is in the text of its cells; that targets are in the
-  window and do not share a cell; that every limit holds; that the detectors read no more than `MAX_READS_PER_BYTE`; and
-  that `Shown` is never said of other text.
-- **Seeds:** one for each kind and edge. A test asserts that each committed seed produces the target it is for.
-- **From Task 269** (orchestrator, 2026-12-31):
-  - A seed that is meant to be refused is listed with the error it is expected to give, as config seeds are in
-    `fuzz/src/config_toml.rs`. Otherwise `fuzz-replay` fails.
-  - Work is counted, not timed, on the model of `consumer_work`. That counter does not see inside the precompiled
-    standard library, so it misses the comparing and hashing of long strings. Comparing re-sent link addresses is
-    the costliest case found in 82.2, so this target must not claim to bound it. 82.6 names what does.
+- **Files:** `fuzz/`; `xtask/src/fuzz/` for the registration of a counted target and a dictionary. Nothing outside those: a
+  need for a new production API stops the subtask.
+- **Target `hint_targets`,** repeat-count kind, counted, without the GUI crate. An input is a grid and steps. Each step
+  sends text, links and control sequences, scrolls or resizes, and takes a snapshot. `find_hints` runs on each, and
+  `presences` of the targets found first runs on every later one.
+- **Asserted after every step,** against a plain second reading of the snapshot:
+  - targets come from the top down, lie in the window, share no cell, and are at most `MAX_HINT_TARGETS`;
+  - `shown` is exactly the text of the cells. A detected target is what its kind says (the addresses parse with
+    `std::net`) and no cell of it has a link; each cell of a link has the link whose address picking it gives;
+  - every target is `Shown` on the snapshot it came from. Later, `Shown` is never said of other text or another link,
+    and `Gone` is never said of a target that is still there, unless the limit on address bytes can have been met;
+  - a target that may go on past the top or bottom of the window is not found (`R82.12`);
+  - the counted work of each call is at most a fixed amount plus a multiple of what it reads.
+- **Scaling:** `find_hints` and `presences` join `fuzz/tests/scaling/` over every shape there, with new shapes for what
+  the detectors look for: digits, dots, colons and hexadecimal letters, many short targets, and a mix.
+- **Not covered, and says so.** The counter does not see inside the precompiled standard library, so it misses the
+  comparing of long addresses that are sent again for every cell, the costliest case found in 82.2. The target's module
+  comment names the tests that guard it, in `freminal-terminal-emulator/src/hints/tests.rs`:
+  `equal_copies_of_an_address_are_read_up_to_the_limit`, `one_comparison_over_the_address_limit_ends_the_search`,
+  `the_address_limit_covers_all_lines_of_a_call`, `a_target_is_shown_up_to_the_address_limit` and
+  `the_targets_of_one_call_share_the_address_limit`.
+- **Seeds:** one for each kind and edge. A test runs each through the target's own decoder and asserts the targets that
+  its name says; one that is meant to be refused is listed with its error.
+- **Recorded in the Done note:** a run's time, exec/s, `cov` and `ft`; and the largest sizes it reached (bytes of a line
+  and of a window, targets, cells of one target), because a covered line does not show that a cost was exercised.
+
+- **Done.** Run of 300 s in the default sandbox, over a corpus that earlier runs had grown: 4,916 executions at 16/s
+  (load average 60 to 144), `cov` 13,605, `ft` 56,154, no finding. **No production fault was found by fuzzing;** 82.C7
+  was seen while writing a seed.
+  - **Largest sizes reached,** over the corpus of an earlier run, seeds left out: 36,975 bytes in a row (limit 8,192),
+    79,698 in a line (65,536), 580,905 in a window (262,144), 4,096 targets (4,096), and a target of 39,843 columns.
+  - **Work:** `find_hints` is held to 20,000 + 200 for each item and `presences` to 10,000 + 20; the closest measured
+    calls are at 40% and 49% of that. The scaling test uses the same bounds, and a planted quadratic trips both.
+  - **Breaks:** `presences` ignoring the link, two targets in one cell, columns off by one, and the cut-off rule removed are
+    each found by an oracle and by a seed. The first two needed a seed that was not there at first. A detector that
+    re-reads its run passed every seed, and is found by the scaling test and by a time-out of the target.
+  - **Accepted:** `presences` reads a row from its first column for each target on it. Hints mode follows at most 676
+    targets, and only when the text has changed.
+  - **Nightly:** 3 minutes, from the 28 of `terminal_state`.
 
 #### 82.7 — Docs, changelog, branch review
 

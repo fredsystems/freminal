@@ -1,0 +1,64 @@
+//! What hints mode finds on a screen, and whether it is still there later.
+//!
+//! An input is decoded by `freminal_fuzz::hint_targets::input`: a grid, then
+//! operations that write text, targets, links and control sequences into a
+//! headless emulator, scroll its view or resize it. After every step
+//! `find_hints` runs on the snapshot, and `presences` of the targets found
+//! first runs on every later one. No GUI crate is linked.
+//!
+//! Asserted after every step, against a plain second reading of the snapshot:
+//!
+//! - targets come from the top down, lie in the window, share no cell, and are
+//!   at most `MAX_HINT_TARGETS`;
+//! - the text of a target is that of its cells; a detected target is what its
+//!   kind says and no cell of it has a link; each cell of a link has the link
+//!   whose address picking it gives, and no link begins or ends with a blank;
+//! - a detected target, and a link whose text is its address, is parted by a
+//!   blank from each edge of the window that its line goes on past. A link with
+//!   other text is kept although cut off, so nothing is asked of it;
+//! - every target is `Shown` on the snapshot it came from. Later, `Shown` is
+//!   never said of other text or another link, and `Gone` is never said of a
+//!   target that is still there, unless the limit on address bytes can have
+//!   been met;
+//! - the counted work of each call is at most a fixed amount plus a multiple of
+//!   what it reads.
+//!
+//! **Not covered.** The work counter does not see inside the precompiled
+//! standard library, so it misses the comparing of long link addresses that are
+//! sent again for every cell, the costliest thing these calls do. This target
+//! does not bound that cost. It is held by the limit on address bytes, which no
+//! input here reaches, and tested in
+//! `freminal-terminal-emulator/src/hints/tests.rs` by:
+//!
+//! - `equal_copies_of_an_address_are_read_up_to_the_limit`
+//! - `one_comparison_over_the_address_limit_ends_the_search`
+//! - `the_address_limit_covers_all_lines_of_a_call`
+//! - `a_target_is_shown_up_to_the_address_limit`
+//! - `the_targets_of_one_call_share_the_address_limit`
+//!
+//! Hermetic: no files are read or written beyond the work counter's own.
+
+#![no_main]
+
+use std::cell::RefCell;
+
+use freminal_fuzz::hint_targets::session::Session;
+use freminal_fuzz::work::Counting;
+use libfuzzer_sys::fuzz_target;
+
+thread_local! {
+    /// The work counter, set up by the first input.
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+}
+
+fuzz_target!(|data: &[u8]| {
+    SESSION.with_borrow_mut(|session| {
+        let session = session.get_or_insert_with(|| Session::new(Counting::start()));
+        let result = session.run(data);
+        assert!(
+            result.is_ok(),
+            "{}",
+            result.map_or_else(|failure| failure.to_string(), |()| String::new())
+        );
+    });
+});

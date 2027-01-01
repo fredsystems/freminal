@@ -183,4 +183,60 @@ pub const SHAPES: &[Shape] = &[
         bytes: command_blocks,
         link_bytes: no_link,
     },
+    // What the hint detectors look for. The sizes keep a line under the limit on
+    // its bytes and the targets of a screen under theirs at `4N`, so that
+    // neither hides growth.
+    Shape {
+        name: "digits in one wrapped line (N digits)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| cycle("0123456789", n).into_bytes(),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "dots in one wrapped line (N dots)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| ".".repeat(n).into_bytes(),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "colons in one wrapped line (N colons)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| ":".repeat(n).into_bytes(),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "hexadecimal letters in one wrapped line (N letters)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| cycle("abcdef", n).into_bytes(),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "short targets in one wrapped line (N targets)",
+        base: 1_000,
+        layout: Layout::OneLine,
+        bytes: |n| "1234 ".repeat(n).into_bytes(),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "short lines with a target each (N lines)",
+        base: 1_000,
+        layout: Layout::ManyLines,
+        bytes: |n| "1234\r\n".repeat(n).into_bytes(),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "every kind of target in one wrapped line (N of each)",
+        base: 200,
+        layout: Layout::OneLine,
+        bytes: |n| {
+            "10.0.0.1 fe80::1 abc1234 1234 http://a.b/x "
+                .repeat(n)
+                .into_bytes()
+        },
+        link_bytes: no_link,
+    },
 ];

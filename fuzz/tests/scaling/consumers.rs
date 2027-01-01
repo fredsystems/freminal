@@ -6,7 +6,11 @@ use std::hint::black_box;
 use freminal_buffer::buffer::Buffer;
 use freminal_buffer::row::Row;
 use freminal_common::buffer_states::row_number::RowNumber;
+use freminal_fuzz::hint_targets::limits::Call;
+use freminal_fuzz::hint_targets::oracles::presence_items;
+use freminal_fuzz::hint_targets::screen::Screen;
 use freminal_fuzz::work::WorkCounter;
+use freminal_terminal_emulator::hints::{find_hints, presences};
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::io::SelectionShape;
 
@@ -18,6 +22,13 @@ const SCROLLBACK: usize = 100_000;
 
 /// The width a resize goes to.
 const RESIZED_COLUMNS: usize = 120;
+
+/// The bound the `hint_targets` fuzz target holds `call` to, so that the two
+/// cannot drift apart.
+const fn hint_limit(call: Call) -> Limit {
+    let bound = call.limit();
+    limit(bound.fixed, bound.per_item)
+}
 
 /// Which state a consumer reads, and so what its work is measured against.
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +73,11 @@ pub enum Operation {
     Compact,
     Compress,
     Resize,
+    /// `find_hints` on a new snapshot.
+    FindHints,
+    /// `presences` of what `find_hints` found, on the same snapshot. Its items
+    /// are what it reads for those targets, whatever [`Consumer::reads`] says.
+    Presences,
 }
 
 /// The rows a selection covers.
@@ -217,6 +233,27 @@ pub const CONSUMERS: &[Consumer] = &[
         reads: Reads::All,
         limit: limit(100_000, 60),
     },
+    Consumer {
+        name: "find_hints",
+        prepared: Prepared::Fed,
+        operation: Operation::FindHints,
+        reads: Reads::Window,
+        limit: hint_limit(Call::Find),
+    },
+    Consumer {
+        name: "find_hints of a window holding the line",
+        prepared: Prepared::OnScreen,
+        operation: Operation::FindHints,
+        reads: Reads::All,
+        limit: hint_limit(Call::Find),
+    },
+    Consumer {
+        name: "presences of every target of that window",
+        prepared: Prepared::OnScreen,
+        operation: Operation::Presences,
+        reads: Reads::All,
+        limit: hint_limit(Call::Presences),
+    },
 ];
 
 /// The items each kind of reading covers, taken from a freshly fed terminal.
@@ -292,6 +329,20 @@ fn draw_then_write(emulator: &mut TerminalEmulator) {
     emulator.handle_incoming_data(b"z");
 }
 
+/// Count `presences` of the targets of a new snapshot on it: the work, and what
+/// it reads for them.
+fn count_presences(counter: &mut WorkCounter, emulator: &mut TerminalEmulator) -> (u64, u64) {
+    let snapshot = emulator.build_snapshot();
+    let found = find_hints(&snapshot);
+    let items = presence_items(&Screen::read(&snapshot), &found.targets);
+    match counter.measure(|| {
+        black_box(presences(&found.targets, &snapshot));
+    }) {
+        Ok(((), work)) => (work, items),
+        Err(error) => panic!("{error}"),
+    }
+}
+
 /// Run the operation once; only it is inside the counter.
 fn count(
     counter: &mut WorkCounter,
@@ -341,6 +392,13 @@ fn count(
         Operation::Resize => {
             counter.measure(|| emulator.handle_resize_event(RESIZED_COLUMNS, ROWS, 8, 16))
         }
+        Operation::FindHints => {
+            let snapshot = emulator.build_snapshot();
+            counter.measure(|| {
+                black_box(find_hints(&snapshot));
+            })
+        }
+        Operation::Presences => unreachable!("counted with its own items"),
     };
     match measured {
         Ok(((), work)) => work,
@@ -372,6 +430,10 @@ pub fn sample(
                 draw_then_write(&mut emulator);
             }
         }
+    }
+    if matches!(consumer.operation, Operation::Presences) {
+        let (work, items) = count_presences(counter, &mut emulator);
+        return Sample { size, work, items };
     }
     let work = count(counter, consumer.operation, &input, &mut emulator);
     let Ok(items) = u64::try_from(held.read_by(consumer.reads, shape.layout)) else {

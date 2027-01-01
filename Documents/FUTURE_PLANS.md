@@ -2398,6 +2398,10 @@ with a load average of 129 on 32 cores, and every long test in that run took abo
 inside a full suite run earlier that day. Later runs under lighter load took 20 to 22 seconds. The headroom is three times or more, enough on a machine that is not
 overloaded.
 
+**Seen again on 2026-12-31 (Task 82),** in a full suite run beside a fuzz replay at a load average of 158, together with
+`a_prompt_over_a_focused_menu_entry_leaves_it_alone` (`freminal/src/gui/live_window.rs`). By themselves they use 22 and
+16 seconds of processor time. The whole suite passed when it was run alone at a load of 72 to 86.
+
 **What to keep from it:** this is the first test to be killed when a machine is overloaded, so look at the load before
 looking at the test. If it is killed at low load, that is a new finding, and is root-caused then.
 

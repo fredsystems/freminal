@@ -674,6 +674,77 @@ fn a_link_over_blanks_is_no_target() {
     assert_eq!(found.search, Complete);
 }
 
+// ── Blanks at the ends of a link ────────────────────────────────────────
+
+#[test]
+fn a_link_padded_with_blanks_is_a_target_on_its_text_alone() {
+    let snap = screen(20, 3, &link("https://e.example", "  docs  "));
+    let found = find_hints(&snap);
+    assert_eq!(shown(&found), ["docs"]);
+    assert_eq!(places(&snap, &found), [vec![(0, 2..6)]]);
+    let HintContent::Address(address) = &found.targets[0].content else {
+        panic!("a link gives its address");
+    };
+    assert_eq!(address.url, "https://e.example");
+    assert_eq!(found.search, Complete);
+    assert_eq!(still_shown(&found, &snap), [Shown]);
+}
+
+#[test]
+fn blanks_inside_a_link_stay() {
+    let snap = screen(30, 3, &link("https://e.example", " the   docs "));
+    let found = find_hints(&snap);
+    assert_eq!(shown(&found), ["the   docs"]);
+    assert_eq!(places(&snap, &found), [vec![(0, 1..11)]]);
+    assert_eq!(still_shown(&found, &snap), [Shown]);
+}
+
+#[test]
+fn the_blank_lower_rows_of_wrapped_scaled_text_are_no_part_of_a_link() {
+    // Two blocks fit on a row of eight columns, three rows tall, and the third
+    // moves to the next row of blocks.
+    let snap = screen(8, 6, &link("https://e.example", &block("s=3", "abc")));
+    let found = find_hints(&snap);
+    assert_eq!(shown(&found), ["ab", "c"]);
+    assert_eq!(places(&snap, &found), [vec![(0, 0..6)], vec![(3, 0..3)]]);
+    assert_eq!(still_shown(&found, &snap), [Shown; 2]);
+}
+
+#[test]
+fn a_wrapped_link_keeps_the_blanks_inside_it_at_the_end_of_a_row() {
+    let snap = screen(10, 3, &link("https://e.example", "docs      more  "));
+    assert_eq!(snap.row_joins[1], RowJoin::ContinueLogicalLine, "setup");
+    let found = find_hints(&snap);
+    assert_eq!(shown(&found), ["docs      more"]);
+    assert_eq!(places(&snap, &found), [vec![(0, 0..10), (1, 0..4)]]);
+    assert_eq!(still_shown(&found, &snap), [Shown]);
+}
+
+#[test]
+fn a_wrapped_link_that_ends_in_blanks_is_on_the_row_of_its_text() {
+    let snap = screen(10, 3, &link("https://e.example", "abc docs      "));
+    assert_eq!(snap.row_joins[1], RowJoin::ContinueLogicalLine, "setup");
+    let found = find_hints(&snap);
+    assert_eq!(shown(&found), ["abc docs"]);
+    assert_eq!(places(&snap, &found), [vec![(0, 0..8)]]);
+    assert_eq!(still_shown(&found, &snap), [Shown]);
+}
+
+/// Whether the text is the address is judged with the blanks: padded, it is
+/// not, so the link is kept at an edge as before.
+#[test]
+fn a_padded_address_that_reaches_the_edge_is_still_kept() {
+    let address = "http://a.b/pppp";
+    let output = format!("{}\r\nx\r\ny", link(address, &format!("     {address}")));
+    let snap = screen(10, 3, &output);
+    assert_eq!(
+        snap.row_joins[0],
+        RowJoin::ContinueLogicalLine,
+        "setup: cut"
+    );
+    assert_eq!(shown(&find_hints(&snap)), [&address[5..]]);
+}
+
 // ── The work of comparing addresses ─────────────────────────────────────
 
 /// The bytes of one long address and its id, as many as go into the limit

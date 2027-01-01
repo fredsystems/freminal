@@ -156,7 +156,9 @@ pub struct HintTargets {
 /// link is part of the link, and one that shares a cell with an earlier match
 /// is left out. A target that may continue past the top or the bottom of the
 /// window is left out, so that part of something is never picked; a link whose
-/// text is not its address is kept, because its address is whole.
+/// text is not its address is kept, because its address is whole. The target
+/// of a link begins and ends with text: the blank cells at either end of a
+/// link are no part of it.
 #[must_use]
 pub fn find_hints(snapshot: &TerminalSnapshot) -> HintTargets {
     let window = Window::of(snapshot);
@@ -674,7 +676,7 @@ impl<'a> Line<'a> {
                 if blank || (shows_address && cut_off(&link.bytes)) {
                     continue;
                 }
-                candidates.push(link);
+                candidates.push(self.without_blank_ends(link));
                 continue;
             }
 
@@ -714,6 +716,30 @@ impl<'a> Line<'a> {
             }
             claimed = candidate.cells.end;
             candidates.push(candidate);
+        }
+    }
+
+    /// `link` without the cells of blanks at its ends, so that nothing marks a
+    /// place where the link shows nothing: under a tall block of other text,
+    /// say. Blanks inside it stay.
+    ///
+    /// Whether the text is the address, and whether it is cut off, are judged
+    /// before this, on all the cells of the link.
+    fn without_blank_ends(&self, link: Candidate<'a>) -> Candidate<'a> {
+        let covered = self.cells.get(link.cells.clone()).unwrap_or_default();
+        let has_text =
+            |cell: &LineCell<'a>| self.text_of(&cell.bytes).iter().any(|&byte| byte != b' ');
+        let (Some(first), Some(last)) = (
+            covered.iter().position(has_text),
+            covered.iter().rposition(has_text),
+        ) else {
+            return link;
+        };
+        let bytes = covered.get(first).zip(covered.get(last));
+        Candidate {
+            cells: link.cells.start + first..link.cells.start + last + 1,
+            bytes: bytes.map_or(link.bytes, |(a, b)| a.bytes.start..b.bytes.end),
+            found: link.found,
         }
     }
 

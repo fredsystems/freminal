@@ -191,6 +191,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hint_targets"
+path = "fuzz_targets/hint_targets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "config_toml"
 path = "fuzz_targets/config_toml.rs"
 test = false

@@ -1,0 +1,328 @@
+//! Decoding a `hint_targets` input into the bytes and actions of its steps.
+//!
+//! An input is a header of three bytes (columns, rows, scrollback) and then
+//! three-byte operations `(token, count, arg)`; trailing bytes are ignored. A
+//! token is `token % token_count()`, so every byte decodes, and the count is
+//! `repeat_count(count)`, a power of two. The first 95 tokens are the printable
+//! ASCII characters. The tokens shared with `consumer_work` send what they send
+//! there ([`crate::consumer_work::input`]); the others send whole targets of
+//! each kind, thick cells and links over their own address.
+//!
+//! Three tokens end a step: draw, scroll the view and resize. The bytes after
+//! the last of them make a final step. An input never has more than
+//! [`MAX_STEPS`] steps nor more than [`EXPANDED_CAP`] expanded bytes.
+
+use crate::consumer_work::input::{self as shared, repeat_count};
+
+/// Bytes of the header.
+pub const HEADER_BYTES: usize = 3;
+
+/// Bytes of one operation.
+pub const OPERATION_BYTES: usize = 3;
+
+/// Most expanded bytes one input can make. Enough for more targets than a
+/// window is allowed, with room for the rest of an input around them.
+pub const EXPANDED_CAP: usize = 64_000;
+
+/// Most steps one input has, the final one included.
+pub const MAX_STEPS: usize = 6;
+
+/// The printable ASCII characters, one token each.
+const PRINTABLE: u8 = 95;
+
+/// Grid widths an input can ask for.
+pub const COLUMN_CHOICES: [usize; 6] = [80, 2, 10, 40, 132, 400];
+
+/// Grid heights an input can ask for.
+pub const ROW_CHOICES: [usize; 6] = [24, 1, 4, 12, 50, 100];
+
+/// The scrollback limits an input can ask for.
+pub const SCROLLBACK_CHOICES: [usize; 2] = [4_000, 100];
+
+/// Rows above the window that a scroll asks to have flattened as well, as the
+/// GUI does for folded command blocks.
+pub const EXTRA_ROW_CHOICES: [usize; 4] = [0, 3, 1, 40];
+
+/// The targets a [`Token::Sample`] writes, at least one of each kind.
+pub const SAMPLES: [&str; 12] = [
+    "10.0.0.1",
+    "192.168.100.200",
+    "fe80::1",
+    "fe80::1%eth0",
+    "2001:db8::8a2e:370:7334",
+    "::ffff:10.1.2.3",
+    "abc1234",
+    "3f786850e387550fdab836ed7e6dc881de23001b",
+    "1234",
+    "9876543210",
+    "https://a.b/x",
+    "file:///tmp/a",
+];
+
+/// The OSC 66 metadata a [`Token::Sized`] sends.
+pub const SIZES: [&str; 6] = ["w=7", "s=2", "s=3", "w=2", "s=2:w=3", "w=1"];
+
+/// The combining marks a [`Token::Thick`] cell has: cells of 255, 63, 15 and 3
+/// bytes. A cell keeps at most 256.
+pub const THICK_MARKS: [usize; 4] = [127, 31, 7, 1];
+
+/// Declares the tokens after the printable characters, in token order.
+macro_rules! tokens {
+    ($($name:ident),+ $(,)?) => {
+        /// A token that is not a printable ASCII character.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Token {
+            $($name),+
+        }
+
+        /// Every [`Token`], in the order their token values have.
+        pub const NAMED_TOKENS: &[Token] = &[$(Token::$name),+];
+    };
+}
+
+tokens!(
+    LineBreak,
+    Wide,
+    Combining,
+    Style,
+    StyledCells,
+    LinkOpen,
+    LinkClose,
+    LinkedCells,
+    LinkPairCells,
+    Repeat,
+    Region,
+    CursorTo,
+    Edit,
+    LineSize,
+    Screen,
+    Block,
+    Margins,
+    Sample,
+    Sized,
+    Thick,
+    LinkedAddress,
+    Draw,
+    Scroll,
+    Resize,
+);
+
+/// What a [`Token`] does.
+enum Effect {
+    /// The same as a token of `consumer_work`.
+    Shared(shared::Token),
+    /// Sends one unit, the count of times.
+    Units(fn(u8) -> Vec<u8>),
+    /// Ends the step.
+    Ends(Action),
+}
+
+impl Token {
+    /// The token byte that decodes to this token.
+    #[must_use]
+    pub fn byte(self) -> u8 {
+        let index = NAMED_TOKENS
+            .iter()
+            .position(|token| *token == self)
+            .and_then(|index| u8::try_from(index).ok());
+        PRINTABLE.saturating_add(index.unwrap_or(0))
+    }
+
+    fn effect(self, count: usize, arg: u8) -> Effect {
+        match self {
+            Self::LineBreak => Effect::Shared(shared::Token::LineBreak),
+            Self::Wide => Effect::Shared(shared::Token::Wide),
+            Self::Combining => Effect::Shared(shared::Token::Combining),
+            Self::Style => Effect::Shared(shared::Token::Style),
+            Self::StyledCells => Effect::Shared(shared::Token::StyledCells),
+            Self::LinkOpen => Effect::Shared(shared::Token::LinkOpen),
+            Self::LinkClose => Effect::Shared(shared::Token::LinkClose),
+            Self::LinkedCells => Effect::Shared(shared::Token::LinkedCells),
+            Self::LinkPairCells => Effect::Shared(shared::Token::LinkPairCells),
+            Self::Repeat => Effect::Shared(shared::Token::Repeat),
+            Self::Region => Effect::Shared(shared::Token::Region),
+            Self::CursorTo => Effect::Shared(shared::Token::CursorTo),
+            Self::Edit => Effect::Shared(shared::Token::Edit),
+            Self::LineSize => Effect::Shared(shared::Token::LineSize),
+            Self::Screen => Effect::Shared(shared::Token::Screen),
+            Self::Block => Effect::Shared(shared::Token::Block),
+            Self::Margins => Effect::Shared(shared::Token::Margins),
+            Self::Sample => Effect::Units(sample),
+            Self::Sized => Effect::Units(sized),
+            Self::Thick => Effect::Units(thick),
+            Self::LinkedAddress => Effect::Units(linked_address),
+            Self::Draw => Effect::Ends(Action::Draw),
+            Self::Scroll => Effect::Ends(Action::Scroll {
+                rows_back: if arg & 1 == 0 { count } else { 0 },
+                extra_rows: EXTRA_ROW_CHOICES[usize::from(arg >> 1) % EXTRA_ROW_CHOICES.len()],
+            }),
+            Self::Resize => Effect::Ends(Action::Resize {
+                columns: COLUMN_CHOICES[usize::from(arg) % COLUMN_CHOICES.len()],
+                rows: ROW_CHOICES[usize::from(arg / 8) % ROW_CHOICES.len()],
+            }),
+        }
+    }
+}
+
+/// How many token values there are.
+#[must_use]
+pub fn token_count() -> u8 {
+    PRINTABLE.saturating_add(u8::try_from(NAMED_TOKENS.len()).unwrap_or(0))
+}
+
+/// One target of [`SAMPLES`], then a blank unless the high bit of `arg` is set,
+/// which runs the copies into each other.
+fn sample(arg: u8) -> Vec<u8> {
+    let mut bytes = SAMPLES[usize::from(arg & 0x7f) % SAMPLES.len()]
+        .as_bytes()
+        .to_vec();
+    if arg & 0x80 == 0 {
+        bytes.push(b' ');
+    }
+    bytes
+}
+
+/// A text sizing block holding one of [`SAMPLES`]: the low four bits of `arg`
+/// pick the target, the high four the size. The choices past the last sample
+/// put two targets in the one block, so that they share its cells.
+fn sized(arg: u8) -> Vec<u8> {
+    let choice = usize::from(arg & 0x0f);
+    let text = choice.checked_sub(SAMPLES.len()).map_or_else(
+        || SAMPLES[choice].to_owned(),
+        |pair| format!("{} {}", SAMPLES[pair], SAMPLES[pair + 4]),
+    );
+    format!(
+        "\x1b]66;{};{text}\x1b\\",
+        SIZES[usize::from(arg >> 4) % SIZES.len()],
+    )
+    .into_bytes()
+}
+
+/// One cell of many bytes: a letter and combining marks.
+fn thick(arg: u8) -> Vec<u8> {
+    let marks = THICK_MARKS[usize::from(arg) % THICK_MARKS.len()];
+    format!("a{}", "\u{301}".repeat(marks)).into_bytes()
+}
+
+/// A link whose text is its own address, then a blank.
+fn linked_address(arg: u8) -> Vec<u8> {
+    let url = shared::link_url(arg, 0);
+    format!("\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\ ").into_bytes()
+}
+
+/// What a step does after feeding its bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Nothing more.
+    Draw,
+    /// Ask for this many rows above the live bottom, and this many more above
+    /// the window.
+    Scroll { rows_back: usize, extra_rows: usize },
+    /// Resize the grid.
+    Resize { columns: usize, rows: usize },
+}
+
+/// One step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub bytes: Vec<u8>,
+    pub action: Action,
+}
+
+/// A decoded input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub columns: usize,
+    pub rows: usize,
+    pub scrollback: usize,
+    /// Never empty.
+    pub steps: Vec<Step>,
+}
+
+/// The bytes being collected for a step.
+struct Pending {
+    bytes: Vec<u8>,
+    /// Expanded bytes of every step so far.
+    expanded: usize,
+    /// The width the bytes are applied at.
+    width: usize,
+}
+
+impl Pending {
+    /// Append what the operation sends, or return the action it ends the step
+    /// with.
+    fn take(&mut self, token: u8, count: usize, arg: u8) -> Option<Action> {
+        let effect = token
+            .checked_sub(PRINTABLE)
+            .and_then(|index| NAMED_TOKENS.get(usize::from(index)))
+            .map(|named| named.effect(count, arg));
+        let token = match effect {
+            // A printable character has the same value in both formats.
+            None => token,
+            Some(Effect::Shared(named)) => named.byte(),
+            Some(Effect::Units(unit)) => {
+                let unit = unit(arg);
+                for _ in 0..count {
+                    let total = self.expanded.saturating_add(unit.len());
+                    if total > EXPANDED_CAP {
+                        break;
+                    }
+                    self.expanded = total;
+                    self.bytes.extend_from_slice(&unit);
+                }
+                return None;
+            }
+            Some(Effect::Ends(action)) => return Some(action),
+        };
+        shared::expand(
+            token,
+            count,
+            arg,
+            self.width,
+            &mut self.bytes,
+            &mut self.expanded,
+            EXPANDED_CAP,
+        );
+        None
+    }
+}
+
+/// Decode `data`, or `None` when it is shorter than a header.
+#[must_use]
+pub fn decode(data: &[u8]) -> Option<Plan> {
+    let (&[columns, rows, scrollback], operations) = data.split_first_chunk::<HEADER_BYTES>()?;
+    let columns = COLUMN_CHOICES[usize::from(columns) % COLUMN_CHOICES.len()];
+    let mut steps = Vec::new();
+    let mut pending = Pending {
+        bytes: Vec::new(),
+        expanded: 0,
+        width: columns,
+    };
+    for &[token, count, arg] in operations.as_chunks::<OPERATION_BYTES>().0 {
+        let Some(action) = pending.take(token % token_count(), repeat_count(count), arg) else {
+            continue;
+        };
+        if let Action::Resize { columns, .. } = action {
+            pending.width = columns;
+        }
+        steps.push(Step {
+            bytes: std::mem::take(&mut pending.bytes),
+            action,
+        });
+        if steps.len() == MAX_STEPS {
+            break;
+        }
+    }
+    if steps.len() < MAX_STEPS && (!pending.bytes.is_empty() || steps.is_empty()) {
+        steps.push(Step {
+            bytes: pending.bytes,
+            action: Action::Draw,
+        });
+    }
+    Some(Plan {
+        columns,
+        rows: ROW_CHOICES[usize::from(rows) % ROW_CHOICES.len()],
+        scrollback: SCROLLBACK_CHOICES[usize::from(scrollback) % SCROLLBACK_CHOICES.len()],
+        steps,
+    })
+}
