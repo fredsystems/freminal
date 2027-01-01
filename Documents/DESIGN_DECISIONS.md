@@ -3439,9 +3439,11 @@ GUI-side.
 - **Startup sizing waits for a stable layout.** Chrome heights are known only after the first frame,
   so hidden tabs are sized on the first frame whose geometry equals the previous one (normally frame
   2), with a settle fallback if it never stabilises.
-- **Per-tab zoom.** A hidden tab is measured at its active pane's font size through
-  `FontManager::cell_size_at` (memoised, no atlas work), and the cell size is stored per tab: per
-  target cost +10%.
+- **Per-tab zoom.** A tab has one font zoom (`FontZoom`) for all its panes. A window has one font
+  manager, so it draws every pane at one size: a zoom per pane made each focus change resize and
+  reflow every pane, and a split or a closed pane lose the zoom. A hidden tab is measured at its
+  zoom through `FontManager::cell_size_at` (memoised, no atlas work), and the cell size is stored
+  per tab: per target cost +10%.
 - **A steady frame allocates nothing.** The check walks the layout with visitors and compares to
   the stored key; grids are computed rather than keyed on pane id, because split ratios have no
   generation counter.

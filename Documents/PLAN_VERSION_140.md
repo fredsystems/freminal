@@ -117,6 +117,7 @@ in this version is withheld pending the maintainer's approval.
 | 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
 | 280 | Dependency Bump Round                | Medium | Planned       | None                  |
 | 281 | A Shortcut Replaces the Default      | Small  | In progress   | None (was B.147)      |
+| 282 | Font Zoom Belongs to the Tab         | Small  | In progress   | None                  |
 | 284 | Search Bar Border Left Behind        | Small  | In progress   | None; before 262      |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
@@ -9708,6 +9709,101 @@ In order, one branch, no parallel work.
   the recorder now reads the key record; the keyboard's own Copy and Cut keys no longer run a Ctrl+C or Ctrl+X shortcut; the documents name the paste
   keys that still paste with nothing bound; the Nix example keeps both of `zoom_in`'s defaults; the confirm dialog names what a recording replaces;
   one comment and one test model follow the code. _Checked by breaking it:_ the first three fail 2, 2 and 2 tests.
+
+---
+
+## Task 282 — Font Zoom Belongs to the Tab
+
+**In v0.14.0 (`R282.1`, maintainer, 2026-12-31).** Found by hand while validating v0.14.0: zooming seemed to zoom every
+pane, moving the pointer to another pane undid it everywhere, and coming back restored it.
+
+**The fault.** Each pane kept its own zoom, but a window has one font manager and draws every pane at one size. Each frame
+took that size from the focused pane. So a focus change between two panes of different zoom changed the font of the whole
+window: every pane was resized and reflowed, and every glyph atlas was rebuilt. With focus follows mouse on, moving the
+pointer was enough. The screen and `stty size` always agreed; no program was told a wrong size.
+
+**The worse half: the zoom was lost without a word.** A new pane starts unzoomed and takes the focus, so splitting a zoomed
+tab put the whole tab back to the configured size. Closing the pane that was zoomed did the same.
+
+**Not new in v0.14.0.** Task 40 (v0.3.0) stored the zoom in the pane's view state when a tab was one pane, and documented it
+as "each tab maintains its own zoom". Split panes (Task 58) and focus follows mouse (Task 110) made the difference visible.
+Nothing ever said what a split tab is drawn at, and no test asked.
+
+### Task 282 rulings
+
+- **`R282.1`** (maintainer) — one zoom per tab. Zooming in any pane zooms every pane of that tab, and other tabs keep their
+  own. A zoom per pane needs a font size per pane, which is a change to the renderer and not a fix; an option would cost the
+  same work and the option on top.
+
+### Task 282 measurement
+
+One focus change in a tab split in two and zoomed in by four steps. The same test ran on the old code (the commit of 282.1)
+and on the new:
+
+| What one focus change does | Before               | Now           |
+| -------------------------- | -------------------- | ------------- |
+| Resizes sent               | One to **each** pane | None          |
+| Glyph atlas rebuilds       | One in **each** pane | None          |
+| Font size                  | From 16pt to 12pt    | Stays at 16pt |
+
+- **The resizes and rebuilds stop, counted; the time saved is unmeasured.** `hidden_sizing_bench` cannot show it: it times the
+  sizing pass and never touches the font manager or an atlas.
+- The counts before are from a move with the directional keys. Hovering and clicking changed the font size on the old code
+  too. The test covers both routes.
+
+### Task 282 consequences
+
+- **Moving between panes no longer resizes anything.** It does not follow that zoom is free: **switching between tabs of
+  different zoom still rebuilds the glyphs**, because the window still has one font manager. It sends no resize once the
+  hidden tab has been sized, since a hidden tab is sized at its own zoom beforehand.
+- **Recordings hold fewer events, on purpose.** Each resize a pane handles is recorded as `PaneResize`, so a focus change used
+  to add one for every pane whose size changed, and then the program's redraw. Those are gone because the resizes are gone.
+  `FocusChange` is still recorded and the format is the same. **This is not a fault in the recorder.**
+- **Hidden-tab sizing is simpler.** It reads the tab's zoom. Before, it looked up the active pane, with a fallback for a tab
+  without one.
+- **The zoom actions are unchanged:** the same three, bound through `BindingMap`, and Ctrl with the wheel. No configuration
+  option or page under `docs/` said whose zoom it was.
+
+### Task 282 subtasks
+
+1. **282.1 — One method syncs the window's font.** **Done.** `PerWindowState::sync_tab_font` holds what `update()` did inline:
+   the display scale, the font size, and dropping the atlases when either changed. No behaviour change. It comes first so that
+   the tests of 282.2 call the real decision and not a copy of it.
+2. **282.2 — The zoom moves to the tab.** **Done.** `FontZoom` (`freminal/src/gui/font_zoom.rs`) is a field of `Tab`. Its delta is
+   private, with `effective_size`, `adjust` and `reset`, so no code outside can read a raw delta again. It is named apart from
+   `Tab::zoomed_pane`, which hides the other panes. The field in `ViewState` is deleted. The tests were written first and run
+   on the old code: the focus change, the split, the close and zooming from either pane failed there.
+3. **282.3 — Documents.** **Done.** This section, the roadmap, the changelog, and the two documents that described the old
+   model: the hidden-sizing decisions in `DESIGN_DECISIONS.md` and the zoom row in `FUTURE_PLANS.md`. A third, the comment in
+   `visual_preview.rs`, was corrected in 282.2 with the code, so the two never disagreed.
+4. **282.4 — Final gate.** The full suite, the Windows check, the benchmark before and after, and a review of the whole
+   branch.
+
+### Task 282 tests
+
+Two existing tests changed because the model did, both in `hidden_sizing.rs`:
+
+- The test of a hidden tab with one zoomed and one unzoomed pane set up what can no longer exist. In its place, a hidden
+  split tab is sized at its zoom whichever of its panes is active.
+- The test of a hidden tab whose font size cannot be measured keeps its assertions. Its name and set-up spoke of the active
+  pane.
+
+**Clearing the atlases was not tested at all.** With `clear_atlas` made to do nothing, the whole `freminal` suite still passed:
+a check that seems to pass because nothing exercises the real path. A test now counts the clears through the atlas's layout
+epoch, for every pane of every tab, and fails without them.
+
+**Known gap: when in the frame the font is synced.** It must happen before anything reads `cell_size()`, or the first frame
+after a zoom or a scale change is laid out with the old metrics. Deleting the call in `update()` does not compile, but moving
+it later does, and **no test would notice**: the headless window of the tests (`live_window.rs`) repeats the order of `update()`
+by hand, and does not sync the font. Whoever reorders the top of the frame must keep the call ahead of the metrics.
+
+### Task 282 cleanup entries
+
+- **`282.C1` — One test stops a full run when the machine is busy.** _Found:_ the first full run of 282.1, at a load of 75 to
+  120: `a_prompt_over_a_focused_menu_entry_leaves_it_alone` passed the 120-second limit. _Cause:_ one test draws a new window for
+  each of 54 cases and takes 21.5 s alone, so it has little room when it gets a fraction of a core. It does not hang, and it
+  succeeded alone three times. _Impact:_ three lanes (Tasks 276, 282 and 284) each lost a full run to it within a few hours,
+  which is what one oversized test costs on a shared machine. **Already fixed by `262.C2`** (#797), which splits it into six.
 
 ---
 
