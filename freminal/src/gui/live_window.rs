@@ -291,7 +291,11 @@ pub(super) struct Live {
     /// Samples to report over what the menu bar and tab bar drew.
     pub(super) menu: MenuDropdown,
     pub(super) tab_popup: TabBarPopup,
+    /// The files a drag holds over the window.
+    pub(super) held_files: Vec<egui::HoveredFile>,
     time: f64,
+    /// The seconds that pass from one frame to the next.
+    pub(super) frame_seconds: f64,
     /// The app's layout library, so that saving a layout writes nowhere else.
     layout_library: tempfile::TempDir,
     /// The addresses the window's opener has been asked to open since the
@@ -339,6 +343,8 @@ impl Live {
             paste_requests: 0,
             menu: MenuDropdown::Closed,
             tab_popup: TabBarPopup::Closed,
+            held_files: Vec::new(),
+            frame_seconds: 0.1,
             time: 0.0,
             layout_library,
         };
@@ -380,6 +386,8 @@ impl Live {
             paste_requests: 0,
             menu: MenuDropdown::Closed,
             tab_popup: TabBarPopup::Closed,
+            held_files: Vec::new(),
+            frame_seconds: 0.1,
             time: 0.0,
             layout_library: tempfile::tempdir().expect("a temporary layout library"),
         }
@@ -416,11 +424,12 @@ impl Live {
 
     pub(super) fn frame(&mut self, events: Vec<Event>) -> Ran {
         // Scrolling to a row is animated, so frames advance time.
-        self.time += 0.1;
+        self.time += self.frame_seconds;
         let raw = egui::RawInput {
             screen_rect: Some(SCREEN),
             time: Some(self.time),
             events,
+            hovered_files: self.held_files.clone(),
             ..Default::default()
         };
         let Self {

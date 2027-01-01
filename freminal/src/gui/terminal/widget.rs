@@ -5,7 +5,7 @@
 
 //! The `FreminalTerminalWidget` egui widget and GPU render state.
 
-use crate::gui::chrome_paint::drop_prompt::drop_prompt;
+use crate::gui::chrome_paint::drop_prompt::{DropPromptTrace, drop_prompt};
 use crate::gui::hints::{HintsGeometry, HintsMode, PointerClaim, PointerDismissal};
 use crate::gui::renderer::gpu::WindowFill;
 use crate::gui::select_list::ListInput;
@@ -2200,6 +2200,11 @@ pub struct PaneRenderCache {
     /// `effective_repaint_delay`'s suppressed-pointer substitution and would be
     /// silently downgraded to the fallback interval.
     pub(crate) pending_repaint_delay: Option<std::time::Duration>,
+    /// Where this pane drew the prompt for files held over it, and what of the
+    /// screen that changed this frame. Noted on every frame by
+    /// [`FreminalTerminalWidget::show`]; read when the window's damage is
+    /// decided.
+    pub(in crate::gui) drop_prompt: DropPromptTrace,
     /// This frame's geometry and input-suppression snapshot for the
     /// out-of-frame immediate PTY mouse-report path. Set
     /// unconditionally, every frame `show()` runs, immediately after
@@ -2404,6 +2409,7 @@ impl PaneRenderCache {
             #[cfg(test)]
             last_frame_rebuild_branch: RebuildBranch::Other,
             pending_repaint_delay: None,
+            drop_prompt: DropPromptTrace::default(),
             pointer_report_inputs: PanePointerReportInputs::default(),
             hover_targets: PaneHoverTargets::default(),
             search_damage: super::search_damage::SearchDamageState::new(),
@@ -6626,7 +6632,9 @@ impl FreminalTerminalWidget {
         }
 
         // ── Drag-and-drop ────────────────────────────────────────────
-        handle_file_drop(ui, terminal_rect, input_tx, pane_life);
+        cache
+            .drop_prompt
+            .note(handle_file_drop(ui, terminal_rect, input_tx, pane_life));
 
         // ── Right-click context menu ─────────────────────────────────
         render_context_menu(
@@ -7164,13 +7172,13 @@ fn dropped_files_payload<'a>(paths: impl IntoIterator<Item = &'a std::path::Path
 /// its behaviour is tested.
 ///
 /// **Hover:** Draws [`drop_prompt`] while files are being dragged over the
-/// terminal area.
+/// terminal area, and returns the area it was drawn over.
 fn handle_file_drop(
     ui: &Ui,
     terminal_rect: Rect,
     input_tx: &Sender<InputEvent>,
     pane_life: &mut crate::gui::panes::PaneLife,
-) {
+) -> Option<Rect> {
     // Only handle drops/hovers when the pointer is over the terminal area.
     // `raw.dropped_files` / `raw.hovered_files` are window-global, so without
     // this gate a drop on the menu bar or settings modal would inject paths.
@@ -7199,6 +7207,9 @@ fn handle_file_drop(
     let hovered_files = ui.ctx().input(|i| i.raw.hovered_files.clone());
     if pointer_over_terminal && !hovered_files.is_empty() {
         drop_prompt(ui, terminal_rect);
+        Some(terminal_rect)
+    } else {
+        None
     }
 }
 
@@ -13704,7 +13715,9 @@ mod file_drop_gate_tests {
                 hovered_files: vec![egui::HoveredFile::default()],
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| handle_file_drop(ui, area, &tx, &mut life));
+            let mut output = ctx.run_ui(input, |ui| {
+                handle_file_drop(ui, area, &tx, &mut life);
+            });
             let families: Vec<_> = std::mem::take(&mut output.shapes)
                 .into_iter()
                 .filter_map(|clipped| match clipped.shape {
@@ -13749,7 +13762,9 @@ mod file_drop_gate_tests {
                 hovered_files: vec![egui::HoveredFile::default()],
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| handle_file_drop(ui, area, &tx, &mut life));
+            let mut output = ctx.run_ui(input, |ui| {
+                handle_file_drop(ui, area, &tx, &mut life);
+            });
             let mut drawn = Vec::new();
             for clipped in std::mem::take(&mut output.shapes) {
                 fills(clipped.shape, &mut drawn);

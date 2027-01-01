@@ -28,14 +28,62 @@ pub(in crate::gui) fn drop_prompt(ui: &egui::Ui, area: egui::Rect) {
     card_label(ui, id, area, DROP_PROMPT, TEXT_SIZE, 1.0);
 }
 
+/// Where a pane last drew the prompt, and what of the screen that changed.
+///
+/// The prompt is drawn by the egui painter over the terminal, so the pane's own
+/// damage does not cover it. While it stays where it is its pixels do not
+/// change, so only the frame it appears, moves or goes on has any.
+#[derive(Debug, Default)]
+pub(in crate::gui) struct DropPromptTrace {
+    drawn: Option<egui::Rect>,
+    changed: Vec<egui::Rect>,
+}
+
+impl DropPromptTrace {
+    /// Note the area this frame drew the prompt over, or `None` if it drew
+    /// none.
+    pub(in crate::gui) fn note(&mut self, drawn: Option<egui::Rect>) {
+        self.changed.clear();
+        if self.drawn != drawn {
+            self.changed.extend(self.drawn);
+            self.changed.extend(drawn);
+            self.drawn = drawn;
+        }
+    }
+
+    /// The areas, in logical points, that the last [`Self::note`] found to
+    /// have changed: where the prompt was and where it is.
+    pub(in crate::gui) fn changed(&self) -> &[egui::Rect] {
+        &self.changed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use freminal_common::gui_theme::StyleProfile;
     use freminal_common::themes::all_themes;
 
-    use super::drop_prompt;
+    use super::{DropPromptTrace, drop_prompt};
     use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
     use crate::gui::colors::rgb_to_color32;
+
+    #[test]
+    fn only_a_prompt_that_appears_moves_or_goes_changes_the_screen() {
+        let here = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
+        let there = here.translate(egui::vec2(20.0, 0.0));
+        let mut trace = DropPromptTrace::default();
+        for (drawn, changed) in [
+            (None, vec![]),
+            (Some(here), vec![here]),
+            (Some(here), vec![]),
+            (Some(there), vec![here, there]),
+            (None, vec![there]),
+            (None, vec![]),
+        ] {
+            trace.note(drawn);
+            assert_eq!(trace.changed(), changed, "{drawn:?}");
+        }
+    }
 
     /// The terminal stays visible under a scrim of the theme's own background,
     /// whatever the background opacity is, and the whole of it is covered.

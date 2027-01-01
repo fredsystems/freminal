@@ -645,6 +645,9 @@ fn stage_frame_damage(
     let mut per_pane_damage: Vec<frame_damage::PaneDamageInput> =
         Vec::with_capacity(pane_layout.len());
     let mut pane_popups: Vec<chrome_damage::OpenPopup> = Vec::new();
+    // What the egui painter changed inside the panes. No pane's own damage
+    // covers it.
+    let mut painted_over_panes = win.pane_title_bars.damaged().to_vec();
     for (pane_id, _) in pane_layout {
         let Some(pane) = active_tab.pane_tree.find(*pane_id) else {
             // A pane in the layout we cannot resolve -> be safe. This also
@@ -687,6 +690,7 @@ fn stage_frame_damage(
         if *pane_id == active_pane_id {
             active_pane_damage = Some(pane.render_cache.last_frame_cursor_damage.clone());
         }
+        painted_over_panes.extend_from_slice(pane.render_cache.drop_prompt.changed());
         per_pane_damage.push(frame_damage::PaneDamageInput {
             bell_active: pane.view_state.bell_since.is_some(),
             cursor_damage: pane.render_cache.last_frame_cursor_damage.clone(),
@@ -698,15 +702,12 @@ fn stage_frame_damage(
         toast_active,
         &per_pane_damage,
     );
-    // A title bar is painted by the egui painter inside its pane, so no pane's
-    // own damage covers it.
-    let bars = win.pane_title_bars.damaged();
-    let decided = if bars.is_empty() {
+    let decided = if painted_over_panes.is_empty() {
         decided
     } else {
         frame_damage::add_logical_damage(
             decided,
-            bars,
+            &painted_over_panes,
             ctx.pixels_per_point(),
             framebuffer_height(ctx),
         )
@@ -8047,6 +8048,7 @@ mod popup_and_geometry_damage_tests {
         TabBarSample, TabBarTooltip,
     };
     use crate::gui::frame_damage::compose_with_chrome_damage;
+    use crate::gui::live_window::Live;
     use crate::gui::panes::PaneId;
     use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::test_support::gui_with_windows;
@@ -8186,6 +8188,80 @@ mod popup_and_geometry_damage_tests {
             "precondition: an idle window presents nothing"
         );
         (gui, win)
+    }
+
+    /// A split window that is drawn and idle, with the pointer in the first
+    /// pane of the frame's layout.
+    fn idle_split() -> (Live, Frame) {
+        let mut live = Live::split();
+        // The clock stands still, or the cursor's blink is damage of its own.
+        live.frame_seconds = 0.0;
+        live.settle();
+        let layout: Vec<(PaneId, egui::Rect)> = live
+            .win
+            .tabs
+            .active_tab()
+            .pane_tree
+            .iter_panes()
+            .expect("the tab has panes")
+            .into_iter()
+            .map(|pane| {
+                let inputs = &pane.render_cache.pointer_report_inputs;
+                (pane.id, inputs.terminal_rect)
+            })
+            .collect();
+        let frame = Frame {
+            layout,
+            ..quiet_frame(&live.win)
+        };
+        live.frame(vec![egui::Event::PointerMoved(frame.layout[0].1.center())]);
+        for _ in 0..3 {
+            live.settle();
+            composed_in(&live.ctx, &live.gui, &mut live.win, &frame);
+        }
+        (live, frame)
+    }
+
+    /// A file held over an idle pane puts a prompt on it, and taking the file
+    /// away takes it off. Each of those frames presents that pane and no more
+    /// of the window; the frames between present nothing.
+    #[test]
+    fn a_file_held_over_a_pane_presents_that_pane_once_when_it_comes_and_when_it_goes() {
+        use conv2::ValueFrom as _;
+
+        let (mut live, frame) = idle_split();
+        let mut next = |held: &[egui::HoveredFile]| {
+            live.held_files = held.to_vec();
+            live.frame(Vec::new());
+            composed_in(&live.ctx, &live.gui, &mut live.win, &frame)
+        };
+        assert_nothing_presented(&next(&[]), "before the file");
+
+        let held = [egui::HoveredFile::default()];
+        let came = next(&held);
+        assert_nothing_presented(&next(&held), "while the file is held still");
+        let gone = next(&[]);
+        assert_nothing_presented(&next(&[]), "after the file");
+
+        let (over, beside) = (frame.layout[0].1, frame.layout[1].1);
+        for (what, damage) in [("came", came), ("went", gone)] {
+            let FrameDamage::Partial(rects) = &damage else {
+                panic!("the file {what}: expected only the pane, got {damage:?}");
+            };
+            let [rect] = rects.as_slice() else {
+                panic!("the file {what}: expected one rectangle, got {rects:?}");
+            };
+            // Both panes are as wide as each other, give or take the divider.
+            let width = f32::value_from(rect.width).expect("a small width");
+            assert!(
+                width >= over.width(),
+                "the file {what}: {rect:?} in {over:?}"
+            );
+            assert!(
+                width < over.width() + beside.width() / 2.0,
+                "the file {what}: {rect:?} reaches into {beside:?}"
+            );
+        }
     }
 
     fn assert_presents(damage: &FrameDamage, what: &str) {

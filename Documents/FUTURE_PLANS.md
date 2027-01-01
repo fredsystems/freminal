@@ -3158,6 +3158,18 @@ version and rescheduled then.
 - 0.49.0 security fix: refuse identically named symlink and directory entries.
 - Unreleased (kitty 1.0, Task 192): the `T=` and `o=` keys and the `T=1` advertisement.
 
+**`262.C6` — a file dragged from another program may never count as over a pane** (from Task 262,
+2027-01-01). This is dropping files to paste their paths, which works without the kitty protocol, but it has
+the same blocker. Found by reading the code; not reproduced.
+
+- **Cause:** `handle_file_drop` asks where the pointer is. winit 0.30 sends no position during a file drag,
+  and egui forgets the last one when the pointer leaves the window.
+- **Impact:** the "Drop files here" prompt may not appear, and a dropped file may be ignored. On native
+  Wayland winit reports no file drags at all, so neither works there.
+- **Fix:** the position that a winit with a drag-and-drop API supplies. If dropping must work before then,
+  choosing a pane without a position (the focused one, say) is a change of behaviour and needs a ruling.
+- **Verified by:** a real drag from a file manager on X11, Wayland, macOS and Windows.
+
 ---
 
 ### C.5 — Task 189: Kitty Keyboard Lock-State Bits

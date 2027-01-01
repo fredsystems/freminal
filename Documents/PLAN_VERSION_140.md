@@ -5814,11 +5814,13 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **Built:** `card_label` in `chrome_paint/card_label.rs` is the one painter. `drop_prompt.rs` uses it over
   a scrim of the theme's background at 40%, and `size_readout.rs` uses it for the readout, which closes
   `261.C5`. The scrim, the card and its shadow stay inside the pane.
+- **Platform:** on native Wayland winit 0.30 reports no file drags at all: no hover, no drop. The prompt
+  cannot appear in a real pane there, so the style gallery draws the same prompt for checking by eye.
 - **Contrast of the text on the card:** at least 4.5:1 in all 27 themes, the same in both profiles. Lowest:
   `solarized-light` 4.99, `everforest-light` 5.18, `solarized-dark` 5.61, `ayu-light` 5.99. Straight on a
   scrim those first three would need 96, 94 and 93% opacity; a test holds that too.
 - **Damage:** nothing changes. Every frame with the readout on screen, and the one that removes it, is
-  already presented in full, so the card's shadow is covered. The overlay has a gap of its own (`262.C5`).
+  already presented in full, so the card's shadow is covered. The overlay had a gap of its own, now closed (`262.C5`).
 
 **The readout's cost (`Q262.2`, answered by `R262.8`): more than 2% over the box while the size stands still.** The
 new benchmark `size_readout_bench` times a whole frame that holds only the readout (an empty one is
@@ -5843,11 +5845,10 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
    `solarized-dark` and your own theme, in Modern and in Retro. **Fails if** the words are hard to read over
    either the black or the white half, if the small text under the scrim can no longer be made out, or if
    any shadow or border shows outside the black and white area.
-2. _The prompt, in a pane._ **It cannot pass yet, and this is not new.** Under native Wayland the window
-   toolkit reports no file drags at all. Elsewhere `262.C5` and `262.C6` keep the prompt off the screen.
-   Repeat on macOS, or under X11 with `env -u WAYLAND_DISPLAY freminal`, once those are fixed: split the
-   tab, hold a file over one pane. **Fails if** the prompt is not centred in that pane, if it touches the
-   other pane, or if it stays after the file is dragged away.
+2. _The prompt, in a pane._ **Not on native Wayland**, where winit reports no file drags; check 1 stands in
+   for it. On macOS, or under X11 with `env -u WAYLAND_DISPLAY freminal`: split the tab and hold a file over
+   one pane. Nothing at all appearing is `262.C6`, not a failure of this subtask. **Fails if** the prompt
+   is not centred in that pane, if it touches the other pane, or if it stays after the file is dragged away.
 3. _The readout._ Drag a window edge slowly, then quickly, over a screen full
    of bright text. **Fails if** the numbers jump sideways as they change, lag behind the edge, or leave any
    trace of the card or its shadow behind, above all below and to the right of it.
@@ -5916,7 +5917,8 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 - **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
-  `262.C3` (done), and `262.C4`. B.101 stays open for its `pty.rs` part.
+  `262.C3`, `262.C5` and `262.C7` (done). **Still open: `262.C4`**, planned before 262.2 and not done
+  then, and `262.C8`, which needs a home. B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -5993,10 +5995,15 @@ presented. Taking the file away has the same gap. It is older than 262.2.
   a blinking cursor only the cursor's cells are presented.
 - **Confirmed:** in the frame-damage tests' harness: pointer over the pane, a hovered file, idle window,
   result `None`.
-- **Fix:** a signal that files are held over the window, in `app_impl.rs`, set while they are and on the
-  frame after. Classification: `BOUNDABLE-WITH-WORK` (the pane's rectangle); a full present is enough here.
-- **Verified by:** that test, turned round, for the first frame, a later one and the one after the file goes.
-- **Scheduled:** this task, before 262.8. It needs leave to change `app_impl.rs`.
+- **Classification:** `BOUNDABLE-NOW`. The prompt is clipped to its pane, and where it was and where it is
+  are both known when the damage is decided. No full present is needed.
+- **Fix:** each pane notes where it drew the prompt (`DropPromptTrace`). On the frame it appears, moves or
+  goes, the old and the new rectangle join the frame's damage, as the pane title bars' do. While it stays
+  it adds nothing, so a file held still presents no frames.
+- **Verified by:** two panes drawn by the real widget, staged through the frame-damage harness: a file
+  coming and going presents that pane's rectangle once each, and every frame between presents nothing.
+  Without the fix: `the file came: expected only the pane, got None`.
+- **Status: fixed in this task (`R262.9`).**
 
 **`262.C6` — a drag from another program may never count as over the pane.** Found by 262.2, by reading the
 code and not reproduced. `handle_file_drop` asks for the pointer's position, and winit 0.30 sends none
@@ -6004,10 +6011,18 @@ during a file drag; egui forgets the last one when the pointer leaves the window
 
 - **Impact:** the prompt would not appear, and a dropped file could be ignored, unless a pointer position
   arrives in the same frame as the drop.
-- **Fix:** reproduce it first, on X11 and macOS. If it holds, decide which pane gets the files without a
-  position; the focused pane is the candidate. That is a change of behaviour and needs a ruling.
-- **Verified by:** a real drag from a file manager on each platform that reports one.
-- **Scheduled:** this task, with `262.C5`, which it would otherwise hide.
+- **Scheduled:** `FUTURE_PLANS.md` C.4 (Task 105), under this number. It is a limit of winit, and the same
+  dependency bump answers both.
+
+**`262.C8` — a focused pane's steady cursor still counts as blinking.** Found while testing `262.C5`:
+`effective_cursor_blink_phase` holds the phase still for an unfocused cursor only, so a steady or hidden
+cursor in the focused pane reports its cell as changed twice a second.
+
+- **Impact:** one cell presented for nothing, on a frame that was being drawn anyway. Whether it also wakes
+  an idle window was not checked. Older than this task.
+- **Fix:** hold the phase for a cursor that does not blink or is not shown, whatever the focus.
+- **Verified by:** an idle focused pane with a steady cursor presents nothing across a blink boundary.
+- **Scheduled:** a home is chosen at 262.8. It is not part of the restyle.
 
 **Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
