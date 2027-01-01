@@ -142,10 +142,13 @@ integration-branch version, its own plan documents).
    of these applies:
    - It is published just before the release PR opens. Name it as above, and
      Deploy patches it.
-   - It is published only after the release. Leave it out of the version
-     file and the PR. The maintainer sets its patched version by hand when
-     publishing it, then its id goes into the released version file in a
-     small PR. If that is forgotten, the next release's check fails on it.
+   - It is published only after the release. Leave its id out of the version
+     file and the PR. If the fix's entry is `kind = "security"`, it needs a
+     `no_advisory`: write only `"Fixed in freminal's own code."`, which is
+     true and gives nothing away. The maintainer sets the patched version by
+     hand when publishing the advisory. Then a small PR puts its id in
+     `advisories` of the released version file, in place of `no_advisory`.
+     If that is forgotten, the next release's check fails on it.
 3. **Dependency refresh**, if the version needs one (for example so
    `cargo deny check` passes against newly-published advisories).
 4. **Bump the version:** `cargo xtask bump-version X.Y.Z`, then
@@ -157,9 +160,10 @@ integration-branch version, its own plan documents).
    `cargo xtask advisories check`, and `cargo deny check`. The advisories
    check must say how many advisories it checked. "Nothing checked" means
    the workspace version is not the release's: step 4 was missed.
-   Never run `cargo xtask advisories apply` by hand; Deploy does. Before opening the PR, also run
-   `cargo xtask check-windows` per `freminal-windows-crosscheck`, and
-   the "Fuzzing gate" above against the previous release tag.
+   Never run `cargo xtask advisories apply` by hand; Deploy does. Before
+   opening the PR, also run `cargo xtask check-windows` per
+   `freminal-windows-crosscheck`, and the "Fuzzing gate" above against the
+   previous release tag.
 6. **Open the PR** on `release/vX.Y.Z`. It carries the changelog fold,
    the highlights, any dependency refresh, and the version bump. **It
    merges last** -- after every task PR the release depends on is
@@ -260,6 +264,14 @@ integration-branch version, its own plan documents).
     corrects the advisory on GitHub, then re-run the job. Never widen the
     job to change a range: which versions are vulnerable is a person's
     claim.
+  - *The release is not known to be published.* Nothing was written. Check
+    that the GitHub release exists and is not a draft, then re-run the job.
+  - *An advisory is named by two version files.* Nothing was written, and
+    the tag's tree cannot be changed. The maintainer sets the patched
+    version by hand; a PR on `main` removes the wrong one of the two.
+  - *Re-running cannot fix it.* The maintainer sets `patched_versions` by
+    hand on each advisory the message lists as not written, and nothing
+    else. The next release's check confirms that it was done.
   - *A write is accepted but does not show.* Nothing is known to be
     damaged. Re-run the job; it checks again and writes if it has to.
   - *A field changed that should not have.* **Do not re-run first.** A

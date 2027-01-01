@@ -33,9 +33,31 @@ use super::{
 /// The one field that changes with every write.
 const TIMESTAMP: &str = "updated_at";
 
-/// The fields of an advisory that name people or private places, left out of
-/// anything printed because the log is public.
-const PRIVATE_FIELDS: [&str; 3] = ["collaborating_users", "collaborating_teams", "private_fork"];
+/// The only fields of an advisory that are printed, all of them public once it
+/// is published. The log is public, so any other field is only named.
+const PRINTED_FIELDS: [&str; 21] = [
+    "ghsa_id",
+    "cve_id",
+    "url",
+    "html_url",
+    "summary",
+    "description",
+    "severity",
+    "identifiers",
+    "state",
+    "created_at",
+    "updated_at",
+    "published_at",
+    "closed_at",
+    "withdrawn_at",
+    "vulnerabilities",
+    "cvss",
+    "cvss_severities",
+    "cwes",
+    "cwe_ids",
+    "credits",
+    "credits_detailed",
+];
 
 /// Which advisories a run wrote, and which already had the version.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -199,7 +221,36 @@ enum Failure {
         before: Value,
     },
     /// The write changed more than the patched version.
-    Damaged { fields: Vec<String>, before: Value },
+    Damaged {
+        fields: Vec<String>,
+        before: Value,
+        rerun: Rerun,
+    },
+}
+
+/// What a re-run does with an advisory, going by the patched version that was
+/// read back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Rerun {
+    /// It has the new version.
+    Skips,
+    /// It does not.
+    WritesAgain,
+}
+
+impl Rerun {
+    fn after(advisory: &Value, version: &str) -> Self {
+        let patched = rules::our_vulnerability(advisory)
+            .ok()
+            .and_then(|index| advisory.get("vulnerabilities")?.get(index))
+            .and_then(|vulnerability| vulnerability.get("patched_versions"))
+            .and_then(Value::as_str);
+        if patched == Some(version) {
+            Self::Skips
+        } else {
+            Self::WritesAgain
+        }
+    }
 }
 
 impl Failure {
@@ -229,13 +280,29 @@ impl Failure {
                  before:\n{}",
                 public_copy(&before)
             ),
-            Self::Damaged { fields, before } => eyre!(
-                "advisories: writing {id} also changed: {}\n{progress}\n\
-                 A re-run will skip {id} and will not find this, so restore the field(s) by \
-                 hand. The advisory before the write:\n{}",
-                fields.join(", "),
-                public_copy(&before)
-            ),
+            Self::Damaged {
+                fields,
+                before,
+                rerun,
+            } => {
+                let advice = match rerun {
+                    Rerun::Skips => format!(
+                        "A re-run will skip {id} and will not find this, so restore the \
+                         field(s) by hand."
+                    ),
+                    Rerun::WritesAgain => format!(
+                        "The patched version does not show, so a re-run writes {id} again \
+                         and does not compare it with this copy: restore the field(s) by \
+                         hand first."
+                    ),
+                };
+                eyre!(
+                    "advisories: after writing {id} these differ from what was expected: \
+                     {}\n{progress}\n{advice} The advisory before the write:\n{}",
+                    fields.join(", "),
+                    public_copy(&before)
+                )
+            }
         }
     }
 }
@@ -269,19 +336,26 @@ fn apply_one(api: &dyn AdvisoryApi, id: &str, version: &Version) -> Result<Done,
     if fields.is_empty() {
         Ok(Done::Written)
     } else {
-        Err(Failure::Damaged { fields, before })
+        Err(Failure::Damaged {
+            fields,
+            before,
+            rerun: Rerun::after(&after, &text),
+        })
     }
 }
 
 /// `advisory` as it may be printed in a public log.
 fn public_copy(advisory: &Value) -> String {
-    let mut shown = advisory.clone();
-    let left_out: Vec<&str> = shown.as_object_mut().map_or_else(Vec::new, |fields| {
-        PRIVATE_FIELDS
-            .into_iter()
-            .filter(|field| fields.remove(*field).is_some())
-            .collect()
-    });
+    let mut shown = Map::new();
+    let mut left_out = Vec::new();
+    for (name, value) in advisory.as_object().into_iter().flatten() {
+        if PRINTED_FIELDS.contains(&name.as_str()) {
+            shown.insert(name.clone(), value.clone());
+        } else {
+            left_out.push(name.as_str());
+        }
+    }
+    let shown = Value::Object(shown);
     if left_out.is_empty() {
         format!("{shown:#}")
     } else {
@@ -662,7 +736,7 @@ mod tests {
             assert_contains(
                 &error,
                 &[
-                    &format!("writing {ONE} also changed: {field}\n"),
+                    &format!("writing {ONE} these differ from what was expected: {field}\n"),
                     "A re-run will skip",
                     "by hand",
                     "\"login\": \"someone\"",
@@ -748,7 +822,7 @@ mod tests {
             ),
             (
                 |api| api.side_effect = Some(|a| a["credits"] = json!([])),
-                "also changed",
+                "differ from what was expected",
                 1,
             ),
         ];
@@ -782,7 +856,7 @@ mod tests {
                 "writes if the patched version is still missing",
             ],
         );
-        for wrong in ["also changed", "will skip", "\"credits\""] {
+        for wrong in ["differ from what was expected", "will skip", "\"credits\""] {
             assert!(!error.contains(wrong), "{wrong}: {error}");
         }
 
@@ -791,11 +865,33 @@ mod tests {
     }
 
     #[test]
-    fn what_is_printed_of_an_advisory_leaves_out_who_collaborates() {
+    fn a_write_that_does_not_show_and_loses_a_field_says_to_restore_it_first() {
+        let mut api = Fake::new(&[advisory(ONE)]);
+        api.side_effect = Some(|advisory| {
+            forget_the_version(advisory);
+            advisory["credits"] = json!([]);
+        });
+        let error = failure(&repository(&[ONE]), &api);
+        assert_contains(
+            &error,
+            &[
+                "credits",
+                &format!("a re-run writes {ONE} again"),
+                "restore the field(s) by hand first",
+                "The advisory before the write:",
+                "\"login\": \"someone\"",
+            ],
+        );
+        assert!(!error.contains("will skip"), "{error}");
+    }
+
+    #[test]
+    fn what_is_printed_of_an_advisory_is_only_its_public_fields() {
         let mut private = advisory(ONE);
         private["collaborating_users"] = json!([{ "login": "secret-user" }]);
         private["collaborating_teams"] = json!([{ "slug": "secret-team" }]);
         private["private_fork"] = json!({ "full_name": "secret-fork" });
+        private["a_field_github_adds"] = json!("secret-unknown");
         let effects: [SideEffect; 2] = [
             |advisory| advisory["credits"] = json!([]),
             |advisory| advisory["private_fork"] = json!({ "full_name": "secret-other" }),
@@ -809,14 +905,15 @@ mod tests {
         api.lose_read_back = Some(ONE);
         let unverified = failure(&repository(&[ONE]), &api);
 
-        assert_contains(&damaged[1], &["also changed: private_fork\n"]);
+        assert_contains(&damaged[1], &["expected: private_fork\n"]);
         for error in damaged.iter().chain([&unverified]) {
             assert_contains(
                 error,
                 &[
                     "CWE-407",
                     "Left out because the log is public: \
-                     collaborating_users, collaborating_teams, private_fork",
+                     collaborating_users, collaborating_teams, private_fork, \
+                     a_field_github_adds",
                 ],
             );
             assert!(!error.contains("secret-"), "{error}");

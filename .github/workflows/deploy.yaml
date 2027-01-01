@@ -326,6 +326,9 @@ jobs:
       - name: Set the patched version on the advisories this release fixes
         env:
           GH_TOKEN: ${{ steps.advisory-token.outputs.token }}
+          # Used only to see that the release is published: the App's token has
+          # no permission to read the repository's contents, and this one has.
+          RELEASE_READ_TOKEN: ${{ github.token }}
         run: cargo xtask advisories apply "${GITHUB_REF_NAME#v}"
 
   # Tell the website repository that a new bundle is attached, so it syncs and

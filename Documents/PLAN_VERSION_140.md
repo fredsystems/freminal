@@ -9978,10 +9978,14 @@ that input reliable, checks it against GitHub, and has Deploy write the result b
   when they are not, and the release is the moment that becomes false. False security information is
   worse than a blocked release. The message gives the two ways out: extend the range, or move the id to
   the entry that fixes it. The check never edits a range (R285.2).
+  - A range that only starts later is right for an unfixed advisory: this version's users are safe.
   - **For 0.14.0:** `GHSA-p9g4-j987-jq97` has the range `>= 0.1.1, <= 0.13.4`. Task 276.8 is its fix. If
     that ships in 0.14.0, name the id in its changelog entry and nothing else is needed. If it does not,
     the id goes in `unfixed_advisories` and the release PR fails until the maintainer extends the range
     on GitHub to include 0.14.0. The same holds for any of the other four whose fix is held back.
+  - **`GHSA-fmj8-8hwq-32r9` is named nowhere yet.** The fragment for its fix (Task 276.0) must name it. A
+    simulated 0.14.0 against the 19 real advisories failed on exactly these two ids, and passed once both
+    were listed as unfixed with their ranges extended.
   - An advisory that stays open needs its range extended for every release. An open-ended range would
     avoid that, but the release that fixes it then fails until the range is closed (R285.2).
 
@@ -10050,8 +10054,11 @@ created by the maintainer; until then nothing here exists.
     `freminal`, has a different patched version already, or has a range that is open-ended or contains
     this version;
   - an id an earlier version names still has no patched version;
-  - an id listed as unfixed has a patched version, or a range that does not include this version
-    (R285.6).
+  - an id listed as unfixed has a patched version, or a range that stops before this version (R285.6);
+  - an id is named by both the newest file and an earlier one;
+  - an id an earlier version names has a patched version that is not a version, or is later than that file;
+  - an id an earlier version names, or that is listed as unfixed, does not have exactly one vulnerability
+    for `freminal`.
 
   Versions compare by SemVer precedence, and a range that does not parse is an error.
 
@@ -10062,8 +10069,8 @@ created by the maintainer; until then nothing here exists.
   `ci-success` needs.
 - **285.3 — `cargo xtask advisories apply <VERSION>`.** Done (2026-12-31), against fakes and a stub
   `gh`; never run against GitHub. VERSION must be exactly the workspace version, and its GitHub release
-  must be published: GitHub documents that read as needing no permission, so the App needs no
-  "Contents". Runs every rule of 285.2 before the first
+  must be published. That one read uses the job's own token (`RELEASE_READ_TOKEN`), which has
+  `contents: read`, so the App needs no "Contents". Runs every rule of 285.2 before the first
   write. A problem with an id this version names stops everything, with nothing written. Any other
   problem (an advisory published since the release was prepared, say) does not hold back the patched
   versions, because the tagged tree can no longer be changed to answer it: the writes are made and the
@@ -10085,7 +10092,7 @@ created by the maintainer; until then nothing here exists.
   missing id, closed since the list was read, 403, 404, 422, a write refused between two others and the
   re-run after it, a lost read-back, a response that drops a credit, a CWE or a field, and a whole run
   through `gh`'s command line twice, the second writing nothing. What the stub cannot prove:
-  - that the real token is accepted, for the writes and for reading the release;
+  - that the real token is accepted;
   - that GitHub takes the `vulnerabilities` array exactly as it returns it (an unknown key or a null
     could be refused with 422, which writes nothing);
   - that GitHub leaves every other field alone. If it recomputes one, `apply` reports damage and stops
@@ -10133,6 +10140,12 @@ after a failed write.
 | R15 the advisory from before goes to a public log                      | Fixed: the fields an anonymous reader may not see are left out             |
 | R16 a build cache in the job that holds the token                      | Fixed: removed                                                             |
 | R17–R20 comment, skill coverage, skill wording, a line with no effect  | Fixed                                                                      |
+
+A second pass over those fixes, 285.1b and R285.6 found nothing that blocks. All fixed: the range rule also
+refused a range that starts after the release (S1); the message for an unaccounted advisory left out one
+already fixed by an earlier release (S2); the draft path collided with the guard (S3); the release lookup
+relied on a permission the App does not have (S4); and the advice after a write that does not show, the
+fields printed to the public log, and gaps in the skill and in the 285.2 rules above (N1–N5).
 
 ### Task 285 cleanup entries
 

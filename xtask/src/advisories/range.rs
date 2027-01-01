@@ -99,6 +99,21 @@ impl VersionRange {
         })
     }
 
+    /// Whether some upper bound excludes `version`: the range stops before it.
+    /// A range that only starts after `version` does not, and neither does
+    /// `= v` for a later `v`.
+    #[must_use]
+    pub fn ends_before(&self, version: &Version) -> bool {
+        self.bounds.iter().any(|(operator, bound)| {
+            let ordering = version.cmp_precedence(bound);
+            match operator {
+                Operator::Less => ordering.is_ge(),
+                Operator::LessOrEqual | Operator::Equal => ordering.is_gt(),
+                Operator::Greater | Operator::GreaterOrEqual => false,
+            }
+        })
+    }
+
     /// Whether `version` satisfies every bound.
     #[must_use]
     pub fn contains(&self, version: &Version) -> bool {
@@ -185,6 +200,34 @@ mod tests {
         }
         for open in ["> 1.0.0", ">= 1.0.0", ">= 0.1.0, > 0.2.0"] {
             assert!(!range(open).has_upper_bound(), "{open}");
+        }
+    }
+
+    #[test]
+    fn a_range_ends_before_a_version_only_when_an_upper_bound_excludes_it() {
+        let released = version("0.14.0");
+        for ended in [
+            "<= 0.13.4",
+            "< 0.14.0",
+            "= 0.13.0",
+            "< 0.14.0-beta.1",
+            ">= 0.1.0, <= 0.13.4",
+            ">= 0.15.0, < 0.14.0",
+        ] {
+            assert!(range(ended).ends_before(&released), "{ended}");
+        }
+        for not_ended in [
+            "<= 0.14.0",
+            "<= 0.14.0+build",
+            "< 0.15.0",
+            "= 0.14.0",
+            "= 0.15.0",
+            ">= 0.1.0",
+            ">= 0.15.0",
+            "> 0.14.0",
+            ">= 0.15.0-beta.1, < 0.16.0",
+        ] {
+            assert!(!range(not_ended).ends_before(&released), "{not_ended}");
         }
     }
 

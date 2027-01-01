@@ -169,8 +169,9 @@ pub fn problems(files: &[ReleasedVersion], published: &[Value], newest: &Version
                 "{id} is published, but no version file names it in `advisories` and \
                  v{newest} does not list it in `unfixed_advisories`: in \
                  changelog/v{newest}.toml, name it in the `advisories` of the entry that \
-                 fixes it, or list it in `unfixed_advisories`; an id in a `changelog.d/` \
-                 fragment does not count until it is in a version file"
+                 fixes it, or list it in `unfixed_advisories`; or, if an earlier release \
+                 fixed it, name it in that version's file in `changelog/`. An id in a \
+                 `changelog.d/` fragment does not count until it is in a version file"
             ));
         }
     }
@@ -257,8 +258,9 @@ fn earlier_problem(id: &str, advisory: &Value, named_by: &[&str]) -> Option<Stri
 }
 
 /// The problem of an advisory that `newest` says it does not fix. It must have
-/// no patched version, and its range must include `newest`: otherwise it tells
-/// the users of that version that they are safe.
+/// no patched version, and its range must not stop before `newest`: otherwise
+/// it tells the users of that version that they are safe. A range that only
+/// starts later is right to say so.
 fn unfixed_problem(id: &str, advisory: &Value, newest: &Version) -> Option<String> {
     let vulnerability = match ours(id, advisory) {
         Ok(vulnerability) => vulnerability,
@@ -273,9 +275,9 @@ fn unfixed_problem(id: &str, advisory: &Value, newest: &Version) -> Option<Strin
         Ok(found) => found,
         Err(problem) => return Some(problem),
     };
-    (!range.contains(newest)).then(|| {
+    range.ends_before(newest).then(|| {
         format!(
-            "{id} has the vulnerable range {text:?}, which does not include v{newest} \
+            "{id} has the vulnerable range {text:?}, which stops before v{newest} \
              although v{newest} lists it as not fixing it: extend the affected range on \
              GitHub to include {newest}, or, if the fix is in fact in this release, name \
              the id in the `advisories` of the entry that fixes it instead of \
@@ -424,6 +426,7 @@ mod tests {
             "changelog/v0.14.0.toml",
             "name it in the `advisories` of the entry that fixes it",
             "list it in `unfixed_advisories`",
+            "if an earlier release fixed it, name it in that version's file in `changelog/`",
             "`changelog.d/` fragment does not count",
         ] {
             assert_one(&check(&[file("0.14.0", &[], &[])], &open), ONE, advice);
@@ -655,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unfixed_advisory_must_include_the_released_version_in_its_range() {
+    fn an_unfixed_advisorys_range_must_not_stop_before_the_released_version() {
         let files = [file("0.14.0", &[], &[ONE])];
         let unfixed = |range: Value| {
             let found = vulnerability(PACKAGE, &range, &Value::Null);
@@ -671,15 +674,20 @@ mod tests {
             "< 0.15.0",
             "= 0.14.0",
             ">= 0.14.0, < 1.0.0",
+            // These only start later: this release's users are safe.
+            ">= 0.15.0",
+            "> 0.14.0",
+            "= 0.15.0",
+            ">= 0.15.0-beta.1, < 0.16.0",
         ] {
             assert_none(&unfixed(json!(range)).into_all());
         }
-        for range in ["<= 0.13.4", "< 0.14.0", ">= 0.15.0", "> 0.14.0", "= 0.13.0"] {
+        for range in ["<= 0.13.4", "< 0.14.0", "= 0.13.0", ">= 0.15.0, < 0.14.0"] {
             let found = unfixed(json!(range));
             assert_none(&found.blocking);
             for part in [
                 format!("{range:?}"),
-                "does not include v0.14.0".to_owned(),
+                "stops before v0.14.0".to_owned(),
                 "lists it as not fixing it".to_owned(),
                 "extend the affected range on GitHub to include 0.14.0".to_owned(),
                 "in the `advisories` of the entry that fixes it instead of \

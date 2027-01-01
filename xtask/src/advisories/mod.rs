@@ -51,8 +51,9 @@ pub enum AdvisoriesAction {
     /// version, and its GitHub release must be published. For each published
     /// advisory that file names, sets the `patched_versions` of its freminal
     /// vulnerability to VERSION with `gh`, then reads it back and fails if
-    /// anything else changed. Nothing is written when one of those advisories has a problem.
-    /// Other problems `check` would report fail the command after the writes.
+    /// anything else changed. Nothing is written when one of those advisories
+    /// has a problem. Other problems `check` would report fail the command
+    /// after the writes.
     Apply {
         /// The released version, `0.14.0` or `v0.14.0`
         #[arg(value_name = "VERSION")]

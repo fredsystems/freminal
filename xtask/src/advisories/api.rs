@@ -5,7 +5,7 @@
 
 //! Reading the repository's security advisories through the GitHub CLI.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, fmt};
 
 use color_eyre::{
     eyre::{bail, eyre, Context},
@@ -72,6 +72,31 @@ pub trait AdvisoryApi {
     fn release_is_published(&self, tag: &str) -> Result<Release>;
 }
 
+/// The environment variable holding a token for reading the release.
+const RELEASE_TOKEN_VARIABLE: &str = "RELEASE_READ_TOKEN";
+
+/// A token. It is never shown.
+#[derive(Clone)]
+struct Token(OsString);
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(redacted)")
+    }
+}
+
+impl Token {
+    /// The token in `value`; an empty one counts as unset.
+    fn from_value(value: Option<OsString>) -> Option<Self> {
+        value.filter(|value| !value.is_empty()).map(Self)
+    }
+
+    /// `text` without the token, should a program have echoed it.
+    fn redact(&self, text: &str) -> String {
+        text.replace(&*self.0.to_string_lossy(), "[redacted]")
+    }
+}
+
 /// [`AdvisoryApi`] through `gh api`.
 #[derive(Clone, Debug)]
 pub struct GhApi {
@@ -79,6 +104,9 @@ pub struct GhApi {
     program: OsString,
     /// Arguments that precede `gh`'s own.
     leading_args: Vec<OsString>,
+    /// Used to read the release, in place of the inherited `GH_TOKEN`. The
+    /// token that writes advisories need not be able to read releases.
+    release_token: Option<Token>,
 }
 
 impl GhApi {
@@ -88,6 +116,7 @@ impl GhApi {
         Self {
             program: OsString::from("gh"),
             leading_args: Vec::new(),
+            release_token: Token::from_value(std::env::var_os(RELEASE_TOKEN_VARIABLE)),
         }
     }
 
@@ -98,18 +127,24 @@ impl GhApi {
         Self {
             program: OsString::from("bash"),
             leading_args: vec![script.as_os_str().to_owned()],
+            release_token: None,
         }
     }
 
     /// Run `gh` with `args`, giving it `input` on stdin, and return what it
     /// printed. A non-zero exit is an error holding what it wrote to stderr.
-    fn gh(&self, args: &[&str], input: Vec<u8>) -> Result<Vec<u8>> {
+    /// `token`, when given, is its `GH_TOKEN`; otherwise it inherits one.
+    fn gh(&self, args: &[&str], input: Vec<u8>, token: Option<&Token>) -> Result<Vec<u8>> {
         let args = self
             .leading_args
             .iter()
             .cloned()
             .chain(args.iter().map(OsString::from));
-        let output = cmd(&self.program, args)
+        let mut command = cmd(&self.program, args);
+        if let Some(Token(value)) = token {
+            command = command.env("GH_TOKEN", value);
+        }
+        let output = command
             .stdin_bytes(input)
             .stdout_capture()
             .stderr_capture()
@@ -117,11 +152,9 @@ impl GhApi {
             .run()
             .wrap_err_with(|| format!("failed to run {}", self.program.to_string_lossy()))?;
         if !output.status.success() {
-            bail!(
-                "`gh api` failed ({}): {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let said = token.map_or_else(|| stderr.to_string(), |token| token.redact(&stderr));
+            bail!("`gh api` failed ({}): {}", output.status, said.trim());
         }
         Ok(output.stdout)
     }
@@ -142,12 +175,12 @@ impl AdvisoryApi for GhApi {
         // `--slurp` wraps the pages in one array; without it `--paginate`
         // prints one array after another, which is not a JSON document.
         let args = ["api", "--paginate", "--slurp", PUBLISHED_ENDPOINT];
-        flatten_pages(&self.gh(&args, Vec::new())?)
+        flatten_pages(&self.gh(&args, Vec::new(), None)?)
     }
 
     fn advisory(&self, id: &str) -> Result<Value> {
         let read = || -> Result<Value> {
-            let printed = self.gh(&["api", &endpoint(id)?], Vec::new())?;
+            let printed = self.gh(&["api", &endpoint(id)?], Vec::new(), None)?;
             let advisory: Value =
                 serde_json::from_slice(&printed).wrap_err("`gh api` did not print JSON")?;
             if !advisory.is_object() {
@@ -165,7 +198,7 @@ impl AdvisoryApi for GhApi {
             let body = serde_json::to_vec(&json!({ "vulnerabilities": vulnerabilities }))
                 .wrap_err("failed to encode the request")?;
             let args = ["api", "--method", "PATCH", &endpoint, "--input", "-"];
-            self.gh(&args, body)?;
+            self.gh(&args, body, None)?;
             Ok(())
         };
         write().map_err(|error| eyre!("failed to update advisory {id}: {error:#}"))
@@ -174,7 +207,7 @@ impl AdvisoryApi for GhApi {
     fn release_is_published(&self, tag: &str) -> Result<Release> {
         let read = || -> Result<Release> {
             let path = format!("{RELEASE_ENDPOINT}/{tag}");
-            let printed = self.gh(&["api", &path], Vec::new())?;
+            let printed = self.gh(&["api", &path], Vec::new(), self.release_token.as_ref())?;
             let release: Value =
                 serde_json::from_slice(&printed).wrap_err("`gh api` did not print JSON")?;
             release_state(&release, tag)
@@ -231,6 +264,20 @@ mod tests {
         let api = GhApi::new();
         assert_eq!(api.program, "gh");
         assert_eq!(api.leading_args, Vec::<OsString>::new());
+    }
+
+    #[test]
+    fn an_empty_release_token_counts_as_unset_and_none_is_ever_shown() {
+        assert!(Token::from_value(None).is_none());
+        assert!(Token::from_value(Some(OsString::new())).is_none());
+        let token = Token::from_value(Some(OsString::from("release-secret"))).unwrap();
+        let api = GhApi {
+            release_token: Some(token),
+            ..GhApi::new()
+        };
+        let shown = format!("{api:?} {api:#?}");
+        assert!(shown.contains("redacted"), "{shown}");
+        assert!(!shown.contains("release-secret"), "{shown}");
     }
 
     #[test]
@@ -362,6 +409,61 @@ mod tests {
             }
         }
 
+        /// A stub that records, without writing any token down, whether it
+        /// was given the injected one, some other one or none.
+        const TOKEN_SEEN: &str = "case \"${GH_TOKEN-}\" in\n\
+                                  release-secret) seen=injected ;;\n\
+                                  *) seen=${GH_TOKEN+inherited} ;;\n\
+                                  esac\n\
+                                  echo \"${seen:-none}\" >> \"$(dirname \"$0\")/seen\"\n\
+                                  echo '{\"draft\":false,\"tag_name\":\"v1.0.0\"}'";
+
+        /// What the stub saw for a release request, a read and a write.
+        fn tokens_seen(dir: &tempfile::TempDir, api: &GhApi) -> String {
+            api.release_is_published("v1.0.0").unwrap();
+            api.advisory(ID).unwrap();
+            api.set_vulnerabilities(ID, &[]).unwrap();
+            fs::read_to_string(dir.path().join("seen")).unwrap()
+        }
+
+        /// What a request without an injected token must see.
+        fn inherited() -> &'static str {
+            if std::env::var_os("GH_TOKEN").is_some() {
+                "inherited"
+            } else {
+                "none"
+            }
+        }
+
+        #[test]
+        fn only_the_release_request_is_given_the_release_token() {
+            let (dir, mut api) = stub(TOKEN_SEEN);
+            api.release_token = Token::from_value(Some(OsString::from("release-secret")));
+            let other = inherited();
+            assert_eq!(
+                tokens_seen(&dir, &api),
+                format!("injected\n{other}\n{other}\n")
+            );
+        }
+
+        #[test]
+        fn without_a_release_token_every_request_inherits_the_environment() {
+            let (dir, api) = stub(TOKEN_SEEN);
+            let other = inherited();
+            assert_eq!(
+                tokens_seen(&dir, &api),
+                format!("{other}\n{other}\n{other}\n")
+            );
+        }
+
+        #[test]
+        fn a_token_that_gh_echoes_is_not_in_the_error() {
+            let (_dir, mut api) = stub("echo \"bad token $GH_TOKEN\" >&2\nexit 1");
+            api.release_token = Token::from_value(Some(OsString::from("release-secret")));
+            let error = api.release_is_published("v1.0.0").unwrap_err().to_string();
+            assert!(error.contains("bad token [redacted]"), "{error}");
+        }
+
         #[test]
         fn text_that_is_not_an_id_never_reaches_gh() {
             let (dir, api) = stub(RECORD);
@@ -423,6 +525,7 @@ mod tests {
             let api = GhApi {
                 program: dir.path().join("absent").into_os_string(),
                 leading_args: Vec::new(),
+                release_token: None,
             };
             assert!(api.published().is_err());
         }
