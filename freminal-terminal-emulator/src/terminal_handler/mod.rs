@@ -444,8 +444,10 @@ pub struct TerminalHandler {
     ascii_cell_scratch: Vec<Cluster>,
     /// Current working directory reported by the shell via OSC 7.
     ///
-    /// Stores the decoded path component from `file://hostname/path`.
-    current_working_directory: Option<String>,
+    /// Stores the decoded path component from `file://hostname/path`, at most
+    /// `MAX_REPORTED_CWD_BYTES` long. Every command block opened while it is
+    /// current shares this text.
+    current_working_directory: Option<Arc<str>>,
     /// Shell history file path reported by the shell-integration scripts via
     /// `OSC 1338 ; HISTFILE=<path> ST`. Used to refresh the command-history
     /// palette seed with the actual shell-evaluated `$HISTFILE` (which may

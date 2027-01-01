@@ -7,7 +7,7 @@
 //!
 //! Every terminal snapshot carries the command blocks as an
 //! `Arc<[CommandBlock]>`. Building that slice clones every block, and each
-//! block owns heap `String`s (the marker key's `aid`, `cwd`), so it costs O(blocks)
+//! block owns a heap `String` (the marker key's `aid`), so it costs O(blocks)
 //! allocations -- about 330 us at the 10 000-block cap -- whether or not a
 //! block changed, and blocks change only on OSC 133 events and when pruned.
 //! [`CommandBlockLog`] therefore stamps a [`CommandBlocksGeneration`] on every
@@ -424,7 +424,7 @@ mod tests {
         // Keeps everything but edits it: the contents differ, so must the
         // generation.
         log.retain_mut(|b| {
-            b.cwd = Some("edited".to_owned());
+            b.cwd = Some("edited".into());
             true
         });
         assert_ne!(log.generation(), before);

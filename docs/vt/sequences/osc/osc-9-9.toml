@@ -9,8 +9,9 @@ The path may be wrapped in one pair of double quotes, which are removed. It is
 used as written, with no percent-decoding, and must be non-empty, free of
 control characters and absolute: a POSIX path starting with `/`, or on Windows
 a local drive path such as `C:\x` or `C:/x`. UNC, device and relative paths are
-refused. A report that fails these checks clears the stored directory instead
-of setting it, as OSC 7 does.
+refused, and so is a path longer than 4096 bytes, which is never shortened. A
+report that fails these checks clears the stored directory instead of setting
+it, as OSC 7 does.
 
 New tabs, splits and saved layouts use this directory only when it still
 exists on disk.

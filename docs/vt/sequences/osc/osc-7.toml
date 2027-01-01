@@ -8,7 +8,8 @@ description = '''
 The URI is everything after the first `;`, so it may itself contain `;`. The
 host part must be empty, `localhost`, or the local hostname, and the decoded
 path must be absolute, valid UTF-8 and free of control characters; a URI that
-fails these checks clears the stored directory instead of setting it.
+fails these checks clears the stored directory instead of setting it. So does a
+decoded path longer than 4096 bytes, which is never shortened.
 
 The URI scheme may also be `kitty-shell-cwd://host/path`, which kitty's shell
 integration is observed to send. The path is taken as written, with no percent-decoding, and

@@ -13,11 +13,22 @@
 //! terminal snapshot.
 
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use super::ftcs::{FinishStatus, MarkerKey};
 use super::row_number::RowNumber;
+
+/// Longest working directory a program may report, in bytes, whichever escape
+/// sequence reports it.
+///
+/// Every command block names the directory its prompt was drawn in, so a long
+/// path is kept for as long as the blocks are. 4096 is Linux's `PATH_MAX`, and
+/// the limit file transfer has for a path; macOS allows 1024. A longer path is
+/// refused. It is never shortened to fit: a shortened path names a different
+/// directory, which is worse than naming none.
+pub const MAX_REPORTED_CWD_BYTES: usize = 4096;
 
 /// Process-global monotonic counter for allocating `CommandBlockId` values.
 static NEXT_BLOCK_ID: AtomicU64 = AtomicU64::new(1);
@@ -125,8 +136,12 @@ pub struct CommandBlock {
     /// [`Self::exit_code`].  See [`FinishVerdict`].
     pub verdict: FinishVerdict,
 
-    /// CWD captured from OSC 7 at the time of prompt start.
-    pub cwd: Option<String>,
+    /// Working directory the program had reported when the prompt started, at
+    /// most [`MAX_REPORTED_CWD_BYTES`] bytes.
+    ///
+    /// Shared, not owned: consecutive blocks usually name the same directory,
+    /// and every snapshot clones the blocks.
+    pub cwd: Option<Arc<str>>,
 
     /// Wall-clock timestamp of prompt start (`OSC 133 A`).
     ///
@@ -153,7 +168,7 @@ impl CommandBlock {
     /// marker key, started right now (`SystemTime::now()`).
     /// Allocates a new `CommandBlockId`.
     #[must_use]
-    pub fn new_running(prompt_start_row: RowNumber, cwd: Option<String>, key: MarkerKey) -> Self {
+    pub fn new_running(prompt_start_row: RowNumber, cwd: Option<Arc<str>>, key: MarkerKey) -> Self {
         Self {
             id: CommandBlockId::next(),
             key,
@@ -310,7 +325,7 @@ mod tests {
         let before = SystemTime::now();
         let block = CommandBlock::new_running(
             RowNumber::new(7),
-            Some("/home/user".to_string()),
+            Some("/home/user".into()),
             MarkerKey::freminal("test-aid"),
         );
         let after = SystemTime::now();
