@@ -377,6 +377,13 @@ pub fn entry_problems(entry: &Entry, patterns: &Patterns) -> Vec<String> {
             problems.push("`no_advisory` belongs only on a `security` entry".to_owned());
         }
     }
+    if entry.kind == Kind::Security && entry.advisories.is_empty() && entry.no_advisory.is_none() {
+        problems.push(
+            "a `security` entry must name the advisories it fixes in `advisories`, \
+             or say in `no_advisory` why there is none"
+                .to_owned(),
+        );
+    }
     for (name, text) in [
         ("details", entry.details.as_deref()),
         ("migration", entry.migration.as_deref()),
@@ -769,6 +776,28 @@ mod tests {
             Some("The flaw is in a dependency.")
         );
         assert_empty(&security_problems_of(extra));
+    }
+
+    #[test]
+    fn a_security_entry_needs_an_advisory_or_a_reason() {
+        for neither in ["", "advisories = []\n"] {
+            let problems = security_problems_of(neither);
+            assert_eq!(problems.len(), 1, "{neither:?}: {problems:?}");
+            assert!(
+                problems[0].contains("in `advisories`") && problems[0].contains("`no_advisory`"),
+                "{problems:?}"
+            );
+        }
+        assert_empty(&security_problems_of(
+            "advisories = [\"GHSA-8f32-mj37-fw6v\"]\n",
+        ));
+        assert_empty(&security_problems_of("no_advisory = \"None.\"\n"));
+        assert_empty(&security_problems_of(
+            "advisories = []\nno_advisory = \"None.\"\n",
+        ));
+        // Another kind needs neither.
+        assert_empty(&problems_of(""));
+        assert_empty(&problems_of("advisories = []\n"));
     }
 
     #[test]

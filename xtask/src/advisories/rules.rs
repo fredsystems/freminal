@@ -256,13 +256,47 @@ fn earlier_problem(id: &str, advisory: &Value, named_by: &[&str]) -> Option<Stri
     })
 }
 
-/// The problem of an advisory that `newest` says it does not fix.
+/// The problem of an advisory that `newest` says it does not fix. It must have
+/// no patched version, and its range must include `newest`: otherwise it tells
+/// the users of that version that they are safe.
 fn unfixed_problem(id: &str, advisory: &Value, newest: &Version) -> Option<String> {
-    match ours(id, advisory) {
-        Ok(vulnerability) => (patched(vulnerability) != Patched::Empty)
-            .then(|| format!("{id} is listed as unfixed by v{newest} but has a patched version")),
-        Err(problem) => Some(problem),
+    let vulnerability = match ours(id, advisory) {
+        Ok(vulnerability) => vulnerability,
+        Err(problem) => return Some(problem),
+    };
+    if patched(vulnerability) != Patched::Empty {
+        return Some(format!(
+            "{id} is listed as unfixed by v{newest} but has a patched version"
+        ));
     }
+    let (text, range) = match vulnerable_range(id, vulnerability) {
+        Ok(found) => found,
+        Err(problem) => return Some(problem),
+    };
+    (!range.contains(newest)).then(|| {
+        format!(
+            "{id} has the vulnerable range {text:?}, which does not include v{newest} \
+             although v{newest} lists it as not fixing it: extend the affected range on \
+             GitHub to include {newest}, or, if the fix is in fact in this release, name \
+             the id in the `advisories` of the entry that fixes it instead of \
+             `unfixed_advisories`"
+        )
+    })
+}
+
+/// The vulnerable range of the advisory `id`, as written and as parsed, or the
+/// problem when it is missing or cannot be read.
+fn vulnerable_range<'a>(
+    id: &str,
+    vulnerability: &'a Value,
+) -> Result<(&'a str, VersionRange), String> {
+    let text = vulnerability
+        .get("vulnerable_version_range")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{id} has no vulnerable version range"))?;
+    VersionRange::parse(text)
+        .map(|range| (text, range))
+        .map_err(|error| format!("{id} has a vulnerable range that cannot be read: {error}"))
 }
 
 /// The problems of an advisory that `version` says it fixes.
@@ -285,15 +319,8 @@ pub fn fixed_now_problems(id: &str, advisory: &Value, version: &Version) -> Vec<
         }
     }
 
-    let Some(text) = vulnerability
-        .get("vulnerable_version_range")
-        .and_then(Value::as_str)
-    else {
-        problems.push(format!("{id} has no vulnerable version range"));
-        return problems;
-    };
-    match VersionRange::parse(text) {
-        Ok(range) => {
+    match vulnerable_range(id, vulnerability) {
+        Ok((text, range)) => {
             if !range.has_upper_bound() {
                 problems.push(format!(
                     "{id} has the open-ended vulnerable range {text:?}, \
@@ -305,9 +332,7 @@ pub fn fixed_now_problems(id: &str, advisory: &Value, version: &Version) -> Vec<
                 ));
             }
         }
-        Err(error) => problems.push(format!(
-            "{id} has a vulnerable range that cannot be read: {error}"
-        )),
+        Err(problem) => problems.push(problem),
     }
     problems
 }
@@ -321,6 +346,8 @@ mod tests {
     const ONE: &str = "GHSA-2222-2222-2222";
     const TWO: &str = "GHSA-3333-3333-3333";
     const RANGE: &str = ">= 0.1.1, <= 0.13.4";
+    /// A range that still includes the version being released.
+    const OPEN: &str = ">= 0.1.1";
 
     fn vulnerability(package: &str, range: &Value, patched: &Value) -> Value {
         json!({
@@ -402,7 +429,10 @@ mod tests {
             assert_one(&check(&[file("0.14.0", &[], &[])], &open), ONE, advice);
         }
         assert_none(&check(&[file("0.14.0", &[ONE], &[])], &open));
-        assert_none(&check(&[file("0.14.0", &[], &[ONE])], &open));
+        assert_none(&check(
+            &[file("0.14.0", &[], &[ONE])],
+            &[advisory(ONE, OPEN, &Value::Null)],
+        ));
         let fixed = [advisory(ONE, RANGE, &json!("0.13.4"))];
         let files = [file("0.14.0", &[], &[]), file("0.13.4", &[ONE], &[])];
         assert_none(&check(&files, &fixed));
@@ -545,7 +575,9 @@ mod tests {
             (&earlier[..], json!("0.13.4"), json!("soon")),
             (&unfixed[..], Value::Null, json!("9.0.0")),
         ] {
-            let published = [advisory_with(ONE, &[other(other_value), ours(ours_value)])];
+            let mut ours = ours(ours_value);
+            ours["vulnerable_version_range"] = json!(OPEN);
+            let published = [advisory_with(ONE, &[other(other_value), ours])];
             assert_none(&check(files, &published));
         }
         for files in [&earlier[..], &unfixed[..]] {
@@ -620,6 +652,57 @@ mod tests {
         let found = problems(&both, &patched, &Version::new(0, 14, 0));
         assert_one(&found.blocking, ONE, "listed as unfixed");
         assert_none(&found.other);
+    }
+
+    #[test]
+    fn an_unfixed_advisory_must_include_the_released_version_in_its_range() {
+        let files = [file("0.14.0", &[], &[ONE])];
+        let unfixed = |range: Value| {
+            let found = vulnerability(PACKAGE, &range, &Value::Null);
+            problems(
+                &files,
+                &[advisory_with(ONE, &[found])],
+                &Version::new(0, 14, 0),
+            )
+        };
+        for range in [
+            ">= 0.1.1",
+            "<= 0.14.0",
+            "< 0.15.0",
+            "= 0.14.0",
+            ">= 0.14.0, < 1.0.0",
+        ] {
+            assert_none(&unfixed(json!(range)).into_all());
+        }
+        for range in ["<= 0.13.4", "< 0.14.0", ">= 0.15.0", "> 0.14.0", "= 0.13.0"] {
+            let found = unfixed(json!(range));
+            assert_none(&found.blocking);
+            for part in [
+                format!("{range:?}"),
+                "does not include v0.14.0".to_owned(),
+                "lists it as not fixing it".to_owned(),
+                "extend the affected range on GitHub to include 0.14.0".to_owned(),
+                "in the `advisories` of the entry that fixes it instead of \
+                 `unfixed_advisories`"
+                    .to_owned(),
+            ] {
+                assert_one(&found.other, ONE, &part);
+            }
+        }
+        assert_one(
+            &unfixed(Value::Null).other,
+            ONE,
+            "no vulnerable version range",
+        );
+        for unreadable in ["", "all versions"] {
+            assert_one(&unfixed(json!(unreadable)).other, ONE, "cannot be read");
+        }
+        // A patched version is reported alone.
+        assert_one(
+            &check(&files, &[advisory(ONE, RANGE, &json!("0.13.4"))]),
+            ONE,
+            "has a patched version",
+        );
     }
 
     #[test]

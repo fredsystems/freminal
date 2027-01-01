@@ -88,10 +88,12 @@ rejects it.
 - `prs`, `issues` — the PR and issue numbers in `fredsystems/freminal` that are
   public already; these are not internal references.
 - `advisories` — the ids of freminal's own published advisories (GHSA) that the
-  change fixes. Name them whatever the `kind` is: a crash fixed under
-  `kind = "fixed"` can have an advisory too. Deploy sets the patched version
-  on exactly the ids listed here, so an id left out is an advisory that never
-  says where the fix is.
+  change fixes. **Name the advisory whatever the entry's `kind` is.** A crash or
+  a freeze is naturally written up as `fixed` or `performance`, and the check
+  on `security` entries never looks at those; this has already happened once.
+  Before writing any fix's fragment, look whether it has an advisory. Deploy
+  sets the patched version on exactly the ids listed here, so an id left out is
+  an advisory that never says where the fix is.
 - `no_advisory` — one sentence saying why a `security` entry has no advisory
   of freminal's own. A `security` entry has either this or `advisories`, never
   both. A flaw in a dependency has the dependency's advisory (a RUSTSEC id),

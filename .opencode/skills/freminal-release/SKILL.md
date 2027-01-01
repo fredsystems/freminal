@@ -129,6 +129,13 @@ integration-branch version, its own plan documents).
    against the code: the command catches a contradiction, not a fixed
    advisory listed as unfixed in good faith.
 
+   An advisory listed as unfixed must have an affected range that includes
+   this version, or it tells this version's users that they are safe. If
+   the check says its range stops earlier, either the maintainer extends the
+   range on GitHub, or the fix is in this release after all and the id
+   belongs in its entry. Ask the maintainer about the range; never edit an
+   advisory yourself.
+
    **An advisory that is still a draft**, such as a private report under
    coordinated disclosure, cannot be named: the check refuses an id that is
    not published, and naming it would reveal it. Ask the maintainer which

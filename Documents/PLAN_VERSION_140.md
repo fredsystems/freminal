@@ -9949,9 +9949,11 @@ that input reliable, checks it against GitHub, and has Deploy write the result b
 - **`patched_versions` is inside the `vulnerabilities` array**, and a PATCH replaces the array. A
   request holding only the changed field would drop the package, the range and the functions.
 - **All five unpatched advisories have a closed range** (each ends in `<= 0.13.4`).
-- **An advisory can be missed without a `security` entry.** `GHSA-93vx-v3f5-73cq` is patched in 0.13.4,
-  but the entry for it is `kind = "fixed"` and named no advisory. The guard cannot see that; only a
-  comparison with GitHub's list can (285.2).
+- **The guard this task was asked for could not have caught every gap.** The request was a guard over
+  `security` entries. `GHSA-93vx-v3f5-73cq` is patched in 0.13.4, but its entry shipped as
+  `kind = "fixed"` and named no advisory, so a rule about `security` entries never looks at it. The
+  guard is kept (285.1b), but the rule that closes the gap is the wider one in 285.2: every published
+  advisory is named by some version file or listed as unfixed in the newest one.
 - **`cargo xtask changelog check` is not the "Changelog fragment" job.** That job runs
   `changelog require-fragment`. `check` runs in `ci.yml`'s "Run the other checks in devShell" step,
   and first in `cargo xtask precommit`. The guard goes into `check`.
@@ -9970,6 +9972,18 @@ that input reliable, checks it against GitHub, and has Deploy write the result b
   GitHub already shows a patched version for, is an error.
 - **R285.5 — A GitHub App of its own writes the advisories** (maintainer). Not a personal token, which
   is tied to a person and can expire unnoticed between releases. What it must be is below.
+
+- **R285.6 — An advisory listed as unfixed must say that this version is affected** (Q285.1, ruled
+  2026-12-31). One whose range stops before the version being shipped tells its users that they are safe
+  when they are not, and the release is the moment that becomes false. False security information is
+  worse than a blocked release. The message gives the two ways out: extend the range, or move the id to
+  the entry that fixes it. The check never edits a range (R285.2).
+  - **For 0.14.0:** `GHSA-p9g4-j987-jq97` has the range `>= 0.1.1, <= 0.13.4`. Task 276.8 is its fix. If
+    that ships in 0.14.0, name the id in its changelog entry and nothing else is needed. If it does not,
+    the id goes in `unfixed_advisories` and the release PR fails until the maintainer extends the range
+    on GitHub to include 0.14.0. The same holds for any of the other four whose fix is held back.
+  - An advisory that stays open needs its range extended for every release. An open-ended range would
+    avoid that, but the release that fixes it then fails until the range is closed (R285.2).
 
 ### Task 285: what the GitHub App must be
 
@@ -10021,11 +10035,10 @@ created by the maintainer; until then nothing here exists.
     entry in `v0.13.4.toml` gets `advisories = ["GHSA-93vx-v3f5-73cq"]`; its kind stays as published.
   - Verification: `cargo nextest run -p xtask`, clippy, `cargo xtask changelog check`,
     `cargo xtask site-data --out target/site-data`.
-- **285.1b — The guard.** Scope: `schema.rs` and, where a fixture or test needs it,
-  `xtask/src/changelog/fixtures/` and the changelog tests. `entry_problems` reports a `Security` entry
-  with neither field, and the message names both ways to fix it. Committed only once the branch has
-  #799, which names the advisory in `changelog.d/url-detection-freeze.toml`; until then `check` fails
-  on exactly that file.
+- **285.1b — The guard.** Done (2026-12-31), once the branch had #799, which names the advisory in
+  `changelog.d/url-detection-freeze.toml`. Scope: `schema.rs` and the changelog fixtures and tests.
+  `entry_problems` reports a `Security` entry with neither field, in a fragment or a version file, and
+  the message names both ways to fix it.
 - **285.2 — `cargo xtask advisories check`, read-only.** Done (2026-12-31), against fakes and a stub `gh`: it
   makes no request until a release is being prepared, so its first real read is the 0.14.0 release PR.
   A new `xtask/src/advisories/` module.
@@ -10037,7 +10050,8 @@ created by the maintainer; until then nothing here exists.
     `freminal`, has a different patched version already, or has a range that is open-ended or contains
     this version;
   - an id an earlier version names still has no patched version;
-  - an id listed as unfixed has a patched version.
+  - an id listed as unfixed has a patched version, or a range that does not include this version
+    (R285.6).
 
   Versions compare by SemVer precedence, and a range that does not parse is an error.
 
@@ -10080,7 +10094,7 @@ created by the maintainer; until then nothing here exists.
 - **285.6 — The skills.** Done (2026-12-31): `freminal-release` (the step, and what a failure means) and
   `freminal-changelog` (`no_advisory`, `unfixed_advisories`).
 
-Order: 285.1a, 285.2, 285.3 with 285.5, 285.6; 285.1b as soon as #799 is in the branch; 285.4 last. It can merge before the App
+Order: 285.1a, 285.2, 285.3 with 285.5, 285.6, 285.4, 285.1b. The branch can merge before the App
 exists; a release published without the App is still published, and its run ends red.
 
 The reasons 285.1a writes:
@@ -10109,7 +10123,7 @@ after a failed write.
 | R5 no path for an advisory that is still a draft                       | Fixed: written down in `freminal-release`                                  |
 | R6 the check does nothing on a patch release before its bump           | Fixed: the skill runs it after the bump. Deploy already refused such a tag |
 | R7 unrelated PRs fail between the release merge and the beta bump      | Kept, with the way out in the message and the skill                        |
-| R8 an advisory listed as unfixed whose range says this version is safe | Q285.1, open                                                               |
+| R8 an advisory listed as unfixed whose range says this version is safe | Fixed: R285.6                                                              |
 | R9 a failed first read had no test                                     | Fixed                                                                      |
 | R10 the Actions token has never read the list                          | 285.C1                                                                     |
 | R11 one id named by two version files                                  | Fixed: a blocking problem naming both                                      |
@@ -10119,11 +10133,6 @@ after a failed write.
 | R15 the advisory from before goes to a public log                      | Fixed: the fields an anonymous reader may not see are left out             |
 | R16 a build cache in the job that holds the token                      | Fixed: removed                                                             |
 | R17–R20 comment, skill coverage, skill wording, a line with no effect  | Fixed                                                                      |
-
-- **Q285.1 — May `check` refuse an advisory listed as unfixed whose range ends before this version?** Such
-  an advisory tells users of the new release that they are not affected. It would apply to 0.14.0:
-  `GHSA-p9g4-j987-jq97` ends at `<= 0.13.4`, so the maintainer would have to extend its range before the
-  release. Recommended: yes. The command reports it and never changes the range (R285.2).
 
 ### Task 285 cleanup entries
 

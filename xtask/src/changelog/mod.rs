@@ -823,6 +823,26 @@ mod tests {
     }
 
     #[test]
+    fn a_security_entry_without_an_advisory_or_a_reason_is_reported_in_either_file() {
+        let security = "kind = \"security\"\narea = \"terminal\"\nsummary = \"Fixes it.\"\n";
+        let fragments = [fragment_file("flaw.toml", security)];
+        let problems = check_sources(&[], &fragments, &patterns());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].path, "changelog.d/flaw.toml");
+        assert!(problems[0].message.contains("`no_advisory`"));
+
+        let text = format!(
+            "{}[[entry]]\n{security}",
+            version_text("1.0.0", "2026-01-01")
+        );
+        let problems = check_sources(&[version_file("v1.0.0.toml", &text)], &[], &patterns());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].path, "changelog/v1.0.0.toml");
+        assert!(problems[0].message.starts_with("entry 2:"), "{problems:?}");
+        assert!(problems[0].message.contains("`no_advisory`"));
+    }
+
+    #[test]
     fn distinct_versions_pass_ordering() {
         let sources = [
             version_file("v0.1.0.toml", &version_text("0.1.0", "2026-03-17")),
