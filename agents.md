@@ -298,6 +298,13 @@ pass both.
 2. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 3. `cargo machete`
 4. `cargo xtask lint-typos`
+5. `cargo xtask check-docs`
+
+Steps 4 and 5 are gates CI enforces that **nothing else here reaches**.
+Neither clippy nor the tests run rustdoc, so a broken or private doc
+link passes steps 1–3 and fails CI. `cargo xtask ci` and `lint` run
+both; the list above does not, which is the whole reason they are
+named.
 
 Step 4 is there because **no commit hook catches a misspelling inside a
 `snake_case` name**. The spelling hook is `codespell`, which reads a
@@ -314,6 +321,13 @@ Additionally, **before opening a PR** — especially for changes touching
 threads/closures — run `cargo xtask check-windows` from the `default`
 dev shell to catch Windows-only compile errors and lints locally. See
 the `freminal-windows-crosscheck` skill.
+
+**`fuzz/` is excluded from the workspace**, so `--workspace` and `--all`
+never see it: its formatting, clippy, unit tests, scaling tests and seed
+replays are reached only by `cargo xtask fuzz-replay`, which is not in
+the list above because a cold run costs about an hour of processor time.
+Run it before opening a PR that changes anything under `fuzz/`, or that
+changes an API or a behaviour its targets exercise.
 
 If any step fails, fix it. Don't ship around it. The `testing-mandate`
 skill expands the "what done means" definition.
