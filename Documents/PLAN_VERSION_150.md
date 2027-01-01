@@ -22,6 +22,7 @@ lands.
 | #   | Feature                      | Scope      | Status | Depends On |
 | --- | ---------------------------- | ---------- | ------ | ---------- |
 | 86  | SSH Integration + Remote Mux | Very Large | Stub   | v0.8.0     |
+| 295 | Settings Behind the Prompt   | Unknown    | Stub   | None       |
 
 Task 86 absorbs `FUTURE_PLANS.md` items B.1 (Remote Mux) and B.7 (SSH Integration).
 
@@ -55,6 +56,23 @@ Open questions (decide at activation):
   documents the manual fallbacks (`infocmp -x xterm-freminal | ssh HOST -- tic -x -`)._
 - Minimum viable first ship vs. full feature set. SSH may itself slip into more than one
   version if scope balloons during design — decompose conservatively at activation.
+
+---
+
+## Task 295 — Settings Controls Behind the Close Prompt
+
+When the Settings window is closed with unsaved changes, it asks what to do with them. On the Presets tab, the Add,
+Duplicate and Delete buttons still act while it asks.
+
+What is known:
+
+- Delete really removes the preset from the unsaved draft, so choosing Save in the prompt then persists the removal.
+- This is in released versions. Task 262 found it (subtask 262.5) and did not cause it. That subtask made the preset
+  list itself hold still behind the prompt, as the theme lists do.
+- It is the same family as Tasks 266 and 267 (v0.14.0): input reaching something a dialog is in front of.
+
+**Not checked:** whether other Settings controls do the same. The task is therefore an audit of the whole window and
+not a fix to three buttons (`R262.12`): with only those fixed the fault would look closed while it was not.
 
 ---
 

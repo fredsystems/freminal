@@ -30,7 +30,7 @@ and plan document maintenance rules.
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
 | v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–279, 281, 282, 284–289                                                    | In progress |
-| v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                                                            | Stub        |
+| v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86, 295                                                                                       | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
 | v0.18.0 | AI Assist — Advisory                     | `PLAN_VERSION_180.md`                                                 | 87a                                                                                           | Stub        |
@@ -406,6 +406,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 287 | A Commit Hook for the Spelling Gate         | `PLAN_VERSION_140.md` (Task 287)              | Complete    | None (from Task 285)          |
 | 288 | The Markdown Gate CI Does Not Run           | `PLAN_VERSION_140.md` (Task 288)              | Complete    | None (from Task 287)          |
 | 289 | Bounds on Reported Working Directories      | `PLAN_VERSION_140.md` (Task 289)              | Complete    | None (from Task 276)          |
+| 295 | Settings Controls Behind the Close Prompt   | `PLAN_VERSION_150.md` (Task 295)              | Stub        | None (from Task 262)          |
 
 ---
 
@@ -1185,7 +1186,7 @@ Update this section as tasks complete:
 - `Documents/LAYOUT_FORMAT.md` — Saved layout TOML format reference
 - `Documents/DECOUPLING_FRAMEWORK.md` — decision record for the egui main-window rewrite question (reopened, leaning against); not a plan document and not tracked in this file
 - `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (activated 2026-12-26; its tasks are in the Version Roadmap table)
-- `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stub, Task 86)
+- `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stubs, Tasks 86, 295)
 - `Documents/PLAN_VERSION_160.md` — v0.16.0 "Reach & Credibility" (stubs, Tasks 18, 88, 89, 91, 93)
 - `Documents/PLAN_VERSION_170.md` — v0.17.0 "Status Bar" (stub, Task 85)
 - `Documents/PLAN_VERSION_180.md` — v0.18.0 "AI Assist — Advisory" (stub, Task 87a)

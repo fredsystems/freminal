@@ -5785,6 +5785,8 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **`R262.11` (orchestrator, 2027-01-01) — the gallery is fixed for ordinary widths, in one attempt**
   (`262.C7`): every sample visible without scrolling sideways from 800 points up. Content lost in narrower
   windows is accepted.
+- **`R262.12` (maintainer, 2027-01-01) — Add, Duplicate and Delete acting behind the unsaved-changes prompt is
+  Task 295, v0.15.0**, an audit of the whole Settings window. It is not fixed in 262.5.
 
 ### Task 262 breakdown (2026-12-31)
 
@@ -5881,6 +5883,7 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 - **Not:** the hints surface is left alone.
 - **Watch:** a `Plain` row's closure draws the whole row, and an `Item` row's closure draws only what
   stands at the right of the label, so each list's row content is divided again.
+- **Also here: `293.C2`**, a shortened command palette label that has no tooltip. Task 293 left it for this subtask.
 - **Verified by:** the list tests in both shapes; in each list, a long entry is cut and does not push out
   what stands at its right; unavailable rows stay unchoosable; keyboard and pointer choose as before.
 
@@ -5908,24 +5911,27 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
      tests pressed Tab to reach a preset; they now use the arrows, and check what they did before.
 - **Behind the prompt about unsaved changes** the list holds still, as the theme lists do: no key and no click on
   a row changes the selection. Before, a click did. Add, Duplicate and Delete below it still act, as they did
-  before this subtask; whether they should is the orchestrator's to rule.
+  before this subtask: Task 295 (`R262.12`).
 - **The focus shows as a ring inside a selected row** (`item_row_with_stop`). Here the row with the focus is
   always the selected one, and a selected row looked the same with the focus as without, so Tab arriving could
-  not be seen. The theme lists and the theme editor's gain the ring too. It is drawn in the padding: nothing moves.
+  not be seen: a fault this subtask brought in, found by its review. It is drawn in the padding: nothing moves.
+- **The fix improves the Theme tab too.** Its lists and the theme editor's share the rows, so their selected row now
+  shows the focus as well, which it did not before. Hand check 1 therefore covers more than the Presets list.
 - **Focus and selection stay together.** A reload selects the first preset, and a save refused from the prompt
   selects the one to fix. A focus in the list then goes to that row.
 - **A name too long for its row** is cut with an ellipsis. Before, it wrapped and its row grew. The name box
   holds it whole.
 - **Not changed:** a managed or read-only config lists its presets as plain text, as before.
 - **Damage:** none. The Settings window always presents in full.
-- **Tests mutated:** 31 deliberate breakages, 29 caught. The first review found eight the first tests let through, among
-  them text in the colour of its row, rows overlapping by 5 points, and the next preset's environment values
+- **Tests mutated:** 31 deliberate breakages, 29 caught. The first review found eight the first tests let through,
+  among them text in the colour of its row, rows overlapping by 5 points, and the next preset's environment values
   shown for one frame. Six of those are now caught. The two that are not:
   - a row identified by its place and not its name. No visible effect was found: the focus now goes to the
     selected row in any case;
   - a value written to the log. No test looks for it; no such call exists.
 - **The second review** found Retro's ring touching the row's border on two sides at 100% scale, both being one
   colour, and the ring's test blind to it. The gap is now 2 points there, and the test checks it and the corners.
+  **That last change (`340e6e60`) is tested and not reviewed**: it came after the second review.
 - **Accepted:** a Tab pressed in the very frame of a reload only moves the focus to the selected row. A reload
   comes from another window, and the next Tab works.
 - **What the tests cannot see, left to the hand checks:** whether the selected, hovered, focused and resting
@@ -5937,10 +5943,11 @@ looks like.
 
 1. _One stop._ Click in the "Name" box, then press Shift+Tab until a thin ring appears inside the highlighted
    preset, and Tab once. **Fails if** no ring appears, if it is hard to see in Modern or in Retro, if it crosses
-   the name or runs into the row's border on any side, or if that Tab goes to another preset and not to "Add".
+   the name or runs into the row's border on any side, or if that Tab goes to another preset and not to "Add". Then reach the
+   selected theme in a Theme tab list with Tab: **fails if** it shows no such ring.
 2. _The arrows._ With the ring in the list press Down past the last preset, Up past the first, Home and End.
-   **Fails if** the highlight leaves the list or wraps round, if two rows are highlighted even for a moment, or if the name
-   box below shows another preset than the highlighted row.
+   **Fails if** the highlight leaves the list or wraps round, if two rows are highlighted even for a moment, or if
+   the name box below shows another preset than the highlighted row.
 3. _The look._ Compare with the lists on the Theme tab, in Modern and in Retro, and in a dark and a light
    theme. **Fails if** the rows differ in height, corners, outline or spacing, if you cannot tell the selected
    row from the one under the pointer, or if a name is hard to read on the highlight.
@@ -5951,8 +5958,8 @@ looks like.
 6. _The prompt._ Change a preset's command, go back to the list with Shift+Tab so that the ring shows, and close
    the window so that it asks about unsaved changes. Press Down, then click the right end of another row.
    **Fails if** the selection or the ring moves.
-7. _Narrow._ Give a preset without environment variables a very long name and make the window narrower than it opens. **Fails if** the name does
-   not end in an ellipsis, if its row is taller than the others, or if a horizontal scroll bar appears along the
+7. _Narrow._ Give a preset without environment variables a very long name and make the window narrower than it
+   opens. **Fails if** the name does not end in an ellipsis, if its row is taller than the others, or if a horizontal scroll bar appears along the
    bottom of the tab. The one under the tab names is there anyway.
 8. _Reload._ With the ring on the last preset, choose Session, then Reload Config in a terminal window, and go
    back to Settings. **Fails if** two rows are highlighted, or if the next Down does not start from the highlighted one.
