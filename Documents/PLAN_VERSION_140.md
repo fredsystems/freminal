@@ -5773,7 +5773,7 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **`R262.8` (orchestrator, 2027-01-01) — the readout's card is accepted at its measured cost** (answers
   `Q262.2`): `dragging` -11%, `fading` -48%, `steady` +40%. That +40% is 0.97 µs, 0.006% of a 16.7 ms frame:
   a percentage of a microsecond is not a cost. The frames that do the most work, a changing size and the
-  fade, became cheaper. `steady` is the cheapest of the three even so; it is a drag that has not crossed a
+  fade, became cheaper. `steady` is still no dearer than `fading`; it is a drag that has not crossed a
   cell, and the readout while it lingers. The shadow stays: without it `steady` is still 15% up, and a card
   like the rest of the chrome is the point of the task. The accessibility node is required.
 - **`R262.9` (orchestrator, 2027-01-01) — `262.C5` is fixed here**, with leave to change `app_impl.rs` for
@@ -5814,6 +5814,10 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **Built:** `card_label` in `chrome_paint/card_label.rs` is the one painter. `drop_prompt.rs` uses it over
   a scrim of the theme's background at 40%, and `size_readout.rs` uses it for the readout, which closes
   `261.C5`. The scrim, the card and its shadow stay inside the pane.
+- **What can show them:** the prompt needs files held over the window, which no program's output can cause.
+  The readout follows any change of the window's size. With `[security] allow_window_ops` on, which it is not
+  by default, a program can ask for one (XTWINOPS), and so choose when the readout shows and its two
+  numbers. That was so before this subtask.
 - **Platform:** on native Wayland winit 0.30 reports no file drags at all: no hover, no drop. The prompt
   cannot appear in a real pane there, so the style gallery draws the same prompt for checking by eye.
 - **Contrast of the text on the card:** at least 4.5:1 in all 27 themes, the same in both profiles. Lowest:
@@ -5848,8 +5852,9 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
      are hard to read over either the black or the white half, if the small text under the scrim can no
      longer be made out, or if any shadow or border shows outside the black and white area.
 2. _The prompt, in a pane._ **Not on native Wayland**, where winit reports no file drags; check 1 stands in
-   for it. On macOS, or under X11 with `env -u WAYLAND_DISPLAY freminal`: split the tab and hold a file over
-   one pane. Nothing at all appearing is `262.C6`, not a failure of this subtask. **Fails if** the prompt
+   for it. On macOS or Windows, or under X11 with `env -u WAYLAND_DISPLAY freminal`: split the tab and hold a file over
+   one pane. If nothing appears at all, that is probably `262.C6`, and
+   this check has shown nothing: `262.C5` then rests on its automated test alone. **Fails if** the prompt
    is not centred in that pane, if it touches the other pane, or if it stays after the file is dragged away.
 3. _The readout._ Drag a window edge slowly, then quickly, over a screen full
    of bright text. **Fails if** the numbers jump sideways as they change, lag behind the edge, or leave any
@@ -5920,7 +5925,7 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
   `262.C3`, `262.C5` and `262.C7` (done). **Still open: `262.C4`**, planned before 262.2 and not done
-  then, and `262.C8`, which needs a home. B.101 stays open for its `pty.rs` part.
+  then, `262.C8`, which needs a home, and `262.C9`. B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -6041,6 +6046,15 @@ cursor in the focused pane reports its cell as changed twice a second.
 - **Fix:** hold the phase for a cursor that does not blink or is not shown, whatever the focus.
 - **Verified by:** an idle focused pane with a steady cursor presents nothing across a blink boundary.
 - **Scheduled:** a home is chosen at 262.8. It is not part of the restyle.
+
+**`262.C9` — no test covers the window's own use of the readout.** Found by the branch review. With the call
+in `app_impl.rs` removed, or its opacity fixed at 1, every test still passes: the fade tests call the
+painter. The gap is older than 262.2.
+
+- **Impact:** a wiring mistake there would go unnoticed. Hand checks 3 and 4 cover it for now.
+- **Fix:** move the block that turns the readout's state and age into drawing, clearing and a wake into a
+  function that takes the `Ui`, and test it opaque, fading and expired. No change of behaviour.
+- **Scheduled:** this task, before 262.8. It needs leave to change `app_impl.rs`, which `R262.9` does not give.
 
 **Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already

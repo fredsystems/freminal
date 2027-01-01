@@ -32,7 +32,9 @@ pub(in crate::gui) fn drop_prompt(ui: &egui::Ui, area: egui::Rect) {
 ///
 /// The prompt is drawn by the egui painter over the terminal, so the pane's own
 /// damage does not cover it. While it stays where it is its pixels do not
-/// change, so only the frame it appears, moves or goes on has any.
+/// change, so only the frame it appears, moves or goes on has any. That damage
+/// is bounded: the prompt is clipped to its pane, and the old and the new area
+/// are both known when the frame's damage is decided.
 #[derive(Debug, Default)]
 pub(in crate::gui) struct DropPromptTrace {
     drawn: Option<egui::Rect>,

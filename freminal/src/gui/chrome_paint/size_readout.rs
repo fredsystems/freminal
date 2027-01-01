@@ -119,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_with_no_room_still_reads_two_columns() {
+    fn the_readout_shows_the_two_columns_a_grid_never_goes_below() {
         let metrics = PaneGridMetrics {
             logical_char_w: 10.0,
             logical_char_h: 20.0,

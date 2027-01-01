@@ -4642,9 +4642,7 @@ impl FreminalGui {
             // Resize overlay HUD: a passive, window-centered
             // "cols × rows" readout, drawn on the plain painter like the
             // broadcast label above — no input, no `ui_overlay_open`
-            // registration needed. Bind the `Copy` state up front so the
-            // subsequent clear-on-timeout (below) doesn't conflict with the
-            // `ui.painter()` borrow used to draw it.
+            // registration needed.
             let resize_overlay_state = win.published.resize_overlay();
             if let Some(overlay) = resize_overlay_state {
                 let elapsed = now.saturating_duration_since(overlay.last_update);
@@ -8243,7 +8241,15 @@ mod popup_and_geometry_damage_tests {
         let gone = next(&[]);
         assert_nothing_presented(&next(&[]), "after the file");
 
-        let (over, beside) = (frame.layout[0].1, frame.layout[1].1);
+        // Damage counts its y from the window's bottom edge.
+        let over = frame.layout[0].1;
+        let height = live.ctx.content_rect().height();
+        let expected = [
+            over.left(),
+            height - over.bottom(),
+            over.width(),
+            over.height(),
+        ];
         for (what, damage) in [("came", came), ("went", gone)] {
             let FrameDamage::Partial(rects) = &damage else {
                 panic!("the file {what}: expected only the pane, got {damage:?}");
@@ -8251,16 +8257,15 @@ mod popup_and_geometry_damage_tests {
             let [rect] = rects.as_slice() else {
                 panic!("the file {what}: expected one rectangle, got {rects:?}");
             };
-            // Both panes are as wide as each other, give or take the divider.
-            let width = f32::value_from(rect.width).expect("a small width");
-            assert!(
-                width >= over.width(),
-                "the file {what}: {rect:?} in {over:?}"
-            );
-            assert!(
-                width < over.width() + beside.width() / 2.0,
-                "the file {what}: {rect:?} reaches into {beside:?}"
-            );
+            let got = [rect.x, rect.y, rect.width, rect.height]
+                .map(|side| f32::value_from(side).expect("a small number"));
+            // Rounded outward, with a pixel of padding on each side.
+            for (got, expected) in got.into_iter().zip(expected) {
+                assert!(
+                    (got - expected).abs() <= 4.0,
+                    "the file {what}: {rect:?}, expected {expected:?} of {over:?}"
+                );
+            }
         }
     }
 

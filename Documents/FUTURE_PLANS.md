@@ -3168,6 +3168,9 @@ the same blocker. Found by reading the code; not reproduced.
   Wayland winit reports no file drags at all, so neither works there.
 - **Fix:** the position that a winit with a drag-and-drop API supplies. If dropping must work before then,
   choosing a pane without a position (the focused one, say) is a change of behaviour and needs a ruling.
+- **Also needed then:** moving from one pane to another with a file held must draw a frame.
+  `pointer_motion_needs_repaint` does not look at held files, so the prompt could stay on the pane it left.
+  It cannot happen while no position arrives.
 - **Verified by:** a real drag from a file manager on X11, Wayland, macOS and Windows.
 
 ---

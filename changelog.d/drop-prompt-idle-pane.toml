@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "ui"
+summary = "The prompt for dropped files is no longer held back, or left behind, in a window where nothing else is changing."
