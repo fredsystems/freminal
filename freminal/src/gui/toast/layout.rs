@@ -2823,6 +2823,58 @@ mod tests {
         assert!((x0.midpoint(x1) - test_window_rect().center().x).abs() < 0.01);
     }
 
+    /// Where a toast placed at `placement` is drawn in `window`, when its
+    /// origin pane (if it has one) is in `pane_rect`'s corner of the window.
+    fn drawn_at(placement: ToastPlacement, window: WindowId) -> [f32; 4] {
+        let pane_rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 150.0));
+        let mut stack = ToastStack::default();
+        stack.push_positioned(ToastKind::Info, "said", None, placement);
+        let inputs = [test_input(
+            stack.entries[0].id,
+            100.0,
+            DetailLine::Present,
+            SETTLED_ANIM,
+        )];
+        let out = stack.layout_positioned(
+            &inputs,
+            window,
+            test_window_rect(),
+            &|_| Some(pane_rect),
+            &egui::Visuals::dark(),
+            1.0,
+        );
+        assert_eq!(out.len(), 1, "every window draws it");
+        out[0].hit_rect_logical
+    }
+
+    #[test]
+    fn an_origin_pane_does_not_move_a_window_placed_toast() {
+        let (origin_window, other_window) = (WindowId::for_test(1), WindowId::for_test(2));
+        let origin = Some((origin_window, PaneId::first()));
+
+        for placement in [ToastPlacement::WINDOW_CENTERED, ToastPlacement::TOP_RIGHT] {
+            for window in [origin_window, other_window] {
+                let with_origin = ToastPlacement {
+                    origin,
+                    ..placement
+                };
+                assert_eq!(
+                    drawn_at(with_origin, window).map(f32::to_bits),
+                    drawn_at(placement, window).map(f32::to_bits),
+                    "{placement:?} in {window:?}"
+                );
+            }
+        }
+
+        // The same origin does move a pane-centred toast, so the pane's rect
+        // is one this test could have noticed.
+        let pane = ToastPlacement::pane_centered(origin_window, PaneId::first());
+        assert_ne!(
+            drawn_at(pane, origin_window).map(f32::to_bits),
+            drawn_at(ToastPlacement::WINDOW_CENTERED, origin_window).map(f32::to_bits)
+        );
+    }
+
     #[test]
     fn has_toast_at_matches_an_origin_window_placement_only_exactly() {
         let window = WindowId::for_test(1);

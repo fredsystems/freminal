@@ -5,13 +5,14 @@
 
 //! A narrow, hidden seam that exists only so a benchmark can run
 //! `ToastStack::layout_positioned`, the toast layout the frame runs through
-//! `ToastStack::show` every frame a toast is on screen.
+//! `ToastStack::show` every frame a toast is on screen, and the push that puts
+//! a toast on the stack.
 //!
 //! `ToastStack` and its layout types are private to the `toast` module, so a
 //! benchmark cannot name them. [`ToastLayoutFixture`] builds a full stack of
 //! toasts and their measured layout inputs from plain numbers, with no font
 //! manager and no GL context, and [`ToastLayoutFixture::run`] is the one
-//! layout call.
+//! layout call. [`ToastPushFixture`] holds a full stack and pushes onto it.
 //!
 //! The window ids are the caller's: `WindowId::for_test` exists only with the
 //! windowing crate's `test-utils` feature, which a benchmark build enables and
@@ -189,6 +190,67 @@ impl ToastLayoutFixture {
                 1.0,
             )
             .len()
+    }
+}
+
+/// What a [`ToastPushFixture`] pushes each time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastPushCase {
+    /// A toast that says something no toast on the stack says.
+    Distinct,
+    /// The same toast every time.
+    Repeated,
+}
+
+/// More titles than the stack holds, so that cycling through them always
+/// pushes one that is no longer on the stack. They differ only at the end,
+/// which is the longest comparison two of them can cost.
+const PUSH_TITLES: [&str; 8] = [
+    "An application said 1",
+    "An application said 2",
+    "An application said 3",
+    "An application said 4",
+    "An application said 5",
+    "An application said 6",
+    "An application said 7",
+    "An application said 8",
+];
+
+/// A full toast stack that one toast after another is pushed onto.
+pub struct ToastPushFixture {
+    stack: ToastStack,
+    case: ToastPushCase,
+    titles: std::iter::Cycle<std::slice::Iter<'static, &'static str>>,
+}
+
+impl ToastPushFixture {
+    /// Fill the stack with distinct toasts, ready to push what `case` says.
+    #[must_use]
+    pub fn new(case: ToastPushCase) -> Self {
+        let mut fixture = Self {
+            stack: ToastStack::default(),
+            case: ToastPushCase::Distinct,
+            titles: PUSH_TITLES.iter().cycle(),
+        };
+        for _ in &SPECS {
+            fixture.run();
+        }
+        fixture.case = case;
+        fixture
+    }
+
+    /// Push one toast.
+    pub fn run(&mut self) {
+        let title = match self.case {
+            ToastPushCase::Distinct => self.titles.next().copied().unwrap_or_default(),
+            ToastPushCase::Repeated => PUSH_TITLES[0],
+        };
+        self.stack.push_positioned(
+            ToastKind::Info,
+            title,
+            Some("An application copied 11 bytes to the clipboard.".to_owned()),
+            ToastPlacement::WINDOW_CENTERED,
+        );
     }
 }
 
