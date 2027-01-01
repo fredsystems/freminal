@@ -3843,24 +3843,24 @@ cargo machete
 cargo xtask check-docs
 ```
 
-| #     | Deliverable                                            | Status      |
-| ----- | ------------------------------------------------------ | ----------- |
-| 82.1  | Detectors for the new kinds                            | Done        |
-| 82.2  | Targets from a snapshot, and what they cost            | Done        |
-| 82.3  | Tags, typed keys and following the text                | Done        |
-| 82.4  | The surface: labels, footer, keyboard                  | Done        |
-| 82.5  | The action, its shortcut, copy and open                | Done        |
-| 82.C2 | A mode that output cannot close, and a truthful footer | Done        |
-| 82.C3 | The other findings of the first branch review          | Done        |
-| 82.C4 | Links whose text only seems to be the address          | Done        |
-| 82.C5 | A configured shortcut adds to the default              | Task 281    |
-| 82.C6 | The findings of the recheck                            | Done        |
-| 82.C7 | A tag on a blank part of a link                        | Done        |
-| 82.C8 | The findings of the second review                      | Done        |
-| 82.C9 | The findings of the recheck                            | Done        |
-| 82.C10 | Clearing the screen in the fuzz target                 | Done        |
-| 82.6  | Fuzz target (after Task 269, `R82.8`)                  | Done        |
-| 82.7  | Docs, changelog, branch review                         | Done        |
+| #      | Deliverable                                            | Status   |
+| ------ | ------------------------------------------------------ | -------- |
+| 82.1   | Detectors for the new kinds                            | Done     |
+| 82.2   | Targets from a snapshot, and what they cost            | Done     |
+| 82.3   | Tags, typed keys and following the text                | Done     |
+| 82.4   | The surface: labels, footer, keyboard                  | Done     |
+| 82.5   | The action, its shortcut, copy and open                | Done     |
+| 82.C2  | A mode that output cannot close, and a truthful footer | Done     |
+| 82.C3  | The other findings of the first branch review          | Done     |
+| 82.C4  | Links whose text only seems to be the address          | Done     |
+| 82.C5  | A configured shortcut adds to the default              | Task 281 |
+| 82.C6  | The findings of the recheck                            | Done     |
+| 82.C7  | A tag on a blank part of a link                        | Done     |
+| 82.C8  | The findings of the second review                      | Done     |
+| 82.C9  | The findings of the recheck                            | Done     |
+| 82.C10 | Clearing the screen in the fuzz target                 | Done     |
+| 82.6   | Fuzz target (after Task 269, `R82.8`)                  | Done     |
+| 82.7   | Docs, changelog, branch review                         | Done     |
 
 #### 82.1 — Detectors for the new kinds
 
