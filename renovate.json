@@ -51,8 +51,20 @@
     {
       "matchManagers": ["cargo"],
       "matchPackageNames": ["glow"],
-      "description": "glow is held below 0.18 because egui_glow declares `glow = \"0.17.0\"` and upstream cannot move (wgpu 30's wgpu-hal pins glow 0.17). We pass `Arc<glow::Context>` directly to `egui_glow::Painter`, so two glow versions is a type error, not just a duplicate dep. Without this constraint the egui group proposes glow 0.18 on every run, an update that cannot resolve. Remove once egui_glow's own declared glow requirement moves.",
+      "description": "glow is held below 0.18 by one thing: egui_glow declares `glow = \"0.17.0\"`, and we pass `Arc<glow::Context>` directly to `egui_glow::Painter`, so two glow versions is a type error, not just a duplicate dep. What does NOT bind this repository is the reason egui has not moved: its own workspace also ships a wgpu backend, and wgpu 30's wgpu-hal pins glow 0.17. No wgpu crate is in freminal's graph, so that chain is not ours to wait for. The cost of this hold today is zero: the renderer uses only long-established OpenGL 3.3 core calls and needs nothing from glow 0.18, so no upstream issue is being filed. Without this constraint the egui group proposes glow 0.18 on every run, an update that cannot resolve. Remove once egui_glow declares glow 0.18. To test it, raise the pin in the workspace Cargo.toml and run `cargo tree --workspace --target all -i glow`: one tree means it is clear, an ambiguity error naming two versions means it is still blocked. Remove this rule and the exact pin together. The pin alone does not stop Renovate proposing the update.",
       "allowedVersions": "<0.18"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["smithay-client-toolkit"],
+      "description": "smithay-client-toolkit is held below 0.20 because winit 0.30.13 declares 0.19.2 and the sctk-adwaita 0.10.1 it enables declares 0.19.0. freminal-clipboard attaches to winit's own wl_display, and a newer version here would compile a second toolkit beside winit's. Remove once winit and its sctk-adwaita both declare 0.20 or later, and then pin the version winit resolves. To test it, raise the pin in the workspace Cargo.toml and run `cargo tree --workspace --target all -i smithay-client-toolkit`: one tree means it is clear, an ambiguity error naming two versions means it is still blocked. Remove this rule and the exact pin together. The pin alone does not stop Renovate proposing the update.",
+      "allowedVersions": "<0.20"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["x11rb"],
+      "description": "x11rb is held below 0.14 because winit 0.30.13 declares x11rb 0.13.0 and arboard 3.7.0 declares 0.13. Taking 0.14 would compile a second x11rb and a second x11rb-protocol into every Linux build, and only freminal-clipboard would use them. Remove once both winit and arboard declare x11rb 0.14. To test it, raise the pin in the workspace Cargo.toml and run `cargo tree --workspace --target all -i x11rb`: one tree means it is clear, an ambiguity error naming two versions means it is still blocked. Remove this rule and the exact pin together. The pin alone does not stop Renovate proposing the update.",
+      "allowedVersions": "<0.14"
     },
     {
       "groupName": "tracing",
@@ -93,7 +105,7 @@
     {
       "matchManagers": ["cargo"],
       "matchPackageNames": ["harfrust"],
-      "description": "harfrust is held below 0.16 because epaint (egui 0.38) declares the 0.15 line, and harfrust 0.16 requires read-fonts 0.47 (epaint and skrifa 0.49 use 0.46), which would duplicate the read-fonts/font-types stack (our shaping and egui's text layout must share one copy). Bump it together with the egui stack. Remove or raise once epaint's own declared harfrust requirement moves.",
+      "description": "harfrust is held below 0.16 because epaint (egui 0.38) declares the 0.15 line, and harfrust 0.16 requires read-fonts 0.47 (epaint and skrifa 0.49 use 0.46), which would duplicate the read-fonts/font-types stack (our shaping and egui's text layout must share one copy). Bump it together with the egui stack. Remove or raise once epaint declares harfrust 0.16. To test it, raise the pin in the workspace Cargo.toml and run `cargo tree --workspace --target all -i harfrust`: one tree means it is clear, an ambiguity error naming two versions means it is still blocked. Remove this rule and the exact pin together. The pin alone does not stop Renovate proposing the update.",
       "allowedVersions": "<0.16"
     },
     {

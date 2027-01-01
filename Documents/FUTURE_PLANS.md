@@ -3127,6 +3127,20 @@ later. Whether focusing the window repairs it was not checked. Cosmetic.
 
 ---
 
+### B.156 — `nix flake check` Cannot Pass
+
+**Severity: Low** | **Reference: Task 280, `280.C2`, 2027-01-01**
+
+The `pre-commit-check` output runs every hook inside the Nix sandbox, which has no network. The `cargo clippy` hook then
+fails to fetch the crates.io index, after about 25 minutes of retries. No workflow runs `nix flake check`, and the hooks pass in the
+dev shell, where CI runs them, so the cost is a command that looks useful and always fails.
+
+**Approach, not ruled:** leave the cargo hooks out of the sandboxed check, or give it vendored crates as the package build
+has. The check comes from the shared `pre-commit-checks` flake, so the first choice may belong there. **Verification:**
+`nix flake check` exits 0. **Trigger:** the next change to the hook setup in `flake.nix`. **Scope:** Small.
+
+---
+
 ## Category C — Remaining Master Plan Tasks
 
 These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are

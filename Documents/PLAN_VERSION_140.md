@@ -115,7 +115,7 @@ in this version is withheld pending the maintainer's approval.
 | 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
 | 278 | Build Script Churn and `vergen`      | Medium | Complete      | None                  |
 | 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
-| 280 | Dependency Bump Round                | Medium | Planned       | None                  |
+| 280 | Dependency Bump Round                | Medium | In progress   | None                  |
 | 281 | A Shortcut Replaces the Default      | Small  | Complete      | None (was B.147)      |
 | 282 | Font Zoom Belongs to the Tab         | Small  | Complete      | None                  |
 | 284 | Search Bar Border Left Behind        | Small  | Complete      | None; before 262      |
@@ -10454,23 +10454,61 @@ Nothing blocking. Each finding and what was done:
 
 ## Task 280 — Dependency Bump Round
 
-Stub. The dependencies held back during v0.14.0, each with its own gate rather than one
-sweeping bump, so a failure names the crate that caused it.
+**In v0.14.0** (2027-01-01). Every dependency update open as a Renovate pull request on 2027-01-01, except `x11rb` (`R280.1`)
+and `lz4_flex` (`R280.4`), taken on one branch: the
+merge queue takes one entry at a time at about 65 minutes each, and each merge makes the others' lock files stale. The
+branch has one commit for each gate, so a failure still names the crate that caused it.
 
-- **`lz4_flex` v1** — scrollback compression (Task 119) depends on it, so the gate is the
-  compression benchmarks and the ratio figures, not only that it builds.
-- **`x11rb` 0.14** — reached through the clipboard's X11 backend; the gate is
-  `cargo xtask test-x11`, which runs the live X11 clipboard test under `xvfb-run`.
-- **`tauri-winrt-notification` 0.9** — the Windows notification backend; `check-windows` is
-  a compile gate only, so say plainly what is unverified until someone runs Windows.
-- **`zbus` 6.11.1** — the Linux and BSD notification service (Tasks 149, 150).
-- **Rust 1.101.0** — a toolchain bump lands with the lints it introduces fixed, never with
-  them allowed. Task 244's `244.C1` is the precedent.
+`vergen` is **not** on this list: Task 278 removed it. Nor is `zbus`: the lock files already held 6.12.0.
 
-`vergen` is **not** on this list: Task 278 removed it.
+### Task 280 rulings
 
-The version pins and the "one gate per crate" rule are the point of this task. A single
-commit bumping everything would pass or fail as a unit and tell nobody which crate did it.
+- **`R280.1`** (orchestrator, 2027-01-01) **`x11rb` 0.14 is declined for now** (#814; `R280.5` stops it being proposed again).
+  `winit` 0.30 and `arboard` 3.7 both need 0.13, so every Linux build would compile two copies of `x11rb` and
+  `x11rb-protocol`, and only `freminal-clipboard` would use the new one. Take it once both of them have moved.
+- **`R280.2`** (orchestrator, 2027-01-01) `tauri-winrt-notification` 0.9.0 is taken. Its duplicate (0.8.1, through
+  `notify-rust`) is in the lock files only, because `notify-rust` is built on macOS alone.
+- **`R280.3`** (orchestrator, 2027-01-01) No lane is paused for the `lz4_flex` timing. Replaced by `R280.4`.
+- **`R280.4`** (maintainer, 2027-01-01) **`lz4_flex` leaves the round** and waits by itself (#815, `280.C1`), so that the
+  finished work can merge.
+- **`R280.5`** (maintainer, 2027-01-01) **Every dependency held back because taking it would put two versions in the graph**
+  gets an exact pin, a comment naming the blocker and a test that shows when it has cleared, and an `allowedVersions` rule
+  in `renovate.json`. The pin alone is not enough: Renovate proposes updates to exact pins too.
+- **`R280.6`** (maintainer, 2027-01-01) **No upstream issue is filed for `glow`.** freminal needs nothing from 0.18, so the
+  hold costs nothing today. Its entries now separate what binds freminal (`egui_glow`'s requirement) from what does not
+  (egui's own wgpu backend).
+
+### Task 280 subtasks
+
+- **280.1 — Rust 1.101.0 in CI.** The dev shell already had it, so every gate below ran on it. **Done** (2027-01-01).
+- **280.2 — Lock maintenance and the direct floors**, in `Cargo.lock` and `fuzz/Cargo.lock`. Plain lock maintenance alone
+  resolves every compatible update that has its own pull request, except `thiserror` (280.3); the floors in `Cargo.toml`
+  are raised to match. `flate2` 1.2.0 adds `sirocco` and `adler32furious` to the lock files: an optional backend that is
+  not enabled, so neither is compiled. **Done** (2027-01-01).
+- **280.3 — `thiserror` 2.0.31**, in both cargo lock files. 280.2 resolved 2.0.30, one patch short of what Renovate asked
+  for. **Done** (2027-01-01).
+- **280.4 — `tauri-winrt-notification` 0.9.0**, which only adds `Toast::launch`. **Done** (2027-01-01). Checked by
+  `check-windows` and nothing else: no notification has been shown with it on Windows.
+- **280.5 — The flake inputs.** `nixpkgs`, `pre-commit-checks` and the three inputs beneath it. **Done** (2027-01-01):
+  the package builds, and every hook passes over all files in the new dev shell.
+- **280.6 — Review findings.** The duplicate-version notes in `Cargo.toml` follow the new lock file. **Done** (2027-01-01).
+- **280.7 — Hold-backs (`R280.5`).** Four crates have this shape: `x11rb`, `harfrust`, `glow` and `smithay-client-toolkit`.
+  The list, with each blocker, is in Task 299's stub (`PLAN_VERSION_150.md`), written in the same commit. **Done**
+  (2027-01-01).
+- **280.8 — What binds `glow` (`R280.6`)**, corrected everywhere it was described, and `280.C2` recorded. **Done** (2027-01-01).
+
+### Task 280 cleanup entries
+
+- **`280.C1` — `lz4_flex` 1.0.1 (#815).** **The timing is the only thing outstanding.** The benchmark needs a quiet machine: in two
+  interleaved passes the unchanged 0.14.2 binary differed from itself by up to 374%, which is unusable rather than noisy.
+  Everything else is done. 0.14.2 and 1.0.1 decode each other's output on 36,690 inputs, 200,000 corrupt blocks cause no
+  panic, and freminal keeps compressed blocks in memory only. For one 256-row block, 1.0.1 runs 15% to 19% fewer
+  instructions to compress and 1.5% to 9% fewer to decompress, and its output is the same size or up to 23% smaller. Those
+  counts rule out a gross regression and do not replace a timing.
+  **Scheduled:** its own pull request, #815, when the machine is quiet: run `bench_compressed_block_round_trip` on both
+  versions in turn, then the fuzz replay, because the fuzz targets reach this code.
+- **`280.C2` — `nix flake check` cannot pass.** Its hooks check runs cargo in a sandbox with no network. Found in 280.5, and
+  the same on the commit this round started from. **Scheduled:** `FUTURE_PLANS.md` B.156.
 
 ---
 
