@@ -11098,6 +11098,10 @@ not show what happened in the reported session.
   the branch review showed why that is wrong: "enabled", "disabled", "enabled" ended with "disabled" as the last line; a
   message repeated often enough held the first place and could keep newer toasts from ever being drawn; and a toast that
   had just been repeated was still the first to be evicted. The cost is that it changes place when others are showing.
+- **`R292.5`** (maintainer) The slower push is **accepted: 47 ns before, 72 ns after, so 25 ns more**. It is paid once for
+  each toast raised, never for each frame, and in full only when five toasts are already showing. Against a frame of
+  16.7 ms that is not a cost. The +54% is large only because the thing measured is tiny; the 15% threshold stands in for a
+  real cost, and here there is none. Same reasoning as `R262.8`.
 
 ### Task 292 subtasks
 
@@ -11139,7 +11143,7 @@ and takes no size or count from a program. The stack is capped at five, so the c
   `Osc52ToastEvent::Wrote` and `osc52_toast_text`. _Approach:_ name the selection that was written. One opencode copy would
   then show two toasts, one for each selection, so the wording is the maintainer's to decide. _Verification:_ a test of the
   text for each selection, and the end-to-end test's expectation. _Status:_ not fixed here; scheduled as `FUTURE_PLANS.md`
-  B.152.
+  B.153.
 
 ### Task 292 measurement
 
@@ -11160,9 +11164,9 @@ machine during the second "after" run, so the figures it touched are not used an
 | `program_status_watch_flood_evict_256` | 3.668 / 3.824 / 3.490 us | 3.529 / - / 3.516 us     | -4% to +1%                   |
 
 **One result is over the 15% threshold, and it reproduced in all three passes:** pushing a toast that repeats nothing onto a
-full stack takes about 26 ns longer. That is the comparison with the five toasts already there, and the benchmark makes it as
+full stack takes 25 to 26 ns longer. That is the comparison with the five toasts already there, and the benchmark makes it as
 dear as it can be (equal lengths, and titles that differ only in the last character). It is paid once for each toast raised,
-never for each frame. Whether to accept it is the maintainer's decision.
+never for each frame. Accepted in `R292.5`.
 
 ---
 

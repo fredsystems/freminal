@@ -3080,7 +3080,7 @@ pane, and it is not kept per command block, so it does not multiply as the worki
 ignored, never shortened. **Verification:** a test at the limit and one byte over it, and the OSC 1338 entry under
 `docs/vt/` updated. **Trigger:** the next change to OSC 1338 or to the command-history seed. **Scope:** Small.
 
-### B.152 — The Toast for a Write to PRIMARY Says "Clipboard"
+### B.153 — The Toast for a Write to PRIMARY Says "Clipboard"
 
 **Severity: Low** | **Reference: Task 292, `292.C1`, 2027-01-01**
 
