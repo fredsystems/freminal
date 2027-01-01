@@ -60,6 +60,7 @@ use freminal_windowing::{
 use tracing::debug;
 
 use super::FreminalGui;
+use super::follow_up_frame::RepaintSink;
 use super::kitty_clipboard::{KittyReads, KittyWrites, ReadStarter, list_outcome};
 use super::panes::PaneId;
 use super::paste_events::{PasteRead, request_paste_reads};
@@ -628,9 +629,9 @@ impl FreminalGui {
         win.clipboard_reads.kitty_writes.finish(token, result);
     }
 
-    /// Ask the windowing layer to read the clipboard for every OSC 52 query
-    /// window `window_id` has queued. Cheap when none is.
-    pub(super) fn request_queued_clipboard_reads(
+    /// Do the clipboard work window `window_id`, which is getting no frames, has
+    /// queued: see [`request_queued`]. Cheap when there is none.
+    pub(super) fn request_withheld_clipboard_work(
         &mut self,
         window_id: WindowId,
         handle: &WindowHandle<'_>,
@@ -640,7 +641,20 @@ impl FreminalGui {
             .get_mut(&window_id)
             .map(|win| request_queued(win, window_id, handle))
             .unwrap_or_default();
-        self.route_osc52_toasts(&toasts);
+        self.show_withheld_osc52_toasts(window_id, &toasts, handle);
+    }
+
+    /// Raise `toasts` for a window that is getting no frames, and wake the
+    /// windows that are. The pass that drained the writes has already woken them
+    /// for its own toasts, and nothing after this will.
+    fn show_withheld_osc52_toasts(
+        &self,
+        withheld: WindowId,
+        toasts: &[Osc52Toast],
+        sink: &impl RepaintSink,
+    ) {
+        self.route_osc52_toasts(toasts);
+        self.wake_toast_displays_except(withheld, sink);
     }
 
     /// Show the toasts OSC 52 events earn: a write carried out, a read blocked.
@@ -792,7 +806,7 @@ mod tests {
 
     use super::*;
     use crate::gui::frame_drain::{CellPixels, WindowFocus, drain_window_manipulation_commands};
-    use crate::gui::test_support::{feed_window_commands, gui_with_windows};
+    use crate::gui::test_support::{RecordingSink, feed_window_commands, gui_with_windows};
     use crate::gui::viewport_effects::ViewportFacts;
 
     /// [`complete_clipboard_read`] under the default security policy, which
@@ -1744,6 +1758,23 @@ mod tests {
         );
         assert_eq!(raised, 3, "each write has its toast to raise");
         assert_eq!(shown, ["Clipboard updated"]);
+    }
+
+    #[test]
+    fn a_copy_in_a_window_without_frames_wakes_only_the_other_windows() {
+        let (gui, _panes) = gui_with_windows(&Config::default(), &[1, 1]);
+        let sink = RecordingSink::default();
+        let toast = Osc52Toast {
+            event: Osc52ToastEvent::Wrote { bytes: 3 },
+            origin: test_origin(),
+        };
+
+        gui.show_withheld_osc52_toasts(WindowId::for_test(1), &[toast], &sink);
+        assert_eq!(gui.toasts.borrow().titles(), ["Clipboard updated"]);
+        assert_eq!(sink.requests(), [WindowId::for_test(2)]);
+
+        gui.show_withheld_osc52_toasts(WindowId::for_test(1), &[], &sink);
+        assert_eq!(sink.requests().len(), 1, "nothing new, nobody woken");
     }
 
     #[test]

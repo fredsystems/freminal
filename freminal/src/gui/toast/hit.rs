@@ -111,42 +111,74 @@ struct SeenToast {
     buttons: Vec<[f32; 4]>,
 }
 
-/// The toasts a window last drew, oldest first.
+/// What one window remembers about its toasts from frame to frame.
 ///
-/// Kept in the window's own egui context rather than on the stack: the stack is
-/// shared, but each window lays it out for itself.
+/// Kept in the window's own egui context rather than on the stack. The stack is
+/// shared, but each window lays it out for itself and has its own pointer
+/// state: on the stack, a frame of one window would end a press held in
+/// another.
 #[derive(Debug, Clone, Default)]
-struct SeenLayout(Arc<Vec<SeenToast>>);
+struct WindowMemory {
+    /// The toasts the window last drew, oldest first.
+    seen: Arc<Vec<SeenToast>>,
+    /// The toast part the primary button was pressed on, while it is held. A
+    /// click is acted on only if the release lands on the same part. `None`
+    /// when no press is in progress, or the press began outside every toast.
+    press: Option<ToastTarget>,
+}
 
-impl SeenLayout {
-    /// What the last frame of the window `ctx` belongs to drew, and remember
-    /// `outputs` as what this frame draws.
-    fn replace(ctx: &egui::Context, outputs: &[ToastLayoutOutput]) -> Self {
-        let now = Self(Arc::new(
-            outputs
-                .iter()
-                .map(|out| SeenToast {
-                    id: out.id,
-                    hit: out.hit_rect_logical,
-                    dismiss: out.dismiss_rect_logical,
-                    buttons: out.button_rects_logical.clone(),
-                })
-                .collect(),
-        ));
-        ctx.data_mut(|data| {
-            let seen: &mut Self = data.get_temp_mut_or_default(egui::Id::unique("toast_seen"));
-            std::mem::replace(seen, now)
+impl WindowMemory {
+    /// Where a window's memory is in its egui context.
+    fn key() -> egui::Id {
+        egui::Id::unique("toast_window_memory")
+    }
+
+    /// What the window `ctx` belongs to remembers.
+    fn load(ctx: &egui::Context) -> Self {
+        ctx.data(|data| data.get_temp(Self::key()))
+            .unwrap_or_default()
+    }
+
+    /// Remember this for the next frame of the window `ctx` belongs to.
+    fn store(self, ctx: &egui::Context) {
+        ctx.data_mut(|data| data.insert_temp(Self::key(), self));
+    }
+
+    /// Which toast part the button is pressed on as of this frame.
+    ///
+    /// A press made this frame is resolved against the layout the window last
+    /// drew, because that is what the user aimed at. A toast can arrive, leave
+    /// or move in the very frame the press is handled in, and this frame's
+    /// layout would then name a toast the user never clicked. If the part
+    /// pressed is not under the release, the click does nothing.
+    fn press_as_of(&self, pointer: &ToastPointer) -> Option<ToastTarget> {
+        pointer
+            .pressed_now
+            .map_or(self.press, |pos| target_seen(&self.seen, pos))
+    }
+}
+
+/// Keep what is needed to tell, next frame, which part of which toast of
+/// `outputs` a press landed on.
+fn seen_toasts(outputs: &[ToastLayoutOutput]) -> Vec<SeenToast> {
+    outputs
+        .iter()
+        .map(|out| SeenToast {
+            id: out.id,
+            hit: out.hit_rect_logical,
+            dismiss: out.dismiss_rect_logical,
+            buttons: out.button_rects_logical.clone(),
         })
-    }
+        .collect()
+}
 
-    /// The topmost toast at `pos`, and which part of it (see [`click_target`]).
-    fn target(&self, pos: egui::Pos2) -> Option<ToastTarget> {
-        self.0
-            .iter()
-            .rev()
-            .find(|toast| rect_contains(toast.hit, pos))
-            .map(|toast| (toast.id, part_at(toast.dismiss, &toast.buttons, pos)))
-    }
+/// The topmost of the `seen` toasts at `pos`, and which part of it (see
+/// [`click_target`]).
+fn target_seen(seen: &[SeenToast], pos: egui::Pos2) -> Option<ToastTarget> {
+    seen.iter()
+        .rev()
+        .find(|toast| rect_contains(toast.hit, pos))
+        .map(|toast| (toast.id, part_at(toast.dismiss, &toast.buttons, pos)))
 }
 
 impl ToastStack {
@@ -168,8 +200,8 @@ impl ToastStack {
         now: Instant,
     ) -> PointerOver {
         let pointer = ToastPointer::read(ctx);
-        self.track_press(&pointer, &SeenLayout::replace(ctx, outputs));
-        self.apply_button_states(outputs, &pointer);
+        let press = WindowMemory::load(ctx).press_as_of(&pointer);
+        Self::apply_button_states(outputs, &pointer, press);
         let over = if pointer
             .hover
             .is_some_and(|pos| topmost_hit(outputs, pos).is_some())
@@ -178,35 +210,34 @@ impl ToastStack {
         } else {
             PointerOver::Nothing
         };
-        self.hit_test(ctx, outputs, &pointer, now);
-        over
-    }
-
-    /// Remember which toast part the primary button was pressed on, so a
-    /// click is only acted on when the release lands on that same part.
-    ///
-    /// The press is resolved against `seen`, the layout this window last drew,
-    /// because that is what the user aimed at. A toast can arrive, leave or
-    /// move in the very frame the press is handled in, and this frame's layout
-    /// would then name a toast the user never clicked. If the part pressed is
-    /// not under the release, the click does nothing.
-    fn track_press(&mut self, pointer: &ToastPointer, seen: &SeenLayout) {
-        if let Some(pos) = pointer.pressed_now {
-            self.press = seen.target(pos);
+        self.hit_test(ctx, outputs, &pointer, press, now);
+        WindowMemory {
+            seen: Arc::new(seen_toasts(outputs)),
+            // The press ends with the button, whatever became of it.
+            press: match pointer.primary {
+                PrimaryButton::Down => press,
+                PrimaryButton::Up => None,
+            },
         }
+        .store(ctx);
+        over
     }
 
     /// Recolour each button under the pointer for its hover or pressed state
     /// (see [`button_state`]); every other button keeps the fill layout gave
-    /// it. Must run after [`Self::track_press`] and before the quads are
-    /// painted.
-    fn apply_button_states(&self, outputs: &mut [ToastLayoutOutput], pointer: &ToastPointer) {
+    /// it. `press` is the part the button is held on. Must run before the quads
+    /// are painted.
+    fn apply_button_states(
+        outputs: &mut [ToastLayoutOutput],
+        pointer: &ToastPointer,
+        press: Option<ToastTarget>,
+    ) {
         let under_pointer = pointer.hover.and_then(|pos| click_target(outputs, pos));
         for out in outputs {
             let (id, tint) = (out.id, out.button_tint);
             let (pill_top, pill_bottom) = (out.pill.color_top, out.pill.color_bottom);
             for (quad, n) in out.button_quads.iter_mut().zip(1_u8..) {
-                let state = button_state(under_pointer, self.press, pointer.primary, (id, n));
+                let state = button_state(under_pointer, press, pointer.primary, (id, n));
                 if state != ButtonState::Normal {
                     (quad.color_top, quad.color_bottom) =
                         button_fill(pill_top, pill_bottom, tint, state);
@@ -229,7 +260,7 @@ impl ToastStack {
     /// terminal beneath never sees it).
     ///
     /// A click is acted on only when the release lands on the same part the
-    /// press began on (`self.press`, see [`Self::track_press`]): pressing on a
+    /// press began on (`press`, see [`WindowMemory::press_as_of`]): pressing on a
     /// button and releasing on the body, or on another button, does nothing
     /// (egui still consumes it, so the terminal never sees it).
     ///
@@ -255,6 +286,7 @@ impl ToastStack {
         ctx: &egui::Context,
         outputs: &[ToastLayoutOutput],
         pointer: &ToastPointer,
+        press: Option<ToastTarget>,
         now: Instant,
     ) {
         // Allocate one interactive `Area` PER TOAST, each sized and positioned
@@ -302,14 +334,9 @@ impl ToastStack {
         if any_clicked
             && let Some(pos) = pointer.click_pos
             && let Some((id, part)) = click_target(outputs, pos)
-            && self.press == Some((id, part))
+            && press == Some((id, part))
         {
             self.apply_click(id, part);
-        }
-        // The press ends with the button: whatever happened above, the next
-        // frame starts without one.
-        if pointer.primary == PrimaryButton::Up {
-            self.press = None;
         }
     }
 }
@@ -670,14 +697,14 @@ mod tests {
 
     #[test]
     fn apply_button_states_recolours_only_the_button_under_the_pointer() {
-        let stack = ToastStack::default();
         let normal = three_button_outputs();
         let mut outputs = normal.clone();
         let over_second = rect_center(outputs[0].button_rects_logical[1]);
 
-        stack.apply_button_states(
+        ToastStack::apply_button_states(
             &mut outputs,
             &pointer_at(Some(over_second), PrimaryButton::Up),
+            None,
         );
 
         let pill = &outputs[0].pill;
@@ -709,7 +736,6 @@ mod tests {
 
     #[test]
     fn apply_button_states_shows_pressed_only_while_held_on_the_pressed_button() {
-        let mut stack = ToastStack::default();
         let base = three_button_outputs();
         let first = rect_center(base[0].button_rects_logical[0]);
         let body = egui::pos2(
@@ -727,14 +753,21 @@ mod tests {
             .0
         };
 
-        stack.press = Some(BUTTON_1);
         let mut held = base.clone();
-        stack.apply_button_states(&mut held, &pointer_at(Some(first), PrimaryButton::Down));
+        ToastStack::apply_button_states(
+            &mut held,
+            &pointer_at(Some(first), PrimaryButton::Down),
+            Some(BUTTON_1),
+        );
         assert_eq!(held[0].button_quads[0].color_top, pressed(&held));
 
         // Dragged off the button while held: back to the normal fill.
         let mut off = base.clone();
-        stack.apply_button_states(&mut off, &pointer_at(Some(body), PrimaryButton::Down));
+        ToastStack::apply_button_states(
+            &mut off,
+            &pointer_at(Some(body), PrimaryButton::Down),
+            Some(BUTTON_1),
+        );
         assert_eq!(
             off[0].button_quads[0].color_top,
             base[0].button_quads[0].color_top
@@ -742,26 +775,27 @@ mod tests {
     }
 
     #[test]
-    fn track_press_resolves_a_press_this_frame_and_overrides_an_old_one() {
+    fn a_press_this_frame_replaces_an_old_one_and_an_old_one_is_kept() {
         let outputs = three_button_outputs();
-        let ctx = egui::Context::default();
-        let before = SeenLayout::replace(&ctx, &outputs);
-        let seen = SeenLayout::replace(&ctx, &outputs);
         let first = rect_center(outputs[0].button_rects_logical[0]);
         let second = rect_center(outputs[0].button_rects_logical[1]);
-        let mut stack = ToastStack::default();
+        let memory = WindowMemory {
+            seen: Arc::new(seen_toasts(&outputs)),
+            press: Some(BUTTON_1),
+        };
 
-        let mut pointer = pointer_at(Some(first), PrimaryButton::Up);
-        pointer.pressed_now = Some(first);
-        stack.track_press(&pointer, &seen);
-        assert_eq!(stack.press, Some(BUTTON_1));
+        let mut pointer = pointer_at(Some(second), PrimaryButton::Down);
+        assert_eq!(memory.press_as_of(&pointer), Some(BUTTON_1), "still held");
 
         pointer.pressed_now = Some(second);
-        stack.track_press(&pointer, &seen);
-        assert_eq!(stack.press, Some(BUTTON_2), "a new press replaces the old");
+        assert_eq!(memory.press_as_of(&pointer), Some(BUTTON_2), "a new press");
 
-        stack.track_press(&pointer, &before);
-        assert_eq!(stack.press, None, "nothing had been drawn to press on");
+        pointer.pressed_now = Some(first);
+        assert_eq!(
+            WindowMemory::default().press_as_of(&pointer),
+            None,
+            "nothing had been drawn to press on"
+        );
     }
 
     /// A headless egui context driving the real [`ToastStack::interact`]
@@ -897,6 +931,18 @@ mod tests {
             egui::pos2(hit[0] + 3.0, hit[1] + 3.0)
         }
 
+        /// The part this window remembers the button being held on.
+        fn press_held(&self) -> Option<ToastTarget> {
+            WindowMemory::load(&self.ctx).press
+        }
+
+        /// Run a frame of another window that draws the same toasts.
+        fn frame_of(&mut self, other: &egui::Context) {
+            let own = std::mem::replace(&mut self.ctx, other.clone());
+            self.frame(Vec::new());
+            self.ctx = own;
+        }
+
         fn events(&mut self) -> Vec<ToastEvent> {
             self.stack.take_events()
         }
@@ -997,7 +1043,7 @@ mod tests {
 
         assert_eq!(h.events(), Vec::new(), "no action on a mismatched release");
         assert_eq!(h.stack.len(), 1, "the toast stays");
-        assert_eq!(h.stack.press, None, "and the press is forgotten");
+        assert_eq!(h.press_held(), None, "and the press is forgotten");
     }
 
     #[test]
@@ -1088,8 +1134,7 @@ mod tests {
         );
     }
 
-    /// Lay out two unkeyed-sized toasts at one place each, `first` above
-    /// `second`.
+    /// Lay out two toasts in one stack, `first` above `second`.
     fn stacked(first: u64, second: u64) -> Vec<ToastLayoutOutput> {
         layout_toasts(
             &[first, second].map(|id| test_input(id, 100.0, DetailLine::Absent, SETTLED_ANIM)),
@@ -1130,10 +1175,36 @@ mod tests {
 
         h.base = drawn;
         h.press(target);
+        assert_eq!(h.press_held(), None, "it was not there to press on");
         h.frame(Vec::new());
         h.release(target);
 
         assert_eq!(h.stack.len(), 1, "the press was not aimed at it");
+    }
+
+    #[test]
+    fn a_frame_of_another_window_during_a_click_does_not_lose_it() {
+        for held_frames in [0, 1] {
+            let mut h = Harness::keyed(&["A", "B"]);
+            let other = egui::Context::default();
+            let target = h.button_center(0);
+            h.move_to(target);
+            h.press(target);
+            h.frame_of(&other);
+            for _ in 0..held_frames {
+                h.frame(Vec::new());
+            }
+            h.release(target);
+
+            assert_eq!(
+                h.events(),
+                vec![
+                    event(ToastEventKind::Button(1)),
+                    event(ToastEventKind::Closed)
+                ],
+                "with {held_frames} frames while the button was held"
+            );
+        }
     }
 
     #[test]

@@ -1067,8 +1067,8 @@ impl super::FreminalGui {
     /// (the next frame's death poll closes a `CloseRequested` pane) gets none,
     /// and a pane gets at most one a frame. A refusal while that pane's earlier
     /// toast is still on screen keeps that toast up for longer, so holding the
-    /// key does not stack toasts. A follow-up frame is requested only when a
-    /// toast was raised. It only ever raises toasts and never sends
+    /// key does not stack toasts. The toasts are drawn in this same frame, and
+    /// the stack's own record of what changed wakes the windows. It only ever raises toasts and never sends
     /// a reset.
     pub(super) fn raise_held_pane_reset_toasts(
         &self,
@@ -1108,7 +1108,6 @@ impl super::FreminalGui {
                 Some("Reset Terminal does nothing in a pane whose program has exited.".to_owned()),
                 placement,
             );
-            win.follow_up.request();
         }
     }
 
@@ -2642,7 +2641,7 @@ mod follow_up_tests {
     use crate::gui::renderer::PaneFrameDamage;
     use crate::gui::tabs::{Tab, TabManager};
     use crate::gui::test_support::{ShowHarness, gui_with_windows, pane_with_input_rx};
-    use crate::gui::toast::{ToastKind, ToastPlacement};
+    use crate::gui::toast::{ToastChange, ToastKind, ToastPlacement};
     use crate::gui::view_state::PendingPaste;
     use crate::gui::window::PerWindowState;
     use crate::gui::{FreminalGui, TabBarAction};
@@ -2994,9 +2993,9 @@ mod follow_up_tests {
 
         gui.raise_held_pane_reset_toasts(&mut win, window_id());
         assert_eq!(
-            win.follow_up.take(),
-            FollowUpFrame::Needed,
-            "the toast needs a frame to appear"
+            gui.toasts.borrow_mut().take_change(),
+            ToastChange::Changed,
+            "the windows are woken to show it"
         );
         assert_eq!(
             win.refused_resets,

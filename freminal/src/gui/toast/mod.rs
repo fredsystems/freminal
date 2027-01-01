@@ -66,7 +66,7 @@ mod layout;
 mod test_support;
 
 pub(super) use self::hit::click_area_layer;
-use self::hit::{PointerOver, ToastClickPart, ToastTarget};
+use self::hit::{PointerOver, ToastClickPart};
 // The layout types `ToastStack::layout_positioned` takes and returns, for the
 // layout benchmark's fixture in `gui`.
 pub(super) use self::input::ToastLayoutInput;
@@ -791,8 +791,8 @@ enum Repeat {
 }
 
 /// Ordered stack of active toasts, oldest first and drawn in that order from
-/// the top, so the newest is at the bottom.  Capped at [`MAX_TOASTS`] entries; older entries are evicted
-/// when the cap is exceeded.
+/// the top, so the newest is at the bottom.  Capped at [`MAX_TOASTS`] entries;
+/// older entries are evicted when the cap is exceeded.
 #[derive(Debug, Default)]
 pub(super) struct ToastStack {
     entries: Vec<Toast>,
@@ -812,14 +812,10 @@ pub(super) struct ToastStack {
     /// Events produced by keyed toasts since the last
     /// [`Self::take_events`]. Unkeyed toasts never add to this.
     events: Vec<ToastEvent>,
-    /// The toast part the primary button was pressed on, while it is held
-    /// (see `ToastStack::track_press`). A click is acted on only if the
-    /// release lands on the same part. `None` when no press is in progress, or
-    /// the press began outside every toast.
-    press: Option<ToastTarget>,
     /// Whether a producer changed the stack since [`Self::take_change`] last
     /// ran. Set by [`Self::push_entry`], a [`Self::refresh_repeat`] or a
-    /// [`Self::replace_keyed`] that changes what is drawn, and [`Self::close_keyed`]; never by
+    /// [`Self::replace_keyed`] that changes what is drawn, and
+    /// [`Self::close_keyed`]; never by
     /// [`Self::show`] or [`Self::sweep_expired`].
     change: ToastChange,
 }
