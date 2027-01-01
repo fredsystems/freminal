@@ -3,6 +3,6 @@ area = "scrollback"
 advisories = ["GHSA-fmj8-8hwq-32r9"]
 summary = "Output that keeps printing at the top left of the screen can no longer freeze a pane."
 details = """
-A program, or a file shown with `cat`, could keep printing at the top left of the screen. When the scrollback
-above it was compressed, the pane froze. No click was needed.
+A program, or a file shown with `cat`, could keep printing at the top left of the screen. When the top line continued
+a long line that had wrapped, and the scrollback above it was compressed, the pane froze. No click was needed.
 """
