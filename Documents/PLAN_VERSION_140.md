@@ -11816,9 +11816,10 @@ the figures are Modern / Retro.
   editor also use.
 - **`R293.4`** (orchestrator) A test that needs a cut shortcut **searches for a width that cuts it**. One width was fixed
   for "Ctrl+Shift+T"; on macOS the same shortcut is "⌘⇧T", which fitted, so the test failed there.
-- **`R293.5`** (orchestrator) **No compact layout, and no test below 100 pt.** This extends `262.C7` to the product: there
-  the maintainer accepted that content is lost at extreme widths, but in the chrome gallery example. The fix for that
-  range is a least window size, in `FUTURE_PLANS.md` B.154.
+- **`R293.5`** (orchestrator) **No compact layout, and no test below 100 pt.** A window 40 pt wide holds no usable
+  terminal, so there is nothing to lay out for. This is the orchestrator's ruling, not the maintainer's. Precedent, not
+  authority: in `262.C7` the maintainer accepted that content is lost at extreme widths, for the chrome gallery example
+  only. The fix for that range is a least window size, in `FUTURE_PLANS.md` B.154.
 - **`R293.6`** (orchestrator) A test that speaks of assistive technology **reads the accessibility tree**. The one for the
   history list's title compared only what was painted, and would have passed with the title missing from the tree.
 
@@ -11851,6 +11852,13 @@ an ordinary egui repaint request, made only when the picker's size changed.
   roles, that the button can be pressed, and that nothing without a name comes first. Two more tests excused any cut
   shortcut below a fixed 350 pt; they now excuse one only where its row has no room for it. That alone would have excused
   a palette narrower than it should be, so a new test checks that every picker uses all the width there is.
+  - **The lesson.** The tooltip test was right in method and wrong in its constant: it asked the platform for its own
+    shortcut, then used a width tuned to one platform's text. It looked aware of the platform, which hid the fault. The
+    fixed 350 pt in the two other tests was the same fault with another number. **A test that asks the platform a question
+    must not then compare the answer against a constant derived from one platform.**
+  - **The last commit of code, "a picker uses all the width its window has", is tested and unreviewed.** It changes only
+    tests and this plan. Both faults it guards against were put back, and each was caught. The orchestrator chose to ship
+    it so.
 
 ### Task 293 hands-on steps
 
