@@ -118,7 +118,8 @@ impl TerminalHandler {
     /// Store or clear the application-reported working directory.
     ///
     /// An accepted report replaces the stored directory. A rejected one clears
-    /// it so the GUI falls back to the shell process's real directory. The
+    /// it so the GUI falls back to the shell process's real directory. Every
+    /// report goes through here, so this is where the length limit applies. The
     /// rejection reason is a static, payload-free description. The reported
     /// path itself is never logged, whether accepted or rejected: it is
     /// program-supplied text, so only its length is.
@@ -128,10 +129,15 @@ impl TerminalHandler {
         parsed: Result<String, shell_integration::Osc7Rejection>,
         raw: &str,
     ) {
-        match parsed {
+        match parsed.and_then(shell_integration::within_cwd_limit) {
             Ok(cwd) => {
                 tracing::debug!("{label}: CWD set ({} bytes)", cwd.len());
-                self.current_working_directory = Some(cwd);
+                // A shell reports its directory before every prompt, and the
+                // command blocks share this text, so a repeated report keeps
+                // the copy they already have.
+                if self.current_working_directory() != Some(cwd.as_str()) {
+                    self.current_working_directory = Some(cwd.into());
+                }
             }
             Err(reason) => {
                 self.current_working_directory = None;
@@ -646,7 +652,7 @@ impl TerminalHandler {
         // and must stay. start_command_block() is a sibling that
         // opens the new CommandBlock storage.
         self.buffer.mark_prompt_row();
-        let cwd = self.current_working_directory().map(str::to_owned);
+        let cwd = self.current_working_directory.clone();
         let _id = self.buffer.start_command_block(cwd, key.clone());
     }
 }

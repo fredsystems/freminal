@@ -487,7 +487,7 @@ impl Buffer {
     ///
     /// Returns the id of the new block so callers can correlate events (e.g.
     /// for emitting `WindowCommand::CommandFinished`).
-    pub fn start_command_block(&mut self, cwd: Option<String>, key: MarkerKey) -> CommandBlockId {
+    pub fn start_command_block(&mut self, cwd: Option<Arc<str>>, key: MarkerKey) -> CommandBlockId {
         // Cap command_blocks at the scrollback limit to bound memory.  We use
         // scrollback_limit as the cap because it already governs how many rows
         // (and therefore how many past prompts) the user can scroll back to see.
@@ -1177,7 +1177,7 @@ mod command_block_tests {
         // Place cursor at row 5.
         buf.cursor.pos.y = 5;
 
-        let _id = buf.start_command_block(Some("/x".to_string()), MarkerKey::freminal("aid1"));
+        let _id = buf.start_command_block(Some("/x".into()), MarkerKey::freminal("aid1"));
 
         assert_eq!(buf.command_blocks.len(), 1);
         let block = buf.command_blocks.front().unwrap();

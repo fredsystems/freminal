@@ -14,6 +14,7 @@
 //! - [`parse_conemu_cwd`] — validate the plain path of a `ConEmu` `OSC 9;9`
 //!   working-directory report with the same trust as OSC 7
 //! - [`Osc7Rejection`] — why an OSC 7 URI (or `OSC 9;9` path) was refused
+//! - [`within_cwd_limit`] — refuse a reported path that is too long to keep
 //! - [`Osc7PathStyle`] — which path syntax the decoded URI path must follow
 //! - [`local_hostname`] — the machine's own hostname, resolved once
 //! - [`percent_decode`] — strict URL percent-decode of a string
@@ -21,6 +22,7 @@
 
 use std::sync::OnceLock;
 
+use freminal_common::buffer_states::command_block::MAX_REPORTED_CWD_BYTES;
 use freminal_common::windows_path::{WindowsPathKind, classify_windows_path};
 
 /// Why an OSC 7 URI was refused by [`parse_osc7_uri`].
@@ -46,6 +48,24 @@ pub enum Osc7Rejection {
     /// not absolute, or contains a control character (including NUL).
     #[error("path is not a valid absolute path")]
     InvalidPath,
+    /// The reported path (percent-decoded for OSC 7) is longer than
+    /// [`MAX_REPORTED_CWD_BYTES`].
+    #[error("path is too long")]
+    TooLong,
+}
+
+/// Pass on a parsed directory report that is short enough to keep.
+///
+/// # Errors
+///
+/// Returns [`Osc7Rejection::TooLong`] when the path is longer than
+/// [`MAX_REPORTED_CWD_BYTES`].
+pub(super) fn within_cwd_limit(path: String) -> Result<String, Osc7Rejection> {
+    if path.len() > MAX_REPORTED_CWD_BYTES {
+        Err(Osc7Rejection::TooLong)
+    } else {
+        Ok(path)
+    }
 }
 
 /// The local machine's hostname, resolved once per process.
@@ -723,6 +743,7 @@ mod tests {
             Osc7Rejection::InvalidPath.to_string(),
             "path is not a valid absolute path"
         );
+        assert_eq!(Osc7Rejection::TooLong.to_string(), "path is too long");
     }
 
     #[test]
@@ -857,6 +878,68 @@ mod tests {
             handler.current_working_directory().map(str::to_owned),
             before
         );
+    }
+
+    /// A native absolute path of exactly `len` bytes.
+    fn native_path_of(len: usize) -> String {
+        let (_, mut path) = sample_osc7("/");
+        path.push_str(&"d".repeat(len - path.len()));
+        assert_eq!(path.len(), len);
+        path
+    }
+
+    /// The three reports that can set the working directory, for `path`.
+    fn cwd_reports(path: &str) -> [AnsiOscType; 3] {
+        let slash = if path.starts_with('/') { "" } else { "/" };
+        [
+            AnsiOscType::RemoteHost(format!("file://localhost{slash}{path}")),
+            AnsiOscType::RemoteHost(format!("kitty-shell-cwd://localhost{slash}{path}")),
+            AnsiOscType::ConEmuWorkingDirectory(path.to_owned()),
+        ]
+    }
+
+    #[test]
+    fn a_reported_cwd_at_the_length_limit_is_kept_whole() {
+        let path = native_path_of(MAX_REPORTED_CWD_BYTES);
+        for report in cwd_reports(&path) {
+            let mut handler = TerminalHandler::new(80, 24);
+            handler.handle_osc(&report);
+            assert_eq!(handler.current_working_directory(), Some(path.as_str()));
+        }
+    }
+
+    /// One byte over the limit is refused, not shortened, and like any other
+    /// refused report it leaves no stale directory behind.
+    #[test]
+    fn a_reported_cwd_over_the_length_limit_is_refused_by_every_report() {
+        let (_, good) = sample_osc7("/a");
+        for report in cwd_reports(&native_path_of(MAX_REPORTED_CWD_BYTES + 1)) {
+            let mut handler = TerminalHandler::new(80, 24);
+            handler.handle_osc(&AnsiOscType::ConEmuWorkingDirectory(good.clone()));
+            assert!(handler.current_working_directory().is_some());
+            handler.handle_osc(&report);
+            let kept = handler.current_working_directory().map(str::len);
+            assert_eq!(kept, None, "kept {kept:?} bytes");
+        }
+    }
+
+    /// The limit is on the path, not on its percent-encoded form, which can be
+    /// three times as long.
+    #[test]
+    fn the_cwd_length_limit_counts_decoded_bytes() {
+        let (base_uri, base) = sample_osc7("/");
+        let encoded = |len: usize| format!("{base_uri}{}", "%64".repeat(len - base.len()));
+
+        let mut handler = TerminalHandler::new(80, 24);
+        handler.handle_osc(&AnsiOscType::RemoteHost(encoded(MAX_REPORTED_CWD_BYTES)));
+        assert_eq!(
+            handler.current_working_directory().map(str::len),
+            Some(MAX_REPORTED_CWD_BYTES)
+        );
+        handler.handle_osc(&AnsiOscType::RemoteHost(encoded(
+            MAX_REPORTED_CWD_BYTES + 1,
+        )));
+        assert_eq!(handler.current_working_directory().map(str::len), None);
     }
 
     #[test]

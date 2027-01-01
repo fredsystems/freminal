@@ -3068,6 +3068,20 @@ the pane answering.
 
 ---
 
+### B.151 — The Reported Shell History Path Has No Limit of Its Own
+
+**Severity: Low** | **Reference: Task 289, `289.C1`, 2027-01-01**
+
+OSC 1338 tells freminal where the shell keeps its history file. The path is stored with no
+limit but the 1 MiB cap on the whole sequence, and every snapshot copies it. The cost is small: there is one path per
+pane, and it is not kept per command block, so it does not multiply as the working directory did.
+
+**Where:** the OSC 1338 arm of `handle_osc`. **Approach:** a named limit like `MAX_REPORTED_CWD_BYTES`; a longer path is
+ignored, never shortened. **Verification:** a test at the limit and one byte over it, and the OSC 1338 entry under
+`docs/vt/` updated. **Trigger:** the next change to OSC 1338 or to the command-history seed. **Scope:** Small.
+
+---
+
 ## Category C — Remaining Master Plan Tasks
 
 These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are

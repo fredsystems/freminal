@@ -29,6 +29,8 @@
 //! disagree about which prompt is being restored. After a restore the state
 //! is set from the block that was re-opened, so they agree again.
 
+use std::sync::Arc;
+
 use freminal_buffer::{
     buffer::{CapturedRows, RestoreOutcome, WrapState},
     row::RowJoin,
@@ -76,7 +78,7 @@ pub struct PromptRestore {
     /// The row `B` was seen on, counted from the prompt's first row.
     command_start_row: Option<usize>,
     /// The working directory the block was opened with.
-    cwd: Option<String>,
+    cwd: Option<Arc<str>>,
 }
 
 impl PromptRestore {
@@ -526,7 +528,10 @@ mod tests {
         prompt_with_input(&mut handler, "abc");
         let (handler, _) = round_trip(handler);
 
-        assert_eq!(handler.buffer().command_blocks()[0].cwd, before);
+        assert_eq!(
+            handler.buffer().command_blocks()[0].cwd.as_deref(),
+            before.as_deref()
+        );
     }
 
     #[test]

@@ -13,7 +13,9 @@
 //! started. The consumers (fold ranges, command history) already skip an empty
 //! or reversed range.
 
-use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
+use freminal_common::buffer_states::command_block::{
+    CommandBlock, CommandBlockId, MAX_REPORTED_CWD_BYTES,
+};
 use freminal_common::buffer_states::ftcs::{MAX_FTCS_AID_LEN, MarkerOrigin};
 
 /// Which rule a set of command blocks broke.
@@ -39,6 +41,13 @@ pub enum CommandBlockViolation {
         /// The identifier's length in bytes.
         len: usize,
     },
+    /// A working directory longer than the terminal keeps.
+    CwdTooLong {
+        /// The block.
+        id: CommandBlockId,
+        /// The path's length in bytes.
+        len: usize,
+    },
     /// Ids do not strictly increase along the slice.
     IdsNotIncreasing {
         /// The earlier block's id.
@@ -57,6 +66,7 @@ pub enum CommandBlockViolation {
 ///   from another emitter: the latch removes them when it turns on, none opens
 ///   while it is on, and a full reset clears the blocks along with the latch.
 /// - No `aid` is longer than [`MAX_FTCS_AID_LEN`].
+/// - No working directory is longer than [`MAX_REPORTED_CWD_BYTES`].
 /// - Ids strictly increase from the oldest block to the newest.
 ///
 /// # Errors
@@ -92,6 +102,14 @@ pub fn check_command_blocks(
             return Err(CommandBlockViolation::AidTooLong {
                 id: block.id,
                 len: aid.len(),
+            });
+        }
+        if let Some(cwd) = &block.cwd
+            && cwd.len() > MAX_REPORTED_CWD_BYTES
+        {
+            return Err(CommandBlockViolation::CwdTooLong {
+                id: block.id,
+                len: cwd.len(),
             });
         }
         if has_freminal && block.key.origin == MarkerOrigin::Foreign && block.is_open() {
@@ -190,6 +208,22 @@ mod tests {
             Err(CommandBlockViolation::AidTooLong {
                 id,
                 len: MAX_FTCS_AID_LEN + 1,
+            })
+        );
+    }
+
+    #[test]
+    fn cwd_at_the_cap_passes_and_one_over_fails() {
+        let mut in_directory = block(MarkerKey::foreign(None));
+        in_directory.cwd = Some("d".repeat(MAX_REPORTED_CWD_BYTES).into());
+        assert_eq!(check_command_blocks(&[in_directory.clone()], 1), Ok(()));
+        in_directory.cwd = Some("d".repeat(MAX_REPORTED_CWD_BYTES + 1).into());
+        let id = in_directory.id;
+        assert_eq!(
+            check_command_blocks(&[in_directory], 1),
+            Err(CommandBlockViolation::CwdTooLong {
+                id,
+                len: MAX_REPORTED_CWD_BYTES + 1,
             })
         );
     }

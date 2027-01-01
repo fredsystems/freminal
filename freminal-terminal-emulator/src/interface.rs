@@ -5322,6 +5322,83 @@ mod tests {
         assert_eq!(second.command_blocks.len(), 1);
     }
 
+    /// Where each block's directory text is stored: equal addresses are one
+    /// allocation.
+    fn cwd_addresses(blocks: &[CommandBlock]) -> Vec<*const u8> {
+        blocks
+            .iter()
+            .map(|block| {
+                let cwd = block.cwd.as_deref();
+                cwd.expect("every block was opened with a directory reported")
+                    .as_ptr()
+            })
+            .collect()
+    }
+
+    /// Shells report the directory before every prompt, so it is the repeated
+    /// report, not only the repeated prompt, that has to reuse the text.
+    #[test]
+    fn blocks_and_snapshots_share_one_copy_of_the_reported_directory() {
+        const BLOCKS: usize = 50;
+        // `OSC 7` for odd blocks and `OSC 9 ; 9` for even ones: the same
+        // directory is the same text whichever sequence names it.
+        let (uri, path) = if cfg!(windows) {
+            ("file:///C:/Users/x", "C:/Users/x")
+        } else {
+            ("file:///home/x", "/home/x")
+        };
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        let mut snapshots = Vec::new();
+        for i in 0..BLOCKS {
+            let report = if i % 2 == 0 {
+                format!("\x1b]9;9;{path}\x07")
+            } else {
+                format!("\x1b]7;{uri}\x07")
+            };
+            emu.handle_incoming_data(report.as_bytes());
+            run_cycle(&mut emu, &format!("t{i}"), 0);
+            snapshots.push(emu.build_snapshot());
+        }
+
+        let stored = cwd_addresses(&snapshots[BLOCKS - 1].command_blocks);
+        assert_eq!(stored.len(), BLOCKS);
+        let shown: Vec<_> = snapshots
+            .iter()
+            .flat_map(|snapshot| cwd_addresses(&snapshot.command_blocks))
+            .collect();
+        let copies: std::collections::HashSet<_> = shown.iter().collect();
+        assert_eq!(
+            copies.len(),
+            1,
+            "{} uses of one directory hold {} copies of it",
+            shown.len(),
+            copies.len()
+        );
+    }
+
+    /// Sharing must not rewrite history: a block keeps the directory its own
+    /// prompt was drawn in.
+    #[test]
+    fn a_block_keeps_its_directory_when_a_later_one_is_reported() {
+        let (first, second) = if cfg!(windows) {
+            ("C:/a", "C:/b")
+        } else {
+            ("/a", "/b")
+        };
+        let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+        for (id, path) in [("t1", first), ("t2", second)] {
+            emu.handle_incoming_data(format!("\x1b]9;9;{path}\x07").as_bytes());
+            run_cycle(&mut emu, id, 0);
+        }
+        let snapshot = emu.build_snapshot();
+        let directories: Vec<_> = snapshot
+            .command_blocks
+            .iter()
+            .map(|block| block.cwd.as_deref())
+            .collect();
+        assert_eq!(directories, [Some(first), Some(second)]);
+    }
+
     #[test]
     fn a_new_command_block_rebuilds_the_slice() {
         let (mut emu, _rx) = TerminalEmulator::new_headless(None);

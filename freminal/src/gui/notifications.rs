@@ -1729,7 +1729,7 @@ mod tests {
             output_start_row: Some(RowNumber::new(0)),
             end_row: Some(RowNumber::new(1)),
             exit_code,
-            cwd: cwd.map(str::to_owned),
+            cwd: cwd.map(Into::into),
             started_at: executed,
             executed_at: Some(executed),
             finished_at: Some(executed + Duration::from_secs(dur_secs)),
