@@ -1068,8 +1068,9 @@ impl super::FreminalGui {
     /// and a pane gets at most one a frame. A refusal while that pane's earlier
     /// toast is still on screen keeps that toast up for longer, so holding the
     /// key does not stack toasts. The toasts are drawn in this same frame, and
-    /// the stack's own record of what changed wakes the windows. It only ever raises toasts and never sends
-    /// a reset.
+    /// the stack's own record of what changed wakes the windows, so no
+    /// follow-up frame is requested here. This only ever raises toasts and never
+    /// sends a reset.
     pub(super) fn raise_held_pane_reset_toasts(
         &self,
         win: &mut PerWindowState,
@@ -3047,6 +3048,10 @@ mod follow_up_tests {
             FollowUpFrame::NotNeeded,
             "no toast appears, so no frame is owed"
         );
+        assert_eq!(
+            gui.toasts.borrow_mut().take_change(),
+            ToastChange::Unchanged
+        );
     }
 
     #[test]
@@ -3063,6 +3068,10 @@ mod follow_up_tests {
 
         assert_eq!(gui.toasts.borrow().len(), 0);
         assert_eq!(win.follow_up.take(), FollowUpFrame::NotNeeded);
+        assert_eq!(
+            gui.toasts.borrow_mut().take_change(),
+            ToastChange::Unchanged
+        );
     }
 
     /// Two tabs, one pane each; the first tab's pane is held and active.
@@ -3172,6 +3181,11 @@ mod follow_up_tests {
             gui.raise_held_pane_reset_toasts(&mut win, window_id());
             let restarted = gui.toasts.borrow().last_life_start();
             assert!(restarted > started, "the toast stays up from now on");
+            assert_eq!(
+                win.follow_up.take(),
+                FollowUpFrame::NotNeeded,
+                "nothing looks different, so a held key costs no extra frame"
+            );
             started = restarted;
         }
         assert_eq!(gui.toasts.borrow().len(), 1, "still the one toast");
