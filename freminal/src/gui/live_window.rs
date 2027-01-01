@@ -14,6 +14,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use egui::{Event, Key, Modifiers, Pos2, Rect};
 use freminal_common::config::Config;
@@ -254,12 +255,36 @@ pub(super) struct Ran {
     pub(super) consent: ConsentOutcome,
     /// Every text painted, and where its middle is.
     pub(super) texts: Vec<(String, Pos2)>,
+    /// The same texts and those out of view, with what can be seen of each.
+    pub(super) painted: Vec<PaintedText>,
     /// The addresses a pane asked to have opened. Nothing opens them here.
     pub(super) opened: Vec<String>,
     /// What was put on the clipboard, which is egui's output only.
     pub(super) copied: Vec<String>,
     /// The pointer's shape.
     pub(super) cursor: egui::CursorIcon,
+    /// How soon egui wants the next frame.
+    pub(super) next_frame_in: Duration,
+}
+
+/// A text a frame painted, in view or not.
+#[derive(Debug, Clone)]
+pub(super) struct PaintedText {
+    /// What it says, all of it, even where it is cut with an ellipsis.
+    pub(super) text: String,
+    /// Where it was put.
+    pub(super) rect: Rect,
+    /// The part of the screen it can be seen in.
+    pub(super) clip: Rect,
+    pub(super) elided: bool,
+}
+
+impl PaintedText {
+    /// Whether all of it can be read.
+    pub(super) fn in_full_view(&self) -> bool {
+        // Text is placed on whole pixels, which may round it past an edge.
+        !self.elided && self.clip.expand(0.5).contains_rect(self.rect)
+    }
 }
 
 impl Ran {
@@ -296,6 +321,8 @@ pub(super) struct Live {
     time: f64,
     /// The seconds that pass from one frame to the next.
     pub(super) frame_seconds: f64,
+    /// The size of the window, which a test may change between frames.
+    pub(super) screen: Rect,
     /// The app's layout library, so that saving a layout writes nowhere else.
     layout_library: tempfile::TempDir,
     /// The addresses the window's opener has been asked to open since the
@@ -346,6 +373,7 @@ impl Live {
             held_files: Vec::new(),
             frame_seconds: 0.1,
             time: 0.0,
+            screen: SCREEN,
             layout_library,
         };
         live.settle();
@@ -389,6 +417,7 @@ impl Live {
             held_files: Vec::new(),
             frame_seconds: 0.1,
             time: 0.0,
+            screen: SCREEN,
             layout_library: tempfile::tempdir().expect("a temporary layout library"),
         }
     }
@@ -426,7 +455,7 @@ impl Live {
         // Scrolling to a row is animated, so frames advance time.
         self.time += self.frame_seconds;
         let raw = egui::RawInput {
-            screen_rect: Some(SCREEN),
+            screen_rect: Some(self.screen),
             time: Some(self.time),
             events,
             hovered_files: self.held_files.clone(),
@@ -440,6 +469,7 @@ impl Live {
             paste_requests,
             menu: forced_menu,
             tab_popup: forced_popup,
+            screen,
             ..
         } = self;
         let mut queued = Vec::new();
@@ -500,7 +530,7 @@ impl Live {
             if let Some(name) = confirmed_layout_name {
                 gui.save_layout_to_library(&name, win);
             }
-            apply_after_panels(ui, gui, win, std::mem::take(&mut deferred), area);
+            apply_after_panels(ui, gui, win, std::mem::take(&mut deferred), area, *screen);
             gui.raise_keyboard_owner(ui.ctx(), win, menu, popup, drag.drawn);
         });
         *paste_requests += output
@@ -509,16 +539,24 @@ impl Live {
             .flat_map(|viewport| &viewport.commands)
             .filter(|command| matches!(command, egui::ViewportCommand::RequestPaste))
             .count();
-        let seen = seen_in(&mut output);
+        let next_frame_in = output
+            .viewport_output
+            .values()
+            .map(|viewport| viewport.repaint_delay)
+            .min()
+            .unwrap_or(Duration::MAX);
+        let seen = seen_in(&mut output, self.screen);
         output.drop_without_applying_deltas();
         Ran {
             queued,
             preset,
             consent,
             texts: seen.texts,
+            painted: seen.painted,
             opened: std::mem::take(&mut *self.opened.borrow_mut()),
             copied: seen.copied,
             cursor: seen.cursor,
+            next_frame_in,
         }
     }
 
@@ -669,18 +707,17 @@ fn draw_bars(
     (menu, popup, drag)
 }
 
-/// Every text a frame painted where it can be seen, and its middle.
-fn painted_texts(output: &mut egui::FullOutput) -> Vec<(String, Pos2)> {
+/// Every text a frame painted, on a screen of `screen`.
+fn painted_texts(output: &mut egui::FullOutput, screen: Rect) -> Vec<PaintedText> {
     std::mem::take(&mut output.shapes)
         .into_iter()
         .filter_map(|clipped| match clipped.shape {
-            egui::Shape::Text(text) => {
-                let middle = text.galley.rect.translate(text.pos.to_vec2()).center();
-                clipped
-                    .clip_rect
-                    .contains(middle)
-                    .then(|| (text.galley.text().to_owned(), middle))
-            }
+            egui::Shape::Text(text) => Some(PaintedText {
+                text: text.galley.text().to_owned(),
+                rect: text.galley.rect.translate(text.pos.to_vec2()),
+                clip: clipped.clip_rect.intersect(screen),
+                elided: text.galley.elided,
+            }),
             _ => None,
         })
         .collect()
@@ -694,6 +731,7 @@ fn apply_after_panels(
     win: &mut PerWindowState,
     deferred: Vec<KeyAction>,
     area: Rect,
+    screen: Rect,
 ) {
     for action in deferred {
         gui.apply_deferred_action(action, win, window_id());
@@ -704,21 +742,28 @@ fn apply_after_panels(
     if let Some(direction) = win.take_pending_focus_direction() {
         FreminalGui::focus_pane_in_direction(direction, area, win);
     }
-    draw_toasts(ui.ctx(), gui, win);
+    draw_toasts(ui.ctx(), gui, win, screen);
 }
 
 /// What a frame's output shows of it.
 struct Seen {
     texts: Vec<(String, Pos2)>,
+    painted: Vec<PaintedText>,
     copied: Vec<String>,
     cursor: egui::CursorIcon,
 }
 
-fn seen_in(output: &mut egui::FullOutput) -> Seen {
+fn seen_in(output: &mut egui::FullOutput, screen: Rect) -> Seen {
+    let painted = painted_texts(output, screen);
     Seen {
         copied: copied_texts(output),
         cursor: output.platform_output.cursor_icon,
-        texts: painted_texts(output),
+        texts: painted
+            .iter()
+            .filter(|text| text.clip.contains(text.rect.center()))
+            .map(|text| (text.text.clone(), text.rect.center()))
+            .collect(),
+        painted,
     }
 }
 
@@ -850,7 +895,8 @@ fn draw_panes(
 
 /// The history list of `pane`, and what was chosen from it.
 fn draw_history_list(ui: &egui::Ui, pane: &mut Pane, rect: Rect, input: ListInput) {
-    let seed = vec!["ls".to_owned()];
+    let mut seed = vec!["ls".to_owned()];
+    seed.extend(pane.history_seed.load().entries.iter().cloned());
     let (recent, texts) = (
         std::collections::VecDeque::new(),
         std::collections::HashMap::new(),
@@ -878,7 +924,7 @@ fn draw_history_list(ui: &egui::Ui, pane: &mut Pane, rect: Rect, input: ListInpu
 }
 
 /// The toast stack, as `App::update` draws it after the panes.
-fn draw_toasts(ctx: &egui::Context, gui: &FreminalGui, win: &mut PerWindowState) {
+fn draw_toasts(ctx: &egui::Context, gui: &FreminalGui, win: &mut PerWindowState, screen: Rect) {
     win.published.clear_chrome_toast_rects();
     let mut stack = gui.toasts.borrow_mut();
     if stack.is_empty() {
@@ -888,7 +934,7 @@ fn draw_toasts(ctx: &egui::Context, gui: &FreminalGui, win: &mut PerWindowState)
         render_state: &win.toast_render_state,
         font_manager: win.terminal_widget.font_manager_mut(),
     };
-    let outcome = stack.show(ctx, SCREEN, window_id(), |_| None, resources, 1.0);
+    let outcome = stack.show(ctx, screen, window_id(), |_| None, resources, 1.0);
     win.published.publish_chrome_toast_rects(outcome.rects);
 }
 

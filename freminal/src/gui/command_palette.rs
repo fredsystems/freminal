@@ -25,7 +25,7 @@ use super::chrome_paint::surface::ChromeShape;
 use super::panes::PaneId;
 use super::select_list::{
     Availability, FilterHighlight, ListItem, ListOutcome, ListState, ListWindow, Matching,
-    RowDrawing, RowKey, RowLimit, show_list_window,
+    RowDrawing, RowKey, RowLimit, label_within, show_list_window,
 };
 use super::window::PerWindowState;
 use super::window_overlay::{OverlayCover, WindowOverlay};
@@ -54,7 +54,7 @@ const NOT_LISTED: [KeyAction; 4] = [
 ];
 
 /// The actions the palette lists, in the order of [`KeyAction::ALL`].
-fn listed_actions() -> impl Iterator<Item = KeyAction> {
+pub(super) fn listed_actions() -> impl Iterator<Item = KeyAction> {
     KeyAction::ALL
         .iter()
         .copied()
@@ -85,10 +85,21 @@ impl ListItem for Row {
 }
 
 /// Draw what a row holds besides its label: the shortcut.
+///
+/// Where a narrow window has no room for both, the shortcut is the one cut
+/// short: the label is what tells one action from another.
 fn shortcut_of(ui: &mut egui::Ui, row: &Row) {
-    if let Some(shortcut) = &row.shortcut {
-        ui.label(shortcut);
-    }
+    let Some(shortcut) = &row.shortcut else {
+        return;
+    };
+    let label = egui::WidgetText::from(row.label()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    let room = ui.available_width() - label.size().x - ui.spacing().item_spacing.x;
+    label_within(ui, shortcut, room);
 }
 
 /// An open palette.

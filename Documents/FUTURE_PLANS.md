@@ -3141,6 +3141,22 @@ has. The check comes from the shared `pre-commit-checks` flake, so the first cho
 
 ---
 
+### B.154 — Other Windows With a Fixed Least Width
+
+**Severity: Low** | **Reference: Task 293, `293.C1`, 2027-01-01**
+
+Task 293 made the picker windows follow the terminal window's width. Other surfaces still ask for a least width whatever
+room there is: the welcome window (420 pt), the search bar (260 pt) and two of the Settings window's prompts (320 pt and
+280 pt). A window, or for the search bar a pane, narrower than that cuts them off. **This was read from the code, not
+measured.**
+
+**Where:** the `set_min_width` calls in `welcome.rs`, `search.rs` and `settings.rs`. **Approach:** measure each first;
+then cap it by the room there is, as `set_list_width` does. The search bar also feeds its rect to the damage model, so
+its change needs `freminal-damage-model`. **Verification:** tests like those in `picker_width_tests.rs`. **Trigger:** the
+next change to any of these surfaces, or a report. **Scope:** Small.
+
+---
+
 ## Category C — Remaining Master Plan Tasks
 
 These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are

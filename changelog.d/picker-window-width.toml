@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "ui"
+summary = "The command palette, layout picker, preset pickers and command history list fit a narrow window instead of being cut off at both sides."
+details = """
+They had a fixed width, so a window narrower than that showed only their middle. They now become as narrow as the
+window. Text wraps or ends in "…" where it no longer fits, and in the command palette a shortcut is shortened before
+the name of its action.
+
+A layout with a very long name and a description no longer makes the layout picker wider than it should be.
+"""

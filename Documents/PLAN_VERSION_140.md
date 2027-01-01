@@ -11745,6 +11745,104 @@ copied from. That is `294.C3`, to be fixed separately.
 
 ---
 
+## Task 293 — A Picker Window Fits Its Terminal
+
+**In v0.14.0** (2027-01-01). Before 262.3, which restyles the same files. The command palette, the layout picker and the
+two preset pickers were 560 pt wide inside their frame, and the command history list 720 pt, whatever the terminal
+window's width. egui centres a window that is too wide, so both of its sides were cut off: the start of every label and
+every shortcut. Nothing showed that anything was missing.
+
+### Task 293 measurement
+
+Each picker drawn without a window at every width from 140 to 800 pt in steps of 10, in both style profiles, with the
+bundled fonts. For the palette, every row was scrolled to. A figure is the widest window with the fault, so the picker is
+right from the next step up. "Cut" means sliced or ending in "…"; text that wraps is not cut. Where the profiles differ
+the figures are Modern / Retro.
+
+| Picker              | Wider than the window, before | First text cut, before | Wider, after | First text cut, after |
+| ------------------- | ----------------------------- | ---------------------- | ------------ | --------------------- |
+| Command palette     | 580 / 570                     | 550                    | never        | 290 / 340             |
+| Layout picker       | 580 / 570                     | 550                    | never        | none / 140            |
+| New Tab with Preset | 580 / 570                     | 550                    | never        | 200 / 220             |
+| Switch Preset       | 580 / 570                     | 550                    | never        | 200 / 260             |
+| Command history     | 730                           | 710                    | never        | none                  |
+
+- **The palette, in more detail.** Before, its key line was cut from 550 pt down, its labels from 540 and its shortcuts
+  from 540 / 530. After, the longest shortcuts shorten from 290 / 340, and the longest label, "Copy Command Output at
+  Cursor", from 230 / 250. The key line wraps at every width measured.
+- **The other figures depend on the content.** They are for a layout and a preset called `work` with short descriptions.
+  A longer name ends in "…" sooner.
+- **No picker was already correct.** All five had the fault.
+
+### Task 293 findings
+
+- **A long layout name widened its own list, in a window of any width.** egui's truncated label always draws its "…",
+  even with no room left. After a name that filled the row, the description's "…" went outside the list and pushed it
+  wider, by 8 to 17 pt at every width tried from 140 to 1200. The description is now left out when not even its "…" fits.
+- **A resize left the list off centre.** egui places a centred window by the size it had in the last frame, and asks for
+  no further frame. After a window went from 1200 to 300 pt, the list began 141 pt outside it until something else drew a
+  frame. The pickers now ask for one more frame when their size changes.
+- **The history list may still hang over the next pane.** It is centred on its own pane and may be wider than it. Nothing
+  is cut there, and its commands stay readable. It is now kept inside the window. Its doc comment claimed it stayed
+  inside the pane, which was never so.
+
+### Task 293 rulings
+
+- **`R293.1`** (task lead) When a palette row has no room for both, **the shortcut gives way, not the label**. The label is
+  what tells one action from another.
+- **`R293.2`** (task lead) The full widths stay as they were, 560 and 720 pt. Only a window without room for them makes a
+  picker narrower.
+- **`R293.3`** (task lead) The palette's choice is made in the palette, not in `item_row`, which Settings and the theme
+  editor also use.
+
+**Damage.** No trigger is added or changed. An open picker already makes the whole frame present, and the added frame is
+an ordinary egui repaint request, made only when the picker's size changed.
+
+### Task 293 subtasks
+
+- **293.1 — Measure, and write the tests.** **Done** (2027-01-01). Seven tests in `picker_width_tests.rs`. On the old code
+  five fail. The two that pass there pin what must not change: the full width in a wide window, and the palette driven
+  from the keyboard at 140, 200 and 400 pt.
+- **293.2 — Follow the window's width.** **Done** (2027-01-01): `set_list_width`, `label_within` and `redraw_if_resized`
+  in `select_list.rs`. Without the last, the resize test fails.
+- **293.3 — Branch review.**
+
+### Task 293 hands-on steps
+
+**No one has tried any of this by hand yet** (2027-01-01). "Before" is `main` at `e2a3ce27`. Use a floating window, so that
+it can be made narrow, with one pane and the menu bar on. Do steps 1 to 3 in both style profiles (Settings, UI).
+
+1. **Drag narrower with the palette open.** _Do:_ open the palette (Ctrl+Shift+P) in a wide window, then drag the window's
+   right edge slowly left until it is about a quarter of the screen. _Expect:_ the palette's left and right borders are
+   both visible the whole way, and "New Tab" can be read from its first letter. **Fails if** a border leaves the window, a
+   label loses its first letter, or the palette sits to one side when the drag stops. _Before:_ both borders vanish and
+   the labels lose their start.
+2. **Labels outlast shortcuts.** _Do:_ type `copy command` and keep narrowing. _Expect:_ the shortcut beside "Copy Command
+   Output at Cursor", if one is bound, ends in "…" or goes before the label shortens. **Fails if** the label ends in "…"
+   while its whole shortcut still shows.
+3. **Keyboard only, at the narrowest.** _Do:_ make the window as narrow as it goes. Without the mouse, open the palette,
+   type `new tab`, press Enter. Open it again, press Down twice and Up once, then Escape. _Expect:_ a new tab opens; the
+   highlight moves and stays in view; Escape closes the palette; the shell's prompt has received no letters. **Fails if**
+   any of these does not happen.
+4. **The other pickers.** _Do:_ in the same narrow window open, from the palette, Load Layout, New Tab with Preset, Switch
+   Preset and Show Command History. _Expect:_ each shows both borders, the start of every row, and all of its key line,
+   wrapped over several lines. The history list's "X" button is visible and closes it. **Fails if** any is cut without
+   a "…".
+5. **History in a side pane.** _Do:_ split a window of ordinary size side by side twice, focus the rightmost pane and open
+   the command history. Repeat in the leftmost. _Expect:_ the list may cover the next pane, but both of its borders are
+   inside the window. **Fails if** either is not.
+6. **Nothing changed when wide.** _Do:_ maximise the window and open the palette beside one from the old build. _Expect:_
+   the same width and the same rows. **Fails if** the new one is narrower.
+
+### Task 293 cleanup entries
+
+- **`293.C1` — other windows have a fixed least width too.** _Surface:_ reading for 293.1. _Impact:_ small; the welcome
+  window, the search bar and two Settings prompts may be cut off in a narrow window or pane. Not measured. _Scope:_ their
+  `set_min_width` calls. _Approach:_ measure, then cap as the pickers do. _Verification:_ tests like this task's.
+  _Status:_ not fixed here, since none is a picker; scheduled as `FUTURE_PLANS.md` B.154.
+
+---
+
 ## Settings tab consolidation — ideas, not a plan
 
 The maintainer raised that the Settings window has a lot of tabs. Recon confirms **14**

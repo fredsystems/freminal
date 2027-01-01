@@ -28,6 +28,7 @@
 //! with [`resolve_keys`], so they act on the list the user sees.
 
 use std::ffi::OsString;
+use std::ops::RangeInclusive;
 
 use egui::{Align2, Color32, Frame, Key};
 
@@ -472,6 +473,7 @@ pub(super) fn show_list_window<T: ListItem>(
     let mut outcome = ListOutcome::Idle;
 
     let layer = window.layer();
+    let before = area_size(ctx, layer.id);
     egui::Window::new(window.title)
         .id(layer.id)
         .order(layer.order)
@@ -479,13 +481,64 @@ pub(super) fn show_list_window<T: ListItem>(
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.set_min_width(360.0);
-            ui.set_max_width(560.0);
+            set_list_width(ui, &Frame::window(ui.style()), 360.0..=560.0);
             outcome =
                 show_list_content(ui, window, ListInput::Takes, state, items, empty_hint, row);
         });
+    redraw_if_resized(ctx, layer.id, before);
 
     outcome
+}
+
+/// Make `ui`, which is inside `frame`, as wide as `widths` allows, or only as
+/// wide as the terminal window has room for if that is less.
+///
+/// A list wider than the window would be cut off at both sides, with nothing
+/// to show that anything is missing.
+pub(super) fn set_list_width(ui: &mut egui::Ui, frame: &Frame, widths: RangeInclusive<f32>) {
+    let window = ui.ctx().content_rect().width();
+    let room = (window - frame.total_margin().sum().x).max(0.0);
+    ui.set_min_width(widths.start().min(room));
+    ui.set_max_width(widths.end().min(room));
+}
+
+/// Add `text` as a label at most `room` wide, cut with an ellipsis where it is
+/// longer, or nothing where not even the ellipsis fits.
+///
+/// A truncated [`egui::Label`] always draws the ellipsis, and so widens a list
+/// that has no room left for it.
+pub(super) fn label_within(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, room: f32) {
+    let galley = text.into().into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        room.max(0.0),
+        egui::TextStyle::Body,
+    );
+    if galley.size().x <= room {
+        ui.label(galley);
+    }
+}
+
+/// The size egui has for the area `id`, if it has been drawn.
+pub(super) fn area_size(ctx: &egui::Context, id: egui::Id) -> Option<egui::Vec2> {
+    ctx.memory(|memory| memory.area_rect(id))
+        .map(|rect| rect.size())
+}
+
+/// Ask for another frame if the area `id`, just drawn, is not the size it was
+/// `before`.
+///
+/// egui centres an area by the size it had in the last frame, and asks for no
+/// frame to put that right. A list that follows the window's width would be
+/// left off centre, and partly outside the window, once a resize ends.
+pub(super) fn redraw_if_resized(ctx: &egui::Context, id: egui::Id, before: Option<egui::Vec2>) {
+    let (Some(before), Some(after)) = (before, area_size(ctx, id)) else {
+        return;
+    };
+    // Rounding to pixels must not ask for frames for ever.
+    if (after - before).abs().max_elem() > ctx.pixels_per_point().recip() {
+        ctx.request_repaint();
+    }
 }
 
 /// Settle the focus of a surface's text field, `id`, before the field is added
