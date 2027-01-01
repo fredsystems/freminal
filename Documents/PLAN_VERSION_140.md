@@ -9718,16 +9718,18 @@ In order, one branch, no parallel work.
 pane, moving the pointer to another pane undid it everywhere, and coming back restored it.
 
 **The fault.** Each pane kept its own zoom, but a window has one font manager and draws every pane at one size. Each frame
-took that size from the focused pane. So a focus change between two panes of different zoom changed the font of the whole
-window: every pane was resized and reflowed, and every glyph atlas was rebuilt. With focus follows mouse on, moving the
-pointer was enough. The screen and `stty size` always agreed; no program was told a wrong size.
+took that size from the focused pane. So a focus change between two panes of different zoom resized and reflowed every pane
+of the tab, and rebuilt the glyph atlas of every pane in the window. With focus follows mouse on, moving the pointer was
+enough. The screen and `stty size` always agreed; no program was told a wrong size.
 
 **The worse half: the zoom was lost without a word.** A new pane starts unzoomed and takes the focus, so splitting a zoomed
 tab put the whole tab back to the configured size. Closing the pane that was zoomed did the same.
 
-**Not new in v0.14.0.** Task 40 (v0.3.0) stored the zoom in the pane's view state when a tab was one pane, and documented it
-as "each tab maintains its own zoom". Split panes (Task 58) and focus follows mouse (Task 110) made the difference visible.
-Nothing ever said what a split tab is drawn at, and no test asked.
+**Not new in v0.14.0, and not how it was first built.** Task 40 (v0.3.0) kept the zoom in the view state, which was then part of
+`Tab`: it really was one zoom per tab, as its comment said. Split panes (58.3, `6da0cb8a`) moved the view state into each
+pane, and the zoom went along unnoticed, with its comment unchanged. Focus follows mouse (Task 110) then made it show on
+pointer movement. That a tab is drawn at its active pane's size was written down and tested for hidden tabs only. No test
+asked what a focus change, a split or a closed pane does to the tab in view.
 
 ### Task 282 rulings
 
@@ -9758,7 +9760,8 @@ and on the new:
   hidden tab has been sized, since a hidden tab is sized at its own zoom beforehand.
 - **Recordings hold fewer events, on purpose.** Each resize a pane handles is recorded as `PaneResize`, so a focus change used
   to add one for every pane whose size changed, and then the program's redraw. Those are gone because the resizes are gone.
-  `FocusChange` is still recorded and the format is the same. **This is not a fault in the recorder.**
+  The focus move itself is still recorded, as a `WindowLayout`, and the format is the same. **This is not a fault in the
+  recorder.**
 - **Hidden-tab sizing is simpler.** It reads the tab's zoom. Before, it looked up the active pane, with a fallback for a tab
   without one.
 - **The zoom actions are unchanged:** the same three, bound through `BindingMap`, and Ctrl with the wheel. No configuration
@@ -9790,20 +9793,27 @@ Two existing tests changed because the model did, both in `hidden_sizing.rs`:
 
 **Clearing the atlases was not tested at all.** With `clear_atlas` made to do nothing, the whole `freminal` suite still passed:
 a check that seems to pass because nothing exercises the real path. A test now counts the clears through the atlas's layout
-epoch, for every pane of every tab, and fails without them.
+epoch, for every pane of every tab, and fails without them. Another does the same for a display scale change alone.
 
 **Known gap: when in the frame the font is synced.** It must happen before anything reads `cell_size()`, or the first frame
-after a zoom or a scale change is laid out with the old metrics. Deleting the call in `update()` does not compile, but moving
-it later does, and **no test would notice**: the headless window of the tests (`live_window.rs`) repeats the order of `update()`
+after a switch to a tab of another zoom, or after a scale change, is laid out with the old metrics. (A zoom action sets the
+font itself.) Deleting the call in `update()` does not compile, but moving it later does, and **no test would notice**: the headless window of the tests (`live_window.rs`) repeats the order of `update()`
 by hand, and does not sync the font. Whoever reorders the top of the frame must keep the call ahead of the metrics.
 
 ### Task 282 cleanup entries
 
 - **`282.C1` — One test stops a full run when the machine is busy.** _Found:_ the first full run of 282.1, at a load of 75 to
-  120: `a_prompt_over_a_focused_menu_entry_leaves_it_alone` passed the 120-second limit. _Cause:_ one test draws a new window for
-  each of 54 cases and takes 21.5 s alone, so it has little room when it gets a fraction of a core. It does not hang, and it
-  succeeded alone three times. _Impact:_ three lanes (Tasks 276, 282 and 284) each lost a full run to it within a few hours,
-  which is what one oversized test costs on a shared machine. **Already fixed by `262.C2`** (#797), which splits it into six.
+  120: `a_prompt_over_a_focused_menu_entry_leaves_it_alone` exceeded the 120-second limit. _Cause:_ one test draws a new window
+  for each of 54 cases and takes 21.5 s alone, so it has little room when it gets a fraction of a core. It does not hang, and
+  it succeeded alone three times. _Impact:_ three lanes (Tasks 276, 282 and 284) each lost a full run to it within a few hours,
+  which is what one oversized test costs on a shared machine. **Fixed by `262.C2`** (#797, not in this branch), which splits it
+  into six.
+- **`282.C2` — A new tab or a loaded layout starts at the wrong size from a zoomed tab.** _Found:_ the final review, by reading
+  `spawn_tab` (`tab_spawning.rs`) and `runtime_layout_spawn_size` (`layout_ops.rs`). Both use the cell size of the tab in view,
+  but what they open is not zoomed. _Impact:_ the new programs start at the zoomed tab's grid and are resized on the next
+  frames. Nothing is drawn wrong. Older than this task. _Fix and check:_ **`FUTURE_PLANS.md` B.148.** It is not done here
+  because the right grid for a new tab is not the same numbers at another cell size: it has to be worked out from the window's
+  area, which also corrects a new tab opened from a split one.
 
 ---
 

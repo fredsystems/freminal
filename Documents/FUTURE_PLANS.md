@@ -2308,6 +2308,24 @@ columns the blocks cover beside it. Every path that writes cells has to keep it 
 
 ---
 
+### B.148 — A New Tab or a Loaded Layout Starts at the Wrong Size From a Zoomed Tab
+
+**Severity: Low** | **Reference: Task 282, `282.C2`, 2026-12-31. From reading the code, not run**
+
+A tab has its own font zoom and a new one has none. `spawn_tab` (`freminal/src/gui/tab_spawning.rs`) and
+`runtime_layout_spawn_size` (`freminal/src/gui/layout_ops.rs`) still start the new programs at the grid and
+cell size of the tab in view. From a zoomed tab that is too few or too many columns, corrected by a resize on
+the next frames. `spawn_tab` also copies the grid of the focused pane, so a tab opened from a split one starts
+at one pane's size.
+
+**Approach, not ruled:** one function for both, which works the grid out from the window's published central
+area as `runtime_layout_spawn_size` does, with the cell size of the configured font size
+(`FreminalTerminalWidget::cell_size_at`). **Verification:** open a tab, and load a layout, from a zoomed tab and from a
+split one: the first grid is the one the next frame would send, and no resize follows.
+**Trigger:** the next change to how a new tab is sized. **Scope:** Small.
+
+---
+
 ### B.136 — The Framebuffer Height Is Worked Out in Two Places
 
 **Severity: Low** | **Reference: Task 96, `96.C4`, `R96.19`. From reading the code, not run**

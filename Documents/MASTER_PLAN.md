@@ -1160,7 +1160,7 @@ Update this section as tasks complete:
 | 278  | 2026-12-31 | 2026-12-31 | vergen removed; a fetch rebuilds nothing; B.145 refuted; PR #789 (`8c0e2852`)                             |
 | 279  | 2026-12-31 | 2026-12-31 | docs-only PRs skip the clippy hook, guarded; six deliberate breaks fail; PR #790 (`c54dff96`)             |
 | 262  | 2026-12-31 |            | 262.1 (Settings chrome font, R261.9, R79.4) ahead of the rest, which waits on rulings; Q262.1, C1         |
-| 282  | 2026-12-31 |            | one zoom per tab; a focus change resizes nothing, a split keeps the zoom; R282.1, C1 (fixed by 262.C2)    |
+| 282  | 2026-12-31 |            | one zoom per tab; a focus change resizes nothing, a split keeps the zoom; R282.1, C1 (262.C2), C2 (B.148) |
 | 284  | 2026-12-31 |            | two faults: top and left edges never damaged; a resize misplaced; R284.1-R284.4                           |
 
 ---
@@ -1173,7 +1173,7 @@ Update this section as tasks complete:
 - `Documents/FREC_FORMAT.md` — FREC v2 recording format reference
 - `Documents/LAYOUT_FORMAT.md` — Saved layout TOML format reference
 - `Documents/DECOUPLING_FRAMEWORK.md` — decision record for the egui main-window rewrite question (reopened, leaning against); not a plan document and not tracked in this file
-- `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (activated 2026-12-26; Tasks 78–83, 96, 258–265)
+- `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (activated 2026-12-26; its tasks are in the Version Roadmap table)
 - `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stub, Task 86)
 - `Documents/PLAN_VERSION_160.md` — v0.16.0 "Reach & Credibility" (stubs, Tasks 18, 88, 89, 91, 93)
 - `Documents/PLAN_VERSION_170.md` — v0.17.0 "Status Bar" (stub, Task 85)
