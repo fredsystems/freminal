@@ -3144,7 +3144,7 @@ has. The check comes from the shared `pre-commit-checks` flake, so the first cho
 ### B.154 — Other Windows With a Fixed Least Width
 ### B.154 — Windows That Do Not Fit a Very Small Terminal Window
 
-**Severity: Low** | **Reference: Task 293, `293.C1` and `293.C3`, 2027-01-01**
+**Severity: Low** | **Reference: Task 293, `293.C1` and `293.C3` to `293.C5`, 2027-01-01**
 
 Task 293 made the picker windows follow the terminal window's width. Other surfaces still ask for a least width whatever
 room there is: the welcome window (420 pt), the search bar (260 pt) and two of the Settings window's prompts (320 pt and
@@ -3153,6 +3153,10 @@ measured.**
 
 The pickers themselves are still cut at the top and bottom by a short window, since their rows take up to 360 pt
 whatever its height. In a window 140 pt wide and 300 tall, Switch Preset hangs 21 pt over each end (measured).
+
+Two smaller faults of the pickers, both measured: at a fractional scale the right border can be up to 1.67 pt outside the
+window, and while a window is made wider the right end of a centred picker is blank for one frame. `293.C4` and `293.C5`
+in `PLAN_VERSION_140.md` say why, and how each could be fixed.
 
 **Where:** the `set_min_width` calls in `welcome.rs`, `search.rs` and `settings.rs`, and `max_height` in `show_rows`. **Approach:** measure each first;
 then cap it by the room there is, as `set_list_width` does. The search bar also feeds its rect to the damage model, so

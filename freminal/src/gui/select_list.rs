@@ -1435,4 +1435,38 @@ mod tests {
             assert!(seen.find("row-59").is_some(), "{drawing:?}");
         }
     }
+
+    /// Rounding can change a size back and forth by half a point for ever, so
+    /// a change that small must not ask for a frame.
+    #[test]
+    fn only_a_change_of_size_beyond_rounding_asks_for_another_frame() {
+        let id = egui::Id::unique("resized area");
+        let size = egui::vec2(100.0, 50.0);
+        for scale in [1.0, 2.6, 4.0] {
+            let asks = |change: egui::Vec2| {
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(scale);
+                let mut asked = false;
+                // Enough for the area to have faded in, which asks for frames.
+                for _ in 0..30 {
+                    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        egui::Area::new(id).show(ui.ctx(), |ui| ui.allocate_space(size));
+                        let drawn = area_size(ui.ctx(), id).expect("the area is drawn");
+                        redraw_if_resized(ui.ctx(), id, Some(drawn + change));
+                    });
+                    asked = output
+                        .viewport_output
+                        .values()
+                        .any(|viewport| viewport.repaint_delay.is_zero());
+                    output.drop_without_applying_deltas();
+                }
+                asked
+            };
+            assert!(!asks(egui::Vec2::ZERO), "at rest at {scale}");
+            assert!(!asks(egui::vec2(0.6, 0.0)), "wider by rounding at {scale}");
+            assert!(!asks(egui::vec2(0.0, -0.6)), "lower by rounding at {scale}");
+            assert!(asks(egui::vec2(2.0, 0.0)), "wider at {scale}");
+            assert!(asks(egui::vec2(0.0, -2.0)), "lower at {scale}");
+        }
+    }
 }

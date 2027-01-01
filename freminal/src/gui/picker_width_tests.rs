@@ -142,10 +142,9 @@ fn texts_of<'a>(picker: Picker, live: &Live, shown: &'a Ran) -> Vec<&'a PaintedT
         .collect()
 }
 
-/// Fail unless the picker is inside the window and every text in it is whole
-/// or ends in an ellipsis.
+/// Fail unless the picker is inside the window.
 #[track_caller]
-fn assert_fits(picker: Picker, live: &Live, shown: &Ran, case: &str) {
+fn assert_inside(picker: Picker, live: &Live, shown: &Ran, case: &str) {
     let rect = picker.rect(live);
     let screen = live.screen.x_range().expand(0.5);
     assert!(
@@ -160,10 +159,19 @@ fn assert_fits(picker: Picker, live: &Live, shown: &Ran, case: &str) {
     });
     let frame = frame.unwrap_or_else(|| panic!("{case}: {picker:?} has no frame"));
     assert!(
-        screen.expand(0.5).contains(frame.left()) && screen.expand(0.5).contains(frame.right()),
+        screen.contains(frame.left()) && screen.contains(frame.right()),
         "{case}: {picker:?} is painted at {frame:?}"
     );
-    for text in texts_of(picker, live, shown) {
+}
+
+/// Fail unless the picker is inside the window and every text in it is whole
+/// or ends in an ellipsis.
+#[track_caller]
+fn assert_fits(picker: Picker, live: &Live, shown: &Ran, case: &str) {
+    assert_inside(picker, live, shown, case);
+    let texts = texts_of(picker, live, shown);
+    assert!(!texts.is_empty(), "{case}: {picker:?} says nothing");
+    for text in texts {
         let seen = text.clip.x_range().expand(0.5);
         assert!(
             seen.contains(text.rect.left()) && seen.contains(text.rect.right()),
@@ -369,14 +377,19 @@ fn an_action_whose_label_is_cut_short_can_still_be_chosen() {
 }
 
 #[test]
-fn a_picker_stays_inside_a_window_while_it_is_made_narrower() {
+fn a_picker_stays_inside_a_window_while_it_is_resized() {
     for picker in Picker::ALL {
         for profile in PROFILES {
             let mut live = opened(picker, profile, 800.0);
-            for step in (14_u16..80).rev() {
+            for step in (14_u16..80).rev().chain(14..80) {
                 resize(&mut live, f32::from(step) * 10.0);
                 let shown = live.frame(Vec::new());
-                assert_fits(picker, &live, &shown, &format!("{profile:?} drag"));
+                let case = format!("{profile:?} at step {step}");
+                assert_inside(picker, &live, &shown, &case);
+                // egui cuts a window's content to the size it had a frame ago,
+                // so the strip a wider window gains is filled a frame later.
+                let shown = live.frame(Vec::new());
+                assert_fits(picker, &live, &shown, &case);
             }
         }
     }
