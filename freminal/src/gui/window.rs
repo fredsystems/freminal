@@ -865,6 +865,10 @@ pub(super) struct PerWindowState {
     /// frame. See [`super::pane_title_bar`].
     pub(super) pane_title_bars: super::pane_title_bar::PaneTitleBars,
 
+    /// The colour painted around each pane's text, and where it changed this
+    /// frame. See [`super::pane_surround`].
+    pub(super) pane_surrounds: super::pane_surround::PaneSurrounds,
+
     /// What the window-command drain read from egui in this window's last
     /// frame; `None` before the first frame.
     ///
