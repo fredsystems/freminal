@@ -3008,7 +3008,7 @@ which was more than `82.C5` found, and what a configured shortcut does now.
 
 ---
 
-### B.148 — Clearing a Blank Screen Writes Every Cell Again
+### B.149 — Clearing a Blank Screen Writes Every Cell Again
 
 **Severity: Low** | **Reference: Task 82, `82.C10`, 2026-12-31**
 

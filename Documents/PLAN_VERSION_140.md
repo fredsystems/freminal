@@ -4198,7 +4198,7 @@ cargo xtask check-docs
   asking for the alternate screen 8,000 times. R31 was a claim in 82.C9 that was too wide, now corrected there.
 - **Fix:** of every kind of output the target can send, the costly ones are erasing the display and `?1049h`, with a
   background colour set (the slowest took 40.6 s). Each counts one byte more for every 100 cells of the grid. Of about
-  1,200 inputs built to be slow, none takes over 2 s. The emulator's own cost is `FUTURE_PLANS.md` B.148.
+  1,200 inputs built to be slow, none takes over 2 s. The emulator's own cost is `FUTURE_PLANS.md` B.149.
 - **No fourth review:** the change is to the fuzz target's input format only. The task lead read it.
 
 #### 82.6 — Fuzz target
