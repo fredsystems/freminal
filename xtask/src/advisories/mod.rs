@@ -7,11 +7,13 @@
 //! advisories on GitHub.
 //!
 //! The version files are the only list of what a release fixes. While a release
-//! is being prepared, `check` compares them with the published advisories.
-//! [`api`] reads the advisories, [`rules`] decides what is wrong and [`range`]
-//! reads a vulnerable version range.
+//! is being prepared, `check` compares them with the published advisories;
+//! [`mod@apply`] writes the released version to those it fixes. [`api`] talks
+//! to GitHub, [`rules`] decides what is wrong and [`range`] reads a vulnerable
+//! version range.
 
 mod api;
+mod apply;
 mod range;
 mod rules;
 
@@ -25,7 +27,10 @@ use color_eyre::{
 use semver::{BuildMetadata, Prerelease, Version};
 
 use self::api::{AdvisoryApi, GhApi};
-use crate::{changelog::load_data, site_data::workspace_version};
+use crate::{
+    changelog::{load_data, schema::ReleasedVersion},
+    site_data::workspace_version,
+};
 
 /// What `cargo xtask advisories` can do.
 #[derive(Clone, Debug, Subcommand)]
@@ -39,16 +44,32 @@ pub enum AdvisoriesAction {
     /// ahead of that file it makes no request and says so; when it is behind,
     /// that is an error. Nothing is changed.
     Check,
+
+    /// Set the patched version on the advisories a release fixes
+    ///
+    /// VERSION is the newest file in `changelog/` and the workspace version
+    /// without its pre-release part. For each published advisory that file
+    /// names, sets the `patched_versions` of its freminal vulnerability to
+    /// VERSION with `gh`, then reads it back and fails if anything else
+    /// changed. Nothing is written when one of those advisories has a problem.
+    /// Other problems `check` would report fail the command after the writes.
+    Apply {
+        /// The released version, `0.14.0` or `v0.14.0`
+        #[arg(value_name = "VERSION")]
+        version: String,
+    },
 }
 
 /// Run one advisories action.
 pub fn run(action: &AdvisoriesAction) -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or_else(|| eyre!("could not determine workspace root"))?;
     match action {
-        AdvisoriesAction::Check => {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .ok_or_else(|| eyre!("could not determine workspace root"))?;
-            report(&check(root, &GhApi::new())?)
+        AdvisoriesAction::Check => report(&check(root, &GhApi::new())?),
+        AdvisoriesAction::Apply { version } => {
+            apply::apply(root, &GhApi::new(), version)?.log();
+            Ok(())
         }
     }
 }
@@ -90,9 +111,17 @@ enum Outcome {
     },
 }
 
-/// Check the repository at `root`, reading the advisories from `api` only when
-/// a release is being prepared.
-fn check(root: &Path, api: &dyn AdvisoryApi) -> Result<Outcome> {
+/// What the repository says about its releases.
+struct Tree {
+    /// Every version file.
+    files: Vec<ReleasedVersion>,
+    /// The version of the newest of them.
+    newest: Version,
+    /// The workspace version.
+    workspace: Version,
+}
+
+fn read_tree(root: &Path) -> Result<Tree> {
     let files = load_data(root)?.versions;
     let mut newest: Option<Version> = None;
     for file in &files {
@@ -106,6 +135,21 @@ fn check(root: &Path, api: &dyn AdvisoryApi) -> Result<Outcome> {
     let text = workspace_version(root)?;
     let workspace = Version::parse(&text)
         .wrap_err_with(|| format!("the workspace version {text:?} is not valid SemVer"))?;
+    Ok(Tree {
+        files,
+        newest,
+        workspace,
+    })
+}
+
+/// Check the repository at `root`, reading the advisories from `api` only when
+/// a release is being prepared.
+fn check(root: &Path, api: &dyn AdvisoryApi) -> Result<Outcome> {
+    let Tree {
+        files,
+        newest,
+        workspace,
+    } = read_tree(root)?;
 
     match standing(&workspace, &newest) {
         Standing::Ahead => Ok(Outcome::NotChecked { workspace, newest }),
@@ -116,7 +160,7 @@ fn check(root: &Path, api: &dyn AdvisoryApi) -> Result<Outcome> {
         Standing::AtNewestRelease => {
             let published = api.published()?;
             Ok(Outcome::Checked {
-                problems: rules::problems(&files, &published, &newest),
+                problems: rules::problems(&files, &published, &newest).into_all(),
                 advisories: published.len(),
                 version: newest,
             })
@@ -163,6 +207,19 @@ mod tests {
 
     use super::*;
 
+    /// The two methods a check never calls.
+    macro_rules! read_only {
+        () => {
+            fn advisory(&self, id: &str) -> Result<Value> {
+                panic!("a check reads no single advisory: {id}");
+            }
+
+            fn set_vulnerabilities(&self, id: &str, _: &[Value]) -> Result<()> {
+                panic!("a check writes nothing: {id}");
+            }
+        };
+    }
+
     /// An API that returns a fixed list.
     struct Listed(Vec<Value>);
 
@@ -170,6 +227,8 @@ mod tests {
         fn published(&self) -> Result<Vec<Value>> {
             Ok(self.0.clone())
         }
+
+        read_only!();
     }
 
     /// An API that must not be asked.
@@ -179,6 +238,8 @@ mod tests {
         fn published(&self) -> Result<Vec<Value>> {
             panic!("no request may be made");
         }
+
+        read_only!();
     }
 
     struct Failing;
@@ -187,6 +248,8 @@ mod tests {
         fn published(&self) -> Result<Vec<Value>> {
             bail!("HTTP 502")
         }
+
+        read_only!();
     }
 
     /// A repository at `workspace` with a version file for each of `versions`.

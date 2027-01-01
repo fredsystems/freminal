@@ -45,13 +45,59 @@ fn vulnerabilities(advisory: &Value) -> &[Value] {
         .map_or(&[], Vec::as_slice)
 }
 
+/// What is wrong, split by whether it is about an advisory that the version
+/// being released names. Only those say that writing its patched version would
+/// be wrong.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Problems {
+    /// Problems with an id the version being released names.
+    pub blocking: Vec<String>,
+    /// Every other problem.
+    pub other: Vec<String>,
+}
+
+impl Problems {
+    /// Every problem, the blocking ones first.
+    #[must_use]
+    pub fn into_all(self) -> Vec<String> {
+        let mut all = self.blocking;
+        all.extend(self.other);
+        all
+    }
+}
+
+/// The index, among the vulnerabilities of `advisory`, of the only one for
+/// freminal; otherwise how many there are.
+///
+/// # Errors
+///
+/// Returns the count when it is not one.
+pub fn our_vulnerability(advisory: &Value) -> Result<usize, usize> {
+    let ours: Vec<usize> = vulnerabilities(advisory)
+        .iter()
+        .enumerate()
+        .filter(|(_, vulnerability)| {
+            vulnerability
+                .pointer("/package/name")
+                .and_then(Value::as_str)
+                == Some(PACKAGE)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    match ours.as_slice() {
+        [index] => Ok(*index),
+        _ => Err(ours.len()),
+    }
+}
+
 /// Every problem between `files` and the `published` advisories, each naming
 /// its advisory. `newest` is the version being released: the file in `files`
 /// with that version is the one it names, and every other file is an earlier
 /// release.
 #[must_use]
-pub fn problems(files: &[ReleasedVersion], published: &[Value], newest: &Version) -> Vec<String> {
+pub fn problems(files: &[ReleasedVersion], published: &[Value], newest: &Version) -> Problems {
     let mut problems = Vec::new();
+    let mut blocking = Vec::new();
 
     let mut by_id: BTreeMap<&str, &Value> = BTreeMap::new();
     for advisory in published {
@@ -99,8 +145,8 @@ pub fn problems(files: &[ReleasedVersion], published: &[Value], newest: &Version
 
     for id in &named_now {
         match by_id.get(id) {
-            Some(advisory) => problems.extend(fixed_now_problems(id, advisory, newest)),
-            None => problems.push(format!(
+            Some(advisory) => blocking.extend(fixed_now_problems(id, advisory, newest)),
+            None => blocking.push(format!(
                 "{id} is named by v{newest} but is not a published advisory"
             )),
         }
@@ -127,42 +173,45 @@ pub fn problems(files: &[ReleasedVersion], published: &[Value], newest: &Version
     }
 
     for id in &unfixed {
+        let found_in = if named_now.contains(id) {
+            &mut blocking
+        } else {
+            &mut problems
+        };
         match by_id.get(id) {
             Some(advisory) => {
                 if vulnerabilities(advisory)
                     .iter()
                     .any(|vulnerability| patched(vulnerability) != Patched::Empty)
                 {
-                    problems.push(format!(
+                    found_in.push(format!(
                         "{id} is listed as unfixed by v{newest} but has a patched version"
                     ));
                 }
             }
-            None => problems.push(format!(
+            None => found_in.push(format!(
                 "{id} is listed as unfixed by v{newest} but is not a published advisory"
             )),
         }
     }
 
-    problems
+    Problems {
+        blocking,
+        other: problems,
+    }
 }
 
 /// The problems of an advisory that `version` says it fixes.
-fn fixed_now_problems(id: &str, advisory: &Value, version: &Version) -> Vec<String> {
-    let ours: Vec<&Value> = vulnerabilities(advisory)
-        .iter()
-        .filter(|vulnerability| {
-            vulnerability
-                .pointer("/package/name")
-                .and_then(Value::as_str)
-                == Some(PACKAGE)
-        })
-        .collect();
-    let [vulnerability] = ours.as_slice() else {
-        return vec![format!(
-            "{id} must have exactly one vulnerability for the package `{PACKAGE}`, found {}",
-            ours.len()
-        )];
+#[must_use]
+pub fn fixed_now_problems(id: &str, advisory: &Value, version: &Version) -> Vec<String> {
+    let vulnerability = match our_vulnerability(advisory) {
+        Ok(index) => &vulnerabilities(advisory)[index],
+        Err(found) => {
+            return vec![format!(
+                "{id} must have exactly one vulnerability for the package `{PACKAGE}`, \
+                 found {found}"
+            )];
+        }
     };
 
     let mut problems = Vec::new();
@@ -258,7 +307,7 @@ mod tests {
     }
 
     fn check(files: &[ReleasedVersion], published: &[Value]) -> Vec<String> {
-        problems(files, published, &Version::new(0, 14, 0))
+        problems(files, published, &Version::new(0, 14, 0)).into_all()
     }
 
     fn assert_none(problems: &[String]) {
@@ -413,6 +462,36 @@ mod tests {
             "has a patched version",
         );
         assert_one(&check(&files, &[]), ONE, "not a published advisory");
+    }
+
+    #[test]
+    fn only_problems_with_an_id_this_release_names_are_blocking() {
+        let files = [
+            file("0.14.0", &[ONE], &["GHSA-4444-4444-4444"]),
+            file("0.13.4", &[TWO], &[]),
+        ];
+        let found = problems(
+            &files,
+            &[
+                advisory(ONE, ">= 0.1.1", &Value::Null),
+                advisory(TWO, RANGE, &Value::Null),
+                advisory("GHSA-5555-5555-5555", RANGE, &Value::Null),
+            ],
+            &Version::new(0, 14, 0),
+        );
+        assert_one(&found.blocking, ONE, "open-ended");
+        assert_eq!(found.other.len(), 3, "{:?}", found.other);
+        assert!(found.other.iter().all(|problem| !problem.contains(ONE)));
+
+        let absent = problems(&files[..1], &[], &Version::new(0, 14, 0));
+        assert_one(&absent.blocking, ONE, "not a published advisory");
+        assert_one(&absent.other, "GHSA-4444-4444-4444", "listed as unfixed");
+
+        let both = [file("0.14.0", &[ONE], &[ONE])];
+        let patched = [advisory(ONE, RANGE, &json!("0.14.0"))];
+        let found = problems(&both, &patched, &Version::new(0, 14, 0));
+        assert_one(&found.blocking, ONE, "listed as unfixed");
+        assert_none(&found.other);
     }
 
     #[test]

@@ -10040,14 +10040,17 @@ created by the maintainer; until then nothing here exists.
   yet. When the workspace is ahead it makes no request and says that it checked nothing and why; when
   it is behind, that is an error. It runs as a step of `ci.yml`'s `build-and-check` job, which
   `ci-success` needs.
-- **285.3 — `cargo xtask advisories apply <VERSION>`.** Runs every rule of 285.2 before the first
+- **285.3 — `cargo xtask advisories apply <VERSION>`.** Done (2026-12-31), against fakes and a stub
+  `gh`; never run against GitHub. Runs every rule of 285.2 before the first
   write. A problem with an id this version names stops everything, with nothing written. Any other
   problem (an advisory published since the release was prepared, say) does not hold back the patched
   versions, because the tagged tree can no longer be changed to answer it: the writes are made and the
   command then fails, naming it. Per id: skip when the patched version is already this one; otherwise
   send the whole `vulnerabilities` array as it was read, with that one field changed, read the advisory
   back and compare every other field except `updated_at`. Any difference fails, names the field and
-  stops before the next id.
+  stops before the next id. It also prints the advisory as it was before the write, and says that a
+  re-run will not find the damage: the patched version is then already right, so a re-run skips that
+  id and ends green. A person has to restore the field.
 - **285.4 — The Deploy job.** Its own job after `release`, only for `v*` tags, in the
   `security-advisories` environment, with `permissions: contents: read` and without
   `continue-on-error`, so a failure turns the run red and the job can be re-run alone once its cause is
@@ -10056,10 +10059,16 @@ created by the maintainer; until then nothing here exists.
   only:** the stub proves the logic, not the credential. It has never authenticated, and its first real
   run is the first release after the App exists; this entry stays marked "not exercised live" until
   then.
-- **285.5 — Tests against a stub `gh`:** same value, different value, missing id, unpublished, 403, 422,
-  a failure between two writes and the re-run after it, and a response that drops a credit or a CWE.
-  The plan records what the stub cannot prove: that the real token is accepted, that GitHub keeps the
-  other fields, and what it does on a repeated write.
+- **285.5 — Tests against a stub `gh`.** Done (2026-12-31), with 285.3: same value, different value,
+  missing id, closed since the list was read, 403, 404, 422, a write refused between two others and the
+  re-run after it, a lost read-back, a response that drops a credit, a CWE or a field, and a whole run
+  through `gh`'s command line twice, the second writing nothing. What the stub cannot prove:
+  - that the real token is accepted;
+  - that GitHub takes the `vulnerabilities` array exactly as it returns it (an unknown key or a null
+    could be refused with 422, which writes nothing);
+  - that GitHub leaves every other field alone. If it recomputes one, `apply` reports damage and stops
+    after that one advisory;
+  - what it does on a repeated write. `apply` never sends one.
 - **285.6 — The skills:** `freminal-release` (the step, and what a failure means) and
   `freminal-changelog` (`no_advisory`, `unfixed_advisories`).
 

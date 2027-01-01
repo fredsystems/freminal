@@ -438,7 +438,7 @@ enum Command {
     ///
     /// The version files say which advisories each release fixes, in the
     /// `advisories` of an entry, and which published ones it does not, in
-    /// `unfixed_advisories`. Nothing on GitHub is changed.
+    /// `unfixed_advisories`. Only `apply` changes anything on GitHub.
     Advisories {
         /// What to do with the advisories.
         #[command(subcommand)]

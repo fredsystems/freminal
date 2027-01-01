@@ -8,11 +8,18 @@
 use std::ffi::OsString;
 
 use color_eyre::{
-    eyre::{bail, Context},
+    eyre::{bail, eyre, Context},
     Result,
 };
 use duct::cmd;
-use serde_json::Value;
+use regex::Regex;
+use serde_json::{json, Value};
+
+use crate::changelog::schema::ADVISORY_PATTERN;
+
+/// The repository's advisories; one advisory is at this path followed by `/`
+/// and its id.
+const ADVISORIES_ENDPOINT: &str = "repos/fredsystems/freminal/security-advisories";
 
 /// The list of published advisories. Reading it needs no permission.
 const PUBLISHED_ENDPOINT: &str =
@@ -26,6 +33,21 @@ pub trait AdvisoryApi {
     ///
     /// Returns an error when the list cannot be read in full.
     fn published(&self) -> Result<Vec<Value>>;
+
+    /// The advisory `id`, read on its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, naming `id`, when it cannot be read.
+    fn advisory(&self, id: &str) -> Result<Value>;
+
+    /// Replace the whole `vulnerabilities` array of the advisory `id`, and
+    /// nothing else of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, naming `id`, when the write is not accepted.
+    fn set_vulnerabilities(&self, id: &str, vulnerabilities: &[Value]) -> Result<()>;
 }
 
 /// [`AdvisoryApi`] through `gh api`.
@@ -46,18 +68,27 @@ impl GhApi {
             leading_args: Vec::new(),
         }
     }
-}
 
-impl AdvisoryApi for GhApi {
-    fn published(&self) -> Result<Vec<Value>> {
-        // `--slurp` wraps the pages in one array; without it `--paginate`
-        // prints one array after another, which is not a JSON document.
-        let args = self.leading_args.iter().cloned().chain(
-            ["api", "--paginate", "--slurp", PUBLISHED_ENDPOINT]
-                .into_iter()
-                .map(OsString::from),
-        );
+    /// Run the stub `script` with `bash` in place of `gh`.
+    #[cfg(all(test, unix))]
+    #[must_use]
+    pub fn stubbed(script: &std::path::Path) -> Self {
+        Self {
+            program: OsString::from("bash"),
+            leading_args: vec![script.as_os_str().to_owned()],
+        }
+    }
+
+    /// Run `gh` with `args`, giving it `input` on stdin, and return what it
+    /// printed. A non-zero exit is an error holding what it wrote to stderr.
+    fn gh(&self, args: &[&str], input: Vec<u8>) -> Result<Vec<u8>> {
+        let args = self
+            .leading_args
+            .iter()
+            .cloned()
+            .chain(args.iter().map(OsString::from));
         let output = cmd(&self.program, args)
+            .stdin_bytes(input)
             .stdout_capture()
             .stderr_capture()
             .unchecked()
@@ -70,7 +101,52 @@ impl AdvisoryApi for GhApi {
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
-        flatten_pages(&output.stdout)
+        Ok(output.stdout)
+    }
+}
+
+/// The API path of the advisory `id`. Anything that is not an advisory id is
+/// refused, so that no other text becomes part of a path.
+fn endpoint(id: &str) -> Result<String> {
+    let pattern = Regex::new(ADVISORY_PATTERN).wrap_err("the advisory pattern does not compile")?;
+    if !pattern.is_match(id) {
+        bail!("{id:?} is not a GHSA id");
+    }
+    Ok(format!("{ADVISORIES_ENDPOINT}/{id}"))
+}
+
+impl AdvisoryApi for GhApi {
+    fn published(&self) -> Result<Vec<Value>> {
+        // `--slurp` wraps the pages in one array; without it `--paginate`
+        // prints one array after another, which is not a JSON document.
+        let args = ["api", "--paginate", "--slurp", PUBLISHED_ENDPOINT];
+        flatten_pages(&self.gh(&args, Vec::new())?)
+    }
+
+    fn advisory(&self, id: &str) -> Result<Value> {
+        let read = || -> Result<Value> {
+            let printed = self.gh(&["api", &endpoint(id)?], Vec::new())?;
+            let advisory: Value =
+                serde_json::from_slice(&printed).wrap_err("`gh api` did not print JSON")?;
+            if !advisory.is_object() {
+                bail!("`gh api` did not print an object");
+            }
+            Ok(advisory)
+        };
+        // One message: the caller shows only the outermost one.
+        read().map_err(|error| eyre!("failed to read advisory {id}: {error:#}"))
+    }
+
+    fn set_vulnerabilities(&self, id: &str, vulnerabilities: &[Value]) -> Result<()> {
+        let write = || -> Result<()> {
+            let endpoint = endpoint(id)?;
+            let body = serde_json::to_vec(&json!({ "vulnerabilities": vulnerabilities }))
+                .wrap_err("failed to encode the request")?;
+            let args = ["api", "--method", "PATCH", &endpoint, "--input", "-"];
+            self.gh(&args, body)?;
+            Ok(())
+        };
+        write().map_err(|error| eyre!("failed to update advisory {id}: {error:#}"))
     }
 }
 
@@ -134,15 +210,82 @@ mod tests {
 
         use super::*;
 
+        const ID: &str = "GHSA-2222-2222-2222";
+
         fn stub(body: &str) -> (tempfile::TempDir, GhApi) {
             let dir = freminal_common::test_temp::tempdir().unwrap();
             let script = dir.path().join("gh");
             fs::write(&script, format!("#!/usr/bin/env bash\n{body}\n")).unwrap();
-            let api = GhApi {
-                program: OsString::from("bash"),
-                leading_args: vec![script.into_os_string()],
-            };
+            let api = GhApi::stubbed(&script);
             (dir, api)
+        }
+
+        /// A stub that records its arguments and stdin beside itself.
+        const RECORD: &str = "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n\
+                              cat > \"$(dirname \"$0\")/stdin\"";
+
+        #[test]
+        fn one_advisory_is_read_at_its_own_path() {
+            let (dir, api) = stub(&format!("{RECORD}\necho '{{\"ghsa_id\":\"{ID}\"}}'"));
+            assert_eq!(api.advisory(ID).unwrap(), json!({ "ghsa_id": ID }));
+            assert_eq!(
+                fs::read_to_string(dir.path().join("args")).unwrap(),
+                format!("api\n{ADVISORIES_ENDPOINT}/{ID}\n")
+            );
+            let (_dir, api) = stub("echo '[]'");
+            let error = api.advisory(ID).unwrap_err().to_string();
+            assert!(
+                error.contains(ID) && error.contains("not print an object"),
+                "{error}"
+            );
+        }
+
+        #[test]
+        fn a_write_is_a_patch_holding_only_the_vulnerabilities() {
+            let (dir, api) = stub(RECORD);
+            api.set_vulnerabilities(ID, &[json!({ "patched_versions": "1.0.0" })])
+                .unwrap();
+            assert_eq!(
+                fs::read_to_string(dir.path().join("args")).unwrap(),
+                format!("api\n--method\nPATCH\n{ADVISORIES_ENDPOINT}/{ID}\n--input\n-\n")
+            );
+            assert_eq!(
+                fs::read_to_string(dir.path().join("stdin")).unwrap(),
+                "{\"vulnerabilities\":[{\"patched_versions\":\"1.0.0\"}]}"
+            );
+        }
+
+        #[test]
+        fn a_refused_request_names_the_advisory_and_what_gh_said() {
+            for said in [
+                "gh: Resource not accessible by integration (HTTP 403)",
+                "gh: Not Found (HTTP 404)",
+                "gh: Validation Failed (HTTP 422)",
+            ] {
+                let (_dir, api) = stub(&format!("echo '{said}' >&2\nexit 1"));
+                for error in [
+                    api.advisory(ID).unwrap_err(),
+                    api.set_vulnerabilities(ID, &[]).unwrap_err(),
+                ] {
+                    let error = error.to_string();
+                    assert!(error.contains(ID) && error.contains(said), "{error}");
+                }
+            }
+        }
+
+        #[test]
+        fn text_that_is_not_an_id_never_reaches_gh() {
+            let (dir, api) = stub(RECORD);
+            for bad in [
+                "",
+                "..",
+                "GHSA-2222-2222-2222/../x",
+                "GHSA-2222-2222-2222\n",
+            ] {
+                assert!(api.advisory(bad).is_err(), "{bad:?}");
+                assert!(api.set_vulnerabilities(bad, &[]).is_err(), "{bad:?}");
+            }
+            assert!(!dir.path().join("args").exists());
         }
 
         #[test]
