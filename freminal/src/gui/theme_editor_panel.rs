@@ -475,7 +475,7 @@ fn show_controls(
         return;
     };
     let id = editor.box_id(name);
-    ui.label(color_name);
+    section_heading(ui, color_name);
     if source != ColorSource::Required {
         let mut automatic = source == ColorSource::Automatic;
         let response = stable(ui, ("custom_theme_automatic", id, slot), |ui| {

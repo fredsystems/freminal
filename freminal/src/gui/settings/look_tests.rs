@@ -15,6 +15,7 @@ use freminal_common::themes::{ThemePalette, all_themes, contrast_ratio};
 use super::SettingsModal;
 use crate::gui::chrome_paint::surface::{ChromeShape, SurfaceLook};
 use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
+use crate::gui::fonts::ChromeFonts;
 
 const PROFILES: [StyleProfile; 2] = [StyleProfile::Modern, StyleProfile::Retro];
 
@@ -31,6 +32,8 @@ struct Seen {
     elided: bool,
     /// The size of its font.
     size: f32,
+    /// Something opaque is painted over it.
+    covered: bool,
 }
 
 struct Look {
@@ -40,6 +43,7 @@ struct Look {
     window_fill: Color32,
     /// Every filled or outlined shape of the last frame.
     rects: Vec<egui::epaint::RectShape>,
+    _fonts: ChromeFonts,
     _dir: freminal_common::test_temp::TempDir,
 }
 
@@ -59,13 +63,16 @@ impl Look {
         let mut config = Config::default();
         config.chrome.profile = profile;
         modal.open(&config, Vec::new());
+        // The real one is the user's, and may be of any length.
+        modal.log_dir_display = "/var/log/freminal".to_owned();
         let window_fill = ctx.global_style().visuals.panel_fill;
         Self {
-            ctx,
+            ctx: ctx.clone(),
             modal,
             size,
             window_fill,
             rects: Vec::new(),
+            _fonts: ChromeFonts::without_system_fonts(&ctx, None),
             _dir: dir,
         }
     }
@@ -100,16 +107,30 @@ impl Look {
         match shape {
             Shape::Rect(rect) => {
                 if rect.fill.a() == 255 {
-                    fills.push((rect.rect.intersect(clip), rect.fill));
+                    let painted = rect.rect.intersect(clip);
+                    for under in seen.iter_mut() {
+                        let over = under.place.intersect(under.clip).intersect(painted);
+                        under.covered |= over.width() > 0.5 && over.height() > 0.5;
+                    }
+                    fills.push((painted, rect.fill));
                 }
                 self.rects.push(rect.clone());
             }
             Shape::Text(text) => {
                 let place = text.visual_bounding_rect();
                 let format = text.galley.job.sections.first().map(|first| &first.format);
-                let own = format
-                    .map(|format| format.color)
-                    .filter(|&color| color != Color32::PLACEHOLDER);
+                // The colour on the screen is the one of the glyphs' corners:
+                // what fades a text changes only those.
+                let own = text.galley.rows.iter().find_map(|row| {
+                    let visuals = &row.visuals;
+                    visuals
+                        .mesh
+                        .vertices
+                        .get(visuals.glyph_vertex_range.clone())?
+                        .first()
+                        .map(|corner| corner.color)
+                });
+                let own = own.filter(|&color| color != Color32::PLACEHOLDER);
                 let ground = fills
                     .iter()
                     .rev()
@@ -121,10 +142,12 @@ impl Look {
                     ink: text
                         .override_text_color
                         .or(own)
-                        .unwrap_or(text.fallback_color),
+                        .unwrap_or(text.fallback_color)
+                        .gamma_multiply(text.opacity_factor),
                     ground: ground.unwrap_or(self.window_fill),
                     elided: text.galley.elided,
                     size: format.map_or(0.0, |format| format.font_id.size),
+                    covered: false,
                 });
             }
             Shape::Vec(shapes) => {
@@ -162,16 +185,14 @@ const fn rgb(color: Color32) -> (u8, u8, u8) {
 
 /// What may be fainter than the rest of the window: a switched-off control, a
 /// box's hint, and the sample of the terminal's font on its own ground.
-fn may_be_faint(seen: &Seen) -> bool {
-    [
-        "Trail Duration (ms):",
-        "150",
-        "app:^slack$",
-        "red@0.5",
-        "The quick brown fox",
-    ]
-    .iter()
-    .any(|text| seen.text.starts_with(text))
+fn may_be_faint(tab: SettingsTab, seen: &Seen) -> bool {
+    match tab {
+        SettingsTab::Cursor => ["Trail Duration (ms):", "150"].contains(&seen.text.as_str()),
+        SettingsTab::Font => seen.text.starts_with("The quick brown fox "),
+        SettingsTab::Notifications => seen.text.starts_with("app:^slack$\n"),
+        SettingsTab::Ui => seen.text == "red@0.5\n#00ff00@0.3",
+        _ => false,
+    }
 }
 
 /// Every text on every tab contrasts with what it is on, as it is painted: in
@@ -179,36 +200,51 @@ fn may_be_faint(seen: &Seen) -> bool {
 ///
 /// This is not a look at what a person makes of it. It does not say that help
 /// text is easy to tell from a label, or that a heading stands out.
-#[test]
-fn all_text_is_legible_in_every_theme() {
-    for profile in PROFILES {
-        for theme in all_themes() {
-            // Wide enough for every tab's label to be painted.
-            let mut look = Look::new(profile, theme, egui::vec2(2000.0, 8000.0));
-            for tab in SettingsTab::ALL {
-                let seen = look.show(tab, 1);
-                for group in SettingsGroup::ALL.iter().filter(|group| group.tab() == tab) {
-                    let heading =
-                        look.ctx.global_style().text_styles[&egui::TextStyle::Heading].size;
-                    assert!(
-                        seen.iter().any(|seen| {
-                            seen.text == group.label() && (seen.size - heading).abs() < 0.1
-                        }),
-                        "{group:?} is not painted as a heading"
-                    );
-                }
-                for seen in seen.iter().filter(|seen| !may_be_faint(seen)) {
-                    let ink = seen.ground.blend(seen.ink);
-                    let contrast = contrast_ratio(rgb(ink), rgb(seen.ground));
-                    assert!(
-                        contrast >= 4.5 || seen.text.is_empty(),
-                        "{} {profile:?} {tab:?} {contrast:.2}: {seen:?}",
-                        theme.slug
-                    );
-                }
+fn assert_all_text_is_legible(profile: StyleProfile) {
+    for theme in all_themes() {
+        // Wide enough for every tab's label to be painted.
+        let mut look = Look::new(profile, theme, egui::vec2(2000.0, 8000.0));
+        for tab in SettingsTab::ALL {
+            let seen = look.show(tab, 1);
+            for group in SettingsGroup::ALL.iter().filter(|group| group.tab() == tab) {
+                let heading = look.ctx.global_style().text_styles[&egui::TextStyle::Heading].size;
+                assert!(
+                    seen.iter().any(|seen| {
+                        seen.text == group.label() && (seen.size - heading).abs() < 0.1
+                    }),
+                    "{group:?} is not painted as a heading"
+                );
+            }
+            let sizes = look.ctx.global_style().text_styles.clone();
+            for seen in seen.iter().filter(|seen| !may_be_faint(tab, seen)) {
+                assert!(!seen.covered, "{profile:?} {tab:?}: {seen:?}");
+                assert!(
+                    seen.text.is_empty()
+                        || [&egui::TextStyle::Body, &egui::TextStyle::Heading]
+                            .iter()
+                            .any(|style| (sizes[style].size - seen.size).abs() < 0.1),
+                    "neither a heading's size nor a label's: {tab:?} {seen:?}"
+                );
+                let ink = seen.ground.blend(seen.ink);
+                let contrast = contrast_ratio(rgb(ink), rgb(seen.ground));
+                assert!(
+                    contrast >= 4.5 || seen.text.is_empty(),
+                    "{} {profile:?} {tab:?} {contrast:.2}: {seen:?}",
+                    theme.slug
+                );
             }
         }
     }
+}
+
+#[test]
+fn all_text_is_legible_in_every_theme_in_modern() {
+    assert_all_text_is_legible(StyleProfile::Modern);
+}
+
+#[test]
+fn all_text_is_legible_in_every_theme_in_retro() {
+    assert_all_text_is_legible(StyleProfile::Retro);
 }
 
 /// Nothing on any tab is shortened or painted over something else, and at the
@@ -426,5 +462,127 @@ fn a_tab_reached_by_keys_is_in_view_and_enter_shows_it() {
             }
         }
         assert_eq!(reached, SettingsTab::ALL.len(), "{profile:?}");
+    }
+}
+
+/// The label of `tab` in the strip, if any of it can be seen.
+fn in_strip(look: &Look, seen: &[Seen], tab: SettingsTab) -> Option<Seen> {
+    let strip = look.strip();
+    seen.iter()
+        .find(|seen| seen.text == tab.label() && strip.contains(seen.place.center()))
+        .filter(|seen| seen.clip.intersects(seen.place))
+        .cloned()
+}
+
+fn click(look: &mut Look, pos: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    look.frame(vec![egui::Event::PointerMoved(pos)]);
+    look.frame(vec![button(true)]);
+    look.frame(vec![button(false)]);
+    for _ in 0..30 {
+        look.frame(Vec::new());
+    }
+}
+
+/// A click shows a tab, and one that was cut off by the edge comes into view.
+#[test]
+fn a_click_shows_a_tab() {
+    for profile in PROFILES {
+        let mut cut_off = 0;
+        for tab in SettingsTab::ALL {
+            for width in [270.0, 300.0] {
+                let mut look = Look::new(profile, all_themes()[0], egui::vec2(width, 500.0));
+                let seen = look.show(SettingsTab::Cursor, 30);
+                let Some(label) = in_strip(&look, &seen, tab) else {
+                    continue;
+                };
+                let visible = label.place.intersect(label.clip);
+                if visible.width() < 2.0 {
+                    continue;
+                }
+                cut_off += usize::from(!label.clip.contains_rect(label.place));
+                click(&mut look, visible.center());
+                assert_eq!(look.modal.active_tab, tab, "{profile:?} {width}");
+                let seen = look.frame(Vec::new());
+                let label = in_strip(&look, &seen, tab).expect("it is in view");
+                assert!(label.clip.contains_rect(label.place), "{label:?}");
+            }
+        }
+        assert!(cut_off > 0, "setup: {profile:?} had no tab at the edge");
+    }
+}
+
+/// The active tab stays in view when the window gets narrower, and when the
+/// drafted profile makes the tabs before it wider.
+#[test]
+fn the_active_tab_stays_in_view_when_the_strip_changes() {
+    for active in [
+        SettingsTab::Tabs,
+        SettingsTab::Security,
+        SettingsTab::Startup,
+    ] {
+        for (from, to) in [(1100.0, 600.0), (700.0, 600.0), (2000.0, 300.0)] {
+            let mut look = Look::new(PROFILES[0], all_themes()[0], egui::vec2(from, 500.0));
+            look.show(active, 30);
+            look.size.x = to;
+            let seen = look.show(active, 30);
+            let label = in_strip(&look, &seen, active).expect("it is in view");
+            assert!(
+                label.clip.contains_rect(label.place),
+                "{from} {to}: {label:?}"
+            );
+        }
+    }
+    for active in [SettingsTab::Ui, SettingsTab::Tabs, SettingsTab::Security] {
+        for width in [500.0, 600.0] {
+            let mut look = Look::new(PROFILES[0], all_themes()[0], egui::vec2(width, 500.0));
+            look.show(active, 30);
+            look.modal.draft.chrome.profile = StyleProfile::Retro;
+            let gui_theme = StyleProfile::Retro.defaults();
+            look.ctx.global_style_mut(|style| {
+                style.visuals = build_visuals(&gui_theme, all_themes()[0], 1.0);
+                apply_chrome_spacing(style, &gui_theme);
+            });
+            let seen = look.show(active, 30);
+            let label = in_strip(&look, &seen, active).expect("it is in view");
+            assert!(label.clip.contains_rect(label.place), "{width}: {label:?}");
+        }
+    }
+}
+
+/// A new Settings window starts with its strip at the beginning, whatever the
+/// last one was scrolled to.
+#[test]
+fn a_reopened_window_has_its_tab_in_view() {
+    let size = egui::vec2(300.0, 500.0);
+    let mut look = Look::new(PROFILES[0], all_themes()[0], size);
+    look.show(SettingsTab::Startup, 30);
+    let mut new = Look::new(PROFILES[0], all_themes()[0], size);
+    std::mem::swap(&mut look.modal, &mut new.modal);
+    let (mut look, _last) = (new, look);
+    look.modal.open(&Config::default(), Vec::new());
+
+    let seen = look.show(SettingsTab::Startup, 30);
+
+    let label = in_strip(&look, &seen, SettingsTab::Startup).expect("it is in view");
+    assert!(label.clip.contains_rect(label.place), "{label:?}");
+}
+
+/// The strip's scroll bar has room of its own below the tabs.
+#[test]
+fn the_strips_scroll_bar_is_not_over_the_tabs() {
+    for profile in PROFILES {
+        let [without, with] = [2000.0, 300.0].map(|width| {
+            let mut look = Look::new(profile, all_themes()[0], egui::vec2(width, 500.0));
+            let seen = look.show(SettingsTab::Font, 30);
+            let content = seen.iter().find(|seen| seen.text == "Font Family:");
+            content.expect("the tab is painted").clip.top()
+        });
+        assert!(with - without >= 6.0, "{profile:?}: {without} {with}");
     }
 }

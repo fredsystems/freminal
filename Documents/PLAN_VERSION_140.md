@@ -5982,23 +5982,29 @@ looks like.
   `resting_look` moved there from `menu.rs` unchanged, and both strips use them. Each tab is still a Tab stop of its
   own; the focus shows as the hover look, and on the active tab as the ring of `262.5`.
 - **In view:** a tab reached by keys, or one Settings opens on, is scrolled into view. Before, it could be outside a
-  narrow strip. The strip is not pulled back when the user scrolls it.
+  narrow strip. So is the active tab when the window gets narrower or the tabs wider, as they do in Retro. The strip
+  is not pulled back when the user scrolls it.
 - **Text:** `section_heading` and `help_text` in `chrome_paint/prose.rs`. Help text is the faintest mix of the text
   and window colours that reaches 4.5:1. It is as large as a label everywhere; the Startup tab's was smaller.
 - **Found here, and fixed for Settings: strong text is invisible in most dark themes.** egui gives it the colour for
   text on the accent, which is the window's own colour there: 1.33:1 or less in 19 of the 27 themes. It hid the
   Startup tab's three group titles and its layout names, the preset names of a managed config and the colour's name in
-  the theme editor. egui's weak text, which most help used, was under 4.5:1 in 15 themes.
+  the theme editor, which is now a heading. egui's weak text, which most help used, was under 4.5:1 in 15 themes.
 - **Source guard:** the title scan knows the new helper, every `SettingsGroup` must have exactly one heading, and the
-  four Settings files may not use egui's strong or weak text.
-- **Hovered tab, awaiting a ruling:** `tab_text_color` gives 3.86 to 4.39:1 on the hover fill in `ayu-light`,
+  four Settings files may not use egui's strong, weak or small text.
+- **Not met for a config that cannot be changed.** Its whole tab is disabled, which egui shows by fading: help is as low
+  as 1.95:1 and headings 2.01:1. Help alone could be kept bright, but would then stand
+  out more than the settings it explains. It is in `262.C11`.
+- **Hovered tab, awaiting a ruling** (for the Settings strip this subtask made it worse: its old tabs used the hover
+  text colour, at least 4.5:1)**:** `tab_text_color` gives 3.86 to 4.39:1 on the hover fill in `ayu-light`,
   `catppuccin-latte`, both `everforest` themes and `one-dark`, in both strips. It was moved and not changed (`R262.5`).
 - **Damage:** none. The Settings window always presents in full.
-- **Tests mutated:** 26 deliberate breakages, all caught. One showed that no test covered the shape of the Theme tab's
-  lists; one does now.
+- **Tests mutated:** 35 deliberate breakages, all caught now. The review found six that the first tests let through:
+  help at 30% opacity, a frame painted over its label, pointer clicks that do nothing, small help text, a scroll bar
+  over the tabs, and a reopened window that did not scroll to its tab.
 - **What the tests cannot see, left to the hand checks:** whether help is easy to tell from a label in the themes with
   little room between them (`solarized-light` has almost none); whether the strip looks like the main tab bar; how the
-  scrolling feels; text a tab shows only in some states, such as a layout library with layouts in it.
+  scrolling feels; text a tab shows only in some states, such as an error message.
 
 **Hand checks for 262.6.** Each line says what a failure looks like.
 
@@ -6008,7 +6014,8 @@ looks like.
 2. _Keys._ Make the window about 300 wide and press Tab through the strip. **Fails if** the tab with the focus is ever
    outside the window, if you cannot tell which one it is, or if Enter shows another.
 3. _Opening on a tab._ Close Settings, and with the window still narrow choose a route that opens it on a later tab, or
-   click the link on the Tabs tab that goes to Keybindings. **Fails if** the active tab is not visible in the strip.
+   click "Change…" on the Tabs tab, which goes to Keybindings. Then, on the Security tab, drag the window from wide to
+   narrow, and on the UI tab switch the style to Retro. **Fails if** the active tab is ever not visible in the strip.
 4. _Headings._ On the Startup tab, in your usual theme, in a light one and in `solarized-dark`. **Fails if** "Session
    Restore", "Default Layout", "Layout Library" or the name of a saved layout cannot be read.
 5. _Help text._ Go through the tabs in `solarized-light`, `everforest-light` and your own theme. **Fails if** any
@@ -6031,8 +6038,8 @@ looks like.
 - **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
-  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). **Still open: `262.C10`**, the invisible text in the prompts, which Task 294 filed
-  (`R294.3`); `262.C11` and `262.C12`; and **`262.C4`**, planned before 262.2 and not
+  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). **Still open: `262.C10`**, the invisible
+  text in the prompts, which Task 294 filed (`R294.3`); `262.C11` to `262.C13`, old faults that are patch material; and **`262.C4`**, planned before 262.2 and not
   done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
@@ -6223,6 +6230,35 @@ of its own for the draft.
 
 ---
 
+**`262.C11` — faint and warning text is illegible outside the Settings tabs.** Found by 262.6, by calculation.
+
+- **Where:** egui's weak text is still used in the prompts, the welcome text, the pickers and the menus. The warning
+  colour as text is used there and in Settings. Hints inside empty text boxes are weak too.
+- **Also:** every text in Settings when the config file cannot be changed, as with home-manager. Disabled controls are
+  faded, and so are the labels and values beside them, which a user still wants to read: about 2:1 in light themes.
+- **Impact:** weak text is under 4.5:1 in 15 of the 27 themes, 2.37 at worst. Warning text is 2.05 to 3.06:1 in seven
+  light themes. Old, and in released versions.
+- **Fix:** use `help_text`'s colour, given the ground it is on; choose a legible warning colour for text.
+- **Verified by:** a contrast test over every theme for each surface.
+- **Severity: Medium.** Old, so patch material. **Status: open; which patch is the orchestrator's to rule.**
+
+**`262.C12` — two footer buttons of Settings overlap in a very narrow window.** Found by 262.6: in Retro at 300 points
+"Reset to Defaults" and "Cancel" are painted over each other. At 400 they are not. Old.
+
+- **Impact:** cosmetic, in a window no one has reason to make. The window has no minimum size.
+- **Fix:** a minimum size, or a footer that wraps.
+- **Verified by:** the overlap test of 262.6 at 300 points.
+- **Severity: Low.** Old, so patch material. **Status: open; which patch is the orchestrator's to rule.**
+
+**`262.C13` — a saved layout's long description hides its Delete button.** Found by the review of 262.6: on the Startup
+tab, in Retro at 600 points, the button is pushed out of sight to the right. Old.
+
+- **Impact:** the tab has to be scrolled sideways to delete that layout.
+- **Fix:** lay the button out first, from the right, and the name and description in the room it leaves, cut with an
+  ellipsis (`show_layout_library_group`). Tried here and it works; taken out again, because this task did not cause it.
+- **Verified by:** a test that name, description and button are all in sight and apart, in both profiles at 600 points.
+- **Severity: Low.** Patch material. **Status: open; which patch is the orchestrator's to rule.**
+
 ## Task 263 — Stale Soft-Wrap Marks After an Erase
 
 A row that continues the row above it is marked `RowJoin::ContinueLogicalLine`. No erase changes that
@@ -6232,24 +6268,6 @@ line marked as a continuation of the first, so widening the window joins them: `
 
 Goal: an erase that ends a wrap also ends the mark, for every reader of it. Rows that really wrapped
 still join, unless ECH or DCH acts on them. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`.
-
-**`262.C11` — faint and warning text is illegible outside the Settings tabs.** Found by 262.6, by calculation.
-
-- **Where:** egui's weak text is still used in the prompts, the welcome text, the pickers and the menus. The warning
-  colour as text is used there and in Settings. Hints inside empty text boxes are weak too.
-- **Impact:** weak text is under 4.5:1 in 15 of the 27 themes, 2.37 at worst. Warning text is 2.05 to 3.06:1 in seven
-  light themes. Old, and in released versions.
-- **Fix:** use `help_text`'s colour, given the ground it is on; choose a legible warning colour for text.
-- **Verified by:** a contrast test over every theme for each surface.
-- **Status: open. Where it is scheduled is the orchestrator's to rule.**
-
-**`262.C12` — two footer buttons of Settings overlap in a very narrow window.** Found by 262.6: in Retro at 300 points
-"Reset to Defaults" and "Cancel" are painted over each other. At 400 they are not. Old.
-
-- **Impact:** cosmetic, in a window no one has reason to make. The window has no minimum size.
-- **Fix:** a minimum size, or a footer that wraps.
-- **Verified by:** the overlap test of 262.6 at 300 points.
-- **Status: open. Where it is scheduled is the orchestrator's to rule.**
 
 ### Task 263 activation pass
 

@@ -245,6 +245,29 @@ fn already_broken_message(broken: &ConfigError) -> String {
     format!("Saved, but freminal will not start next time: {broken}")
 }
 
+/// What decides whether the active tab is in the visible part of the strip,
+/// apart from the user's own scrolling.
+#[derive(Debug, Clone, Copy)]
+struct StripView {
+    tab: SettingsTab,
+    /// The width the strip has, in points.
+    room: f32,
+    /// Where the tab is, from the strip's beginning.
+    at: egui::Rangef,
+}
+
+impl StripView {
+    /// Whether `other` is this view, give or take the rounding of positions
+    /// in a strip that is being scrolled.
+    fn is_like(self, other: Self) -> bool {
+        let same = |a: f32, b: f32| (a - b).abs() < 1.0;
+        self.tab == other.tab
+            && same(self.room, other.room)
+            && same(self.at.min, other.at.min)
+            && same(self.at.max, other.at.max)
+    }
+}
+
 /// Persistent state for the settings modal.
 // Several independent UI flags (window-open, per-tab "pending action" one-shots
 // like test-notification / test-paste, recording state). Each is a distinct,
@@ -267,8 +290,8 @@ pub struct SettingsModal {
 
     /// Which tab is active.
     active_tab: SettingsTab,
-    /// The active tab whose label was last scrolled into view.
-    tab_in_view: Option<SettingsTab>,
+    /// How the strip was when the active tab was last scrolled into view.
+    tab_in_view: Option<StripView>,
 
     /// Error or status message to display (e.g. save failure).
     status_message: Option<String>,
@@ -1054,6 +1077,7 @@ impl SettingsModal {
     /// Render the horizontally-scrolling tab selector bar.
     fn show_tab_bar(&mut self, ui: &mut Ui) {
         let shape = ChromeShape::of(self.draft.chrome.profile);
+        let room = ui.available_width();
         // Use a non-floating (solid) scrollbar style scoped to this
         // ScrollArea so the horizontal scrollbar gets its own strip below
         // the tab buttons instead of floating over them and expanding on
@@ -1082,10 +1106,21 @@ impl SettingsModal {
                                 self.active_tab = tab;
                             }
                             // Settings can open on a tab, and a button can go
-                            // to one, that is outside the visible part.
-                            if activity == TabActivity::Active && self.tab_in_view != Some(tab) {
-                                pill.scroll_to_me(None);
-                                self.tab_in_view = Some(tab);
+                            // to one, that is outside the visible part. A
+                            // smaller window or wider tabs put it there too.
+                            if activity == TabActivity::Active {
+                                let view = StripView {
+                                    tab,
+                                    room,
+                                    at: egui::Rangef::new(
+                                        pill.rect.left() - ui.min_rect().left(),
+                                        pill.rect.right() - ui.min_rect().left(),
+                                    ),
+                                };
+                                if !self.tab_in_view.is_some_and(|last| last.is_like(view)) {
+                                    pill.scroll_to_me(None);
+                                    self.tab_in_view = Some(view);
+                                }
                             }
                         }
                     });
@@ -4248,7 +4283,7 @@ mod tests {
             let source = source.replace("\r\n", "\n");
             let production = source.split("\n#[cfg(test)]\n").next().unwrap_or_default();
             assert!(production.contains("help_text(ui"), "{file}: setup");
-            for by_hand in [".strong(", ".weak(", "weak_text_color"] {
+            for by_hand in [".strong(", ".weak(", "weak_text_color", "ui.small("] {
                 assert!(!production.contains(by_hand), "{file} has {by_hand}");
             }
         }
