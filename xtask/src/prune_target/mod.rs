@@ -138,7 +138,7 @@ fn prune(args: &PruneTargetArgs) -> Result<()> {
 
     // Cargo runs in a process group of its own, so an interrupt at the terminal
     // reaches only this process, which has to stop cargo. From here on the flag
-    // is the only thing an interrupt does, so every step below looks at it.
+    // is the only thing an interrupt does, so the steps below look at it.
     #[cfg(unix)]
     let interrupted = crate::wayland_test::install_interrupt_flag()?;
     // Without process groups an interrupt reaches cargo and this process alike.
@@ -228,6 +228,7 @@ fn finish(
     };
     let units = scan(target)?;
     let verdicts = classify(&units, named);
+    ensure_not_interrupted(interrupted)?;
     println!("{}", report(&units, &verdicts));
     Ok(match mode {
         Mode::Report => Outcome::Reported,

@@ -113,11 +113,13 @@ pub(super) fn run(
 ) -> Result<CargoRun> {
     command.stdout(Stdio::piped());
     if cold_tree == ColdTree::Decline {
-        // The status lines are read, so they have to be there and be plain.
+        // The status lines are read, so they have to be there and be plain. A
+        // progress bar would share a line with them.
         command
             .stderr(Stdio::piped())
             .env("CARGO_TERM_QUIET", "false")
-            .env("CARGO_TERM_COLOR", "never");
+            .env("CARGO_TERM_COLOR", "never")
+            .env("CARGO_TERM_PROGRESS_WHEN", "never");
     }
     let mut running = Running::spawn(command)?;
     let (sender, events) = mpsc::channel();
@@ -275,8 +277,22 @@ mod tests {
                 }
             }
 
-            fn run(&mut self, cold_tree: ColdTree, interrupted: bool) -> Result<CargoRun> {
-                run(&mut self.command, cold_tree, &AtomicBool::new(interrupted))
+            fn run(&mut self, cold_tree: ColdTree) -> Result<CargoRun> {
+                run(&mut self.command, cold_tree, &AtomicBool::new(false))
+            }
+
+            /// Runs the script and interrupts it once it has written a byte to
+            /// descriptor 3.
+            fn run_interrupted(&mut self, cold_tree: ColdTree) -> Result<CargoRun> {
+                let interrupted = AtomicBool::new(false);
+                let mut held = self.held.try_clone().unwrap();
+                thread::scope(|scope| {
+                    scope.spawn(|| {
+                        held.read_exact(&mut [0]).unwrap();
+                        interrupted.store(true, Ordering::Relaxed);
+                    });
+                    run(&mut self.command, cold_tree, &interrupted)
+                })
             }
 
             /// Fails unless everything ended well before the script's sleeps do.
@@ -297,8 +313,20 @@ mod tests {
         fn a_finished_command_returns_its_output() {
             let mut script = Script::new("printf '%s\\n' \"$1\"", "{\"fresh\":true}");
             assert_eq!(
-                script.run(ColdTree::Decline, false).unwrap(),
+                script.run(ColdTree::Decline).unwrap(),
                 CargoRun::Finished("{\"fresh\":true}\n".to_owned())
+            );
+        }
+
+        #[test]
+        fn nothing_in_the_users_configuration_can_hide_the_status_lines() {
+            let mut script = Script::new(
+                "echo $CARGO_TERM_QUIET $CARGO_TERM_COLOR $CARGO_TERM_PROGRESS_WHEN",
+                "",
+            );
+            assert_eq!(
+                script.run(ColdTree::Decline).unwrap(),
+                CargoRun::Finished("false never never\n".to_owned())
             );
         }
 
@@ -310,7 +338,7 @@ mod tests {
                 "{\"fresh\":false}",
             );
             assert_eq!(
-                script.run(ColdTree::Decline, false).unwrap(),
+                script.run(ColdTree::Decline).unwrap(),
                 CargoRun::Stopped {
                     building: "freminal".to_owned()
                 }
@@ -322,7 +350,7 @@ mod tests {
         fn a_build_is_left_to_finish_when_that_is_wanted() {
             let mut script = Script::new("echo \"$1\"", "{\"fresh\":false}");
             assert!(matches!(
-                script.run(ColdTree::Build, false).unwrap(),
+                script.run(ColdTree::Build).unwrap(),
                 CargoRun::Finished(_)
             ));
         }
@@ -336,7 +364,7 @@ mod tests {
                     "{\"fresh\":false}",
                 );
                 assert!(matches!(
-                    script.run(ColdTree::Decline, false).unwrap(),
+                    script.run(ColdTree::Decline).unwrap(),
                     CargoRun::Stopped { .. }
                 ));
                 script.assert_nothing_is_left();
@@ -359,8 +387,8 @@ mod tests {
         #[test]
         fn an_interrupt_stops_the_build_in_either_mode() {
             for cold_tree in [ColdTree::Build, ColdTree::Decline] {
-                let mut script = Script::new("sleep 60 & wait", "");
-                let error = script.run(cold_tree, true).unwrap_err().to_string();
+                let mut script = Script::new("sleep 60 & printf x >&3; wait", "");
+                let error = script.run_interrupted(cold_tree).unwrap_err().to_string();
                 assert!(error.contains("interrupted"), "{error}");
                 script.assert_nothing_is_left();
             }
@@ -369,14 +397,14 @@ mod tests {
         #[test]
         fn output_that_is_not_understood_stops_the_build() {
             let mut script = Script::new("sleep 60 & echo \"$1\"; wait", "{broken");
-            assert!(script.run(ColdTree::Build, false).is_err());
+            assert!(script.run(ColdTree::Build).is_err());
             script.assert_nothing_is_left();
         }
 
         #[test]
         fn a_command_that_fails_is_an_error() {
             let mut script = Script::new("exit 3", "");
-            let error = script.run(ColdTree::Decline, false).unwrap_err();
+            let error = script.run(ColdTree::Decline).unwrap_err();
             assert!(error.to_string().contains('3'), "{error}");
         }
     }

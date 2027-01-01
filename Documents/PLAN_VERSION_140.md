@@ -10757,13 +10757,16 @@ knowing.
   first version waited for the JSON message with `fresh: false`, which comes only when the crate is **done**: with only
   `freminal` out of date that was up to 42 s later, so the flag paid the cost it exists to avoid. Found in review of
   the pull request. Stable cargo has no other signal before the work; the JSON message is still a second trigger, for a
-  status line that is not recognised. Every command of the set was measured to print the line first. A run that declines
+  status line that is not recognised. Every command of the set but the two
+  `gl-pixel` ones was measured to print the line first. A progress bar forced on in the user's cargo configuration could
+  hide the line, so the tool turns it off. A run that declines
   says so and why, and cannot report the superseded units, because the live set is then incomplete. Done in this task.
 - **`R286.8`** (orchestrator, 2027-01-01) Paths follow the same principle as units: only
   `target/debug/build/<first-party crate>/<hash>/` is in scope, and every other path under `target/` is left alone
   without being listed. This replaced a check for one directory by name, which protected nothing once that directory
   was gone. `target/debug` and `target/debug/build` may not be symbolic links either: that is checked before cargo runs
-  and again before the units are read. A unit containing any link is not understood and is kept, so nothing outside
+  and again before the units are read. A unit containing a link, or anything else that is not a regular file,
+  is not understood and is kept, so nothing outside
   `target/` can decide what is deleted.
 
 ### Task 286 findings
@@ -10793,9 +10796,11 @@ knowing.
   wrong liveness set breaks something. A process counts when the program file it runs is cargo, a cargo subcommand or a
   compiler and it works in the worktree, **not** by a bare `pgrep`: a bare match caught the orchestrator's own shell and
   reported two builds that did not exist. The deletion also holds cargo's own lock files, so no build can start during it.
-  Cargo runs in a process group of its own, and the whole group is killed when the run is interrupted (SIGINT or
-  SIGTERM), declines, or cannot read cargo's output, even if the process that was started has already ended. A cargo
-  that ends by itself, with or without an error, has waited for its own jobs, and is not followed by a kill.
+  Cargo runs in a process group of its own, and the whole group is killed when the run is interrupted (SIGINT,
+  SIGTERM or SIGHUP), declines, or cannot read cargo's output, even if the process that was started has already ended. A cargo
+  that ends by itself has normally waited for its own jobs, and is not followed by a kill. Accepted limits: one killed
+  from outside can leave compilers that then finish on their own, and a process that outlived cargo and kept its output
+  open would keep the run waiting, though an interrupt still ends it. Nothing in this build does that.
 - **286.3 — Reporting, with sizes, is the default.** **Done.** It runs most of the builds CI runs and deletes nothing. It is
   how a reviewer checks the liveness computation without losing a day to rebuilds. The eight commands took 4 min 51 s on
   an empty `target/` and about 2 s on one just built, so on a tree in use it is nearly free.

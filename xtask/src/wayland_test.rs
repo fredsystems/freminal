@@ -368,12 +368,14 @@ pub const fn own_process_group(_command: &mut Command) {}
 pub fn kill_process_tree(child: &mut Child) {
     #[cfg(unix)]
     {
-        let _ = Command::new("sh")
-            .args(["-c", "kill -s KILL -- \"-$1\"", "sh"])
+        let mut kill = Command::new("sh");
+        kill.args(["-c", "kill -s KILL -- \"-$1\"", "sh"])
             .arg(child.id().to_string())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .stderr(Stdio::null());
+        // A second Ctrl-C must not stop it before it has done its work.
+        own_process_group(&mut kill);
+        let _ = kill.status();
     }
     // Also the direct child, for a host without process groups or a group that
     // could not be signalled.
@@ -381,19 +383,19 @@ pub fn kill_process_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// A flag that SIGINT or SIGTERM sets for the rest of the process.
+/// A flag that SIGINT, SIGTERM or SIGHUP sets for the rest of the process.
 ///
 /// `cargo` and the test run in their own process group (see
-/// [`own_process_group`]), so a Ctrl-C at the terminal no longer reaches them;
+/// [`own_process_group`]), so a Ctrl-C at the terminal, or closing it, no longer reaches them;
 /// this process receives it instead, and every wait polls the flag and tears
 /// the group down. Registered before the first child starts. The handlers
 /// only set the flag (`signal_hook::flag`), so no `unsafe` is needed, and they
 /// are not removed: the process exits when the command ends.
 #[cfg(unix)]
 pub fn install_interrupt_flag() -> Result<Arc<AtomicBool>> {
-    use signal_hook::consts::{SIGINT, SIGTERM};
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     let flag = Arc::new(AtomicBool::new(false));
-    for signal in [SIGINT, SIGTERM] {
+    for signal in [SIGHUP, SIGINT, SIGTERM] {
         signal_hook::flag::register(signal, Arc::clone(&flag))
             .with_context(|| format!("handling signal {signal}"))?;
     }
@@ -1251,11 +1253,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn sigint_and_sigterm_set_the_interrupt_flag() {
-        use signal_hook::consts::{SIGINT, SIGTERM};
+    fn sigint_sigterm_and_sighup_set_the_interrupt_flag() {
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
         use std::time::{Duration, Instant};
 
-        for signal in [SIGINT, SIGTERM] {
+        for signal in [SIGHUP, SIGINT, SIGTERM] {
             let flag = install_interrupt_flag().unwrap();
             assert!(!flag.load(Ordering::Relaxed));
 
