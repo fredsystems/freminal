@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use egui::{ComboBox, Key, Response, TextEdit, TextStyle, TextWrapMode, Ui, WidgetText};
 use freminal_common::config::BellMode;
 use freminal_common::custom_theme::CustomThemesConfig;
-use freminal_common::keybindings::{BindingMap, KeyAction};
+use freminal_common::keybindings::{BindingMap, KeyAction, KeyCombo};
 use freminal_common::preset::{EnvFault, Preset, PresetEnv, PresetsConfig};
 
 use super::hover_cursor::HoverAffordance;
@@ -328,11 +328,11 @@ impl PresetsEditor {
         access: PresetsAccess,
         bindings: &BindingMap,
     ) {
-        show_usage(ui, access, bindings);
-        ui.add_space(8.0);
+        ui.label(PURPOSE);
+        ui.add_space(4.0);
         match access {
-            PresetsAccess::Editable => self.show_editable(ui, presets, custom_themes),
-            PresetsAccess::ReadOnly => show_read_only(ui, presets, custom_themes),
+            PresetsAccess::Editable => self.show_editable(ui, presets, custom_themes, bindings),
+            PresetsAccess::ReadOnly => show_read_only(ui, presets, custom_themes, bindings),
         }
     }
 
@@ -422,10 +422,15 @@ impl PresetsEditor {
         ui: &mut Ui,
         presets: &mut PresetsConfig,
         custom_themes: &CustomThemesConfig,
+        bindings: &BindingMap,
     ) {
         show_notes(ui);
         ui.add_space(8.0);
         self.show_list(ui, presets);
+        ui.add_space(8.0);
+        // Just above the name box, which Add scrolls to, so that it is in view
+        // for whoever has just added a preset.
+        show_usage(ui, PresetsAccess::Editable, bindings);
         ui.add_space(8.0);
         if let Some(name) = self.selected.clone() {
             ui.separator();
@@ -718,14 +723,13 @@ fn free_name(presets: &PresetsConfig, base: &str) -> String {
     name
 }
 
-/// What a preset is for and the ways to use one, each with its shortcut if it
-/// has one.
+/// The ways to use a preset, each with its shortcuts if it has any.
 fn show_usage(ui: &mut Ui, access: PresetsAccess, bindings: &BindingMap) {
-    ui.label(PURPOSE);
-    ui.add_space(4.0);
     ui.label(match access {
-        PresetsAccess::Editable => "To use a preset, click Apply to save it, then choose one of:",
-        PresetsAccess::ReadOnly => "To use a preset, choose one of:",
+        PresetsAccess::Editable => {
+            "To use a preset, click Apply to save it, then in a terminal window choose one of:"
+        }
+        PresetsAccess::ReadOnly => "To use a preset, in a terminal window choose one of:",
     });
     for (menu, action, effect) in [
         (
@@ -736,13 +740,20 @@ fn show_usage(ui: &mut Ui, access: PresetsAccess, bindings: &BindingMap) {
         (
             "Pane",
             KeyAction::SwitchPreset,
-            "gives the focused pane its theme, bell and ligatures.",
+            "gives the window's focused pane the preset's theme, bell and ligatures. Its program \
+             keeps running.",
         ),
     ] {
-        let keys = bindings
-            .combo_for(action)
-            .map(|combo| format!(" ({})", combo.display_platform()))
-            .unwrap_or_default();
+        let combos: Vec<String> = bindings
+            .all_combos_for(action)
+            .iter()
+            .map(KeyCombo::display_platform)
+            .collect();
+        let keys = if combos.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", combos.join(", "))
+        };
         let name = action.display_label();
         ui.label(format!("• {menu} menu, {name}{keys}: {effect}"));
     }
@@ -949,11 +960,16 @@ fn show_optional_text(ui: &mut Ui, label: &str, salt: (&str, u64), value: &mut O
 }
 
 /// Every preset and what it sets, for a config that cannot be changed.
-fn show_read_only(ui: &mut Ui, presets: &PresetsConfig, custom_themes: &CustomThemesConfig) {
-    if !presets.is_empty() {
-        ui.label(SCROLL_HINT);
-        scroll_by_keys(ui);
-    }
+fn show_read_only(
+    ui: &mut Ui,
+    presets: &PresetsConfig,
+    custom_themes: &CustomThemesConfig,
+    bindings: &BindingMap,
+) {
+    show_usage(ui, PresetsAccess::ReadOnly, bindings);
+    ui.add_space(8.0);
+    ui.label(SCROLL_HINT);
+    scroll_by_keys(ui);
     for (name, preset) in presets.iter() {
         ui.strong(name);
         ui.indent(("preset_read_only", name), |ui| {
@@ -1004,6 +1020,8 @@ mod tests {
         painted: Vec<String>,
         /// Where each of `painted` was drawn.
         places: Vec<egui::Rect>,
+        /// Whether each of `painted` was inside what its area shows.
+        in_full: Vec<bool>,
         size: egui::Vec2,
         _dir: tempfile::TempDir,
     }
@@ -1038,6 +1056,7 @@ mod tests {
                 tree: None,
                 painted: Vec::new(),
                 places: Vec::new(),
+                in_full: Vec::new(),
                 size: egui::vec2(900.0, 3000.0),
                 _dir: dir,
             };
@@ -1072,8 +1091,16 @@ mod tests {
                 let _ = modal.show_standalone(ui.ctx());
             });
             let mut texts = Vec::new();
+            self.in_full.clear();
             for clipped in &output.shapes {
+                let already = texts.len();
                 collect_text(&clipped.shape, &mut texts);
+                self.in_full.extend(
+                    texts
+                        .iter()
+                        .skip(already)
+                        .map(|(_, place)| clipped.clip_rect.contains_rect(*place)),
+                );
             }
             (self.painted, self.places) = texts.into_iter().unzip();
             if let Some(tree) = output.platform_output.accesskit_update.take() {
@@ -1222,6 +1249,14 @@ mod tests {
             self.painted.iter().any(|painted| painted.contains(text))
         }
 
+        /// Whether a text holding `text` is drawn and no part of it is cut off.
+        fn in_view(&self, text: &str) -> bool {
+            self.painted
+                .iter()
+                .zip(&self.in_full)
+                .any(|(painted, in_full)| *in_full && painted.contains(text))
+        }
+
         fn presets(&self) -> PresetsConfig {
             self.load().presets
         }
@@ -1299,7 +1334,7 @@ mod tests {
 
     /// A combination as the tab writes it, from the config's spelling.
     fn keys(combo: &str) -> String {
-        let combo: freminal_common::keybindings::KeyCombo = combo.parse().expect("a combination");
+        let combo: KeyCombo = combo.parse().expect("a combination");
         combo.display_platform()
     }
 
@@ -1329,6 +1364,7 @@ mod tests {
                 assert!(window.shows(PURPOSE), "{what}");
                 assert_eq!(ways(&window), expected, "{what}");
                 assert_eq!(window.shows("click Apply"), managed.is_empty(), "{what}");
+                assert!(window.shows("in a terminal window"), "{what}");
                 assert_eq!(
                     window.shows("does not put a preset on any pane"),
                     managed.is_empty(),
@@ -1338,16 +1374,64 @@ mod tests {
         }
     }
 
+    /// Settings opens at this size the first time.
+    #[test]
+    fn how_to_use_a_preset_is_in_view_right_after_adding_one() {
+        for count in [0, 1, 30] {
+            let presets = (0..count)
+                .map(|number| format!("[presets.entry{number:02}]\n"))
+                .collect::<Vec<_>>()
+                .concat();
+            let mut window = Window::open(&presets);
+            window.size = egui::vec2(600.0, 500.0);
+            window.settle();
+
+            window.press("Add");
+            // Scrolling to the name box is animated.
+            for _ in 0..60 {
+                window.frame(Vec::new());
+            }
+
+            assert_eq!(window.focused_name(), "Name:");
+            for expected in ["Name:", "To use a preset", "• Tab menu", "• Pane menu"] {
+                assert!(
+                    window.in_view(expected),
+                    "{count}: {expected}: {:?}",
+                    window.painted
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_managed_config_without_presets_scrolls_by_keys_too() {
+        let mut window = Window::open("managed_by = \"Home Manager\"\n");
+        window.size = egui::vec2(400.0, 260.0);
+        window.settle();
+        assert!(!window.in_view("• Pane menu"), "the window is too short");
+
+        for _ in 0..10 {
+            window.key(Key::PageDown);
+        }
+
+        assert!(window.in_view("• Pane menu"), "{:?}", window.painted);
+    }
+
     #[test]
     fn the_shortcuts_shown_are_the_ones_the_window_would_apply() {
         let mut window = Window::open(
-            "[keybindings]\nnew_tab_with_preset = \"none\"\nswitch_preset = \"Ctrl+Shift+F9\"\n",
+            "[keybindings]\nnew_tab_with_preset = \"none\"\n\
+             switch_preset = [\"Ctrl+Shift+F9\", \"Ctrl+Shift+F8\"]\n",
         );
         assert_eq!(
             ways(&window),
             [
                 "• Tab menu, New Tab with Preset".to_owned(),
-                format!("• Pane menu, Switch Preset ({})", keys("Ctrl+Shift+F9")),
+                format!(
+                    "• Pane menu, Switch Preset ({}, {})",
+                    keys("Ctrl+Shift+F8"),
+                    keys("Ctrl+Shift+F9")
+                ),
             ]
         );
 

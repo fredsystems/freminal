@@ -350,8 +350,9 @@ pub(super) enum FilterHighlight {
     #[default]
     Keeps,
     /// It goes to the first entry that matches, passing over the rows the list
-    /// has of its own ([`RowKey::Fixed`]) unless nothing else matches. For a
-    /// list whose highlight does not start at the first row.
+    /// has of its own ([`RowKey::Fixed`]) unless nothing else matches. The
+    /// list also opens there, unless it is given a row to open on, and goes
+    /// there when it had no rows and some arrive.
     ReturnsToFirst,
 }
 
@@ -665,9 +666,13 @@ pub(super) fn show_list_content<T: ListItem>(
     if let RowLimit::Capped(limit) = window.row_limit {
         filtered.truncate(limit);
     }
-    if typed && state.on_filter == FilterHighlight::ReturnsToFirst {
-        state.selected = first_entry(items, &filtered);
-        state.reveal = Reveal::Pending;
+    if state.on_filter == FilterHighlight::ReturnsToFirst {
+        if matches!(state.anchor, Anchor::Position) {
+            state.selected = first_entry(items, &filtered);
+        }
+        if typed {
+            state.reveal = Reveal::Pending;
+        }
     }
     let before = state.highlighted(items, &filtered);
     // The highlighted entry may have moved because the rows did.

@@ -35,10 +35,6 @@ const NO_PRESETS_HINT: &str = "No presets. Add one in Settings, on the Presets t
 /// The row that takes a pane's preset away.
 const NO_PRESET_LABEL: &str = "No preset";
 
-/// Where the first preset is among [`switch_rows`] for a pane without one:
-/// after "No preset".
-const FIRST_PRESET_ROW: usize = 1;
-
 /// What switching a pane's preset does and leaves alone.
 const SWITCH_NOTE: &str = "Theme, bell and ligatures change now; the running program keeps its shell, environment and \
      command.";
@@ -232,12 +228,11 @@ impl PresetPicker {
             .iter()
             .enumerate()
             .find(|(_, row)| row.mark == RowMark::Current && row.key() != RowKey::Fixed);
-        // The presets may change before the list is first drawn: the pane's own
-        // is followed, and the first is whichever is first by then.
-        let (selected, anchor) = marked
-            .map_or((FIRST_PRESET_ROW, Anchor::Position), |(position, row)| {
-                (position, Anchor::Row(row.key()))
-            });
+        // Without one of its own to open on, the list opens on the first preset
+        // there is when it is drawn.
+        let (selected, anchor) = marked.map_or((0, Anchor::Position), |(position, row)| {
+            (position, Anchor::Row(row.key()))
+        });
         self.state = Some(OpenList {
             purpose: PickerPurpose::Switch(pane),
             list: ListState {
@@ -308,11 +303,6 @@ impl PresetPicker {
             || NO_PRESETS_HINT.to_owned(),
             preset_row,
         );
-        if rows.is_empty() && matches!(open.purpose, PickerPurpose::Switch(_)) {
-            // Drawing a list with no rows pulls the highlight to the top, where
-            // "No preset" will be once the user adds the first preset.
-            open.list.selected = FIRST_PRESET_ROW;
-        }
         let outcome = match decision {
             ListOutcome::Idle => PresetPickerOutcome::Idle,
             ListOutcome::Chosen(index) => rows
@@ -1419,6 +1409,25 @@ mod tests {
             let got = decided_by(&mut fx, vec![vec![key(Key::Enter)]]);
 
             assert_eq!(got, to_named(&fx, "aaa"));
+        }
+
+        /// A reload can bring several, and the filter may leave "No preset" out.
+        #[test]
+        fn the_first_of_several_presets_that_arrive_is_highlighted() {
+            for (typed, arriving, first) in [
+                ("", ["a", "b"], "a"),
+                ("dim", ["dim a", "dim b"], "dim a"),
+                ("pre", ["my preset", "preset"], "my preset"),
+            ] {
+                let mut fx = fixture(&Config::default());
+                open_switch(&mut fx);
+                decided_by(&mut fx, vec![vec![egui::Event::Text(typed.to_owned())]]);
+                fx.gui.config = only(&fx.gui.config, &arriving);
+
+                let got = decided_by(&mut fx, vec![vec![key(Key::Enter)]]);
+
+                assert_eq!(got, to_named(&fx, first), "{typed:?}");
+            }
         }
 
         /// The list says there are none and how to add one, and stays open
