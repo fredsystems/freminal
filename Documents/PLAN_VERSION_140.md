@@ -9989,11 +9989,17 @@ created by the maintainer; until then nothing here exists.
 - **How the token is made.** The Deploy job mints an installation token with the pinned
   `actions/create-github-app-token`, with `owner: fredsystems` and `repositories: freminal`. The token
   lasts at most an hour and is passed to `gh` as `GH_TOKEN` in the one step that needs it.
-- **The token holds everything the App holds.** The action can narrow a token only through its
-  `permission-*` inputs, and the pinned version has none for repository advisories
-  (`permission-security-events` is code scanning). With none set, the token gets every permission of
-  the installation. The App's own permission list is therefore the only limit, which is why it must
-  hold nothing else.
+- **The token holds everything the App holds.** With no `permission-*` input set, the action asks for
+  every permission of the installation. The pinned version declares no such input for repository
+  advisories (`permission-security-events` is code scanning). Its source passes an undeclared one
+  through, but that is undocumented, so nothing here relies on it. The App's own permission list is the
+  limit, which is why it must hold nothing else.
+- **A missing credential fails the job.** With an empty client ID, or an empty key and no
+  `id-token: write` permission, the action stops with an error. The job must not be given
+  `id-token: write`.
+- **Check the environment's `v*` rule; do not assume it.** A workflow run that names an environment
+  which does not exist creates it, with no restriction. If a release ran before the maintainer made it,
+  it is there but open to every branch.
 - **The `site-sync` App must not be reused.** Giving it this permission would put it in every token
   minted from that App without narrowing, and its key is also available to `main`, not only to `v*`
   tags.
@@ -10051,7 +10057,7 @@ created by the maintainer; until then nothing here exists.
   stops before the next id. It also prints the advisory as it was before the write, and says that a
   re-run will not find the damage: the patched version is then already right, so a re-run skips that
   id and ends green. A person has to restore the field.
-- **285.4 — The Deploy job.** Its own job after `release`, only for `v*` tags, in the
+- **285.4 — The Deploy job.** Written (2026-12-31), **not exercised live**. Its own job after `release`, only for `v*` tags, in the
   `security-advisories` environment, with `permissions: contents: read` and without
   `continue-on-error`, so a failure turns the run red and the job can be re-run alone once its cause is
   fixed. It checks out the tag, mints the token and runs `cargo xtask advisories apply` for the tag's
