@@ -24,7 +24,14 @@ mod unicode_tables;
 mod vt;
 mod wayland_test;
 
-use std::{fmt::Debug, fs, io, process::Output, vec};
+use std::{
+    ffi::OsString,
+    fmt::Debug,
+    fs, io,
+    process::Output,
+    sync::{Arc, OnceLock},
+    vec,
+};
 
 use cargo_metadata::MetadataCommand;
 use clap::{Parser, Subcommand};
@@ -1678,19 +1685,48 @@ trait ExpressionExt {
 
 impl ExpressionExt for duct::Expression {
     fn run_with_trace(&self) -> io::Result<Output> {
-        tracing::info!("running command: {:?}", self);
-        self.run().inspect_err(|_| {
+        let (traced, started) = record_cmdline(self, |cmdline| {
+            tracing::info!("running command: {cmdline:?}");
+        });
+        traced.run().inspect_err(|_| {
             // The command that was run may have scrolled off the screen, so repeat it here
-            tracing::error!("failed to run command: {:?}", self);
+            if let Some(cmdline) = started.get() {
+                tracing::error!("failed to run command: {cmdline:?}");
+            }
         })
     }
+}
+
+/// `expression` with a hook that gives `log` the program and its arguments just
+/// before it starts, and the cell that holds them from then on.
+///
+/// The expression's own `Debug` output is not used: it prints every variable
+/// the command sets, and a cross-check command sets all of `PATH`. `duct` shows
+/// the program and arguments only to a hook like this one.
+fn record_cmdline(
+    expression: &duct::Expression,
+    log: impl Fn(&[OsString]) + Send + Sync + 'static,
+) -> (duct::Expression, Arc<OnceLock<Vec<OsString>>>) {
+    let started: Arc<OnceLock<Vec<OsString>>> = Arc::new(OnceLock::new());
+    let cell = Arc::clone(&started);
+    let traced = expression.before_spawn(move |command| {
+        let cmdline = cell.get_or_init(|| {
+            std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(ToOwned::to_owned)
+                .collect()
+        });
+        log(cmdline);
+        Ok(())
+    });
+    (traced, started)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        gl_pixel_only_clippy_args, lib_only_clippy_args, rpm_version, rustdoc_env_denying_warnings,
-        rustdoc_flags_denying_warnings, Args, Command,
+        gl_pixel_only_clippy_args, lib_only_clippy_args, record_cmdline, rpm_version,
+        rustdoc_env_denying_warnings, rustdoc_flags_denying_warnings, Args, Command,
     };
     use crate::fuzz::{BodyPart, CrashPolicy, Sandbox};
     use clap::{CommandFactory, Parser};
@@ -1771,6 +1807,25 @@ mod tests {
                 "warnings"
             ]
         );
+    }
+
+    #[test]
+    fn a_traced_command_shows_its_arguments_but_not_its_environment() {
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let log = std::sync::Arc::clone(&shown);
+        // It does not exist, so this also covers a command that fails to start.
+        let expression = duct::cmd!("no-such-program", "--flag", "two words")
+            .env("PATH", "/a/long/path")
+            .stdout_capture();
+        let (traced, started) = record_cmdline(&expression, move |cmdline| {
+            *log.lock().unwrap() = format!("{cmdline:?}");
+        });
+        assert!(traced.run().is_err());
+        assert_eq!(
+            *shown.lock().unwrap(),
+            r#"["no-such-program", "--flag", "two words"]"#
+        );
+        assert_eq!(started.get().unwrap().len(), 3);
     }
 
     #[test]

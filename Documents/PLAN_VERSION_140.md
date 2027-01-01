@@ -10795,11 +10795,24 @@ knowing.
   `cargo clippy --workspace`, a command outside the set: the rebuild cost described above. After a prune,
   `cargo build -p xtask` must also compile **nothing**. This section first expected exactly one crate; that one would
   have been `xtask` itself, its live binary deleted by the rule `R286.4` replaced.
+  Confirmed on a real worktree of 114 GB on 2027-01-01: 377 units (28.3 GB) deleted, 698 (59.6 GB) live, 47 (908.4 kB)
+  kept unmatched, and `cargo build -p xtask` then compiled nothing.
 - **286.6 — Decide where it is driven from.** Open. The standing rule is that nobody should have to remember a command.
   Candidates: the existing disk check, a pre-commit stage, or `cargo xtask ci`. It must not run automatically in a
   worktree it would interrupt, which rules out the unconditional forms of all three.
 
 **Not in scope:** reducing the churn. Keeping every generation is cargo working as designed.
+
+### Task 286 cleanup entries
+
+- **286.C1 — The log line for a command printed its whole environment.** Found by the orchestrator in the confirmation
+  run; older than this task. `run_with_trace` in `xtask/src/main.rs` logged the `Debug` form of the command builder.
+  Impact: a cross-check command sets `PATH`, so its line ran to several thousand characters, and `prune-target`'s table
+  was lost among them. Scope: that one function, which every `xtask` command outside the fuzz tooling logs through.
+  Nothing parses or asserts on the text; the fuzz commands have their own log line. Approach: log the program and its
+  arguments only, in the form the fuzz commands use, for the start and the failure line alike. Verification: a test
+  checks that the arguments are shown and the environment is not. Status: fixed in this task, in the commit that adds
+  this entry.
 
 ---
 
