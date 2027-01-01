@@ -144,7 +144,7 @@ tar = "0.4.47"
 # (built directly so its image is an `appLogoOverride`) and OSC 9 / 777 /
 # 133 D / Test Notification (the same toast style).
 # `notify-rust` is not built on Windows.
-tauri-winrt-notification = "0.8.1"
+tauri-winrt-notification = "0.9.0"
 tempfile = "3.27.0"
 test-log = { version = "0.2.21", features = ["trace"] }
 thiserror = "2.0.31"
@@ -254,6 +254,8 @@ cast_possible_wrap = "deny"
 #     windows-link 0.100 (jni 0.22.5, Android-only, via winit's android-activity
 #     and webbrowser);
 #   - thiserror 1 via conv2 and calloop;
+#   - tauri-winrt-notification 0.8 via notify-rust, beside freminal's 0.9: in the lock
+#     file only, because notify-rust is built on macOS alone;
 #   - windows-sys 0.101 (with windows-link 0.101 beneath it) on Windows via
 #     async-io, polling, zbus, dirs-sys (dirs), os_pipe (duct), clap's
 #     anstyle-query / anstyle-wincon, and freminal's own filedescriptor,
