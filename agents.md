@@ -289,8 +289,9 @@ Fuzzing procedures (targets, corpus policy, sandbox, triage) are in
 
 The repo's `.markdownlint-cli2.yaml` (run by `cargo xtask lint-markdown`) is
 stricter than the markdownlint config the pre-commit hook uses: it leaves
-MD033 and MD060 enabled, and the hook disables both. A markdown change must
-pass both.
+MD033 (inline HTML) and MD060 (table column alignment) enabled, and the hook
+disables both. CI runs both, so a markdown change must pass both, and a commit
+the hook accepted can still fail CI: run `cargo xtask lint-markdown`.
 
 ### Verification suite (mandatory before "done")
 
