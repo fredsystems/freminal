@@ -24,7 +24,7 @@
 //! removes it from `self.blocks`, so a block is never both compressed and
 //! live at the same time.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 
 use conv2::ValueFrom;
@@ -328,11 +328,12 @@ impl Buffer {
     ///
     /// A block is all-or-nothing (its bytes are one LZ4 blob), so
     /// decompressing it restores every row it holds, wherever those rows
-    /// currently sit in `self.rows`. Walking the whole buffer for matching
-    /// block ids (rather than tracking a per-block row-index list) is the
-    /// design choice: eviction is rare and buffers are bounded by
-    /// `scrollback_limit`, so this is cheap relative to the decompression it
-    /// guards.
+    /// currently sit in `self.rows`. Which rows those are is not recorded per
+    /// block, so the block map is read through once, listing the referring
+    /// rows of every wanted block together: the cost is the map plus the rows
+    /// restored, not the map times the blocks. A `range` that names no block
+    /// costs only a look at its own entries, which is what the single-row
+    /// lookups on the output path rely on.
     ///
     /// After this call, no row in `range` is evicted
     /// (`Row::is_evicted() == false`) and every block referenced from
@@ -344,83 +345,42 @@ impl Buffer {
     /// (called there over the *entire* buffer — deliberately unoptimized;
     /// correctness is what this seam guarantees).
     pub(in crate::buffer) fn ensure_decompressed(&mut self, range: Range<usize>) {
-        let end = range.end.min(self.rows.block_map().len());
-        let start = range.start.min(end);
-
-        let mut block_ids: HashSet<BlockId> = HashSet::new();
-        for r in self.rows.block_map()[start..end].iter().flatten() {
-            block_ids.insert(r.block_id());
+        let wanted = self.blocks_named_in(range);
+        if wanted.is_empty() {
+            return;
         }
+        let referring = self.rows_referring_to(&wanted);
 
-        #[cfg(debug_assertions)]
-        let restored_any = !block_ids.is_empty();
-
-        for block_id in block_ids {
+        for (block_id, rows_of_block) in wanted.into_iter().zip(referring) {
             #[cfg(debug_assertions)]
             let slot_live_rows = self.blocks.get(&block_id).map_or(0, |slot| {
                 usize::value_from(slot.live_rows).unwrap_or(usize::MAX)
             });
-            let Some(BlockSlot { block, .. }) = self.blocks.remove(&block_id) else {
-                // Already restored by an earlier iteration (can't happen
-                // with a `HashSet` of distinct ids, but `self.blocks` may
-                // simply have no entry for a dangling reference — treat
-                // that identically to "nothing to do" rather than panicking).
-                continue;
-            };
+            // Decompression fails only for a corrupt block, which should be
+            // impossible per `CompressedBlock`'s own consistency checks. A
+            // block missing from the table is handled the same way.
+            let rows = self
+                .blocks
+                .remove(&block_id)
+                .and_then(|slot| slot.block.decompress_into(&mut self.decompress_scratch));
 
             #[cfg(debug_assertions)]
-            let mut cleared_refs = 0usize;
+            let cleared_refs = rows_of_block.len();
 
-            match block.decompress_into(&mut self.decompress_scratch) {
-                Some(rows) => {
-                    for i in 0..self.rows.len() {
-                        let Some(Some(r)) = self.rows.block_map().get(i).copied() else {
-                            continue;
-                        };
-                        if r.block_id() != block_id {
-                            continue;
-                        }
-                        let offset = usize::value_from(r.offset_in_block()).unwrap_or(usize::MAX);
-                        if let Some(compact) = rows.get(offset).cloned() {
-                            self.rows[i].restore_from_compact(compact);
-                        } else {
-                            // Corrupt/impossible: the offset baked into
-                            // the block map doesn't exist in the
-                            // decompressed row list. Best-effort recovery
-                            // (see `Row::abandon_eviction`) rather than a
-                            // panic: leave the row blank but readable.
-                            self.rows[i].abandon_eviction();
-                        }
-                        self.rows.block_map_mut()[i] = None;
-                        #[cfg(debug_assertions)]
-                        {
-                            cleared_refs += 1;
-                        }
-                    }
+            for (i, offset) in rows_of_block {
+                let offset = usize::value_from(offset).unwrap_or(usize::MAX);
+                let compact = rows.as_ref().and_then(|rows| rows.get(offset)).cloned();
+                if let Some(compact) = compact {
+                    self.rows[i].restore_from_compact(compact);
+                } else {
+                    // A block that is missing or cannot be read, or an offset
+                    // outside it.
+                    // Best-effort recovery (see `Row::abandon_eviction`):
+                    // leave the row blank but readable, so later reads do not
+                    // assert forever on a row nothing can restore.
+                    self.rows[i].abandon_eviction();
                 }
-                None => {
-                    // Decompression failed (corrupt block — should be
-                    // impossible per `CompressedBlock`'s own internal
-                    // consistency checks). Best-effort: drop the mapping
-                    // and the eviction marker for every row that referenced
-                    // it, so future reads return blank content instead of
-                    // asserting/panicking forever on a row nothing can ever
-                    // restore.
-                    for i in 0..self.rows.len() {
-                        let Some(Some(r)) = self.rows.block_map().get(i).copied() else {
-                            continue;
-                        };
-                        if r.block_id() != block_id {
-                            continue;
-                        }
-                        self.rows[i].abandon_eviction();
-                        self.rows.block_map_mut()[i] = None;
-                        #[cfg(debug_assertions)]
-                        {
-                            cleared_refs += 1;
-                        }
-                    }
-                }
+                self.rows.block_map_mut()[i] = None;
             }
 
             // The slot is gone and so is every reference to it.
@@ -434,9 +394,54 @@ impl Buffer {
 
         // A restore changes the block map and the block table together.
         #[cfg(debug_assertions)]
-        if restored_any {
-            self.debug_assert_block_walk();
+        self.debug_assert_block_walk();
+    }
+
+    /// The distinct blocks the block map names over `range`, in id order.
+    fn blocks_named_in(&self, range: Range<usize>) -> Vec<BlockId> {
+        let map = self.rows.block_map();
+        let end = range.end.min(map.len());
+        let start = range.start.min(end);
+
+        let mut ids: Vec<BlockId> = Vec::new();
+        for r in map[start..end].iter().flatten() {
+            // The rows of a block are mostly next to each other, so this
+            // keeps the list close to one entry for each block.
+            if ids.last() != Some(&r.block_id()) {
+                ids.push(r.block_id());
+            }
         }
+        ids.sort_unstable_by_key(|id| id.0);
+        ids.dedup();
+        ids
+    }
+
+    /// For each block of `wanted` (in id order), the retained rows anywhere in
+    /// the buffer that refer to it, each with its offset in the block. One
+    /// pass over the block map.
+    fn rows_referring_to(&self, wanted: &[BlockId]) -> Vec<Vec<(usize, u32)>> {
+        let mut referring: Vec<Vec<(usize, u32)>> = wanted.iter().map(|_| Vec::new()).collect();
+        // The last block looked up and its place in `wanted`, so that a run of
+        // rows of one block is searched for once.
+        let mut last: Option<(BlockId, Option<usize>)> = None;
+        for (i, r) in self.rows.block_map().iter().enumerate() {
+            let Some(r) = r else {
+                continue;
+            };
+            let id = r.block_id();
+            let place = match last {
+                Some((seen, place)) if seen == id => place,
+                _ => {
+                    let place = wanted.binary_search_by_key(&id.0, |w| w.0).ok();
+                    last = Some((id, place));
+                    place
+                }
+            };
+            if let Some(place) = place {
+                referring[place].push((i, r.offset_in_block()));
+            }
+        }
+        referring
     }
 }
 
@@ -553,6 +558,10 @@ impl<'a> RowReader<'a> {
             };
         }
         let row = &self.buffer.rows[row_idx];
+        // Still evicted: its block is missing, so there is nothing to read.
+        if row.is_evicted() {
+            return RowView::Cells(&[]);
+        }
         row.as_compact().map_or_else(
             || RowView::Cells(row.characters().as_slice()),
             RowView::Compact,
@@ -575,7 +584,12 @@ impl<'a> RowReader<'a> {
             };
             return std::borrow::Cow::Owned(cells);
         }
-        std::borrow::Cow::Borrowed(buffer.rows[row_idx].characters().as_slice())
+        let row = &buffer.rows[row_idx];
+        // Still evicted: its block is missing, so there is nothing to read.
+        if row.is_evicted() {
+            return std::borrow::Cow::Borrowed(&[]);
+        }
+        std::borrow::Cow::Borrowed(row.characters().as_slice())
     }
 }
 
@@ -889,6 +903,160 @@ mod tests {
         assert!(reader.cells(0).is_empty());
         assert!(reader.cells(1).is_empty());
         assert_eq!(reader.decodes, 0, "it is not tried again");
+    }
+
+    /// Take block `id` out of the table, leaving its rows referring to it. Its
+    /// rows come off the live tally, so the tallies disagree by exactly the
+    /// references that are left.
+    fn lose_block(buf: &mut Buffer, id: BlockId) {
+        let slot = buf.blocks.remove(&id).expect("its block");
+        #[cfg(debug_assertions)]
+        buf.rows
+            .block_tally_mut()
+            .sub_live(usize::value_from(slot.live_rows).unwrap());
+        #[cfg(not(debug_assertions))]
+        let _ = slot;
+    }
+
+    /// [`four_blocks_of_two_rows`] with row 0's block gone from the table.
+    fn with_a_missing_block() -> Buffer {
+        let mut buf = four_blocks_of_two_rows();
+        let id = buf.rows.block_map()[0].expect("row 0 is packed").block_id();
+        lose_block(&mut buf, id);
+        assert!(buf.rows()[0].is_evicted(), "setup");
+        buf
+    }
+
+    #[test]
+    fn a_view_of_a_row_whose_block_is_missing_holds_no_cells() {
+        let buf = with_a_missing_block();
+        let mut reader = RowReader::new(&buf);
+        assert!(matches!(reader.row(0), RowView::Cells([])));
+    }
+
+    #[test]
+    fn a_row_whose_block_is_missing_has_no_cells() {
+        let buf = with_a_missing_block();
+        let mut reader = RowReader::new(&buf);
+        assert!(reader.cells(0).is_empty());
+    }
+
+    /// The text of the retained rows `0..8`, one string for each.
+    fn texts_of_first_eight(buf: &Buffer) -> Vec<String> {
+        let mut reader = RowReader::new(buf);
+        (0..8)
+            .map(|row| {
+                reader
+                    .cells(row)
+                    .iter()
+                    .map(|cell| cell.into_utf8(buf.clusters()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_call_restores_several_blocks_wherever_their_rows_are() {
+        let mut buf = four_blocks_of_two_rows();
+        // Rows of one block are not next to each other: swap which row refers
+        // to which place, between blocks 0 and 2 and between 1 and 3.
+        buf.rows.block_map_mut().swap(1, 4);
+        buf.rows.block_map_mut().swap(3, 6);
+        let expected = texts_of_first_eight(&buf);
+        assert!(expected[1].starts_with("line0004"), "setup: {expected:?}");
+
+        buf.ensure_decompressed(0..8);
+
+        assert!(buf.blocks.is_empty());
+        assert!(buf.rows.block_map().iter().all(Option::is_none));
+        assert_eq!(texts_of_first_eight(&buf), expected);
+    }
+
+    #[test]
+    fn a_block_named_by_one_row_is_restored_to_all_its_rows_and_no_other() {
+        let mut buf = four_blocks_of_two_rows();
+        buf.rows.block_map_mut().swap(1, 4);
+        let expected = texts_of_first_eight(&buf);
+
+        // Row 0 names block 0, whose other row is now row 4.
+        buf.ensure_decompressed(0..1);
+
+        let evicted: Vec<usize> = (0..8).filter(|&i| buf.rows()[i].is_evicted()).collect();
+        assert_eq!(evicted, [1, 2, 3, 5, 6, 7]);
+        assert_eq!(buf.blocks.len(), 3);
+        assert_eq!(texts_of_first_eight(&buf), expected);
+    }
+
+    #[test]
+    fn a_range_that_names_no_block_changes_nothing() {
+        let mut buf = four_blocks_of_two_rows();
+        let visible = buf.visible_window_start(0);
+        assert!(visible > 8, "setup: rows after the blocks");
+
+        for range in [8..visible, 0..0, 3..3, 100..200] {
+            buf.ensure_decompressed(range.clone());
+            assert_eq!(buf.blocks.len(), 4, "{range:?}");
+            assert!((0..8).all(|i| buf.rows()[i].is_evicted()), "{range:?}");
+        }
+    }
+
+    #[test]
+    fn a_block_with_rows_evicted_from_the_front_restores_the_rest() {
+        let mut buf = Buffer::new(20, 3).with_scrollback_limit(10);
+        push_numbered_lines(&mut buf, 12);
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        assert!(buf.compress_scrollback_block(0, 8));
+        let first_before = buf.row_number_at(0);
+        push_numbered_lines(&mut buf, 3);
+        assert_ne!(buf.row_number_at(0), first_before, "setup: rows evicted");
+        let kept = (0..8).filter(|&i| buf.rows()[i].is_evicted()).count();
+        assert!(
+            (1..8).contains(&kept),
+            "setup: {kept} rows of the block left"
+        );
+        let expected = texts_of_first_eight(&buf);
+
+        buf.ensure_decompressed(0..1);
+
+        assert!(buf.blocks.is_empty());
+        assert!((0..8).all(|i| !buf.rows()[i].is_evicted()));
+        assert_eq!(texts_of_first_eight(&buf), expected);
+    }
+
+    #[test]
+    fn rows_whose_offset_is_outside_their_block_are_left_blank_and_readable() {
+        let mut buf = four_blocks_of_two_rows();
+        // Block 1 holds none of the rows that refer to it.
+        let id = buf.rows.block_map()[2].expect("row 2 is packed").block_id();
+        buf.blocks.get_mut(&id).expect("its block").block =
+            CompressedBlock::from_rows::<CompactRow>(&[]);
+
+        buf.ensure_decompressed(0..8);
+
+        assert!(buf.blocks.is_empty());
+        assert!(buf.rows.block_map().iter().all(Option::is_none));
+        assert!((0..8).all(|i| !buf.rows()[i].is_evicted()));
+        let texts = texts_of_first_eight(&buf);
+        assert_eq!((texts[2].as_str(), texts[3].as_str()), ("", ""));
+        assert!(texts[4].starts_with("line0004"), "{texts:?}");
+    }
+
+    #[test]
+    fn restoring_over_a_missing_block_leaves_its_rows_blank_and_readable() {
+        let mut buf = with_a_missing_block();
+
+        buf.ensure_decompressed(0..8);
+
+        assert!(buf.blocks.is_empty());
+        assert!(buf.rows.block_map().iter().all(Option::is_none));
+        assert!((0..8).all(|i| !buf.rows()[i].is_evicted()));
+        assert_eq!(buf.rows()[0].characters().len(), 0);
+        assert_eq!(buf.rows()[1].characters().len(), 0);
+        let texts = texts_of_first_eight(&buf);
+        assert!(texts[2].starts_with("line0002"), "{texts:?}");
+        assert!(buf.blocks_named_in(0..8).is_empty(), "nothing left to do");
+        buf.ensure_decompressed(0..8);
+        assert_eq!(texts_of_first_eight(&buf), texts);
     }
 
     #[test]

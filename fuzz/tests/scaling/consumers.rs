@@ -115,9 +115,9 @@ const fn limit(fixed: u64, per_item: u64) -> Limit {
 /// it reads, and `per_item` what it does for one item. So these catch work
 /// repeated for each item, not a consumer that merely became somewhat slower.
 ///
-/// Reading packed scrollback is decoding the rows and then the work of the
-/// unpacked consumer, so that one is held to what packing the same rows costs,
-/// not to what it was measured to run.
+/// Reading or resizing packed scrollback is decoding the rows and then the work
+/// of the unpacked consumer, so those two are held to what packing the same rows
+/// costs, not to what they were measured to run.
 pub const CONSUMERS: &[Consumer] = &[
     Consumer {
         name: "parse and handle",
@@ -247,6 +247,13 @@ pub const CONSUMERS: &[Consumer] = &[
         operation: Operation::Resize,
         reads: Reads::All,
         limit: limit(100_000, 60),
+    },
+    Consumer {
+        name: "resize of packed scrollback",
+        prepared: Prepared::Packed,
+        operation: Operation::Resize,
+        reads: Reads::All,
+        limit: limit(500_000, 200),
     },
 ];
 

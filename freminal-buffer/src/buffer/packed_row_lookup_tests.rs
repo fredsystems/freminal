@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use conv2::ValueFrom;
 use freminal_common::buffer_states::{
     cell_width::{CellWidth, WidthSource},
     modes::irm::Irm,
@@ -241,4 +242,23 @@ fn a_view_scrolled_onto_the_restored_row_draws_the_same() {
         (chars, tags)
     };
     assert_eq!(scrolled(true), scrolled(false));
+}
+
+#[test]
+fn the_lookup_over_a_row_whose_block_is_missing_finds_no_cell() {
+    let mut buf = wrapped_into_the_screen(Held::Packed, |buf| write(buf, "abcd"));
+    let id = buf.rows.block_map()[1].expect("row 1 is packed").block_id();
+    let slot = buf.blocks.remove(&id).expect("its block");
+    #[cfg(debug_assertions)]
+    buf.rows
+        .block_tally_mut()
+        .sub_live(usize::value_from(slot.live_rows).unwrap());
+    #[cfg(not(debug_assertions))]
+    let _ = slot;
+
+    assert_eq!(buf.previous_cell_for_attach(), None);
+
+    assert!((0..2).all(|i| !buf.rows[i].is_evicted()));
+    assert!(buf.rows.block_map().iter().all(Option::is_none));
+    assert_eq!(buf.previous_cell_for_attach(), None);
 }
