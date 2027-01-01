@@ -129,6 +129,7 @@ in this version is withheld pending the maintainer's approval.
 | 294 | A Dead Last Pane Strands Its Window  | Medium | Complete      | None (265.C7)         |
 | 296 | A Held Pane Behaves Like a Held Pane | Small  | In progress   | Task 294 (294.C3)     |
 | 297 | The Band Around a Coloured Pane      | Small  | In progress   | None (maintainer)     |
+| 298 | A Preset Can Be Found and Used       | Small  | In progress   | Task 78               |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -12158,6 +12159,100 @@ An independent review found no fault in the painting or the damage. Nine finding
 - **R5** the pixel tests do not gate a pull request: stated above.
 - **R6** American spelling in the changelog, **R7** two comments that left out opacity, **R8** a rectangle reported twice,
   **R9** the egui upgrade checklist: fixed.
+
+---
+
+## Task 298 — A Preset Can Be Found and Used
+
+**In v0.14.0** (2027-01-01). The maintainer had three correct presets saved and could not use them. They took the Presets
+tab of Settings to set application-level settings, which is what its text suggests. The task is done when someone who has
+just added a preset can tell, from the place they added it, how to use it.
+
+The feature itself works. A read-only investigation switched a pane to each preset and opened tabs with them, and the
+right palettes were drawn; both default shortcuts reach their actions. Two things hid that:
+
+- With no preset on the pane, Switch Preset opened with "No preset" highlighted. The shortcut and then Enter chose it, and
+  nothing happened.
+- The Presets tab said how to use a preset only while there were none, and its note about Apply reads as if Apply changed
+  the open terminal.
+
+The band of the wrong colour the maintainer saw afterwards is Task 297.
+
+### Task 298 rulings
+
+- **`R298.1`** (maintainer) Switch Preset highlights the first preset for a pane without one, as New Tab with Preset does.
+  "No preset" stays in the list. A pane that has a preset still opens on its own.
+- **`R298.2`** (maintainer) The Presets tab gets wording only, and no "Use in current pane" button: a button would have to
+  decide which pane it means across windows, and what becomes of unsaved edits. The tab always names both ways to use a
+  preset with their current key combinations, and the note about Apply is corrected.
+- **`R298.3`** (task lead) A filter also passes over "No preset" while a preset matches. Settings calls a new preset
+  "preset", which "No preset" contains, so typing `pre` and Enter would have hit the same dead end, and so would clearing
+  the filter. "No preset" keeps its place as the first row, one press of Up away, and is highlighted when nothing else
+  matches.
+
+### Task 298 subtasks
+
+- **298.1 — The switch list opens on a preset.** **Done** (2027-01-01): `PresetPicker::open_switch`, and
+  `FilterHighlight::ReturnsToFirst` in `select_list.rs`. The command palette, the other list that uses it, has no row of
+  its own kind, so it behaves as before.
+- **298.2 — Tests that look at what is drawn.** **Done** (2027-01-01, with 298.1). Two tests start from the default
+  shortcut, with a real shell in the pane, and end at the background colour the pane is filled with: one for each
+  shortcut. The other key-driven tests rebind the action. The new-tab test now expects `"Dracula"` literally; it took the
+  expected theme from the preset itself, so a theme that failed to resolve passed.
+- **298.3 — The Presets tab says how a preset is used.** Waits for Task 262, which is editing `settings_presets.rs`. Files:
+  `settings_presets.rs`, and the call in `settings.rs`.
+  - Always shown, also in the read-only view: what a preset is for; that a new one must be applied first; and the two ways
+    to use it, the Tab menu's New Tab with Preset and the Pane menu's Switch Preset, each with its key combination. A way
+    with no shortcut is named without one.
+  - The combinations come from `build_binding_map` on the draft config, as in the Tabs section: they are what the keys do
+    once the window is applied, and so is the preset.
+  - The Apply note says that saving a preset puts it on no pane, and that only panes already using it change at once.
+  - Tests: the text is there with and without presets and in the read-only view; a rebound shortcut is the one shown and
+    the default is not; an unbound one shows no combination.
+- **298.4 — Branch review.** Not started.
+
+**Tests changed on purpose.** These held the old landing row, and `R298.1` replaces it:
+
+- `a_pane_without_a_preset_has_the_first_row_marked_and_highlighted` is now
+  `a_pane_without_a_preset_is_marked_so_and_the_first_preset_is_highlighted`. It still checks that "No preset" is marked as
+  current.
+- `the_enter_that_opens_the_switch_preset_list_chooses_nothing_while_held` expects the preset from the fresh press.
+- `a_preset_called_no_preset_is_not_the_row_that_takes_one_away` and
+  `removing_the_highlighted_preset_does_not_switch_to_a_neighbour` start one row further down.
+- `a_reopened_switch_list_shows_its_highlighted_row` checks that the highlighted preset is in view and no longer that the
+  whole list looks as it did. In a list too long for its window that was scrolled to the end, "No preset" can be just above
+  the first row shown when it opens again.
+
+### Task 298 break-checks
+
+Each was made by itself, and the tests named failed:
+
+| Broken on purpose                                | Tests that fail                                    |
+| ------------------------------------------------ | -------------------------------------------------- |
+| The switch list opens on "No preset"             | Eight, the switch shortcut's among them            |
+| A filter lands on the first row, whatever it is  | The two about a filter                             |
+| Switch Preset has another default shortcut       | The switch shortcut's, and the menu's              |
+| New Tab with Preset has another default shortcut | The new-tab shortcut's, and the menu's             |
+| Switching sends the pane no theme                | Seven, the switch shortcut's among them            |
+| A preset's dark theme does not resolve           | Twelve, the literal `"Dracula"` and both shortcuts |
+| A pane does not fill its own background          | Both shortcuts' and no other of the 188 run        |
+| A list does not scroll to its highlight on open  | Both about reopening, and one more                 |
+| The switch list holds on to the first preset     | The one about a preset added before it is drawn    |
+
+### Task 298 hand checks
+
+Use the default shortcuts, or your own if you have changed them. Have at least two presets with dark themes that differ from
+the global one.
+
+1. In a pane with no preset, press `Ctrl+Shift+Alt+P`. **Fails if** the highlighted row is "No preset" and not the first
+   preset.
+2. Press Enter. **Fails if** the pane keeps its colours.
+3. Press `Ctrl+Shift+Alt+P` again. **Fails if** the highlighted row is not the preset the pane now has.
+4. Press Up until "No preset" is highlighted, then Enter. **Fails if** the pane does not return to the global theme.
+5. Press `Ctrl+Shift+Alt+P`, type `pre`, with a preset called "preset". **Fails if** "No preset" is highlighted.
+6. Press `Ctrl+Shift+Alt+T`, then Enter. **Fails if** no tab opens, or it opens in the global theme.
+7. After 298.3: open Settings, Presets, with presets in the list, and add one. **Fails if** the tab does not say how to use
+   it, or shows a key combination that is not the one you have set.
 
 ---
 

@@ -408,6 +408,10 @@ Both open a list. Type to filter it by name, press Up and Down to move the highl
 or click to choose, and press Escape to close it. You can rebind them as `new_tab_with_preset` and
 `switch_preset`; see the [keybindings reference](/docs/keybindings/).
 
+The first preset is highlighted when a list opens, so Enter alone chooses it. If the focused pane
+already has a preset, Switch Preset highlights that one instead. "No preset" is the first row of the
+Switch Preset list, above the presets.
+
 Switching changes the pane's theme, bell and ligatures at once. The program already running in the
 pane keeps the shell and environment it started with, and the new preset's command is not typed.
 
@@ -420,9 +424,12 @@ your global settings. To open a new window with a preset, name the preset in a
 
 The Presets tab of the [Settings window](#change-settings-in-the-settings-window) lists your
 presets. You can add, duplicate, rename and delete them, and edit every key. Environment values are
-hidden until you choose Show values. As with other settings, changes take effect when you click
-Apply or OK. An open pane then takes a changed theme, bell or ligature setting; a changed shell,
-command or environment applies to panes opened afterwards.
+hidden until you choose Show values.
+
+Click Apply or OK to save a preset you added or changed. Saving one does not put it on any pane: to
+use it, [open a tab with it or switch a pane to it](#open-and-switch-presets). Only a pane that
+already uses the preset takes its changed theme, bell or ligature setting at once. A changed shell,
+command or environment applies to panes you open with the preset afterwards.
 
 Renaming or deleting a preset leaves the panes that use it running, with your global theme, bell and
 ligature setting. A layout that names the old name opens that pane without a preset and tells you.
