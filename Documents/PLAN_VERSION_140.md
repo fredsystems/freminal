@@ -91,7 +91,7 @@ in this version is withheld pending the maintainer's approval.
 | 79  | Theme Preview + Colour Picker        | Medium | Complete      | Tasks 260, 261        |
 | 80  | Font Ligatures Per-Profile Toggle    | Small  | Complete      | Task 78               |
 | 81  | Search Cost, Caps and Benchmark      | Medium | Complete      | None                  |
-| 82  | Quick-Select / Hints Mode            | Medium | In progress   | Tasks 260, 261        |
+| 82  | Quick-Select / Hints Mode            | Medium | Complete      | Tasks 260, 261        |
 | 83  | Command Palette                      | Medium | Complete      | Task 260              |
 | 96  | Per-Pane Title Bar                   | Medium | Complete      | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
@@ -116,10 +116,10 @@ in this version is withheld pending the maintainer's approval.
 | 278 | Build Script Churn and `vergen`      | Medium | Complete      | None                  |
 | 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
 | 280 | Dependency Bump Round                | Medium | Planned       | None                  |
-| 281 | A Shortcut Replaces the Default      | Small  | In progress   | None (was B.147)      |
-| 282 | Font Zoom Belongs to the Tab         | Small  | In progress   | None                  |
-| 284 | Search Bar Border Left Behind        | Small  | In progress   | None; before 262      |
-| 285 | Patched Versions on Advisories       | Medium | In progress   | None                  |
+| 281 | A Shortcut Replaces the Default      | Small  | Complete      | None (was B.147)      |
+| 282 | Font Zoom Belongs to the Tab         | Small  | Complete      | None                  |
+| 284 | Search Bar Border Left Behind        | Small  | Complete      | None; before 262      |
+| 285 | Patched Versions on Advisories       | Medium | Complete      | None                  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
