@@ -644,6 +644,9 @@ fn stage_frame_damage(
     let mut per_pane_damage: Vec<frame_damage::PaneDamageInput> =
         Vec::with_capacity(pane_layout.len());
     let mut pane_popups: Vec<chrome_damage::OpenPopup> = Vec::new();
+    // What the egui painter changed inside the panes. No pane's own damage
+    // covers it.
+    let mut painted_over_panes = win.pane_title_bars.damaged().to_vec();
     for (pane_id, _) in pane_layout {
         let Some(pane) = active_tab.pane_tree.find(*pane_id) else {
             // A pane in the layout we cannot resolve -> be safe. This also
@@ -686,6 +689,7 @@ fn stage_frame_damage(
         if *pane_id == active_pane_id {
             active_pane_damage = Some(pane.render_cache.last_frame_cursor_damage.clone());
         }
+        painted_over_panes.extend_from_slice(pane.render_cache.drop_prompt.changed());
         per_pane_damage.push(frame_damage::PaneDamageInput {
             bell_active: pane.view_state.bell_since.is_some(),
             cursor_damage: pane.render_cache.last_frame_cursor_damage.clone(),
@@ -697,15 +701,12 @@ fn stage_frame_damage(
         toast_active,
         &per_pane_damage,
     );
-    // A title bar is painted by the egui painter inside its pane, so no pane's
-    // own damage covers it.
-    let bars = win.pane_title_bars.damaged();
-    let decided = if bars.is_empty() {
+    let decided = if painted_over_panes.is_empty() {
         decided
     } else {
         frame_damage::add_logical_damage(
             decided,
-            bars,
+            &painted_over_panes,
             ctx.pixels_per_point(),
             framebuffer_height(ctx),
         )
@@ -4637,82 +4638,13 @@ impl FreminalGui {
                 }
             }
 
-            // Resize overlay HUD: a passive, window-centered
-            // "cols × rows" readout, drawn on the plain painter like the
-            // broadcast label above — no input, no `ui_overlay_open`
-            // registration needed. Bind the `Copy` state up front so the
-            // subsequent clear-on-timeout (below) doesn't conflict with the
-            // `ui.painter()` borrow used to draw it.
-            let resize_overlay_state = win.published.resize_overlay();
-            if let Some(overlay) = resize_overlay_state {
-                let elapsed = now.saturating_duration_since(overlay.last_update);
-                if elapsed >= super::window::RESIZE_OVERLAY_LINGER {
-                    win.published.clear_resize_overlay();
-                } else {
-                    let alpha = super::window::resize_overlay_alpha(
-                        elapsed,
-                        super::window::RESIZE_OVERLAY_LINGER,
-                        super::window::RESIZE_OVERLAY_FADE,
-                    );
-                    let text_alpha = (255.0 * alpha)
-                        .round()
-                        .clamp(0.0, 255.0)
-                        .approx_as::<u8>()
-                        .unwrap_or(255);
-                    let bg_alpha = (180.0 * alpha)
-                        .round()
-                        .clamp(0.0, 255.0)
-                        .approx_as::<u8>()
-                        .unwrap_or(180);
-                    let (cols, rows) = overlay.size;
-                    let text_color =
-                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, text_alpha);
-                    let painter = ui.painter();
-                    let galley = painter.layout_no_wrap(
-                        format!("{cols} × {rows}"),
-                        egui::FontId::monospace(28.0),
-                        text_color,
-                    );
-                    let text_rect = egui::Align2::CENTER_CENTER
-                        .anchor_size(available_rect.center(), galley.size())
-                        .expand(12.0);
-                    painter.rect_filled(text_rect, 6.0, egui::Color32::from_black_alpha(bg_alpha));
-                    painter.galley(text_rect.min + egui::vec2(12.0, 12.0), galley, text_color);
-                    // Keep animating/timing-out even without further input.
-                    // Fold into `shortest_repaint_delay`
-                    // (same closure, in scope here) instead of calling
-                    // `ctx.request_repaint_after()` directly — a direct call
-                    // would be invisible to `effective_repaint_delay`'s
-                    // suppressed-pointer substitution and would be silently
-                    // downgraded to the fallback interval while the mouse is
-                    // moving over terminal content. Only the delivery
-                    // mechanism changes; the overlay's own timing/alpha is
-                    // untouched.
-                    //
-                    // Request only the delay actually
-                    // needed rather than an unconditional 16ms every frame
-                    // the HUD is alive — a wake timed to land exactly at
-                    // fade-start while still opaque, then 16ms once
-                    // genuinely animating. This MUST stay consistent with
-                    // `resize_overlay_is_animating` (the suppression
-                    // predicate `pointer_motion_needs_repaint` uses): if the
-                    // two disagree, the HUD either janks (suppression
-                    // engages while this still requested a fast wake) or
-                    // never sleeps (this keeps requesting 16ms while
-                    // suppression was already judged safe). Without this
-                    // step, the suppression would be worthless: the
-                    // unconditional 16ms request folded into
-                    // `shortest_repaint_delay` every frame would still
-                    // schedule the window at 60fps regardless of what the
-                    // suppression predicate allowed.
-                    let hud_delay = super::window::resize_overlay_repaint_delay(
-                        elapsed,
-                        super::window::RESIZE_OVERLAY_LINGER,
-                        super::window::RESIZE_OVERLAY_FADE,
-                    );
-                    shortest_repaint_delay =
-                        Some(shortest_repaint_delay.map_or(hud_delay, |prev| prev.min(hud_delay)));
-                }
+            // Resize overlay HUD. Its wake is folded into
+            // `shortest_repaint_delay` like every other one.
+            if let Some(hud_delay) =
+                super::window::show_resize_overlay(ui, &mut win.published, available_rect, now)
+            {
+                shortest_repaint_delay =
+                    Some(shortest_repaint_delay.map_or(hud_delay, |prev| prev.min(hud_delay)));
             }
 
             // ── Terminal band: capture the end of the shape range ──
@@ -4732,12 +4664,10 @@ impl FreminalGui {
             // set with the same paint order as the pre-single-call
             // path, so this frame renders byte-identically to before.
             //
-            // Capture point justification (end): nothing between the
-            // broadcast-label loop above and here paints into the background
-            // layer either — this is the very next statement — so
+            // Capture point justification (end): the resize overlay above is
+            // the last thing the band paints into the background layer, so
             // `band_shape_end` is exactly the count after the pre-clear
-            // callback through the broadcast label, i.e. exactly the end of
-            // the band.
+            // callback through that overlay, i.e. exactly the end of the band.
             let band_shape_end = ctx.graphics(|g| {
                 g.get(egui::LayerId::background())
                     .map_or(band_shape_start, |list| list.all_entries().len())
@@ -8069,6 +7999,7 @@ mod popup_and_geometry_damage_tests {
         TabBarSample, TabBarTooltip,
     };
     use crate::gui::frame_damage::compose_with_chrome_damage;
+    use crate::gui::live_window::Live;
     use crate::gui::panes::PaneId;
     use crate::gui::program_status_watch::refresh_program_status;
     use crate::gui::test_support::gui_with_windows;
@@ -8208,6 +8139,85 @@ mod popup_and_geometry_damage_tests {
             "precondition: an idle window presents nothing"
         );
         (gui, win)
+    }
+
+    /// A split window that is drawn and idle, with the pointer in the first
+    /// pane of the frame's layout.
+    fn idle_split() -> (Live, Frame) {
+        let mut live = Live::split();
+        // The clock stands still, or the cursor's blink is damage of its own.
+        live.frame_seconds = 0.0;
+        live.settle();
+        let layout: Vec<(PaneId, egui::Rect)> = live
+            .win
+            .tabs
+            .active_tab()
+            .pane_tree
+            .iter_panes()
+            .expect("the tab has panes")
+            .into_iter()
+            .map(|pane| {
+                let inputs = &pane.render_cache.pointer_report_inputs;
+                (pane.id, inputs.terminal_rect)
+            })
+            .collect();
+        let frame = Frame {
+            layout,
+            ..quiet_frame(&live.win)
+        };
+        live.frame(vec![egui::Event::PointerMoved(frame.layout[0].1.center())]);
+        for _ in 0..3 {
+            live.settle();
+            composed_in(&live.ctx, &live.gui, &mut live.win, &frame);
+        }
+        (live, frame)
+    }
+
+    /// A file held over an idle pane puts a prompt on it, and taking the file
+    /// away takes it off. Each of those frames presents that pane and no more
+    /// of the window; the frames between present nothing.
+    #[test]
+    fn a_file_held_over_a_pane_presents_that_pane_once_when_it_comes_and_when_it_goes() {
+        use conv2::ValueFrom as _;
+
+        let (mut live, frame) = idle_split();
+        let mut next = |held: &[egui::HoveredFile]| {
+            live.held_files = held.to_vec();
+            live.frame(Vec::new());
+            composed_in(&live.ctx, &live.gui, &mut live.win, &frame)
+        };
+        assert_nothing_presented(&next(&[]), "before the file");
+
+        let held = [egui::HoveredFile::default()];
+        let came = next(&held);
+        assert_nothing_presented(&next(&held), "while the file is held still");
+        let gone = next(&[]);
+        assert_nothing_presented(&next(&[]), "after the file");
+
+        // Damage is in pixels, and counts its y from the window's bottom edge.
+        let scale = live.ctx.pixels_per_point();
+        let over = frame.layout[0].1 * scale;
+        let height = live.ctx.content_rect().height() * scale;
+        let pane =
+            egui::Rect::from_min_size(egui::pos2(over.left(), height - over.bottom()), over.size());
+        for (what, damage) in [("came", came), ("went", gone)] {
+            let FrameDamage::Partial(rects) = &damage else {
+                panic!("the file {what}: expected only the pane, got {damage:?}");
+            };
+            let [rect] = rects.as_slice() else {
+                panic!("the file {what}: expected one rectangle, got {rects:?}");
+            };
+            let got = [rect.x, rect.y, rect.width, rect.height]
+                .map(|side| f32::value_from(side).expect("a small number"));
+            let got =
+                egui::Rect::from_min_size(egui::pos2(got[0], got[1]), egui::vec2(got[2], got[3]));
+            // Never less than the pane. Rounding outward and a pixel of
+            // padding make it a little more.
+            assert!(
+                got.contains_rect(pane) && pane.expand(2.0).contains_rect(got),
+                "the file {what}: {got:?}, expected {pane:?}"
+            );
+        }
     }
 
     fn assert_presents(damage: &FrameDamage, what: &str) {

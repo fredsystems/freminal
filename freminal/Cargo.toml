@@ -166,6 +166,10 @@ name = "search_bench"
 
 [[bench]]
 harness = false
+name = "size_readout_bench"
+
+[[bench]]
+harness = false
 name = "tab_bar_bench"
 
 [[bench]]

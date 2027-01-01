@@ -5767,6 +5767,24 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **`R262.6` (maintainer) — the resize readout becomes a theme card**: theme fill, rounded, chrome font,
   fading as now. It closes `261.C5`. It must not become a toast: no placement, category, routing field or
   `push_positioned`. It is drawn during a drag, so its cost per frame is compared with what it replaces.
+- **`R262.7` (maintainer, 2027-01-01) — the live re-facing stays** (answers `Q262.1`). A drafted font
+  previews everywhere, the Settings window included. It already behaves that way, and the maintainer
+  likes it. Nothing changes.
+- **`R262.8` (orchestrator, 2027-01-01) — the readout's card is accepted at its measured cost** (answers
+  `Q262.2`): `dragging` -11%, `fading` -48%, `steady` +40%. That +40% is 0.97 µs, 0.006% of a 16.7 ms frame:
+  a percentage of a microsecond is not a cost. The frames that do the most work, a changing size and the
+  fade, became cheaper. `steady` is still no dearer than `fading`; it is a drag that has not crossed a
+  cell, and the readout while it lingers. The shadow stays: without it `steady` is still 15% up, and a card
+  like the rest of the chrome is the point of the task. The accessibility node is required.
+- **`R262.9` (orchestrator, 2027-01-01) — `262.C5` is fixed here**, with leave to change `app_impl.rs` for
+  that alone: damage when the prompt appears, goes or moves, classified first and not presented in full
+  without a reason. `262.C6` is not fixed here; it goes to `FUTURE_PLANS.md` C.4.
+- **`R262.10` (orchestrator, 2027-01-01) — the readout's block leaves `app_impl.rs` so that it can be
+  tested** (`262.C9`). This replaces `R262.9`'s limit for that purpose alone. It is a move with no change of
+  behaviour, and the test must fail both with the readout's call deleted and with its opacity fixed.
+- **`R262.11` (orchestrator, 2027-01-01) — the gallery is fixed for ordinary widths, in one attempt**
+  (`262.C7`): every sample visible without scrolling sideways from 800 points up. Content lost in narrower
+  windows is accepted.
 
 ### Task 262 breakdown (2026-12-31)
 
@@ -5798,6 +5816,62 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
   whose readout half 96.4 already fixed and whose `pty.rs` half is outside this task.
 - **Verified by:** contrast tests; the fade reaches zero; the shown size is still never under two columns; the
   readout's cost per frame against the box it replaces.
+- **Status: done (2027-01-01).**
+- **Built:** `card_label` in `chrome_paint/card_label.rs` is the one painter. `drop_prompt.rs` uses it over
+  a scrim of the theme's background at 40%, and `size_readout.rs` uses it for the readout, which closes
+  `261.C5`. The scrim, the card and its shadow stay inside the pane.
+- **What can show them:** the prompt needs files held over the window, which no program's output can cause.
+  The readout follows any change of the window's size. With `[security] allow_window_ops` on, which it is not
+  by default, a program can ask for one (XTWINOPS), and so choose when the readout shows and its two
+  numbers. That was so before this subtask.
+- **Platform:** on native Wayland winit 0.30 reports no file drags at all: no hover, no drop. The prompt
+  cannot appear in a real pane there, so the style gallery draws the same prompt for checking by eye.
+- **Contrast of the text on the card:** at least 4.5:1 in all 27 themes, the same in both profiles. Lowest:
+  `solarized-light` 4.99, `everforest-light` 5.18, `solarized-dark` 5.61, `ayu-light` 5.99. Straight on a
+  scrim those first three would need 96, 94 and 93% opacity; a test holds that too.
+- **Damage:** nothing changes. Every frame with the readout on screen, and the one that removes it, is
+  already presented in full, so the card's shadow is covered. The overlay had a gap of its own, now closed (`262.C5`).
+
+**The readout's cost (`Q262.2`, answered by `R262.8`): more than 2% over the box while the size stands still.** The
+new benchmark `size_readout_bench` times a whole frame that holds only the readout (an empty one is
+1.6 µs). Medians of five interleaved passes on a quiet machine, two for the last column:
+
+| Benchmark  | Old box | Card    | Change | Card without its shadow |
+| ---------- | ------- | ------- | ------ | ----------------------- |
+| `dragging` | 6.59 µs | 5.88 µs | -11%   | 5.52 µs                 |
+| `fading`   | 6.52 µs | 3.42 µs | -48%   | 2.89 µs                 |
+| `steady`   | 2.44 µs | 3.41 µs | +40%   | 2.80 µs                 |
+
+- `dragging` changes the size on every frame; `steady` repeats one size, as most frames of a slow drag do
+  and as the readout does while it lingers.
+- The rise is the shadow, the border and the accessibility node. Without all three the card costs what the
+  box did (2.47 µs), so no trimming that keeps them gets under 2%.
+- It is 1 µs of a 16.7 ms frame, 0.006%. Accepted.
+
+**Hand checks for 262.2.** Each line says what a failure looks like.
+
+1. _The prompt, in the gallery._ Run `cargo run -p freminal --example chrome_gallery`.
+   - Drag the window between its opening width and about 800, from either edge. **Fails if** any sample is
+     cut off, missing, covered or unreadable, if the preview covers the controls, or if no scroll bar shows
+     (`262.C7`). Much narrower than that, losing content is accepted.
+   - Scroll down to "Prompt shown while files are held over a pane". **Fails if** it cannot be reached. Step through `solarized-light`,
+     `everforest-light`, `solarized-dark` and your own theme, in Modern and in Retro. **Fails if** the words
+     are hard to read over either the black or the white half, if the small text under the scrim can no
+     longer be made out, or if any shadow or border shows outside the black and white area.
+2. _The prompt, in a pane._ **Not on native Wayland**, where winit reports no file drags; check 1 stands in
+   for it. On macOS or Windows, or under X11 with `env -u WAYLAND_DISPLAY freminal`: split the tab and hold a file over
+   one pane. If nothing appears at all, that is probably `262.C6`, and
+   this check has shown nothing: `262.C5` then rests on its automated test alone. **Fails if** the prompt
+   is not centred in that pane, if it touches the other pane, or if it stays after the file is dragged away.
+3. _The readout._ Drag a window edge slowly, then quickly, over a screen full
+   of bright text. **Fails if** the numbers jump sideways as they change, lag behind the edge, or leave any
+   trace of the card or its shadow behind, above all below and to the right of it.
+4. _The fade._ Let go and watch: it holds for about 0.65 s, then fades for 0.25 s. **Fails if** it blinks
+   out instead of fading, if the text, border or shadow outlasts the card, or if a faint outline remains.
+5. _The smallest size._ Make the window as narrow as it goes. **Fails if** the readout ever shows 1 or 0
+   columns.
+6. _The styles._ Repeat 3 and 4 in Retro and in a light theme. **Fails if** the card is white on black in a
+   light theme, if Retro has round corners, or if Retro's text is not in the terminal's font.
 
 #### 262.3 — Picker rows in the chrome idiom
 
@@ -5857,7 +5931,8 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
-  `262.C3` (done), and `262.C4`. B.101 stays open for its `pty.rs` part.
+  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). **Still open: `262.C4`**, planned before 262.2 and not
+  done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -5926,7 +6001,119 @@ one full run.
 - **Verified by:** the case count before and after, and the time of the slowest part.
 - **Scheduled:** the first subtask on the restyle branch, before 262.2.
 
-**Open for the maintainer (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
+**`262.C5` — a file held over an idle pane shows nothing.** Found by 262.2. The prompt is painted, but no
+damage signal knows about it, so an idle window's frame is decided as `FrameDamage::None` and never
+presented. Taking the file away has the same gap. It is older than 262.2.
+
+- **Impact:** the prompt appears only if something else repaints the window, and can then stay behind. With
+  a blinking cursor only the cursor's cells are presented.
+- **Confirmed:** in the frame-damage tests' harness: pointer over the pane, a hovered file, idle window,
+  result `None`.
+- **Classification:** `BOUNDABLE-NOW`. The prompt is clipped to its pane, and where it was and where it is
+  are both known when the damage is decided. No full present is needed.
+- **Fix:** each pane notes where it drew the prompt (`DropPromptTrace`). On the frame it appears, moves or
+  goes, the old and the new rectangle join the frame's damage, as the pane title bars' do. While it stays
+  it adds nothing, so a file held still presents no frames.
+- **Verified by:** two panes drawn by the real widget, staged through the frame-damage harness: a file
+  coming and going presents that pane's rectangle once each, and every frame between presents nothing.
+  Without the fix: `the file came: expected only the pane, got None`.
+- **Status: fixed in this task (`R262.9`).**
+
+**`262.C6` — a drag from another program may never count as over the pane.** Found by 262.2, by reading the
+code and not reproduced. `handle_file_drop` asks for the pointer's position, and winit 0.30 sends none
+during a file drag; egui forgets the last one when the pointer leaves the window.
+
+- **Impact:** the prompt would not appear, and a dropped file could be ignored, unless a pointer position
+  arrives in the same frame as the drop.
+- **Scheduled:** `FUTURE_PLANS.md` C.4 (Task 105), under this number. It is a limit of winit, and the same
+  dependency bump answers both.
+
+**`262.C7` — the style gallery's columns overlap in a narrow window.** Found by the maintainer's first hand
+check of 262.2, in the `chrome_gallery` example. It is as old as the gallery; no part of the product has it.
+
+- **Cause:** `ui.columns` halves the window's width and clips nothing, and nothing scrolled. In a window
+  200 points wide the controls reached x = 275 and the preview began at x = 104.
+- **Impact:** hand check 1 could not be run, and the gallery is the only place the prompt can be seen on
+  native Wayland.
+- **First fix, which was not enough:** one scroll area round both columns, with least widths of 340 and 640.
+  The overlap went, but nothing shrank in a window narrower than about 1000, so the right side slid out of
+  it. It could be scrolled to, but egui's scroll bars are invisible until the pointer is over the area. Its
+  test checked where the columns were, not what could be seen in them, so the maintainer found it.
+- **Second fix (`R262.11`):** the controls took 275 points, or the 293 their widgets need in Retro; the
+  preview follows the window; tabs and chips start a new line when the next one may not fit; the scroll bars always show.
+- **Why 150 points are kept free, and plain wrapping is not enough:** egui only learns a tab's or chip's width
+  after drawing it, so a plain wrapped row squeezed the `Group` chip into what was left of the line instead of
+  moving it to the next one. The row therefore ends itself when less than 150 points are left, which is room
+  for the widest tab or chip the gallery draws. Do not replace this with plain wrapping.
+- **Measured, the width from which a sample is whole without scrolling sideways:**
+
+| Sample                      | Style  | Original layout | First fix | Second fix | Now       |
+| --------------------------- | ------ | --------------- | --------- | ---------- | --------- |
+| `Ctrl+Shift+T` in the list  | Modern | 990             | 980       | 570        | 520       |
+| `Ctrl+Shift+T` in the list  | Retro  | 1130            | 980       | 645        | 595       |
+| `Group` chip in the tab row | Modern | 1140            | 900       | under 570  | 315       |
+| `Group` chip in the tab row | Retro  | 1270            | 970       | under 645  | 335       |
+
+- **Everything at once** is whole from 555 in Modern and 630 in Retro (602 and 677 after the second fix). The label of a disabled row in the list
+  is the first thing to be cut short below that.
+- **Verified by:** a test in the example, which the suite runs: in both styles, at each 50 points from 800 to
+  1400, every sample's texts are painted as often as they should be, whole, and in view; the preview is no
+  wider than the view; the columns do not overlap. Both earlier layouts fail it. Narrower windows are
+  promised nothing (maintainer).
+- **What the test cannot see, left to hand check 1:** whether the scroll bars show and the gallery scrolls
+  down, and how things look: a sample painted over, or in the colour of what is behind it, passes.
+- **At the largest spacing and padding** the sliders allow, the preview can be a few points too wide. Accepted.
+- **Not the product's widgets:** the tab bar's group chip is whole down to 310 and the Keybindings tab's
+  shortcuts down to 370.
+- **The control column kept its width while the preview gave way, and lost nothing by it.** The maintainer
+  accepted the preview and asked about this. Measured from 1100 points down to 200: every control was whole
+  and clear of the preview until the window was about as narrow as the column itself, at 300 in Modern and
+  315 in Retro, and what was cut then could be scrolled to.
+- **Why it did not shrink:** the sliders set the width, and egui gives a slider a fixed length (100 points),
+  whatever room there is. Laid out in 150 points the column stayed 275 wide in Modern and 293 in Retro.
+  Letting widgets fill the column changes nothing.
+- **Third fix (maintainer asked twice, taste only):** the sliders are given their length from the window's
+  width, 100 points down to 50. The column goes from 275 to 225 in Modern and from 293 to 243 in Retro as the
+  window goes from about 1020 to 620, and the preview has the room it gives up ("Now" in the table). No test
+  asserts that the column shrinks.
+- **Status: fixed in this task.**
+
+**`262.C8` — a focused pane's steady cursor still counts as blinking.** Found while testing `262.C5`:
+`effective_cursor_blink_phase` holds the phase still for an unfocused cursor only, so a steady or hidden
+cursor in the focused pane reports its cell as changed twice a second.
+
+- **Impact, measured: it does not wake an idle window.** The scheduler asks whether the cursor really blinks
+  (`cursor_blink_wants_repaint`); only the damage side does not. In 10 simulated seconds of an idle window
+  that sleeps until something asks for a frame, a blinking cursor drew 20 frames and a steady or hidden one
+  drew 1, the first. In a window drawing 100 frames in that time anyway, about 20 of them presented the
+  cursor's cell where they would have presented nothing. Older than this task.
+- **Scheduled:** `FUTURE_PLANS.md` B.152, low severity.
+
+**`262.C9` — no test covers the window's own use of the readout.** Found by the branch review. With the call
+in `app_impl.rs` removed, or its opacity fixed at 1, every test still passes: the fade tests call the
+painter. The gap is older than 262.2.
+
+- **Impact:** a wiring mistake there would go unnoticed. Hand checks 3 and 4 cover it for now.
+- **Fix:** move the block that turns the readout's state and age into drawing, clearing and a wake into a
+  function that takes the `Ui`, and test it opaque, fading and expired. No change of behaviour.
+- **Done:** the block is `show_resize_overlay` in `window.rs`, beside the overlay's timing functions. It
+  returns the wake it needs, and `app_impl.rs` folds that in as before.
+- **What guards it is three mechanisms, not one test.** Each closes a change of the same call that every check
+  had passed:
+
+| What goes wrong                                    | What notices                       |
+| -------------------------------------------------- | ---------------------------------- |
+| The readout is not drawn, or does not fade         | The test over the overlay's life   |
+| `update()` no longer calls the function            | clippy: the function is unused     |
+| The call stays, but the wake it returns is dropped | clippy: the function is `must_use` |
+
+- **What nothing notices: wrong arguments to that call.** Nothing runs the real `update()`, which needs a GL
+  context. Dropping the wake would leave the readout standing on an idle screen.
+- **The unused-function guard holds only while there is exactly one call.** With a second one, either could be
+  deleted silently. The function's own documentation says all of this.
+- **Status: fixed in this task (`R262.10`).**
+
+**Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
 does the menus and tabs of the terminal windows. In Modern only the sample and the window's few
 monospace fields change. **As built, the whole window follows.** Recommendation: keep it. The

@@ -356,6 +356,21 @@ A base that predates a feature needs only the seam applied to compile this bench
 documents exactly what it calls (`show_tab_bar`'s signature, `dragging_tab`, and the window
 construction calls), and drops the bar's return value.
 
+## freminal/benches/size_readout_bench.rs
+
+Run this for any change to the size readout drawn while the window is resized
+(`gui/chrome_paint/size_readout.rs`) or to what it is drawn with. It draws the real
+`size_readout` through the hidden `gui::size_readout_bench` seam, alone on a 1280x800 pt screen in
+the Modern style. One iteration is one frame: `ctx.run_ui`, then `ctx.tessellate`. Run it with
+`cargo bench -p freminal --bench size_readout_bench`.
+
+| Group ID       | ID         | What it isolates                                                                     |
+| -------------- | ---------- | ------------------------------------------------------------------------------------ |
+| `size_readout` | `empty`    | The same frame without the readout: subtract it to get what the readout itself costs |
+| `size_readout` | `dragging` | A size that changes on every frame, so its text is laid out anew each time           |
+| `size_readout` | `steady`   | One size, opaque: the frames drawn while the readout lingers                         |
+| `size_readout` | `fading`   | One size at an opacity that changes on every frame                                   |
+
 ## freminal/benches/search_bench.rs
 
 Extracting the text of a whole search corpus and matching a query against it. Run this for any change

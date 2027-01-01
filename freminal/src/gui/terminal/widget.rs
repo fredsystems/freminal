@@ -5,6 +5,7 @@
 
 //! The `FreminalTerminalWidget` egui widget and GPU render state.
 
+use crate::gui::chrome_paint::drop_prompt::{DropPromptTrace, drop_prompt};
 use crate::gui::hints::{HintsGeometry, HintsMode, PointerClaim, PointerDismissal};
 use crate::gui::renderer::gpu::WindowFill;
 use crate::gui::select_list::ListInput;
@@ -2199,6 +2200,11 @@ pub struct PaneRenderCache {
     /// `effective_repaint_delay`'s suppressed-pointer substitution and would be
     /// silently downgraded to the fallback interval.
     pub(crate) pending_repaint_delay: Option<std::time::Duration>,
+    /// Where this pane drew the prompt for files held over it, and what of the
+    /// screen that changed this frame. Noted on every frame by
+    /// [`FreminalTerminalWidget::show`]; read when the window's damage is
+    /// decided.
+    pub(in crate::gui) drop_prompt: DropPromptTrace,
     /// This frame's geometry and input-suppression snapshot for the
     /// out-of-frame immediate PTY mouse-report path. Set
     /// unconditionally, every frame `show()` runs, immediately after
@@ -2403,6 +2409,7 @@ impl PaneRenderCache {
             #[cfg(test)]
             last_frame_rebuild_branch: RebuildBranch::Other,
             pending_repaint_delay: None,
+            drop_prompt: DropPromptTrace::default(),
             pointer_report_inputs: PanePointerReportInputs::default(),
             hover_targets: PaneHoverTargets::default(),
             search_damage: super::search_damage::SearchDamageState::new(),
@@ -6625,7 +6632,9 @@ impl FreminalTerminalWidget {
         }
 
         // ── Drag-and-drop ────────────────────────────────────────────
-        handle_file_drop(ui, terminal_rect, input_tx, pane_life);
+        cache
+            .drop_prompt
+            .note(handle_file_drop(ui, terminal_rect, input_tx, pane_life));
 
         // ── Right-click context menu ─────────────────────────────────
         render_context_menu(
@@ -7162,14 +7171,14 @@ fn dropped_files_payload<'a>(paths: impl IntoIterator<Item = &'a std::path::Path
 /// payload assembly itself lives in [`dropped_files_payload`], which is where
 /// its behaviour is tested.
 ///
-/// **Hover:** Draws a semi-transparent overlay with a "Drop files here" label
-/// while files are being dragged over the terminal area.
+/// **Hover:** Draws [`drop_prompt`] while files are being dragged over the
+/// terminal area, and returns the area it was drawn over.
 fn handle_file_drop(
     ui: &Ui,
     terminal_rect: Rect,
     input_tx: &Sender<InputEvent>,
     pane_life: &mut crate::gui::panes::PaneLife,
-) {
+) -> Option<Rect> {
     // Only handle drops/hovers when the pointer is over the terminal area.
     // `raw.dropped_files` / `raw.hovered_files` are window-global, so without
     // this gate a drop on the menu bar or settings modal would inject paths.
@@ -7197,15 +7206,10 @@ fn handle_file_drop(
     // ── Hover overlay ────────────────────────────────────────────────
     let hovered_files = ui.ctx().input(|i| i.raw.hovered_files.clone());
     if pointer_over_terminal && !hovered_files.is_empty() {
-        let overlay_color = Color32::from_rgba_premultiplied(0, 0, 0, 160);
-        ui.painter().rect_filled(terminal_rect, 0.0, overlay_color);
-        ui.painter().text(
-            terminal_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Drop files here",
-            egui::FontId::new(20.0, egui::TextStyle::Body.resolve(ui.style()).family),
-            Color32::WHITE,
-        );
+        drop_prompt(ui, terminal_rect);
+        Some(terminal_rect)
+    } else {
+        None
     }
 }
 
@@ -13711,7 +13715,9 @@ mod file_drop_gate_tests {
                 hovered_files: vec![egui::HoveredFile::default()],
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| handle_file_drop(ui, area, &tx, &mut life));
+            let mut output = ctx.run_ui(input, |ui| {
+                handle_file_drop(ui, area, &tx, &mut life);
+            });
             let families: Vec<_> = std::mem::take(&mut output.shapes)
                 .into_iter()
                 .filter_map(|clipped| match clipped.shape {
@@ -13723,6 +13729,49 @@ mod file_drop_gate_tests {
                 .collect();
             output.drop_without_applying_deltas();
             assert_eq!(families, [family], "{profile:?}");
+        }
+    }
+
+    /// The prompt's text is read over whatever the program drew, so it has to
+    /// be on an opaque fill of its own.
+    #[test]
+    fn the_hover_label_is_on_an_opaque_card_in_the_themes_colours() {
+        use crate::gui::chrome_style::build_visuals;
+        use crate::gui::colors::rgb_to_color32;
+        use freminal_common::gui_theme::StyleProfile;
+        use freminal_common::themes::{CATPPUCCIN_LATTE, CATPPUCCIN_MOCHA};
+
+        fn fills(shape: egui::Shape, into: &mut Vec<Color32>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| fills(s, into)),
+                egui::Shape::Rect(rect) => into.push(rect.fill),
+                _ => {}
+            }
+        }
+
+        for theme in [&CATPPUCCIN_MOCHA, &CATPPUCCIN_LATTE] {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| {
+                style.visuals = build_visuals(&StyleProfile::Modern.defaults(), theme, 0.3);
+            });
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            let mut life = PaneLife::Running;
+            let area = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(area.center())],
+                hovered_files: vec![egui::HoveredFile::default()],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                handle_file_drop(ui, area, &tx, &mut life);
+            });
+            let mut drawn = Vec::new();
+            for clipped in std::mem::take(&mut output.shapes) {
+                fills(clipped.shape, &mut drawn);
+            }
+            output.drop_without_applying_deltas();
+            let card = rgb_to_color32(theme.background);
+            assert_eq!(drawn.last(), Some(&card), "{}: {drawn:?}", theme.slug);
         }
     }
 }

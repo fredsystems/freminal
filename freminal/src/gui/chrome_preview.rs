@@ -148,9 +148,63 @@ pub fn gallery_list(
         .response
 }
 
+/// Draw the real prompt shown while files are held over a pane, over a few
+/// lines of plain black on white and white on black, the hardest content to
+/// read a text over.
+pub fn gallery_drop_prompt(ui: &mut egui::Ui) -> egui::Response {
+    const LINES: usize = 10;
+    let size = egui::vec2(ui.available_width().min(420.0), 160.0);
+    let (area, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter_at(area);
+    let (left, right) = area.split_left_right_at_fraction(0.5);
+    let text = ["the quick brown fox jumps over the lazy dog"; LINES].join("\n");
+    for (half, paper, ink) in [
+        (left, egui::Color32::BLACK, egui::Color32::WHITE),
+        (right, egui::Color32::WHITE, egui::Color32::BLACK),
+    ] {
+        let painter = painter.with_clip_rect(half);
+        painter.rect_filled(half, 0.0, paper);
+        painter.text(
+            half.min,
+            egui::Align2::LEFT_TOP,
+            &text,
+            egui::FontId::monospace(13.0),
+            ink,
+        );
+    }
+    super::chrome_paint::drop_prompt::drop_prompt(ui, area);
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gallerys_drop_prompt_is_the_one_a_pane_shows() {
+        let ctx = egui::Context::default();
+        let mut area = egui::Rect::NOTHING;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            area = gallery_drop_prompt(ui).rect;
+        });
+        let prompt =
+            std::mem::take(&mut output.shapes)
+                .into_iter()
+                .find_map(|clipped| match clipped.shape {
+                    egui::Shape::Text(text)
+                        if text.galley.text()
+                            == crate::gui::chrome_paint::drop_prompt::DROP_PROMPT =>
+                    {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                });
+        output.drop_without_applying_deltas();
+        assert!(
+            prompt.is_some_and(|text| area.contains_rect(text)),
+            "{prompt:?}"
+        );
+    }
 
     #[test]
     fn a_click_on_a_gallery_row_selects_it_and_one_on_the_disabled_row_does_not() {
