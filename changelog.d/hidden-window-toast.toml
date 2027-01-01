@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "notifications"
+summary = "The \"Clipboard updated\" message for a copy made in a hidden window now appears in the visible ones straight away."
+details = """
+It waited until something else redrew the window, and could expire without being shown. It takes
+`allow_clipboard_write = "all"` for a hidden window to write the clipboard.
+"""

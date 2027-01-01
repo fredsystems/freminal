@@ -26,10 +26,11 @@ runtime.
    internal behaviour we rely on.
 
 2. **`glow` is not ours to bump — it follows `egui_glow`.** `egui_glow`
-   declares `glow = "0.17.0"` and upstream cannot move to 0.18, because
-   wgpu 30's `wgpu-hal` pins glow 0.17. We pass `Arc<glow::Context>` straight
+   declares `glow = "0.17.0"`. We pass `Arc<glow::Context>` straight
    into `egui_glow::Painter`, so two glow versions in the graph is a **type
-   error**, not merely a duplicate dependency. `renovate.json` constrains glow
+   error**, not merely a duplicate dependency. That requirement is the only
+   thing to wait for: egui's own reason for not moving is its wgpu backend,
+   which freminal does not have. `renovate.json` constrains glow
    to `<0.18` for this reason; Renovate's group will otherwise propose a bump
    that cannot resolve. Before bumping glow, read the _new_ `egui_glow`'s
    `Cargo.toml` and only follow what it declares.

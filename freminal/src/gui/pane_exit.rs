@@ -15,7 +15,8 @@ use freminal_terminal_emulator::io::ChildExitStatus;
 /// What a pane does when its child process exits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneExitPolicy {
-    /// The pane closes (its tab closes when it was the last pane).
+    /// The pane closes (its tab closes when it was the last pane, and its
+    /// window when that was the last tab, unless the user declines that).
     Close,
     /// The pane stays open with the child's last output and a dim line saying
     /// how the child ended; the next key or paste that would go to the child

@@ -1065,11 +1065,12 @@ impl super::FreminalGui {
     ///
     /// A pane that has since closed, is running again, or is about to close
     /// (the next frame's death poll closes a `CloseRequested` pane) gets none,
-    /// and a pane gets at most one: repeats within the frame are collapsed, and
-    /// so is a refusal while that pane's earlier toast is still on screen, so
-    /// holding the key does not stack toasts. A follow-up frame is requested
-    /// only when a toast was pushed. It only ever raises toasts and never sends
-    /// a reset.
+    /// and a pane gets at most one a frame. A refusal while that pane's earlier
+    /// toast is still on screen keeps that toast up for longer, so holding the
+    /// key does not stack toasts. The toasts are drawn in this same frame, and
+    /// the stack's own record of what changed wakes the windows, so no
+    /// follow-up frame is requested here. This only ever raises toasts and never
+    /// sends a reset.
     pub(super) fn raise_held_pane_reset_toasts(
         &self,
         win: &mut PerWindowState,
@@ -1101,16 +1102,6 @@ impl super::FreminalGui {
             // Reset Terminal acts on the active pane of the window it came
             // from, so no other window can say which pane the toast is about.
             let placement = ToastPlacement::pane_centered_in_origin_window(window_id, pane_id);
-            // A failed `try_borrow` reads as "not shown", which cannot stack
-            // toasts: `route_freminal_toast`'s own `try_borrow_mut` fails
-            // under the same conflict and drops the push.
-            let already_shown = self
-                .toasts
-                .try_borrow()
-                .is_ok_and(|stack| stack.has_toast_at(placement, HELD_PANE_RESET_TITLE));
-            if already_shown {
-                continue;
-            }
             self.route_freminal_toast(
                 FreminalToastCategory::HeldPaneReset,
                 ToastKind::Info,
@@ -1118,7 +1109,6 @@ impl super::FreminalGui {
                 Some("Reset Terminal does nothing in a pane whose program has exited.".to_owned()),
                 placement,
             );
-            win.follow_up.request();
         }
     }
 
@@ -1700,7 +1690,7 @@ impl super::FreminalGui {
         };
         // The close is performed by the next frame's dead-pane poll, so make
         // sure that frame runs.
-        win.follow_up.request_for_held_close(life);
+        win.follow_up.request_for_held_close(life, &win.consent);
     }
 
     /// Send `payload` to the specific pane identified by `target`, regardless
@@ -1726,7 +1716,7 @@ impl super::FreminalGui {
             warn!("Paste: target pane no longer exists; dropping paste");
             return;
         };
-        win.follow_up.request_for_held_close(life);
+        win.follow_up.request_for_held_close(life, &win.consent);
     }
 
     /// Deliver a paste the user made on pane `source` of `tab`: to `source`
@@ -2652,7 +2642,7 @@ mod follow_up_tests {
     use crate::gui::renderer::PaneFrameDamage;
     use crate::gui::tabs::{Tab, TabManager};
     use crate::gui::test_support::{ShowHarness, gui_with_windows, pane_with_input_rx};
-    use crate::gui::toast::{ToastKind, ToastPlacement};
+    use crate::gui::toast::{ToastChange, ToastKind, ToastPlacement};
     use crate::gui::view_state::PendingPaste;
     use crate::gui::window::PerWindowState;
     use crate::gui::{FreminalGui, TabBarAction};
@@ -3004,9 +2994,9 @@ mod follow_up_tests {
 
         gui.raise_held_pane_reset_toasts(&mut win, window_id());
         assert_eq!(
-            win.follow_up.take(),
-            FollowUpFrame::Needed,
-            "the toast needs a frame to appear"
+            gui.toasts.borrow_mut().take_change(),
+            ToastChange::Changed,
+            "the windows are woken to show it"
         );
         assert_eq!(
             win.refused_resets,
@@ -3058,6 +3048,10 @@ mod follow_up_tests {
             FollowUpFrame::NotNeeded,
             "no toast appears, so no frame is owed"
         );
+        assert_eq!(
+            gui.toasts.borrow_mut().take_change(),
+            ToastChange::Unchanged
+        );
     }
 
     #[test]
@@ -3074,6 +3068,10 @@ mod follow_up_tests {
 
         assert_eq!(gui.toasts.borrow().len(), 0);
         assert_eq!(win.follow_up.take(), FollowUpFrame::NotNeeded);
+        assert_eq!(
+            gui.toasts.borrow_mut().take_change(),
+            ToastChange::Unchanged
+        );
     }
 
     /// Two tabs, one pane each; the first tab's pane is held and active.
@@ -3176,9 +3174,19 @@ mod follow_up_tests {
         assert_eq!(gui.toasts.borrow().len(), 1, "one toast for one frame");
 
         // The next frames, while the first toast is still showing.
+        let mut started = gui.toasts.borrow().last_life_start();
         for _ in 0..2 {
+            while Some(std::time::Instant::now()) <= started {}
             win.refused_resets.push(id);
             gui.raise_held_pane_reset_toasts(&mut win, window_id());
+            let restarted = gui.toasts.borrow().last_life_start();
+            assert!(restarted > started, "the toast stays up from now on");
+            assert_eq!(
+                win.follow_up.take(),
+                FollowUpFrame::NotNeeded,
+                "nothing looks different, so a held key costs no extra frame"
+            );
+            started = restarted;
         }
         assert_eq!(gui.toasts.borrow().len(), 1, "still the one toast");
     }

@@ -115,15 +115,18 @@ in this version is withheld pending the maintainer's approval.
 | 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
 | 278 | Build Script Churn and `vergen`      | Medium | Complete      | None                  |
 | 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
-| 280 | Dependency Bump Round                | Medium | Planned       | None                  |
+| 280 | Dependency Bump Round                | Medium | Complete      | None                  |
 | 281 | A Shortcut Replaces the Default      | Small  | Complete      | None (was B.147)      |
 | 282 | Font Zoom Belongs to the Tab         | Small  | Complete      | None                  |
 | 284 | Search Bar Border Left Behind        | Small  | Complete      | None; before 262      |
 | 285 | Patched Versions on Advisories       | Medium | Complete      | None                  |
-| 286 | Prune Superseded Build Units         | Medium | Stub          | None                  |
+| 286 | Prune Superseded Build Units         | Medium | Complete      | None                  |
 | 287 | A Commit Hook for the Spelling Gate  | Small  | Complete      | None (from 285)       |
 | 288 | The Markdown Gate CI Does Not Run    | Small  | Complete      | None (from 287)       |
 | 289 | Bounds on Reported Directories       | Small  | Complete      | None (from Task 276)  |
+| 292 | Repeated Toasts Are Shown Once       | Small  | Complete      | None (maintainer)     |
+| 293 | A Picker Window Fits Its Terminal    | Small  | In progress   | None (from Task 262)  |
+| 294 | A Dead Last Pane Strands Its Window  | Medium | Complete      | None (265.C7)         |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -10631,23 +10634,61 @@ Nothing blocking. Each finding and what was done:
 
 ## Task 280 — Dependency Bump Round
 
-Stub. The dependencies held back during v0.14.0, each with its own gate rather than one
-sweeping bump, so a failure names the crate that caused it.
+**In v0.14.0** (2027-01-01). Every dependency update open as a Renovate pull request on 2027-01-01, except `x11rb` (`R280.1`)
+and `lz4_flex` (`R280.4`), taken on one branch: the
+merge queue takes one entry at a time at about 65 minutes each, and each merge makes the others' lock files stale. The
+branch has one commit for each gate, so a failure still names the crate that caused it.
 
-- **`lz4_flex` v1** — scrollback compression (Task 119) depends on it, so the gate is the
-  compression benchmarks and the ratio figures, not only that it builds.
-- **`x11rb` 0.14** — reached through the clipboard's X11 backend; the gate is
-  `cargo xtask test-x11`, which runs the live X11 clipboard test under `xvfb-run`.
-- **`tauri-winrt-notification` 0.9** — the Windows notification backend; `check-windows` is
-  a compile gate only, so say plainly what is unverified until someone runs Windows.
-- **`zbus` 6.11.1** — the Linux and BSD notification service (Tasks 149, 150).
-- **Rust 1.101.0** — a toolchain bump lands with the lints it introduces fixed, never with
-  them allowed. Task 244's `244.C1` is the precedent.
+`vergen` is **not** on this list: Task 278 removed it. Nor is `zbus`: the lock files already held 6.12.0.
 
-`vergen` is **not** on this list: Task 278 removed it.
+### Task 280 rulings
 
-The version pins and the "one gate per crate" rule are the point of this task. A single
-commit bumping everything would pass or fail as a unit and tell nobody which crate did it.
+- **`R280.1`** (orchestrator, 2027-01-01) **`x11rb` 0.14 is declined for now** (#814; `R280.5` stops it being proposed again).
+  `winit` 0.30 and `arboard` 3.7 both need 0.13, so every Linux build would compile two copies of `x11rb` and
+  `x11rb-protocol`, and only `freminal-clipboard` would use the new one. Take it once both of them have moved.
+- **`R280.2`** (orchestrator, 2027-01-01) `tauri-winrt-notification` 0.9.0 is taken. Its duplicate (0.8.1, through
+  `notify-rust`) is in the lock files only, because `notify-rust` is built on macOS alone.
+- **`R280.3`** (orchestrator, 2027-01-01) No lane is paused for the `lz4_flex` timing. Replaced by `R280.4`.
+- **`R280.4`** (maintainer, 2027-01-01) **`lz4_flex` leaves the round** and waits by itself (#815, `280.C1`), so that the
+  finished work can merge.
+- **`R280.5`** (maintainer, 2027-01-01) **Every dependency held back because taking it would put two versions in the graph**
+  gets an exact pin, a comment naming the blocker and a test that shows when it has cleared, and an `allowedVersions` rule
+  in `renovate.json`. The pin alone is not enough: Renovate proposes updates to exact pins too.
+- **`R280.6`** (maintainer, 2027-01-01) **No upstream issue is filed for `glow`.** freminal needs nothing from 0.18, so the
+  hold costs nothing today. Its entries now separate what binds freminal (`egui_glow`'s requirement) from what does not
+  (egui's own wgpu backend).
+
+### Task 280 subtasks
+
+- **280.1 — Rust 1.101.0 in CI.** The dev shell already had it, so every gate below ran on it. **Done** (2027-01-01).
+- **280.2 — Lock maintenance and the direct floors**, in `Cargo.lock` and `fuzz/Cargo.lock`. Plain lock maintenance alone
+  resolves every compatible update that has its own pull request, except `thiserror` (280.3); the floors in `Cargo.toml`
+  are raised to match. `flate2` 1.2.0 adds `sirocco` and `adler32furious` to the lock files: an optional backend that is
+  not enabled, so neither is compiled. **Done** (2027-01-01).
+- **280.3 — `thiserror` 2.0.31**, in both cargo lock files. 280.2 resolved 2.0.30, one patch short of what Renovate asked
+  for. **Done** (2027-01-01).
+- **280.4 — `tauri-winrt-notification` 0.9.0**, which only adds `Toast::launch`. **Done** (2027-01-01). Checked by
+  `check-windows` and nothing else: no notification has been shown with it on Windows.
+- **280.5 — The flake inputs.** `nixpkgs`, `pre-commit-checks` and the three inputs beneath it. **Done** (2027-01-01):
+  the package builds, and every hook passes over all files in the new dev shell.
+- **280.6 — Review findings.** The duplicate-version notes in `Cargo.toml` follow the new lock file. **Done** (2027-01-01).
+- **280.7 — Hold-backs (`R280.5`).** Four crates have this shape: `x11rb`, `harfrust`, `glow` and `smithay-client-toolkit`.
+  The list, with each blocker, is in Task 299's stub (`PLAN_VERSION_150.md`), written in the same commit. **Done**
+  (2027-01-01).
+- **280.8 — What binds `glow` (`R280.6`)**, corrected everywhere it was described, and `280.C2` recorded. **Done** (2027-01-01).
+
+### Task 280 cleanup entries
+
+- **`280.C1` — `lz4_flex` 1.0.1 (#815).** **The timing is the only thing outstanding.** The benchmark needs a quiet machine: in two
+  interleaved passes the unchanged 0.14.2 binary differed from itself by up to 374%, which is unusable rather than noisy.
+  Everything else is done. 0.14.2 and 1.0.1 decode each other's output on 36,690 inputs, 200,000 corrupt blocks cause no
+  panic, and freminal keeps compressed blocks in memory only. For one 256-row block, 1.0.1 runs 15% to 19% fewer
+  instructions to compress and 1.5% to 9% fewer to decompress, and its output is the same size or up to 23% smaller. Those
+  counts rule out a gross regression and do not replace a timing.
+  **Scheduled:** its own pull request, #815, when the machine is quiet: run `bench_compressed_block_round_trip` on both
+  versions in turn, then the fuzz replay, because the fuzz targets reach this code.
+- **`280.C2` — `nix flake check` cannot pass.** Its hooks check runs cargo in a sandbox with no network. Found in 280.5, and
+  the same on the commit this round started from. **Scheduled:** `FUTURE_PLANS.md` B.156.
 
 ---
 
@@ -11217,8 +11258,8 @@ fields printed to the public log, and gaps in the skill and in the 285.2 rules a
 `~/.cargo`, and `cargo clean` is all-or-nothing or `-p` per package, with **no stale-only mode**. Artefacts are keyed by a
 fingerprint of their inputs, and every generation is kept so that returning to a previous input set reuses the cache
 rather than rebuilding. That is defensible when artefacts are small. Freminal's integration test binaries are about
-126 MB each and there are 157 of them in `freminal-terminal-emulator` alone, so nine editing rounds cost over 200 GB in
-one worktree.
+126 MB each and there are 157 of them in `freminal-terminal-emulator` alone, so a few generations cost tens of
+gigabytes in one worktree, and the largest found held over 200 GB.
 
 Measured on 2027-01-01, before any pruning:
 
@@ -11228,7 +11269,14 @@ Measured on 2027-01-01, before any pruning:
 | `freminal-262` | 762            | 28.4 GB    | 452        | 28.0 GB   |
 
 An earlier guess that Task 278's `vergen` removal caused the churn was **wrong**: Task 278 is an ancestor of the branch,
-and every unit was created within one day. No bug is needed to explain the number.
+and every unit was created within one day.
+
+**Editing source is not the cause either**, though this section first said it was. Measured on freminal on 2027-01-01
+with the all-features test build: editing `freminal-common` and `freminal-terminal-emulator` recompiled seven crates and
+added **no** unit, because cargo rebuilds into the same directory. Changing the workspace version added **206**. In two
+older worktrees the repeated units differ in their dependencies' fingerprints, and further down in toolchain and
+third-party versions. What produced the 2,293 units in `freminal-82` was not traced; the tool does not depend on
+knowing.
 
 ### Task 286 rulings
 
@@ -11236,27 +11284,104 @@ and every unit was created within one day. No bug is needed to explain the numbe
   deliverable is the tool, not the recovery.
 - **`R286.2`** (orchestrator) Liveness is asked of cargo, never guessed. A heuristic on modification times would be the
   one computation whose mistakes destroy work rather than cost a rebuild.
+- **`R286.3`** (orchestrator, 2027-01-01) Reporting is the default and `--delete` acts. Both modes run most of the
+  builds CI runs, so both write whatever cargo writes to `target/`, lock files and timestamps included: stable cargo has no option
+  that reports the live units without building. The code says so, so that nobody later takes it for an oversight. The
+  live-build check runs first, and a failing cargo command stops the run.
+- **`R286.4`** (orchestrator, 2027-01-01) Keep by default; delete only what is provably superseded. A unit may be deleted
+  only if it belongs to a first-party crate, shares its crate and kind with a unit cargo named in this run, and is not
+  itself named. The first wording of 286.1 removed everything cargo did not name, which treats unknown as stale.
+- **`R286.5`** (orchestrator, 2027-01-01) Live is defined by the eight measured commands, a plain `freminal` build, and the
+  GL, X11, Wayland and Windows builds where their toolchain is present, with a printed note where it is not. The set is
+  printed on every run.
+- **`R286.6`** (orchestrator, 2027-01-01; not about subtask 286.6) "Same kind" in `R286.4` means more than the same crate
+  and record name. That simpler form was tried and was not enough: clippy leaves a record under the same name as the real
+  binary, and cargo names clippy's, so three live binaries looked superseded. What the unit holds and how it was
+  configured are compared too, and binaries are also matched by hard link. Do not simplify this back.
+- **`R286.7`** (maintainer, 2027-01-01) The tool gets `--only-when-warm`, and **nothing drives it for now**: a weekly
+  systemd unit was considered and declined, and no timer, hook, CI step or `cargo xtask ci` step was added. Subtask
+  286.6 stays open. The flag guarantees that an unattended run cannot turn into a build. An idle worktree is the one
+  nobody has built in, and it gains no generations either, so declining is the right answer there. The tool stops cargo
+  at the status line it prints on stderr when it **starts** on a crate (`Compiling`, `Checking`, `Documenting`). The
+  first version waited for the JSON message with `fresh: false`, which comes only when the crate is **done**: with only
+  `freminal` out of date that was up to 42 s later, so the flag paid the cost it exists to avoid. Found in review of
+  the pull request. Stable cargo has no other signal before the work; the JSON message is still a second trigger, for a
+  status line that is not recognised. Every command of the set but the two
+  `gl-pixel` ones was measured to print the line first. A progress bar forced on in the user's cargo configuration could
+  hide the line, so the tool turns it off. A run that declines
+  says so and why, and cannot report the superseded units, because the live set is then incomplete. Done in this task.
+- **`R286.8`** (orchestrator, 2027-01-01) Paths follow the same principle as units: only
+  `target/debug/build/<first-party crate>/<hash>/` is in scope, and every other path under `target/` is left alone
+  without being listed. This replaced a check for one directory by name, which protected nothing once that directory
+  was gone. `target/debug` and `target/debug/build` may not be symbolic links either: that is checked before cargo runs
+  and again before the units are read. A unit containing a link, or anything else that is not a regular file,
+  is not understood and is kept, so nothing outside
+  `target/` can decide what is deleted.
+
+### Task 286 findings
+
+- **Cargo's JSON does not name every live unit.** On a freshly built tree, 13 of 676 first-party units were missing from
+  it: the `xtask`, `chrome_gallery` and `hello` binaries (966 MB) and ten rustdoc records. Cargo names a built binary only
+  by the path it is hard-linked to, `target/debug/<name>`. 286.1 as first written would have deleted all 13. This is why
+  `R286.4` is comparative.
+- **Crate and record name are not enough to say "same kind".** Clippy's unit for a binary has the same record name as the
+  real one, and cargo does name clippy's. Compared on those two alone, all three live binaries still looked superseded.
+  Kind therefore also covers what the unit holds (library, metadata, linked file, nothing) and its features, profile,
+  target, path and compile kind. That only narrows what may be deleted.
+- **A binary is matched to its unit by hard link**, so that old generations of binaries can be recognised too.
+- **What can still be lost is a rebuild.** Some units left by commands outside the set look like old generations of a
+  named one: `cargo check` and an editor's background check (identical records to clippy's), `-p <crate>` builds, the
+  extra passes of a local `cargo xtask ci`, a skipped group, or another toolchain. Deleting one costs a rebuild. The tool
+  prints this, and the cargo version it ran, every time.
+- **Runs of build scripts are kept.** Their records hold no configuration, so two of them cannot be told apart.
 
 ### Task 286 subtasks
 
-- **286.1 — `cargo xtask prune-target`.** Runs the same commands CI runs with `--message-format=json` and collects every
-  `filenames`, `executable` and `out_dir` under `target/debug/build/<crate>/<hash>/`, then removes the units not in that
-  set. Restricted to first-party crates (`freminal*`, `xtask`, `portable-pty`, `filedescriptor`) so no third-party cache
-  is touched.
-- **286.2 — Refuse to run against a live build.** Deleting units under a running cargo is the one case where a wrong
-  liveness set breaks something. Detect by matching `/nix/store/...` process paths against the worktree, **not** a bare
-  `pgrep`: a bare match caught the orchestrator's own shell and reported two builds that did not exist.
-- **286.3 — A dry mode that reports what it would remove, with sizes.** This is how the hand-run was verified and it is
-  the only way a reviewer can check the liveness computation without losing a day to rebuilds.
-- **286.4 — Never touch a declared-private path.** `target/t276-private/` holds unpublished security material, and
-  `cargo clean` there is forbidden. The tool needs the same prohibition, enforced rather than documented.
-- **286.5 — Verification.** After a real prune, `cargo build -p xtask` must recompile exactly one crate. Hundreds means
-  the liveness computation is wrong. This caught nothing on the hand-run, which is the result wanted.
+- **286.1 — `cargo xtask prune-target`.** **Done.** Runs the commands of `R286.5` with cargo's JSON output, collects
+  the units under `target/debug/build/<crate>/<hash>/` they name, and reports or deletes the superseded ones by
+  `R286.4`. Restricted to first-party crates (`freminal*`, `xtask`, `portable-pty`, `filedescriptor`) so no third-party
+  cache is touched.
+- **286.2 — Refuse to run against a live build.** **Done.** Deleting units under a running cargo is the one case where a
+  wrong liveness set breaks something. A process counts when the program file it runs is cargo, a cargo subcommand or a
+  compiler and it works in the worktree, **not** by a bare `pgrep`: a bare match caught the orchestrator's own shell and
+  reported two builds that did not exist. The deletion also holds cargo's own lock files, so no build can start during it.
+  Cargo runs in a process group of its own, and the whole group is killed when the run is interrupted (SIGINT,
+  SIGTERM or SIGHUP), declines, or cannot read cargo's output, even if the process that was started has already ended. A cargo
+  that ends by itself has normally waited for its own jobs, and is not followed by a kill. Accepted limits: one killed
+  from outside can leave compilers that then finish on their own, and a process that outlived cargo and kept its output
+  open would keep the run waiting, though an interrupt still ends it. Nothing in this build does that.
+- **286.3 — Reporting, with sizes, is the default.** **Done.** It runs most of the builds CI runs and deletes nothing. It is
+  how a reviewer checks the liveness computation without losing a day to rebuilds. The eight commands took 4 min 51 s on
+  an empty `target/` and about 2 s on one just built, so on a tree in use it is nearly free.
+- **286.4 — Never touch anything that is not a build unit.** **Done.** The scan reads only
+  `target/debug/build/<first-party crate>/<hash>/`, and the one function that deletes checks again that the path has
+  exactly that form and is reached through no link (`R286.8`). A private directory, a scratch tree or someone's notes
+  under `target/` is safe without being named.
+- **286.5 — Verification.** **Done.** Deleting was exercised on a copy of the source outside every worktree, with two full
+  generations made by a version change. It removed 687 units (59.6 GB) and kept the 698 live ones; nothing outside
+  `debug/build` changed, a planted directory that is not cargo's survived, and a run during a live `cargo clippy` was refused.
+  Running the whole command set afterwards compiled **no** crate. Nine of the 687 came from a plain
+  `cargo clippy --workspace`, a command outside the set: the rebuild cost described above. After a prune,
+  `cargo build -p xtask` must also compile **nothing**. This section first expected exactly one crate; that one would
+  have been `xtask` itself, its live binary deleted by the rule `R286.4` replaced.
+  Confirmed on a real worktree of 114 GB on 2027-01-01: 377 units (28.3 GB) deleted, 698 (59.6 GB) live, 47 (908.4 kB)
+  kept unmatched, and `cargo build -p xtask` then compiled nothing.
 - **286.6 — Decide where it is driven from.** Open. The standing rule is that nobody should have to remember a command.
   Candidates: the existing disk check, a pre-commit stage, or `cargo xtask ci`. It must not run automatically in a
   worktree it would interrupt, which rules out the unconditional forms of all three.
 
-**Not in scope:** reducing the churn. Nine generations per editing session is cargo working as designed.
+**Not in scope:** reducing the churn. Keeping every generation is cargo working as designed.
+
+### Task 286 cleanup entries
+
+- **286.C1 — The log line for a command printed its whole environment.** Found by the orchestrator in the confirmation
+  run; older than this task. `run_with_trace` in `xtask/src/main.rs` logged the `Debug` form of the command builder.
+  Impact: a cross-check command sets `PATH`, so its line ran to several thousand characters, and `prune-target`'s table
+  was lost among them. Scope: that one function, which every `xtask` command outside the fuzz tooling logs through.
+  Nothing parses or asserts on the text; the fuzz commands have their own log line. Approach: log the program and its
+  arguments only, in the form the fuzz commands use, for the start and the failure line alike. Verification: a test
+  checks that the arguments are shown and the environment is not. Status: fixed in this task, in the commit that adds
+  this entry.
 
 ---
 
@@ -11417,6 +11542,560 @@ check on the marker's `aid`. An input may be 32 KiB, so a path over the limit fi
 
 The other program-supplied string in a command block, the marker's `aid`, is one copy per block but already limited to
 128 bytes (`MAX_FTCS_AID_LEN`), so it is bounded.
+
+---
+
+## Task 292 — A Toast That Is Already Showing Is Not Shown Twice
+
+**In v0.14.0** (2027-01-01). The maintainer saw duplicate "Clipboard updated" toasts when opencode copies a selection on
+its own. One copy there is three OSC 52 writes, as a recording of the session shows:
+
+```text
+ESC ] 52 ; c ; dGVzdGluZyBvdXQ= ST
+ESC ] 52 ; p ; dGVzdGluZyBvdXQ= ST
+ESC ] 52 ; c ; dGVzdGluZyBvdXQ= ST
+```
+
+Each write raised its own toast. The toast stack now notices a toast that is already showing, restarts its lifetime and
+makes it the newest.
+
+### Task 292 corrections to the starting facts
+
+- **The recording proves what the application sent, not which freminal code ran.** It holds the bytes from the program. It
+  says nothing about which toasts were raised or drawn.
+- **"Copied to clipboard" never comes from OSC 52.** The task was handed over with the claim that it does. That text is
+  freminal's own copy notice (a selection copied by the user). An OSC 52 write says "Clipboard updated", which is what the
+  maintainer confirmed having seen.
+
+### Task 292: what each write does
+
+The `c` writes set the clipboard and the `p` write sets PRIMARY, where the platform has one. One policy,
+`allow_clipboard_write` (default: the active pane of the focused window), covers both. A write that is refused, or that
+names only selections the platform lacks, raises no toast.
+
+The toast carries only the number of bytes, so the `c` and `p` toasts read exactly the same: "An application copied 11
+bytes to the clipboard." For a `p` write that text is inaccurate, and was before this task. All three toasts are therefore
+one toast now, and the merge hides nothing they said. The wording stays as it is (`R292.6`,
+`292.C1`).
+
+### Task 292: a count that is not fully explained
+
+The maintainer runs Wayland under Hyprland, which offers PRIMARY, so the code predicts **three** toasts for one copy.
+**Two** were reported. This was not resolved. Candidates, none of them confirmed:
+
+- identical wording makes two of the three look like one event;
+- one toast was evicted from the stack, or overlapped another;
+- the PRIMARY write did not reach the backend, so it raised nothing.
+
+The end-to-end test shows that three toasts are raised when both selections are available, and that one is shown. It does
+not show what happened in the reported session.
+
+### Task 292 rulings
+
+- **`R292.1`** (maintainer) Coalesce in the toast stack, for every toast, not only for OSC 52. Two toasts are the same when
+  their kind, title, detail and whole placement are equal, the origin pane included. Keyed toasts stay out: an OSC 99
+  notification belongs to the program that sent it, and has its own replace.
+- **`R292.2`** (maintainer) OSC 52 toasts and `NotificationRequest` carry the pane they came from. Without it, the same words
+  from two panes would merge and one pane would go unheard.
+- **`R292.3`** (maintainer) OSC 52 toasts stay centered in the window. The origin gives them an identity and does not move
+  them.
+- **`R292.4`** (task lead) A repeated toast moves to the newest place on the stack. 292.3 first left it where it was, and
+  the branch review showed why that is wrong: "enabled", "disabled", "enabled" ended with "disabled" as the last line; a
+  message repeated often enough held the first place and could keep newer toasts from ever being drawn; and a toast that
+  had just been repeated was still the first to be evicted. The cost is that it changes place when others are showing, and
+  that in a window without room for the whole stack a repeat can take a toast out of view and let an older one in.
+  Accepted by the maintainer.
+- **`R292.5`** (maintainer) The slower push is **accepted: 47 ns before, 72 ns after, so 25 ns more**. It is paid once for
+  each toast raised, never for each frame, and in full only when five toasts are already showing. Against a frame of
+  16.7 ms that is not a cost. The +54% is large only because the thing measured is tiny; the 15% threshold stands in for a
+  real cost, and here there is none. Same reasoning as `R262.8`.
+- **`R292.6`** (maintainer, 2027-01-01) The toast for a write to PRIMARY **keeps its wording for now**. It says "An
+  application copied N bytes to the clipboard", which is wrong, and was wrong before this task: coalescing did not introduce
+  it. Correcting it, to "Primary selection updated" for example, would make its text differ from the clipboard toast. The
+  three writes of one copy would then no longer be one toast but two, which is most of what prompted the task. The choice is
+  one toast with the wrong wording on record, over accurate wording and two toasts. The price is known: on Linux a user is
+  not told that their primary selection was written as well as their clipboard.
+- **`R292.7`** (maintainer) The slower repeat is **accepted: 46 ns before, 58 ns after, so about 12 ns more** (+28%). It is
+  paid once for each repeat, never for each frame, and it buys not redrawing every window when nothing visible changed.
+
+### Task 292 subtasks
+
+- **292.1 — Guard and benchmark first.** **Done** (2027-01-01, `5914abf2`): a test that an origin does not move a toast the
+  window places, and the `toast_push` benchmark (none covered a push).
+- **292.2 — Carry the origin.** **Done** (2027-01-01, `4075d63e`): OSC 52 writes and blocked reads, OSC 9 / OSC 777,
+  finished commands and program-status notices. Only "Test Notification" in Settings has none, since no pane caused it.
+- **292.3 — Coalesce.** **Done** (2027-01-01, `29b86a72`): `ToastStack::refresh_repeat`. A repeat does not play the entry
+  animation again. It wakes the windows that draw toasts, because a toast that had begun to fade returns to full opacity
+  (292.7 narrowed this to a repeat that changes what is drawn). A toast past its lifetime that no frame has removed yet is not reused.
+- **292.4 — Branch review.** **Done** (2027-01-01, `f715fe2f`): no blocking finding, eleven others, all handled.
+  - The place on the stack (`R292.4`).
+  - Reset Terminal in an ended pane had its own "already shown" check, which skipped the push and so never restarted the
+    timer. It is gone, with `has_toast_at`, which nothing else used.
+  - "Paste blocked" now names the pane the paste was for.
+  - The changelog claimed too much; the toast skill and six comments were out of date.
+  - Tests were added for a repeat after a hover, for eviction, and for `reach` in the comparison.
+  - The PRIMARY wording had no entry (`292.C1`), and this section had no measurement.
+
+- **292.5, 292.6 — Record.** **Done** (2027-01-01, `e7190362`, `5b190659`): this section, `R292.5`, and the renumbering to B.153.
+- **292.7 — Second review.** **Done** (2027-01-01, `3f43a070`): a fresh reviewer over 292.4, whose changes no one else had read.
+  Nothing blocking, nine findings, all handled.
+  - Two behaviours had no test that could fail, which the reviewer proved by breaking them: that Reset Terminal restarts the
+    toast, and that moving a toast wakes the windows. Both have one now.
+  - A repeat wakes the windows only if the toast moved or looks different. Holding Reset Terminal, or a program repeating
+    one message, no longer costs every window a frame each time.
+  - Two older faults, `292.C2` and `292.C3`.
+  - Comments, the toast skill and the changelog now mention the move.
+
+- **292.8 — Third review.** **Done** (2027-01-01, `3ec4ae59`): the same reviewer over 292.7. One blocking finding and four
+  nits, all fixed.
+  - **292.7 lost clicks when two windows were open** (`292.C4`).
+  - Reset Terminal asked for an extra frame that showed nothing new. The stack's change record wakes the windows instead.
+  - The order of the clipboard work for a hidden window is tested, a test that could not fail now can, and two comments
+    were tidied.
+- **292.9 — Fourth review.** **Done** (2027-01-01, `0b8cc187`): the same reviewer over 292.8. Nothing blocking, two nits:
+  a test that a held Reset Terminal key owes no extra frame, and a comment's wrapping.
+- **292.10 — Record.** **Done** (2027-01-01, `c538892c`): the follow-up reviews and the final measurement.
+- **292.11 — Guard the push benchmark.** **Done** (2027-01-01, `68500a62`): `R292.5` and `R292.7` rest on `distinct` and
+  `repeated` timing different work, which nothing checked. They did differ. Two tests now hold them to it; what can break
+  them is under the measurement.
+- **292.12 — Record.** **Done** (2027-01-01, `a3e23b72`): `R292.7`, and what keeps the two push benchmarks apart.
+- **292.13 — Record.** **Done** (2027-01-01): `R292.6`, and the commit of each fix in the cleanup entries.
+
+Three tests failed before 292.3 and pass after it: `a_repeated_toast_is_shown_once_and_lives_from_the_repeat`,
+`a_repeat_brings_a_fading_toast_back_and_wakes_the_windows`, and the end-to-end
+`one_copy_sent_as_three_osc52_writes_shows_one_toast`, which feeds the three sequences above through the emulator, the
+frame's drain and the toast routing.
+
+`replacing_with_identical_content_records_no_change` is unchanged. It is about a keyed replace, which does not go through
+the new code.
+
+**Consequences.** Copying the same thing twice, or pressing "Test Notification" twice, refreshes the toast and shows no
+second one. Toasts that are about no pane (recordings, layouts, settings, broadcast input, errors) carry none, so the same
+one raised from two windows is one toast. Every window draws the same stack, so it is seen in both.
+
+**Fuzzing.** None added. The change decides what the GUI does with a toast it was already going to show; it parses nothing
+and takes no size or count from a program. The stack is capped at five, so the comparison is bounded.
+
+### Task 292 cleanup entries
+
+- **`292.C1` — a write to PRIMARY says it went to the clipboard.** _Surface:_ working out whether the three toasts read
+  alike. _Impact:_ small: the text is wrong for a write to PRIMARY alone, and was before this task. _Scope:_
+  `Osc52ToastEvent::Wrote` and `osc52_toast_text`. _Approach:_ name the selection that was written. One opencode copy would
+  then show two toasts, one for each selection, which is why `R292.6` keeps the wording for now. _Verification:_ a test of
+  the text for each selection, and the end-to-end test's expectation. _Status:_ decided in `R292.6`: not changed here,
+  scheduled as `FUTURE_PLANS.md` B.153.
+
+- **`292.C2` — a click could act on a toast that had just moved under the pointer.** _Surface:_ second review. _Impact:_ a
+  press in the same frame as a move was resolved against the new layout, so it could dismiss another toast, or tell a
+  program its OSC 99 notification was clicked. Eviction and expiry could always cause it; `R292.4` made it easier. _Fix:_
+  the press is resolved against what the window last drew. A press on a toast that had not been drawn yet does nothing.
+  _Status:_ fixed in 292.7 (`3f43a070`), with tests.
+- **`292.C3` — a clipboard toast from a window that gets no frames woke nobody.** _Surface:_ second review; older than this
+  task. _Impact:_ with `allow_clipboard_write = "all"`, a write from a hidden window raised its toast after the pass had
+  already woken the other windows, so it could expire unseen. _Fix:_ `on_frame_withheld` wakes the others afterwards, and
+  not the hidden one. _Status:_ fixed in 292.7 (`3f43a070`). The choice of windows is tested, and since 292.8
+  (`3ec4ae59`) the order of raising and waking; the call itself is not, since it needs a live window handle.
+- **`292.C4` — a frame of another window lost a click on a toast.** _Surface:_ third review. _Impact:_ the press was kept on
+  the stack, which all windows share, so a frame of window B ended a press held in window A. A fallback hid most of it
+  until 292.7 removed that, after which clicks were often lost with two windows open, the buttons of OSC 99
+  notifications included. _Fix:_ each window keeps its own press, beside the layout it last drew. _Status:_ fixed in 292.8
+  (`3ec4ae59`). The test fails on 292.7.
+
+### Task 292 measurement
+
+Release builds of `5914abf2` and `f715fe2f`, each in its own tree, run in turn on an idle machine. Another program loaded the
+machine during the second "after" run, so the figures it touched are not used and a third pass was made.
+
+| Benchmark                              | Before (1 / 2 / 3)       | After (1 / 2 / 3)        | Change                       |
+| -------------------------------------- | ------------------------ | ------------------------ | ---------------------------- |
+| `toast_push/distinct`                  | 47.6 / 46.8 / 46.6 ns    | 73.6 / 72.4 / 71.6 ns    | **+54% to +55%**             |
+| `toast_push/repeated`                  | 46.6 / 46.4 / 45.8 ns    | 49.5 / 72.7 / 49.0 ns    | +6% to +7%; pass 2 not valid |
+| `toast_layout/every_window/5`          | 1.138 / 1.122 / 1.100 us | 1.108 / 1.095 / 1.101 us | -3% to 0%                    |
+| `toast_layout/mixed/5`                 | 716 / 705 / 683 ns       | 697 / 686 / 679 ns       | -3% to -1%                   |
+| `drain_window_commands_steady`         | 219 / 207 / 209 ns       | 205 / 204 / 210 ns       | -6% to 0%                    |
+| `drain_window_commands_reports`        | 1,002 / 989 / 980 ns     | 991 / - / 982 ns         | -1% to 0%                    |
+| `program_status_watch_steady`          | 179 / 177 / 176 ns       | 180 / - / 177 ns         | +1%                          |
+| `program_status_watch_one_change`      | 222 / 219 / 218 ns       | 225 / - / 218 ns         | 0% to +1%                    |
+| `program_status_watch_flood_256`       | 1.407 / 1.406 / 1.409 us | 1.445 / - / 1.453 us     | +3%                          |
+| `program_status_watch_flood_evict_256` | 3.668 / 3.824 / 3.490 us | 3.529 / - / 3.516 us     | -4% to +1%                   |
+
+292.7 and 292.8 changed the push again, so it was measured again on the final code (`0b8cc187`) in two more passes. Another
+program loaded the machine during the first "before" run, which is not used.
+
+| Benchmark             | Before (pass 5) | After (4 / 5)  | Change   |
+| --------------------- | --------------- | -------------- | -------- |
+| `toast_push/distinct` | 46.3 ns         | 72.0 / 72.1 ns | **+56%** |
+| `toast_push/repeated` | 45.5 ns         | 58.2 / 58.1 ns | **+28%** |
+
+**Two results are over the 15% threshold.**
+
+**A toast that repeats nothing.** It reproduced in every pass: pushing a toast that repeats nothing onto a
+full stack takes 25 to 26 ns longer. That is the comparison with the five toasts already there, and the benchmark makes it as
+dear as it can be (equal lengths, and titles that differ only in the last character). It is paid once for each toast raised,
+never for each frame. Accepted in `R292.5`.
+
+**A toast that repeats one already showing** takes about 12 to 13 ns longer, 58 ns against 46 ns. It was within the threshold
+after 292.4 (49 ns). The rest is 292.7 working out whether the repeat changes what is drawn, and it pays for itself: when
+nothing changes, no window draws a frame for it. Accepted in `R292.7`.
+
+**What keeps the two push benchmarks apart.** The fixture in `toast_layout_bench.rs` cycles through eight titles
+(`PUSH_TITLES`) on a stack that holds five (`MAX_TOASTS`), and fills it with one push for each entry of `SPECS`, also five.
+These constants are not tied to each other, so the tests of the fixture check the result:
+
+- **`distinct` starts repeating if `MAX_TOASTS` reaches the number of titles**, by raising the one or cutting the other. The
+  cycle then comes back to a title that is still showing. Growing `SPECS` does not cause this: the stack still holds five,
+  so the first title is long evicted when the cycle returns to it.
+- **`repeated` starts with a new toast if `SPECS` outgrows `MAX_TOASTS`.** Filling the stack then evicts the title it
+  repeats, so its first push adds a toast, and only the later ones refresh it.
+
+The tests push sixteen times, two rounds of the titles. One `repeated` push would prove nothing: the toast it repeats starts
+as the oldest, so evicting it and adding it again leaves the same titles as a refresh.
+
+---
+
+## Task 294 — A Dead Last Pane Strands Its Window
+
+**In v0.14.0** (2027-01-01), by the maintainer's decision. They typed `exit` in the only pane and got a blank window that
+neither a key nor the compositor's close could remove. **Not pushed until their hands-on smoke check passes** (below).
+
+### Task 294 findings
+
+The close was requested and refused on every frame. The event loop was healthy throughout: 423 frames in about 10 seconds.
+
+1. **The command never finishes.** bash and zsh report a command as finished from the _next_ prompt, and after `exit` there
+   is none. The last command block stays `Running`. `exec` and a killed shell do the same.
+2. **The close is requested.** `process_dead_panes` reports that the window must close.
+3. **The close guard refuses it**, counting the ended shell's `exit` as a running command, and queues its prompt.
+4. **The prompt is never drawn.** The frame returned before any drawing whenever the last pane had ended, so the next frame
+   asked for the close again. The compositor's close goes through the same guard.
+
+**Two halves, neither enough alone:**
+
+- **The wrong refusal is old and has shipped.** It probably dates from the guard itself (v0.9.0); only v0.13.4 was run. There
+  it showed a prompt with a Force Close button: annoying, but answerable.
+- **The stranding is new and unreleased.** `265.C7` (`2286b6e2`) made a pane's wish to close permanent, so that a poll by
+  a caller that closes nothing does not lose it. That is correct in itself. It also removed the one frame on which the
+  prompt could be drawn, which turned an answerable prompt into an unanswerable one.
+
+A correct change exposed a latent fault. Without this task, v0.14.0 would have been the first release to strand a window.
+
+**A second route led to the same dead end through different code:** unsaved Settings edits, in a window whose last shell
+exits. Found by reading, then confirmed by running it: `main` strands there too.
+
+**Not affected:** a pane or tab that is not the window's last, Ctrl-D, `SIGHUP` at an idle prompt, and closing at an idle prompt.
+
+**fish closed cleanly, and is not at fault.** In a recording of `exit`, fish sends `C` and then `D;0`; bash and zsh send `C`
+and nothing after it. fish has a hook that runs after every command (`fish_postexec`), even one that ends the shell. So
+fish lacks no marker, and bash and zsh are the ones that leave the command open. There is no parity gap to file.
+
+**Do not "fix" this in the shell scripts instead.** Having bash and zsh send `D` as they exit would be more exact, but could not
+replace this fix, because no shell can report its own `exec` or being killed.
+
+### Task 294 rulings
+
+- **`R294.1`** (orchestrator) Fix both: which panes count as running, and what a refusal does. **A refusal must leave the user
+  able to answer it.** The guard's policy is unchanged.
+- **`R294.2`** (orchestrator; confirmed by the maintainer, `R294.5`) Declining the close leaves the ended pane
+  held, showing its last output, as `--hold` does. The next key closes it.
+- **`R294.3`** (orchestrator) `294.C1` goes to Task 262, in v0.14.0, as `262.C10`.
+- **`R294.4`** (orchestrator) `294.C2` does not go to Task 262: it is a window-sizing fault, and that task is a styling
+  retrofit. It is `FUTURE_PLANS.md` B.155.
+- **`R294.5`** (maintainer) `R294.2` stands: declining a close and losing the output would be worse than an inert pane. But it
+  was justified by `--hold`, and that obliges the same behaviour: the kept pane must say that its program ended, and allow
+  scrolling, searching and copying. That is `294.C3`, fixed properly and not on this branch.
+- **`R294.6`** (task lead) A prompt whose reason has gone is withdrawn: every program it lists has ended, or the Settings window
+  that held the edit has closed. A last pane that was only waiting for the answer then closes its window. Settings being
+  open with nothing unsaved is **not** enough: a slider dragged past the saved value would quit freminal mid-drag.
+
+### Task 294 subtasks
+
+- **294.1 — Both halves.** **Done** (2027-01-01, `508d767e`). `pane_command` (`close_guard.rs`) answers `Nothing` for an ended
+  pane, and every scope of the guard asks it. `last_pane_ended` (`frame_drain.rs`) keeps the window drawn while a question
+  about closing it waits, for the frame path and the frameless one alike. A kept pane with no PTY thread left records its
+  size instead of logging an error on every later frame.
+- **294.2 — Branch review.** **Done** (2027-01-01). Nothing blocking; four should-fix findings and five nits, of which seven are
+  fixed in `99e9c63a` and two are `294.C3`:
+  - R1, a regression in 294.1: an edit settled in Settings left its question behind, and the window then stayed open for it.
+    The question is withdrawn, and the Settings window wakes the window that asks.
+  - R2 and R3: a prompt went on listing a program that had ended, and the guard counted one that had ended since the last pass.
+  - R4: the changelog said "always". R7: comments that no longer held. R8: a test that draws the prompt over an ended pane.
+  - R9, older: confirming a settled question could discard an edit made since from another window. Closed by R1's fix.
+  - R5 and R6: `294.C3`.
+- **294.3 — Second review, of 294.2.** **Done** (2027-01-01). Nothing blocking; two should-fix findings and four nits, all fixed:
+  - S1: three lines of 294.2 had no test. Each now sits where it is tested and both passes share it: `close_ended_panes`,
+    `FollowUpFrame::request_for_held_close` and `end_settings_session`.
+  - S2: the window closed as soon as the draft matched the saved config, even for a moment. Now `R294.6`.
+  - S3 to S6: this section's count, its reason for the welcome window, its claim about the breaks, and a comment's wrapping.
+- **294.4 — Third review, of 294.3.** **Done** (2027-01-01). Nothing blocking or should-fix; four nits, all fixed: the question
+  is worded to stay true after Apply, closing a hidden Settings window wakes its owner, the session's end releases the owner
+  itself so that no caller can do it too early, and the welcome-window line above the smoke steps. **These last fixes
+  (`58849a24`) are tested but have had no review**, by the orchestrator's decision: the full suite passes on them, and `exit`,
+  the declined close over `sleep` and the three Settings runs were repeated on their build.
+- **294.5 — The maintainer's smoke check.** Open. It gates the push.
+
+**How it was proved.** Ten deliberate breaks each fail at least one test: an ended pane counted again, the early return
+restored, declining that keeps nothing, an ended program left in the prompt, a settled question kept, a clean draft taken
+for a closed Settings window, no wake when Settings closes, a frame requested while the prompt waits, no poll before the
+guard, and an over-broad fix under which nothing ever counts as running.
+
+The release build was then driven under a private headless sway, in every scenario that stranded and every one that must
+still refuse. The whole set last ran on `a571a304`. With a prompt waiting the
+process used no measurable CPU in 5 seconds; `main` used about 4 seconds of CPU time in the same 5.
+
+**Fuzzing.** Not applicable: no parser, cap or buffer invariant changes. The state is GUI life cycle, covered by the tests.
+
+### Task 294 smoke check
+
+One monitor is enough for every step. Step 4 needs two freminal windows, and steps 9
+and 10 the Settings window beside the terminal.
+Use the release build of this branch and the repository's own file, in which the close guard is on:
+
+```bash
+<path to the build> --config /home/fred/GitHub/freminal/config.toml
+```
+
+The line that matters is `enabled = true` under `[close_guard]`, which is also the default. No step needs another value. A
+welcome window opens first if you have never dismissed it; dismiss it. Start freminal again for each step,
+from another terminal, so that you can see whether the process ends: the other terminal's prompt comes back.
+
+**Before you start: an empty gap inside a prompt is not a failure of this fix.** On a dark theme the sentence inside these prompts
+is drawn in a dark colour and cannot be seen. That fault is older than this task, is on `main` too, and is `262.C10`. In steps
+6 to 8 the title still says what is asked. In steps 9 and 10 the missing sentence is the whole question, so you see a box with
+a title and buttons and nothing between them. Judge those steps by whether the box appears and answers, not by its text.
+
+**Must close:**
+
+- **1. One pane.** Type `exit`. _Pass:_ the window goes and the prompt comes back. _Fail:_ a blank window stays, or a "Close —
+  Running Commands" prompt appears.
+- **2. Two tabs.** Ctrl+Shift+T, type `exit`, then `exit` again. _Pass:_ the first closes one tab and leaves the other shell
+  usable; the second closes the window. _Fail:_ the first takes the whole window, or the second leaves it blank.
+- **3. Two panes.** Ctrl+Shift+| to split, then as step 2. _Pass and fail:_ as step 2, for panes.
+- **4. Two windows.** Ctrl+Shift+N, type `exit` in one. _Pass:_ that window goes, and the other still runs what you type. _Fail:_
+  the first stays blank, or both go.
+- **5. Ctrl-D, and a hang-up.** Press Ctrl-D at an empty prompt. Start again, run `echo $$`, and from another terminal
+  `kill -HUP` that number. _Pass:_ the window goes both times. _Fail:_ it stays, or a prompt appears.
+
+**Must still refuse.** The most important steps: they fail if the fix lets everything close.
+
+- **6. The compositor's close on a running command.** Run `sleep 600`, then close the window with your compositor's key. _Pass:_
+  "Close — Running Commands" appears; Escape dismisses it and `sleep` still runs (Ctrl-C returns to the prompt). _Fail:_ the
+  window closes at once, or nothing visible happens.
+- **7. The same, confirmed.** As step 6, then Ctrl+Enter or Force Close. _Pass:_ the window goes. _Fail:_ it stays, goes blank,
+  or asks again.
+- **8. The pane-close key.** Split, run `sleep 600`, press Ctrl+Shift+W. _Pass:_ the prompt appears, and confirming closes only that
+  pane. _Fail:_ the pane closes without asking, or the other pane goes too.
+
+**A refusal that can be answered.** This is the second route, and it can be reached by hand:
+
+- **9. Unsaved Settings.** Press Ctrl+Shift+, and untick "Enable Ligatures" on the Font tab. Do **not** press Apply or OK: they
+  write to the file. Go back to the terminal window and type `exit`. _Pass:_ "Close — Unsaved Settings" appears over the last
+  output. Then, in order:
+  - Escape: the prompt goes, and the terminal stays with its last output. _Fail:_ it goes blank, or the prompt comes straight back.
+  - Any letter: the prompt appears again, because the edit is still unsaved. _Fail:_ nothing happens, or the window closes.
+  - Ctrl+Enter: both windows go and the process ends. _Fail:_ either window stays.
+- **10. The edit undone instead.** As step 9 up to the prompt, but leave it unanswered and go to Settings. Tick "Enable
+  Ligatures" again. _Pass:_ nothing closes, and the prompt stays. Then close the Settings window. _Pass:_ the terminal window
+  goes too, by itself. _Fail:_ the terminal window goes while Settings is still open, or stays after it has closed.
+
+**Also known:** after Escape in step 9 the terminal looks like a live shell but is not one, and cannot be scrolled, searched or
+copied from. That is `294.C3`, to be fixed separately.
+
+### Task 294 cleanup entries
+
+`294.C1` and `294.C2` were found while checking this task and are on `main`.
+
+- **`294.C1` — emphasised text is invisible on dark themes.** Moved to **Task 262** as `262.C10`, in v0.14.0 (`R294.3`).
+- **`294.C2` — the Settings window stays stretched after a resize while it is not focused.** Moved to `FUTURE_PLANS.md` **B.155**
+  (`R294.4`).
+- **`294.C3` — a pane kept by declining the close is not what `--hold` keeps.** _Surface:_ the branch review.
+  - _What a `--hold` pane does today:_ its PTY thread outlives the program. It prints a line saying that the program ended and
+    how, and goes on answering scrolling, searching, copying and resizing. The next key closes the pane.
+  - _What this pane does:_ its PTY thread ended with the program, because nothing said then that the pane would be kept. Its
+    last screen stays and the next key closes it. Nothing says that the program ended, and scrolling, searching and copying
+    do nothing. A resize does not reflow the text.
+  - _The gap:_ the exit line, and a thread that still answers.
+  - _Impact:_ only after declining the unsaved-settings question, but then a dead pane passes for a live shell.
+  - _Scope:_ the PTY thread's end for a pane without a hold policy, and the GUI's handling of a pane it keeps. Not the guard, and
+    not when a window closes.
+  - _Approach, not ruled:_ let that thread go on serving the pane as for `--hold` until the GUI drops it, and write the exit line
+    once the pane is kept. A pane that simply closes must not close later, or leave a thread behind.
+  - _Verification:_ on a kept pane, the exit line shows, and scrolling, searching and copying work, in a test and by hand; a pane
+    that closes at once leaves no thread.
+  - _Status:_ not fixed here (`R294.5`). The orchestrator is getting it a task number and a version.
+
+---
+
+## Task 293 — A Picker Window Fits Its Terminal
+
+**In v0.14.0** (2027-01-01). Before 262.3, which restyles the same files. The command palette, the layout picker and the
+two preset pickers were 560 pt wide inside their frame, and the command history list 720 pt, whatever the terminal
+window's width. egui centres a window that is too wide, so both of its sides were cut off: the start of every label and
+every shortcut. Nothing showed that anything was missing.
+
+**The first fix was worse than the fault it cured.** It made an open picker draw without end at some display scales: a
+full repaint of the window, frame after frame, until the picker was closed. Every test passed. A reviewer found it, and
+nothing in the suite could have. See "Rounding can change a list's size for ever" below.
+
+### Task 293 measurement
+
+Each picker drawn without a window at every width from 140 to 800 pt in steps of 10, in both style profiles, with the
+bundled fonts. For the palette, every row was scrolled to. A figure is the widest window with the fault, so the picker is
+right from the next step up. "Cut" means sliced or ending in "…"; text that wraps is not cut. Where the profiles differ
+the figures are Modern / Retro.
+
+| Picker              | Wider than the window, before | First text cut, before | Wider, after | First text cut, after |
+| ------------------- | ----------------------------- | ---------------------- | ------------ | --------------------- |
+| Command palette     | 580 / 570                     | 550                    | never        | 290 / 340             |
+| Layout picker       | 580 / 570                     | 550                    | never        | none / 140            |
+| New Tab with Preset | 580 / 570                     | 550                    | never        | 200 / 220             |
+| Switch Preset       | 580 / 570                     | 550                    | never        | 200 / 260             |
+| Command history     | 730                           | 710                    | never        | 150 / 160             |
+
+- **The palette, in more detail.** Before, its key line was cut from 550 pt down, its labels from 540 and its shortcuts
+  from 540 / 530. After, the longest shortcuts shorten from 290 / 340, and the longest label, "Copy Command Output at
+  Cursor", from 230 / 250. The key line wraps at every width measured.
+- **The other figures depend on the content.** They are for a layout and a preset called `work` with short descriptions.
+  A longer name ends in "…" sooner.
+- **No picker was already correct.** All five had the fault.
+- **Below 140 pt,** the tests also pin 100 pt: every picker is inside the window there and nothing is sliced. Below
+  about 60 pt a picker can be wider than the window again: at 40 pt the palette is 52 pt wide in Modern, though 40 in
+  Retro.
+
+### Task 293 findings
+
+- **A long layout name widened its own list, in a window of any width.** egui's truncated label always draws its "…",
+  even with no room left. After a name that filled the row, the description's "…" went outside the list and pushed it
+  wider, by 8 to 17 pt at every width tried from 140 to 1200. The description is now left out when not even its "…" fits.
+- **A resize left the list off centre.** egui places a centred window by the size it had in the last frame, and asks for
+  no further frame. After a window went from 1200 to 300 pt, the list began 141 pt outside it until something else drew a
+  frame. Every list is now placed by the width it is about to have, so it is inside the window in every frame of a drag,
+  to within about a pixel and a half at a fractional scale (`293.C4`). Its height is still one frame late, so a picker asks for one more frame when its size changes.
+- **Rounding can change a list's size for ever (blocking, and made by this task).** A picker asks for another frame when its
+  size has changed, and the first form of that request ignored changes of up to one pixel. At a scale of 2.6, in a window
+  578 pixels wide, the history list's width went back and forth by half a point, which is more than a pixel there, so each
+  frame asked for the next. Changes of up to one point are ignored now.
+  - **Two things prevent it, and only one is needed today.** Placing the history list by its left edge, a later fix, also
+    stopped the width changing back and forth. Since then no picker needs the one-point allowance: a sweep of 81,576
+    cases without it found no loop. It stays as a precaution, for the next change to how a list is placed.
+  - **The test had stopped guarding it.** The same later fix made the test at every scale pass with the allowance undone.
+    `only_a_change_of_size_beyond_rounding_asks_for_another_frame` now checks the allowance itself.
+  - **Swept after the fixes:** 359,440 cases, at 46 scales from 0.25 to 4.0 and widths from 100 to 800 pt, widening and
+    narrowing. None drew without end.
+- **The history list may still hang over the next pane.** It is centred on its own pane and may be wider than it. Nothing
+  is cut there, and its commands stay readable. It is now kept inside the window. Its doc comment claimed it stayed
+  inside the pane, which was never so.
+
+### Task 293 rulings
+
+- **`R293.1`** (task lead) When a palette row has no room for both, **the shortcut gives way, not the label**. The label is
+  what tells one action from another.
+- **`R293.2`** (task lead) The full widths stay as they were, 560 and 720 pt. Only a window without room for them makes a
+  picker narrower.
+- **`R293.3`** (task lead) The palette's choice is made in the palette, not in `item_row`, which Settings and the theme
+  editor also use.
+- **`R293.4`** (orchestrator) A test that needs a cut shortcut **searches for a width that cuts it**. One width was fixed
+  for "Ctrl+Shift+T"; on macOS the same shortcut is "⌘⇧T", which fitted, so the test failed there.
+- **`R293.5`** (orchestrator) **No compact layout, and no test below 100 pt.** A window 40 pt wide holds no usable
+  terminal, so there is nothing to lay out for. This is the orchestrator's ruling, not the maintainer's. Precedent, not
+  authority: in `262.C7` the maintainer accepted that content is lost at extreme widths, for the chrome gallery example
+  only. The fix for that range is a least window size, in `FUTURE_PLANS.md` B.154.
+- **`R293.6`** (orchestrator) A test that speaks of assistive technology **reads the accessibility tree**. The one for the
+  history list's title compared only what was painted, and would have passed with the title missing from the tree.
+
+**Damage.** No trigger is added or changed. An open picker already makes the whole frame present, and the added frame is
+an ordinary egui repaint request, made only when the picker's size changed.
+
+### Task 293 subtasks
+
+- **293.1 — Measure, and write the tests.** **Done** (2027-01-01). Fourteen tests in `picker_width_tests.rs`, and one in
+  `select_list.rs` for the allowance. On the old code eleven of the fourteen fail. The three that pass there pin what must
+  not change: the full width in a wide window, the palette driven from the keyboard at 140, 200 and 400 pt, and a picker
+  coming to rest at every scale.
+- **293.2 — Follow the window's width.** **Done** (2027-01-01): `set_list_width`, `list_left`, `label_within` and
+  `redraw_if_resized` in `select_list.rs`. Undoing the centring, the history list's placing, the one-point allowance or
+  the tooltip's own colour fails a test each.
+- **293.3 — Branch review.** **Done** (2027-01-01): one blocking finding, six others and three nits. Fixed: the endless
+  drawing above; the list hanging outside the window during a drag; a cut shortcut's tooltip, which was unreadable on the
+  selected row; the history list's title, which kept it wider than a window of 100 pt; a changelog that described faults
+  in features not yet released; wrong test claims here; hands-on step 2, which could not fail; a test that overlooked text
+  far outside the list. Scheduled: `293.C2` and `293.C3`. A second pass found that the history list still hung outside
+  during a drag, and that the test compared the place egui remembers, not the one painted. Both are fixed, and the
+  history list's title is again added before its "X", the order assistive technology reads them in.
+  A third pass, over the fixes of the second alone, found nothing blocking. Two tests were too weak and are now proved by
+  undoing what they guard: the allowance above, and a single pane being widened. Scheduled: `293.C4` and `293.C5`.
+- **293.4 — Two tests that did not measure what they claimed.** **Done** (2027-01-01), per `R293.4` and `R293.6`. With the
+  macOS shortcuts forced on, the old tooltip test failed as it did on macOS, no other picker test did, and the new one
+  passes and still catches an unreadable tooltip. The title test fails when the title is painted but not in the tree, and
+  when the button is read first. freminal does not pass the tree to the system yet; that is Task 89. The review found
+  nothing blocking, but the title test still passed with no real close button, and with a hidden title. It now checks
+  roles, that the button can be pressed, and that nothing without a name comes first. Two more tests excused any cut
+  shortcut below a fixed 350 pt; they now excuse one only where its row has no room for it. That alone would have excused
+  a palette narrower than it should be, so a new test checks that every picker uses all the width there is.
+  - **The lesson.** The tooltip test was right in method and wrong in its constant: it asked the platform for its own
+    shortcut, then used a width tuned to one platform's text. It looked aware of the platform, which hid the fault. The
+    fixed 350 pt in the two other tests was the same fault with another number. **A test that asks the platform a question
+    must not then compare the answer against a constant derived from one platform.**
+  - **The last commit of code, "a picker uses all the width its window has", is tested and unreviewed.** It changes only
+    tests and this plan. Both faults it guards against were put back, and each was caught. The orchestrator chose to ship
+    it so.
+
+### Task 293 hands-on steps
+
+**The maintainer's hand check passed** (2027-01-01). "Before" is `main` at `e2a3ce27`. Use a floating window, so that
+it can be made narrow, with one pane and the menu bar on. Do steps 1 to 3 in both style profiles (Settings, UI).
+
+**If time is short, do step 1, in both style profiles.** Only a person can judge how a real drag looks. While the window is
+narrow, also judge the tooltip of step 2 and the wrapped key line of step 4. Tests cover the rest of steps 2 and 4, and
+nearly all of 3, 5 and 6.
+
+1. **Drag narrower with the palette open.** _Do:_ open the palette (Ctrl+Shift+P) in a wide window, then drag the window's
+   right edge slowly left until it is about a quarter of the screen. _Expect:_ the palette's left and right borders are
+   both visible the whole way, and "New Tab" can be read from its first letter. **Fails if** a border leaves the window, a
+   label loses its first letter, or the palette sits to one side when the drag stops. _Before:_ both borders vanish and
+   the labels lose their start.
+2. **Labels outlast shortcuts.** _Do:_ type `paste no` and keep narrowing. _Expect:_ "Paste (no confirmation)" has the
+   shortcut Ctrl+Shift+Alt+V beside it. The shortcut ends in "…", and later goes, before the label shortens. Resting the
+   pointer on the cut shortcut shows all of it, readably. **Fails if** the label ends in "…" while its whole shortcut still
+   shows, or the tooltip is blank.
+3. **Keyboard only, at the narrowest.** _Do:_ make the window as narrow as it goes. Without the mouse, open the palette,
+   type `new tab`, press Enter. Open it again, press Down twice and Up once, then Escape. _Expect:_ a new tab opens; the
+   highlight moves and stays in view; Escape closes the palette; the shell's prompt has received no letters. **Fails if**
+   any of these does not happen.
+4. **The other pickers.** _Do:_ in the same narrow window open, from the palette, Load Layout, New Tab with Preset, Switch
+   Preset and Show Command History. _Expect:_ each shows both borders, the start of every row, and all of its key line,
+   wrapped over several lines. The history list's "X" button is visible and closes it. **Fails if** any is cut without
+   a "…".
+5. **History in a side pane.** _Do:_ split a window of ordinary size side by side twice, focus the rightmost pane and open
+   the command history. Repeat in the leftmost. _Expect:_ the list may cover the next pane, but both of its borders are
+   inside the window. **Fails if** either is not.
+6. **Nothing changed when wide.** _Do:_ maximise the window and open the palette beside one from the old build. _Expect:_
+   the same width and the same rows. **Fails if** the new one is narrower.
+
+### Task 293 cleanup entries
+
+- **`293.C1` — other windows have a fixed least width too.** _Surface:_ reading for 293.1. _Impact:_ small; the welcome
+  window, the search bar and two Settings prompts may be cut off in a narrow window or pane. Not measured. _Scope:_ their
+  `set_min_width` calls. _Approach:_ measure, then cap as the pickers do. _Verification:_ tests like this task's.
+  _Status:_ not fixed here, since none is a picker; scheduled as `FUTURE_PLANS.md` B.154.
+- **`293.C2` — a cut palette label has no tooltip.** _Surface:_ the branch review. _Impact:_ small. In a window too narrow
+  for a label, or for even the "…" of its shortcut, hovering the row does not show the whole. The label's accessible name
+  is complete. _Scope:_ `item_row`, which Settings and the theme editor use too. _Approach:_ a tooltip on a row whose
+  label was cut. _Verification:_ a test that hovers a cut row. _Status:_ scheduled in 262.3, which gives every picker
+  these rows.
+- **`293.C3` — a short window cuts a picker at the top and bottom.** _Surface:_ the branch review. _Impact:_ small, and
+  older than this task, though wrapped text makes a list taller: in a window 140 pt wide and 300 tall, Switch Preset
+  hangs 21 pt over each end. _Scope:_ the rows' fixed greatest height of 360 pt. _Approach:_ cap it by the room there is.
+  _Verification:_ tests like this task's, by height. _Status:_ scheduled as `FUTURE_PLANS.md` B.154.
+- **`293.C4` — at a fractional scale a picker can be a pixel or so wider than the window.** _Surface:_ the third review.
+  _Impact:_ small. At rest the right border was at most 1.67 pt outside, and 1.35 pixels at the common scale of 1.25. In
+  the Retro profile that can hide most of a border 1.5 pt wide. No test checks placement at a fractional scale. _Scope:_
+  `room_for`. _Approach:_ round the room down to whole pixels. _Verification:_ the placement tests, at several scales.
+  _Status:_ scheduled as `FUTURE_PLANS.md` B.154.
+- **`293.C5` — while a window is made wider, a centred picker's right end is blank for one frame.** _Surface:_ widening in
+  the resize test. _Impact:_ small. egui cuts a window's content to the size it had in the last frame, so a fast drag
+  hides the ends of the rows for that frame, and the next frame shows them. The history list is not an egui window and
+  does not do this. _Scope:_ `show_list_window`. _Approach:_ draw it as an area, as the history list is, if it is worth
+  that. _Verification:_ the resize test without its extra frame. _Status:_ scheduled as `FUTURE_PLANS.md` B.154.
 
 ---
 

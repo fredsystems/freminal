@@ -43,6 +43,7 @@ use std::collections::VecDeque;
 
 use freminal_common::buffer_states::consent::{ConsentId, ConsentNotAsked};
 
+use crate::gui::close_guard::CloseScope;
 use crate::gui::panes::PaneId;
 
 pub(in crate::gui) use broadcast::BroadcastPrompt;
@@ -407,6 +408,20 @@ struct ConsentEntry {
     request: ConsentRequest,
 }
 
+impl ConsentEntry {
+    /// Whether this asks about closing a window that would lose unsaved
+    /// settings.
+    const fn is_unsaved_settings_close(&self) -> bool {
+        matches!(
+            &self.request,
+            ConsentRequest::Close(ClosePrompt {
+                scope: CloseScope::WindowUnsavedSettings,
+                ..
+            })
+        )
+    }
+}
+
 /// A window's consent prompts, shown one at a time in the order they arrived.
 #[derive(Debug, Default)]
 pub(in crate::gui) struct ConsentQueue {
@@ -460,6 +475,46 @@ impl ConsentQueue {
         self.entries.push_front(ConsentEntry {
             id,
             request: ConsentRequest::Close(prompt),
+        });
+    }
+
+    /// Whether a question about closing the whole window waits for an answer.
+    pub(in crate::gui) fn has_window_close(&self) -> bool {
+        self.entries.iter().any(|entry| match &entry.request {
+            ConsentRequest::Close(prompt) => prompt.scope.closes_window(),
+            ConsentRequest::Broadcast(_)
+            | ConsentRequest::Paste(_)
+            | ConsentRequest::Protocol(_) => false,
+        })
+    }
+
+    /// Drop the question about closing a window that would lose unsaved
+    /// settings, unanswered.
+    pub(in crate::gui) fn withdraw_unsaved_settings_close(&mut self) {
+        self.entries
+            .retain(|entry| !entry.is_unsaved_settings_close());
+    }
+
+    /// Take the panes `runs` rejects off the list of the close prompt, and drop
+    /// the prompt, unanswered, when none is left to ask about.
+    ///
+    /// A list that got shorter is a different question, so it gets a new id.
+    /// The question about unsaved settings lists no panes and stays.
+    pub(in crate::gui) fn retain_running_in_close(&mut self, runs: impl Fn(PaneId) -> bool) {
+        let new_id = self.allocate_id();
+        self.entries.retain_mut(|entry| {
+            if entry.is_unsaved_settings_close() {
+                return true;
+            }
+            let ConsentRequest::Close(prompt) = &mut entry.request else {
+                return true;
+            };
+            let listed = prompt.running.len();
+            prompt.running.retain(|info| runs(info.pane_id));
+            if prompt.running.len() != listed {
+                entry.id = new_id;
+            }
+            !prompt.running.is_empty()
         });
     }
 
@@ -770,7 +825,8 @@ pub(in crate::gui) fn headless_frame_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::close_guard::CloseScope;
+    use crate::gui::close_guard::RunningCommandInfo;
+    use crate::gui::panes::PaneIdGenerator;
     use crate::gui::tabs::TabId;
     use crate::gui::test_support::tap;
     use freminal_common::buffer_states::consent::ConsentAnswer;
@@ -1030,6 +1086,83 @@ mod tests {
             ConsentOutcome::Confirmed(ConsentRequest::Close(close_prompt(CloseScope::Window)))
         );
         assert!(!queue.is_open());
+    }
+
+    #[test]
+    fn only_a_question_about_the_window_counts_as_a_window_close() {
+        for (scope, expected) in [
+            (CloseScope::Window, true),
+            (CloseScope::WindowUnsavedSettings, true),
+            (CloseScope::Pane(PaneId::first()), false),
+            (CloseScope::Tab(TabId::first()), false),
+        ] {
+            let mut queue = ConsentQueue::default();
+            assert!(!queue.has_window_close(), "nothing is asked yet");
+            queue.open_broadcast(prompt(1));
+            queue.open_close(close_prompt(scope.clone()));
+            assert_eq!(queue.has_window_close(), expected, "{scope:?}");
+        }
+    }
+
+    /// A close prompt of `scope` that lists the panes `ids`.
+    fn listing(scope: CloseScope, ids: &[PaneId]) -> ClosePrompt {
+        ClosePrompt {
+            scope,
+            running: ids
+                .iter()
+                .map(|&pane_id| RunningCommandInfo {
+                    pane_id,
+                    tab_id: TabId::first(),
+                    tab_name: String::new(),
+                    command: String::new(),
+                    elapsed: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_close_prompt_loses_the_panes_that_ended_and_goes_with_the_last() {
+        let mut ids = PaneIdGenerator::new(0);
+        let (ended, running) = (ids.next_id(), ids.next_id());
+        for scope in [CloseScope::Window, CloseScope::Tab(TabId::first())] {
+            let mut queue = ConsentQueue::default();
+            queue.open_broadcast(prompt(1));
+            queue.open_close(listing(scope.clone(), &[ended, running]));
+            let asked = queue.shown_id();
+
+            queue.retain_running_in_close(|_| true);
+            assert_eq!(queue.shown_id(), asked, "nothing ended");
+
+            queue.retain_running_in_close(|id| id == running);
+            assert_ne!(queue.shown_id(), asked, "a different question");
+            assert_eq!(
+                queue.entries[0].request,
+                ConsentRequest::Close(listing(scope, &[running]))
+            );
+
+            queue.retain_running_in_close(|_| false);
+            assert_eq!(queue.entries.len(), 1, "the other prompt stays");
+            assert_eq!(queue.entries[0].request, request(1));
+        }
+    }
+
+    #[test]
+    fn the_unsaved_settings_question_goes_only_when_it_is_withdrawn() {
+        let mut queue = ConsentQueue::default();
+        queue.open_broadcast(prompt(1));
+        queue.open_close(close_prompt(CloseScope::WindowUnsavedSettings));
+
+        queue.retain_running_in_close(|_| false);
+        assert!(queue.has_window_close());
+
+        queue.withdraw_unsaved_settings_close();
+        assert!(!queue.has_window_close());
+        assert_eq!(queue.entries.len(), 1, "the other prompt stays");
+
+        queue.open_close(close_prompt(CloseScope::Window));
+        queue.withdraw_unsaved_settings_close();
+        assert!(queue.has_window_close(), "only that question");
     }
 
     #[test]

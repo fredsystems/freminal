@@ -5,6 +5,7 @@ use freminal_common::buffer_states::consent::ConsentDecision;
 use super::{BroadcastPrompt, ConsentOutcome, ConsentRequest};
 use crate::gui::FreminalGui;
 use crate::gui::close_guard::CloseScope;
+use crate::gui::frame_drain::hold_ended_panes;
 use crate::gui::window::PerWindowState;
 
 /// Whether the Settings OS window still has to be torn down after a confirmed
@@ -65,7 +66,9 @@ impl FreminalGui {
     /// Apply what the user decided about a consent prompt.
     ///
     /// `Idle` and every cancellation change nothing: a declined prompt leaves
-    /// the state it asked about as it was.
+    /// the state it asked about as it was. One exception: declining to close
+    /// the window keeps a last pane whose program has ended, which would
+    /// otherwise ask for the same close at once.
     pub(in crate::gui) fn apply_consent_outcome(
         &mut self,
         outcome: &ConsentOutcome,
@@ -74,13 +77,14 @@ impl FreminalGui {
         window_id: freminal_windowing::WindowId,
     ) -> SettingsTeardown {
         match outcome {
-            ConsentOutcome::Cancelled(ConsentRequest::Paste(_)) => {
+            ConsentOutcome::Cancelled(ConsentRequest::Paste(prompt)) => {
                 self.route_freminal_toast(
                     freminal_common::config::FreminalToastCategory::PasteBlocked,
                     crate::gui::toast::ToastKind::Warning,
                     "Paste blocked",
                     None,
-                    crate::gui::toast::ToastPlacement::WINDOW_CENTERED,
+                    crate::gui::toast::ToastPlacement::WINDOW_CENTERED
+                        .with_origin(Some((window_id, prompt.target().pane_id))),
                 );
                 SettingsTeardown::NotNeeded
             }
@@ -94,6 +98,12 @@ impl FreminalGui {
             }
             ConsentOutcome::ConfirmedForSession(ConsentRequest::Protocol(prompt)) => {
                 prompt.answer(ConsentDecision::AllowedForSession);
+                SettingsTeardown::NotNeeded
+            }
+            ConsentOutcome::Cancelled(ConsentRequest::Close(prompt))
+                if prompt.scope.closes_window() =>
+            {
+                hold_ended_panes(win);
                 SettingsTeardown::NotNeeded
             }
             // Only a protocol prompt offers "allow for this session".
@@ -602,6 +612,11 @@ mod tests {
             gui.toasts.borrow().last_kind(),
             Some(crate::gui::toast::ToastKind::Warning),
             "the Paste blocked toast is a warning"
+        );
+        assert_eq!(
+            gui.toasts.borrow().last_placement().and_then(|p| p.origin),
+            Some((window_id(), target.pane_id)),
+            "it is about the pane the paste was for"
         );
     }
 

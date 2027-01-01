@@ -148,6 +148,7 @@ The `freminal-numeric-conversions` skill expands the `as`-casts /
 | `freminal-unicode-tables`          | Changing the Unicode version freminal follows: vendored UCD data, `cargo xtask unicode-tables`, a `unicode-segmentation` bump, or a unicode-version-watch issue. Pinned to kitty's spec, never "latest"; tables and segmentation must agree.                                                                                                                          |
 | `freminal-user-docs`               | Writing a page under `docs/`, or changing something a page describes (install, config location, layouts, shell integration, recording, terminfo, kitty support). Users' voice, facts from the code, link to generated references, no internal references.                                                                                                             |
 | `freminal-vendored-crates`         | Vendoring a crate, changing or porting upstream fixes into `portable-pty` / `filedescriptor`, or refreshing their dependencies. Every dependency at latest, workspace lints with no `#[allow]`, a version bump and a `vendored.md` entry with every logic change, register new members everywhere (flake fileset, `ATTRIBUTIONS.md`).                                 |
+| `freminal-version-cadence`         | Deciding which release work belongs to: scoping a version, placing a defect found mid-task, or choosing a branch to base on or merge into. A minor fixes only what it broke; a patch takes the rest.                                                                                                                                                                  |
 | `freminal-windows-crosscheck`      | Before any PR, esp. `#[cfg(windows)]` / `portable-pty` / path / thread changes. Run `cargo xtask check-windows` (clippy for windows-gnu) locally.                                                                                                                                                                                                                     |
 | `agent-orchestration-protocol`     | About to spawn sub-agents. Action classes, scope, prohibitions, stop conditions. Mandatory.                                                                                                                                                                                                                                                                           |
 | `autonomy-boundaries`              | Executing a multi-step plan. Scope is the boundary, not a step count; irreversible operations need approval.                                                                                                                                                                                                                                                          |
@@ -222,7 +223,8 @@ The full architecture invariants and what-not-to-leak rules live in the
   `lint-markdown`, `test`, `test-wayland` (the live Wayland clipboard
   test under headless sway; needs `nix develop .#wayland-test`),
   `test-x11` (the live X11 clipboard test under `xvfb-run`; needs
-  `nix develop .#gl-pixel` or `.#wayland-test`), `coverage`, `deny`, `machete`, `terminfo`, `fuzz`, `fuzz-smoke`,
+  `nix develop .#gl-pixel` or `.#wayland-test`), `coverage`, `deny`, `machete`, `terminfo`,
+  `prune-target`, `fuzz`, `fuzz-smoke`,
   `fuzz-replay`, `fuzz-cmin`, `fuzz-list`.
 
 ### Terminal mode representation
@@ -278,6 +280,7 @@ Hardcoded shortcuts outside `BindingMap` are forbidden.
 | `cargo xtask check-gl-pixel`                                           | Clippy on `freminal` with only the `gl-pixel` feature                                  |
 | `cargo xtask check-docs`                                               | Rustdoc for the workspace with `-D warnings`                                           |
 | `cargo xtask terminfo`                                                 | Regenerate `res/terminfo/` + `.tar` from `res/freminal.ti`                             |
+| `cargo xtask prune-target`                                             | Report superseded units in `target/debug`; `--delete` removes them (Linux)             |
 | `cargo xtask changelog check`                                          | Validate `changelog/` + `changelog.d/`; fail if `CHANGELOG.md` is stale                |
 | `cargo deny check`                                                     | Advisories, licences, bans, sources (also a required CI job)                           |
 | `nix develop .#fuzz --command cargo xtask fuzz-replay`                 | Replay fuzz seeds + regressions (required CI gate)                                     |

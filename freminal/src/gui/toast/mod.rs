@@ -27,6 +27,10 @@
 //! an ordinary (unkeyed) toast the "x" glyph shown at the pill's right edge
 //! is a visual affordance for this, not a separate hit target.
 //!
+//! Pushing an unkeyed toast that says exactly what one already showing says,
+//! in the same place and about the same pane, restarts that toast's timer and
+//! makes it the newest instead of showing it twice.
+//!
 //! A toast may also carry an opaque [`ToastKey`] (see
 //! [`ToastStack::push_keyed`]). Keyed toasts have a caller-chosen
 //! [`ToastLifetime`] and report what happened to them as [`ToastEvent`]s
@@ -62,7 +66,7 @@ mod layout;
 mod test_support;
 
 pub(super) use self::hit::click_area_layer;
-use self::hit::{PointerOver, ToastClickPart, ToastTarget};
+use self::hit::{PointerOver, ToastClickPart};
 // The layout types `ToastStack::layout_positioned` takes and returns, for the
 // layout benchmark's fixture in `gui`.
 pub(super) use self::input::ToastLayoutInput;
@@ -291,10 +295,11 @@ pub(super) struct Toast {
     /// the laid-out list.
     id: u64,
     /// When the toast was created.  Drives the entry animation only; a
-    /// keyed replace keeps it so the toast does not re-enter.
+    /// keyed replace and a repeat keep it so the toast does not re-enter.
     created: Instant,
     /// When the toast's lifetime started: `created` for a new toast, reset by
-    /// [`ToastStack::replace_keyed`]. Used with [`Self::lifetime`] to compute
+    /// [`ToastStack::replace_keyed`] and by a repeat of the same toast (see
+    /// [`ToastStack::refresh_repeat`]). Used with [`Self::lifetime`] to compute
     /// expiry and the exit fade (unless hovered).
     life_start: Instant,
     /// How long the toast lives (see [`ToastLifetime`]).
@@ -540,7 +545,7 @@ impl Toast {
         };
 
         // Entry progress runs from `created`; the exit timeline runs from
-        // `life_start` (they differ only after a keyed replace). `total` uses
+        // `life_start` (they differ only after a keyed replace or a repeat). `total` uses
         // the same lifetime `is_expired` does.
         let entry_age = now.saturating_duration_since(self.created);
         let age = now.saturating_duration_since(self.life_start);
@@ -623,8 +628,9 @@ pub(super) enum ToastPosition {
     #[default]
     TopRightStack,
     /// The whole stack centered within the window's content rect. Used for
-    /// freminal-derived toasts with no pane origin, or whose pane origin is
-    /// in a window other than the one currently being rendered — see
+    /// freminal-derived toasts that belong to the window rather than a place
+    /// in it, and for pane-centered ones whose pane is not in the window
+    /// currently being rendered — see
     /// `layout::resolve_anchor`.
     WindowCentered,
     /// Centered within the originating pane's rect, resolved in the toast's
@@ -654,10 +660,15 @@ pub(super) enum ToastReach {
 ///
 /// Bundled so the toast push/route APIs that carry a placement stay under
 /// the `too_many_arguments` limit (mirroring [`ToastMeasureSizes`] /
-/// [`ToastLayoutMetrics`](input::ToastLayoutMetrics)). `origin` is consulted only when `position` is
+/// [`ToastLayoutMetrics`](input::ToastLayoutMetrics)). `origin` decides where a toast is
+/// drawn only when `position` is
 /// [`ToastPosition::PaneCentered`]; it is resolved to a pane rect at render
 /// time in the toast's origin window and, per `reach`, either falls back to
 /// window-centered in any other window (or when `None`) or is left out there.
+/// A toast placed by the window can carry an origin too: it then says which
+/// pane the toast is about without moving it. The whole placement is part of
+/// what makes two toasts the same, so the same words about two panes are two
+/// toasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct ToastPlacement {
     /// The anchor placement (top-right stack, window-centered, pane-centered).
@@ -680,13 +691,24 @@ impl ToastPlacement {
 
     /// A window-centered placement with no pane origin — used by
     /// freminal-derived, app/window-level toasts (recording, layout, config
-    /// reload, remote clipboard, paste-blocked) that are not tied to a
-    /// specific pane.
+    /// reload). One that is about a pane but still belongs in the middle of
+    /// the window (remote clipboard, paste-blocked) adds its pane with
+    /// [`Self::with_origin`].
     pub(super) const WINDOW_CENTERED: Self = Self {
         position: ToastPosition::WindowCentered,
         origin: None,
         reach: ToastReach::EveryWindow,
     };
+
+    /// This placement for a toast about `origin`, or about no pane. Only a
+    /// pane-centered toast moves with its origin; see the struct docs.
+    pub(super) const fn with_origin(self, origin: Option<(WindowId, PaneId)>) -> Self {
+        Self {
+            position: self.position,
+            origin,
+            reach: self.reach,
+        }
+    }
 
     /// A pane-centered placement originating from `(window_id, pane_id)` —
     /// used by pane-specific toasts (e.g. "Copied to clipboard") so they
@@ -738,8 +760,9 @@ pub(super) enum ToastChange {
     /// No producer has changed the stack since it was last taken.
     #[default]
     Unchanged,
-    /// A producer pushed, replaced or started closing a toast, so every window
-    /// that displays toasts needs a frame to show it.
+    /// A producer pushed, replaced or started closing a toast, or repeated one
+    /// in a way that changes what is drawn, so every window that displays
+    /// toasts needs a frame to show it.
     Changed,
 }
 
@@ -758,9 +781,18 @@ impl ToastChange {
     }
 }
 
-/// Ordered stack of active toasts, rendered top-to-bottom from the most
-/// recent.  Capped at [`MAX_TOASTS`] entries; older entries are evicted
-/// when the cap is exceeded.
+/// Whether a pushed toast repeats one the stack is already showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Repeat {
+    /// It does, and that toast's lifetime was restarted.
+    Refreshed,
+    /// It does not.
+    New,
+}
+
+/// Ordered stack of active toasts, oldest first and drawn in that order from
+/// the top, so the newest is at the bottom.  Capped at [`MAX_TOASTS`] entries;
+/// older entries are evicted when the cap is exceeded.
 #[derive(Debug, Default)]
 pub(super) struct ToastStack {
     entries: Vec<Toast>,
@@ -780,14 +812,10 @@ pub(super) struct ToastStack {
     /// Events produced by keyed toasts since the last
     /// [`Self::take_events`]. Unkeyed toasts never add to this.
     events: Vec<ToastEvent>,
-    /// The toast part the primary button was pressed on, while it is held
-    /// (see `ToastStack::track_press`). A click is acted on only if the
-    /// release lands on the same part. `None` when no press is in progress, or
-    /// the press began outside every toast.
-    press: Option<ToastTarget>,
     /// Whether a producer changed the stack since [`Self::take_change`] last
-    /// ran. Set by [`Self::push_entry`], a content-changing
-    /// [`Self::replace_keyed`] and [`Self::close_keyed`]; never by
+    /// ran. Set by [`Self::push_entry`], a [`Self::refresh_repeat`] or a
+    /// [`Self::replace_keyed`] that changes what is drawn, and
+    /// [`Self::close_keyed`]; never by
     /// [`Self::show`] or [`Self::sweep_expired`].
     change: ToastChange,
 }
@@ -875,6 +903,10 @@ impl ToastStack {
     /// Push a toast with an explicit anchor placement (see [`ToastPlacement`]).
     /// Used by freminal-derived toast routing to center toasts (pane- or
     /// window-centered) rather than stacking them top-right.
+    ///
+    /// As with every unkeyed push, a toast that is already showing with the
+    /// same kind, text and placement is kept and lives on from now, rather
+    /// than being shown twice.
     pub(super) fn push_positioned(
         &mut self,
         kind: ToastKind,
@@ -916,12 +948,16 @@ impl ToastStack {
         self.entries.last().map(|t| t.placement)
     }
 
-    /// Whether a toast titled `title` is on the stack at `placement` and not
-    /// fading out, so a producer can avoid stacking a repeat of it.
-    pub(super) fn has_toast_at(&self, placement: ToastPlacement, title: &str) -> bool {
-        self.entries
-            .iter()
-            .any(|t| t.closing.is_none() && t.placement == placement && t.title == title)
+    /// When the lifetime of the newest toast started. Test-only accessor.
+    #[cfg(test)]
+    pub(super) fn last_life_start(&self) -> Option<Instant> {
+        self.entries.last().map(|t| t.life_start)
+    }
+
+    /// The titles on the stack, oldest first. Test-only accessor.
+    #[cfg(test)]
+    pub(super) fn titles(&self) -> Vec<String> {
+        self.entries.iter().map(|t| t.title.clone()).collect()
     }
 
     /// Whether the stack currently has no toasts. Used by the frame-damage
@@ -1186,8 +1222,74 @@ impl ToastStack {
         detail: Option<String>,
         placement: ToastPlacement,
     ) {
-        let toast = Toast::new(kind, title, detail, self.alloc_id(), placement);
+        self.push_at(Instant::now(), kind, title, detail, placement);
+    }
+
+    /// [`Self::push`] with an injected `now`.
+    fn push_at(
+        &mut self,
+        now: Instant,
+        kind: ToastKind,
+        title: String,
+        detail: Option<String>,
+        placement: ToastPlacement,
+    ) {
+        if self.refresh_repeat(now, kind, &title, detail.as_deref(), placement) == Repeat::Refreshed
+        {
+            return;
+        }
+        let mut toast = Toast::new(kind, title, detail, self.alloc_id(), placement);
+        toast.created = now;
+        toast.life_start = now;
         self.push_entry(toast);
+    }
+
+    /// Restart the lifetime of the toast that already says this at `placement`,
+    /// if there is one, so that a repeat does not stack a second copy of it.
+    ///
+    /// The toast also becomes the newest on the stack. The stack reads oldest
+    /// to newest, so after "on", "off", "on" the last line has to be "on"; and
+    /// a message that keeps coming must not hold the first place, where it
+    /// could keep newer ones from ever being drawn. The other side of that is
+    /// that in a window without room for the whole stack, a repeat can take a
+    /// toast out of view and let an older one in, as it would if it were new.
+    ///
+    /// The placement is compared whole, its origin included: the same words
+    /// about two panes are two pieces of news. A keyed toast never matches,
+    /// because its owner follows it by key and replaces it itself. Nor does one
+    /// that has expired and waits for the next [`Self::show`] to remove it.
+    fn refresh_repeat(
+        &mut self,
+        now: Instant,
+        kind: ToastKind,
+        title: &str,
+        detail: Option<&str>,
+        placement: ToastPlacement,
+    ) -> Repeat {
+        let Some(index) = self.entries.iter().position(|t| {
+            t.key.is_none()
+                && t.kind == kind
+                && t.placement == placement
+                && t.title == title
+                && t.detail.as_deref() == detail
+                && !t.is_expired(now)
+        }) else {
+            return Repeat::New;
+        };
+        let moved = index + 1 < self.entries.len();
+        let mut toast = self.entries.remove(index);
+        let drawn_as = toast.anim(now);
+        toast.life_start = now;
+        // The windows drawing the toast have to be woken when it moved, or when
+        // the restarted lifetime brings it back from a fade. Otherwise it looks
+        // the same as before, and a repeat must not cost every window a frame:
+        // a program, or a held key, can repeat one without end.
+        if moved || toast.anim(now) != drawn_as {
+            self.cached_is_animating = true;
+            self.change = ToastChange::Changed;
+        }
+        self.entries.push(toast);
+        Repeat::Refreshed
     }
 
     /// Append `toast`, evicting entries beyond [`MAX_TOASTS`] (recording
@@ -2094,29 +2196,6 @@ mod tests {
         assert_eq!(s.take_events(), NO_EVENTS, "Closed is emitted once");
     }
 
-    #[test]
-    fn has_toast_at_matches_placement_and_title_and_ignores_a_fading_toast() {
-        let mut s = ToastStack::default();
-        let here = ToastPlacement::pane_centered(WindowId::for_test(1), PaneId::first());
-        let elsewhere = ToastPlacement::pane_centered(WindowId::for_test(2), PaneId::first());
-        assert!(!s.has_toast_at(here, "gone"), "an empty stack has none");
-
-        s.push_positioned(ToastKind::Info, "gone", None, here);
-        assert!(s.has_toast_at(here, "gone"));
-        assert!(!s.has_toast_at(elsewhere, "gone"), "another placement");
-        assert!(!s.has_toast_at(here, "other"), "another title");
-
-        s.push_keyed(
-            ToastKey(7),
-            info_content("fading"),
-            ToastLifetime::UntilDismissed,
-            here,
-        );
-        assert!(s.has_toast_at(here, "fading"));
-        s.close_keyed(ToastKey(7));
-        assert!(!s.has_toast_at(here, "fading"), "a closing toast is gone");
-    }
-
     /// A settled keyed toast (past its entry), for the exit-fade tests.
     fn settled_keyed(s: &mut ToastStack, key: u64) -> Instant {
         push_keyed_info(s, key, ToastLifetime::UntilDismissed);
@@ -2892,6 +2971,226 @@ mod tests {
             "no re-entry animation and no leftover fade"
         );
         assert!(toast.is_expired(fading + Duration::from_millis(10_001)));
+    }
+
+    // ---- repeats of a toast that is already showing ----
+
+    /// Push an info toast titled `title` at `placement`.
+    fn say(s: &mut ToastStack, now: Instant, title: &str, placement: ToastPlacement) {
+        s.push_at(now, ToastKind::Info, title.to_owned(), None, placement);
+    }
+
+    /// A toast placement about pane `pane` of window `window`.
+    fn about(window: u64, pane: PaneId) -> ToastPlacement {
+        ToastPlacement::WINDOW_CENTERED.with_origin(Some((WindowId::for_test(window), pane)))
+    }
+
+    #[test]
+    fn a_repeated_toast_is_shown_once_and_lives_from_the_repeat() {
+        let mut s = ToastStack::default();
+        let here = about(1, PaneId::first());
+        let first = Instant::now();
+        say(&mut s, first, "Clipboard updated", here);
+        say(&mut s, first, "other", here);
+        let before = s.entries[0].clone();
+        let repeat = first + Duration::from_secs(2);
+
+        say(&mut s, repeat, "Clipboard updated", here);
+
+        assert_eq!(s.len(), 2, "the repeat adds nothing to the stack");
+        let after = &s.entries[1];
+        assert_eq!(after.id, before.id, "the same toast, now the newest");
+        assert_eq!(after.created, before.created, "it does not enter again");
+        let life = ToastKind::Info.default_duration();
+        let past_the_first = first + life + Duration::from_millis(1);
+        assert!(
+            !after.is_expired(past_the_first),
+            "it does not expire on the first push's schedule"
+        );
+        assert!(after.is_expired(repeat + life + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn the_last_thing_said_is_the_newest_toast() {
+        let mut s = ToastStack::default();
+        let now = Instant::now();
+        for title in ["on", "off", "on"] {
+            say(&mut s, now, title, ToastPlacement::WINDOW_CENTERED);
+        }
+        assert_eq!(s.titles(), ["off", "on"]);
+    }
+
+    #[test]
+    fn a_repeated_toast_is_not_the_first_to_be_evicted() {
+        let mut s = ToastStack::default();
+        let now = Instant::now();
+        let others: Vec<String> = (1..MAX_TOASTS).map(|n| format!("other {n}")).collect();
+        say(&mut s, now, "same", ToastPlacement::TOP_RIGHT);
+        for title in &others {
+            say(&mut s, now, title, ToastPlacement::TOP_RIGHT);
+        }
+        say(&mut s, now, "same", ToastPlacement::TOP_RIGHT);
+        assert_eq!(s.len(), MAX_TOASTS, "the repeat evicts nothing");
+
+        say(&mut s, now, "one more", ToastPlacement::TOP_RIGHT);
+
+        let titles = s.titles();
+        assert!(titles.contains(&"same".to_owned()), "{titles:?}");
+        assert!(!titles.contains(&others[0]), "{titles:?}");
+    }
+
+    #[test]
+    fn a_repeat_during_the_fade_after_a_hover_gives_a_whole_new_lifetime() {
+        let mut s = ToastStack::default();
+        let first = Instant::now();
+        say(&mut s, first, "same", ToastPlacement::TOP_RIGHT);
+        let life = ToastKind::Info.default_duration();
+        let hover_end = first + life + Duration::from_secs(5);
+        s.entries[0].last_hovered = Some(hover_end);
+        let fading = hover_end + HOVER_HOLD + ANIM_OUT / 2;
+        assert!(s.entries[0].anim(fading).opacity < 1.0, "it is fading");
+
+        say(&mut s, fading, "same", ToastPlacement::TOP_RIGHT);
+
+        assert_eq!(s.len(), 1);
+        let toast = &s.entries[0];
+        assert!((toast.anim(fading).opacity - 1.0).abs() < f32::EPSILON);
+        assert!(!toast.is_expired(fading + life));
+        assert!(toast.is_expired(fading + life + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_toast_that_says_something_else_still_stacks() {
+        let here = about(1, PaneId::first());
+        let now = Instant::now();
+        let mut s = ToastStack::default();
+        let mut push = |kind, title: &str, detail: Option<&str>, placement| {
+            s.push_at(
+                now,
+                kind,
+                title.to_owned(),
+                detail.map(str::to_owned),
+                placement,
+            );
+            s.len()
+        };
+        assert_eq!(push(ToastKind::Info, "a", Some("x"), here), 1);
+        assert_eq!(push(ToastKind::Info, "b", Some("x"), here), 2, "title");
+        assert_eq!(push(ToastKind::Info, "a", Some("y"), here), 3, "detail");
+        assert_eq!(push(ToastKind::Info, "a", None, here), 4, "no detail");
+        assert_eq!(push(ToastKind::Error, "a", Some("x"), here), 5, "kind");
+    }
+
+    #[test]
+    fn the_same_words_about_another_pane_or_in_another_place_still_stack() {
+        let mut ids = crate::gui::panes::PaneIdGenerator::new(0);
+        let (one, two) = (ids.next_id(), ids.next_id());
+        let now = Instant::now();
+        let mut s = ToastStack::default();
+        for (n, placement) in [
+            about(1, one),
+            about(1, two),
+            about(2, one),
+            ToastPlacement::WINDOW_CENTERED,
+            ToastPlacement::TOP_RIGHT,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            say(&mut s, now, "same", placement);
+            assert_eq!(s.len(), n + 1, "{placement:?}");
+        }
+
+        // The same pane, drawn by every window or by its own only.
+        let mut s = ToastStack::default();
+        let window = WindowId::for_test(1);
+        say(
+            &mut s,
+            now,
+            "same",
+            ToastPlacement::pane_centered(window, one),
+        );
+        let own_window = ToastPlacement::pane_centered_in_origin_window(window, one);
+        say(&mut s, now, "same", own_window);
+        assert_eq!(s.len(), 2, "which windows draw it");
+    }
+
+    #[test]
+    fn a_repeat_brings_a_fading_toast_back_and_wakes_the_windows() {
+        let mut s = ToastStack::default();
+        let first = Instant::now();
+        say(&mut s, first, "same", ToastPlacement::TOP_RIGHT);
+        let fading = first
+            + ToastKind::Info
+                .default_duration()
+                .saturating_sub(ANIM_OUT / 2);
+        assert!(
+            s.entries[0].anim(fading).opacity < 1.0,
+            "the exit fade began"
+        );
+        let _ = s.take_change();
+        s.cached_is_animating = false;
+
+        say(&mut s, fading, "same", ToastPlacement::TOP_RIGHT);
+
+        assert_eq!(s.len(), 1);
+        let shown = s.entries[0].anim(fading);
+        assert!((shown.opacity - 1.0).abs() < f32::EPSILON, "fully visible");
+        assert_eq!(s.take_change(), ToastChange::Changed, "the fade is undone");
+        assert!(s.is_animating(), "the next pointer motion may repaint");
+    }
+
+    #[test]
+    fn a_repeat_wakes_the_windows_only_when_it_changes_what_they_draw() {
+        let mut s = ToastStack::default();
+        let first = Instant::now();
+        say(&mut s, first, "on", ToastPlacement::WINDOW_CENTERED);
+        say(&mut s, first, "off", ToastPlacement::WINDOW_CENTERED);
+        let settled = first + Duration::from_secs(1);
+        let _ = s.take_change();
+        s.cached_is_animating = false;
+
+        say(&mut s, settled, "off", ToastPlacement::WINDOW_CENTERED);
+        assert_eq!(
+            s.take_change(),
+            ToastChange::Unchanged,
+            "already the newest and fully visible: nothing looks different"
+        );
+        assert!(!s.is_animating());
+        assert_eq!(s.last_life_start(), Some(settled), "it still lives on");
+
+        say(&mut s, settled, "on", ToastPlacement::WINDOW_CENTERED);
+        assert_eq!(s.take_change(), ToastChange::Changed, "it moved");
+        assert!(s.is_animating(), "the next pointer motion may repaint");
+    }
+
+    #[test]
+    fn a_toast_that_expired_but_was_not_yet_removed_is_not_reused() {
+        let mut s = ToastStack::default();
+        let first = Instant::now();
+        say(&mut s, first, "same", ToastPlacement::TOP_RIGHT);
+        let old = s.entries[0].id;
+        let long_after = first + Duration::from_secs(3600);
+
+        say(&mut s, long_after, "same", ToastPlacement::TOP_RIGHT);
+        s.sweep_expired(long_after);
+
+        assert_eq!(s.len(), 1);
+        assert_ne!(s.entries[0].id, old, "a new toast, with its own entry");
+        assert_eq!(s.entries[0].created, long_after);
+    }
+
+    #[test]
+    fn a_keyed_toast_is_neither_reused_nor_merged() {
+        let mut s = ToastStack::default();
+        push_keyed_info(&mut s, 1, ToastLifetime::KindDefault);
+        push_keyed_info(&mut s, 1, ToastLifetime::KindDefault);
+        assert_eq!(s.len(), 2, "its owner decides what a repeat means");
+
+        say(&mut s, Instant::now(), "toast 1", ToastPlacement::TOP_RIGHT);
+
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.entries[2].key, None);
     }
 
     // ---- producer-change record (what wakes the displaying windows) ----

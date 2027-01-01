@@ -3083,6 +3083,20 @@ pane, and it is not kept per command block, so it does not multiply as the worki
 ignored, never shortened. **Verification:** a test at the limit and one byte over it, and the OSC 1338 entry under
 `docs/vt/` updated. **Trigger:** the next change to OSC 1338 or to the command-history seed. **Scope:** Small.
 
+### B.153 — The Toast for a Write to PRIMARY Says "Clipboard"
+
+**Severity: Low** | **Reference: Task 292, `292.C1`, `R292.6`, 2027-01-01**
+
+A program can write PRIMARY with OSC 52 (`p`) as well as the clipboard (`c`). Both show "Clipboard updated" and "An
+application copied N bytes to the clipboard.", which is wrong for PRIMARY alone.
+
+**Decided for now (`R292.6`):** the wording stays. Naming the selection makes the two texts differ, so an application that
+writes both for one copy would show two toasts where it now shows one. The maintainer chose one toast, knowing that on Linux
+a user is not told that their primary selection was written too. **Proposed text:** "Primary selection updated" and "An application copied N bytes to
+the primary selection." **Where:** `Osc52ToastEvent::Wrote` and `osc52_toast_text`. **Verification:** a test of the text for
+each selection, and the end-to-end test of three writes for one copy. **Trigger:** the next change to the OSC 52 toasts, above
+all one that could name both selections in a single toast. **Scope:** Small.
+
 ---
 
 ### B.152 — A Steady or Hidden Cursor Is Still Presented as if It Blinked
@@ -3102,6 +3116,61 @@ all the damage, so a needless cell far from the real change enlarges it.
 **Approach, not ruled:** hold the phase for a cursor that does not blink or is not shown, by the same test the scheduler
 uses, so that the two cannot disagree. **Verification:** a focused pane with a steady cursor, and one with a hidden one,
 present nothing across a blink boundary; a blinking one still does. **Trigger:** the next change to cursor damage.
+**Scope:** Small.
+
+---
+
+### B.155 — The Settings Window Stays Stretched After a Resize While Unfocused
+
+**Severity: Low** | **Reference: Task 294, `294.C2`, 2027-01-01**
+
+In a tiling compositor, resizing the terminal window beside an unfocused Settings window resizes Settings too. It does not
+redraw: its last frame is shown scaled to the new size. Seen under a headless sway, where it was still wrong 6 seconds
+later. Whether focusing the window repairs it was not checked. Cosmetic.
+
+---
+
+### B.156 — `nix flake check` Cannot Pass
+
+**Severity: Low** | **Reference: Task 280, `280.C2`, 2027-01-01**
+
+The `pre-commit-check` output runs every hook inside the Nix sandbox, which has no network. The `cargo clippy` hook then
+fails to fetch the crates.io index, after about 25 minutes of retries. No workflow runs `nix flake check`, and the hooks pass in the
+dev shell, where CI runs them, so the cost is a command that looks useful and always fails.
+
+**Approach, not ruled:** leave the cargo hooks out of the sandboxed check, or give it vendored crates as the package build
+has. The check comes from the shared `pre-commit-checks` flake, so the first choice may belong there. **Verification:**
+`nix flake check` exits 0. **Trigger:** the next change to the hook setup in `flake.nix`. **Scope:** Small.
+
+---
+
+### B.154 — Windows That Do Not Fit a Very Small Terminal Window
+
+**Severity: Low** | **Reference: Task 293, `293.C1` and `293.C3` to `293.C5`, 2027-01-01**
+
+Task 293 made the picker windows follow the terminal window's width. Other surfaces still ask for a least width whatever
+room there is: the welcome window (420 pt), the search bar (260 pt) and two of the Settings window's prompts (320 pt and
+280 pt). A window, or for the search bar a pane, narrower than that cuts them off. **This was read from the code, not
+measured.**
+
+The pickers themselves are still cut at the top and bottom by a short window, since their rows take up to 360 pt
+whatever its height. In a window 140 pt wide and 300 tall, Switch Preset hangs 21 pt over each end (measured).
+
+Two smaller faults of the pickers, both measured: at a fractional scale the right border can be up to 1.67 pt outside the
+window, and while a window is made wider the right end of a centred picker is blank for one frame. `293.C4` and `293.C5`
+in `PLAN_VERSION_140.md` say why, and how each could be fixed.
+
+**No window has a least size.** `window_attributes` in `freminal-windowing/src/event_loop.rs` sets none, for terminal
+windows or for Settings. So freminal keeps no window out of the range where a picker cannot fit: in a window 40 pt wide
+the palette is 52 pt wide in the Modern profile (measured; in Retro it fits). A window that narrow holds no usable terminal either, so no surface gets a compact layout
+for it (`R293.5`).
+
+**Where:** `window_attributes`; the `set_min_width` calls in `welcome.rs`, `search.rs` and `settings.rs`; and
+`max_height` in `show_rows`. **Approach:** set a least window size first, which is one line, and check which of the faults
+above are left. A compositor may ignore it, as a tiling one can. Then measure each remaining surface and cap it by the
+room there is, as `set_list_width` does. The search bar also feeds its rect to the damage model, so its change needs
+`freminal-damage-model`. **Verification:** a test of the window attributes, tests like those in `picker_width_tests.rs`, and
+one drag by hand. **Trigger:** the next change to window creation or to any of these surfaces, or a report.
 **Scope:** Small.
 
 ---

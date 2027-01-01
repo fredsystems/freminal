@@ -24,11 +24,12 @@ To contain that risk:
 - `egui`, `egui_glow`, and `egui-winit` are **exact-pinned** (`=0.38.1`) in the
   workspace `Cargo.toml`, as a matched set. This is deliberate — do not "clean
   it up" to a caret range.
-- `glow` is separately held at **0.17** (a caret range, not an exact pin)
-  because `egui_glow` declares `glow = "0.17.0"` and upstream cannot move:
-  wgpu 30's `wgpu-hal` pins glow 0.17. We hand `Arc<glow::Context>` straight to
+- `glow` is separately **exact-pinned** at `=0.17.0` because `egui_glow`
+  declares `glow = "0.17.0"`. We hand `Arc<glow::Context>` straight to
   `egui_glow::Painter`, so two glow versions in the graph is a _type error_, not
-  merely a duplicate dependency. `renovate.json` constrains glow to `<0.18` so
+  merely a duplicate dependency. egui has not moved because of its own wgpu
+  backend (wgpu 30's `wgpu-hal` pins glow 0.17); that does not bind freminal,
+  which has no wgpu crate in its graph. `renovate.json` constrains glow to `<0.18` so
   the group stops proposing an unresolvable bump; lift that constraint only when
   `egui_glow`'s own declared glow requirement moves.
 - Renovate is configured so the "egui + windowing stack" group **never

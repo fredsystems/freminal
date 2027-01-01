@@ -1,0 +1,4 @@
+kind = "fixed"
+area = "tabs-and-panes"
+prs = [834]
+summary = "A window now closes when its last shell exits, instead of asking about a command that had ended or staying open, blank and impossible to close."

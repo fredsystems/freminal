@@ -10,6 +10,10 @@
 //! more, so the first of it closes the pane instead.  [`PaneLife::gate_input`]
 //! is the one place that decision is made; every path that would send a key,
 //! text or paste to the child asks it first.
+//!
+//! A pane without that policy is held too when closing it would have closed its
+//! window and the user declined that.  Its PTY thread has ended, so unlike the
+//! other it can only be looked at and closed, not scrolled or searched.
 
 use super::Pane;
 use crate::gui::pane_exit::PaneDeath;
@@ -17,12 +21,13 @@ use crate::gui::pane_exit::PaneDeath;
 /// Where a pane is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneLife {
-    /// The child runs (or the pane closes itself when it ends).
+    /// The child runs, as far as the last poll knows.
     Running,
     /// The child has ended and the pane is held open, showing its last output.
     Held,
-    /// Input meant for the ended child arrived at a held pane: the next
-    /// per-frame death poll ([`Pane::poll_exit`]) closes it.
+    /// The child of a pane without a hold policy ended, or input meant for the
+    /// ended child arrived at a held pane: the next per-frame death poll
+    /// ([`Pane::poll_exit`]) closes it.
     CloseRequested,
 }
 
@@ -102,9 +107,13 @@ impl Pane {
     /// Poll this pane's death channel once and decide whether the pane closes.
     ///
     /// [`PaneDeath::Closed`] closes it.  [`PaneDeath::Held`] marks it held and
-    /// keeps it, unless the user already asked to close it, and forgets the
-    /// reaped child's pid.  Either is recorded in [`Pane::ended`].  A pane marked
-    /// [`PaneLife::CloseRequested`] closes.
+    /// keeps it, unless the user already asked to close it.  Either is recorded
+    /// in [`Pane::ended`].  A pane marked [`PaneLife::CloseRequested`] closes.
+    ///
+    /// The child has been reaped either way, so its pid may be reused by an
+    /// unrelated process and is forgotten: nothing may read `/proc/<pid>/cwd`
+    /// for it. New tabs, splits and layout saves start from the working
+    /// directory the pane last reported instead.
     pub fn poll_exit(&mut self) -> PaneExit {
         match self.pty_dead_rx.try_recv() {
             Ok(PaneDeath::Closed(input)) => {
@@ -112,16 +121,13 @@ impl Pane {
                 // Kept, so a later poll says the same: the first one may be
                 // made by a caller that does not close panes.
                 self.life = PaneLife::CloseRequested;
+                self.child_pid = None;
             }
             Ok(PaneDeath::Held(input)) => {
                 self.ended = Some(input);
                 if self.life == PaneLife::Running {
                     self.life = PaneLife::Held;
                 }
-                // The child has been reaped, so its pid may be reused by an
-                // unrelated process; nothing may read `/proc/<pid>/cwd` for it
-                // (new tabs, splits and layout saves start from the working
-                // directory the pane last reported instead).
                 self.child_pid = None;
             }
             Err(_) => {}

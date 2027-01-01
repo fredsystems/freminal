@@ -13,6 +13,11 @@ permissions:
   - action: edit
     resource: "/home/fred/GitHub/pre-commit-checks/**"
     effect: allow
+  # Scratch space for output that must not land in a repository: probe
+  # scripts, captured measurements, a report too large for a reply.
+  - action: edit
+    resource: "/tmp/opencode/**"
+    effect: allow
   - action: edit
     resource: "/home/fred/GitHub/common-github-workflows/**"
     effect: allow
