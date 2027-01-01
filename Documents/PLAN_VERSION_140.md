@@ -115,7 +115,7 @@ in this version is withheld pending the maintainer's approval.
 | 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
 | 278 | Build Script Churn and `vergen`      | Medium | Complete      | None                  |
 | 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
-| 280 | Dependency Bump Round                | Medium | Planned       | None                  |
+| 280 | Dependency Bump Round                | Medium | In progress   | None                  |
 | 281 | A Shortcut Replaces the Default      | Small  | Complete      | None (was B.147)      |
 | 282 | Font Zoom Belongs to the Tab         | Small  | Complete      | None                  |
 | 284 | Search Bar Border Left Behind        | Small  | Complete      | None; before 262      |
@@ -10454,23 +10454,35 @@ Nothing blocking. Each finding and what was done:
 
 ## Task 280 — Dependency Bump Round
 
-Stub. The dependencies held back during v0.14.0, each with its own gate rather than one
-sweeping bump, so a failure names the crate that caused it.
+**In v0.14.0** (2027-01-01). Every dependency update open as a Renovate pull request on 2027-01-01, taken on one branch: the
+merge queue takes one entry at a time at about 65 minutes each, and each merge makes the others' lock files stale. The
+branch has one commit for each gate, so a failure still names the crate that caused it.
 
-- **`lz4_flex` v1** — scrollback compression (Task 119) depends on it, so the gate is the
-  compression benchmarks and the ratio figures, not only that it builds.
-- **`x11rb` 0.14** — reached through the clipboard's X11 backend; the gate is
-  `cargo xtask test-x11`, which runs the live X11 clipboard test under `xvfb-run`.
-- **`tauri-winrt-notification` 0.9** — the Windows notification backend; `check-windows` is
-  a compile gate only, so say plainly what is unverified until someone runs Windows.
-- **`zbus` 6.11.1** — the Linux and BSD notification service (Tasks 149, 150).
-- **Rust 1.101.0** — a toolchain bump lands with the lints it introduces fixed, never with
-  them allowed. Task 244's `244.C1` is the precedent.
+`vergen` is **not** on this list: Task 278 removed it. Nor is `zbus`: the lock files already held 6.12.0.
 
-`vergen` is **not** on this list: Task 278 removed it.
+### Task 280 rulings
 
-The version pins and the "one gate per crate" rule are the point of this task. A single
-commit bumping everything would pass or fail as a unit and tell nobody which crate did it.
+- **`R280.1`** (orchestrator, 2027-01-01) **`x11rb` 0.14 is declined for now**, and its pull request (#814) stays open.
+  `winit` 0.30 and `arboard` 3.7 both need 0.13.2, so every Linux build would compile two copies of `x11rb` and
+  `x11rb-protocol`, and only `freminal-clipboard` would use the new one. Take it once both of them have moved.
+- **`R280.2`** (orchestrator, 2027-01-01) `tauri-winrt-notification` 0.9.0 is taken. Its duplicate (0.8.1, through
+  `notify-rust`) is in the lock files only, because `notify-rust` is built on macOS alone.
+- **`R280.3`** (orchestrator, 2027-01-01) No lane is paused for the `lz4_flex` timing. It is tried once more when the rest
+  is done, and without a clean capture `lz4_flex` is dropped from this round and its pull request (#815) stays open.
+
+### Task 280 subtasks
+
+- **280.1 — Rust 1.101.0 in CI.** The dev shell already had it, so every gate below ran on it. **Done** (2027-01-01).
+- **280.2 — Lock maintenance and the direct floors**, in `Cargo.lock` and `fuzz/Cargo.lock`. Plain lock maintenance alone
+  resolves every compatible update that has its own pull request, except `thiserror` (280.3); the floors in `Cargo.toml`
+  are raised to match. `flate2` 1.2.0 adds `sirocco` and `adler32furious` to the lock files: an optional backend that is
+  not enabled, so neither is compiled. **Done** (2027-01-01).
+- **280.3 — `thiserror` 2.0.31**, in both cargo lock files. 280.2 resolved 2.0.30, one patch short of what Renovate asked
+  for. **Done** (2027-01-01).
+- **280.4 — `tauri-winrt-notification` 0.9.0**, which only adds `Toast::launch`. **Done** (2027-01-01). Checked by
+  `check-windows` and nothing else: no notification has been shown with it on Windows.
+- **280.5 — The flake inputs.** `nixpkgs`, `pre-commit-checks` and the three inputs beneath it. **Done** (2027-01-01):
+  the package builds, and every hook passes over all files in the new dev shell.
 
 ---
 
