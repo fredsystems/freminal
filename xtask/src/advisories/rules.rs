@@ -658,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unfixed_advisorys_range_must_not_stop_before_the_released_version() {
+    fn an_unfixed_advisory_range_must_not_stop_before_the_released_version() {
         let files = [file("0.14.0", &[], &[ONE])];
         let unfixed = |range: Value| {
             let found = vulnerability(PACKAGE, &range, &Value::Null);
