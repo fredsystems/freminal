@@ -28,6 +28,7 @@
 //! with [`resolve_keys`], so they act on the list the user sees.
 
 use std::ffi::OsString;
+use std::ops::RangeInclusive;
 
 use egui::{Align2, Color32, Frame, Key};
 
@@ -472,20 +473,107 @@ pub(super) fn show_list_window<T: ListItem>(
     let mut outcome = ListOutcome::Idle;
 
     let layer = window.layer();
+    let before = area_size(ctx, layer.id);
+    let frame = Frame::window(&ctx.global_style());
+    let widest = LIST_WINDOW_WIDTHS.end().min(room_for(ctx, &frame));
+    // egui centres the window by the width it had in the last frame, which
+    // would leave it partly outside a terminal window being made narrower.
+    let centring = before.map_or(0.0, |before| {
+        (before.x - widest - frame.total_margin().sum().x) / 2.0
+    });
     egui::Window::new(window.title)
         .id(layer.id)
         .order(layer.order)
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .anchor(Align2::CENTER_CENTER, [centring, 0.0])
         .show(ctx, |ui| {
-            ui.set_min_width(360.0);
-            ui.set_max_width(560.0);
+            set_list_width(ui, &frame, LIST_WINDOW_WIDTHS);
             outcome =
                 show_list_content(ui, window, ListInput::Takes, state, items, empty_hint, row);
         });
+    redraw_if_resized(ctx, layer.id, before);
 
     outcome
+}
+
+/// The least and the greatest width of a list's window, without its frame.
+const LIST_WINDOW_WIDTHS: RangeInclusive<f32> = 360.0..=560.0;
+
+/// How wide the content of `frame` can be in the terminal window.
+fn room_for(ctx: &egui::Context, frame: &Frame) -> f32 {
+    (ctx.content_rect().width() - frame.total_margin().sum().x).max(0.0)
+}
+
+/// Where the left edge of a list in `frame` is, if the list is at most `widest`
+/// wide and is centred on `middle` as far as the terminal window allows.
+pub(super) fn list_left(ctx: &egui::Context, frame: &Frame, widest: f32, middle: f32) -> f32 {
+    let window = ctx.content_rect();
+    let width = widest.min(room_for(ctx, frame)) + frame.total_margin().sum().x;
+    (middle - width / 2.0)
+        .min(window.right() - width)
+        .max(window.left())
+}
+
+/// Make `ui`, which is inside `frame`, as wide as `widths` allows, or only as
+/// wide as the terminal window has room for if that is less.
+///
+/// A list wider than the window would be cut off at both sides, with nothing
+/// to show that anything is missing.
+pub(super) fn set_list_width(ui: &mut egui::Ui, frame: &Frame, widths: RangeInclusive<f32>) {
+    let room = room_for(ui.ctx(), frame);
+    ui.set_min_width(widths.start().min(room));
+    ui.set_max_width(widths.end().min(room));
+}
+
+/// Add `text` as a label at most `room` wide, cut with an ellipsis where it is
+/// longer, or nothing where not even the ellipsis fits.
+///
+/// A truncated [`egui::Label`] always draws the ellipsis, and so widens a list
+/// that has no room left for it. Its tooltip also keeps the colour of a
+/// selected row's text, which cannot be read on the tooltip's background.
+pub(super) fn label_within(
+    ui: &mut egui::Ui,
+    text: impl Into<egui::WidgetText>,
+    room: f32,
+) -> Option<egui::Response> {
+    let galley = text.into().into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        room.max(0.0),
+        egui::TextStyle::Body,
+    );
+    if galley.size().x > room {
+        return None;
+    }
+    let whole = galley.elided.then(|| galley.text().to_owned());
+    let response = ui.add(egui::Label::new(galley).show_tooltip_when_elided(false));
+    Some(match whole {
+        Some(whole) => response.on_hover_text(whole),
+        None => response,
+    })
+}
+
+/// The size egui has for the area `id`, if it has been drawn.
+pub(super) fn area_size(ctx: &egui::Context, id: egui::Id) -> Option<egui::Vec2> {
+    ctx.memory(|memory| memory.area_rect(id))
+        .map(|rect| rect.size())
+}
+
+/// Ask for another frame if the area `id`, just drawn, is not the size it was
+/// `before`.
+///
+/// egui places an area by the size it had in the last frame, and asks for no
+/// frame to put that right, so a list whose text wraps differently after a
+/// resize would be left off centre.
+pub(super) fn redraw_if_resized(ctx: &egui::Context, id: egui::Id, before: Option<egui::Vec2>) {
+    let (Some(before), Some(after)) = (before, area_size(ctx, id)) else {
+        return;
+    };
+    // Rounding can change the size back and forth by half a point for ever.
+    if (after - before).abs().max_elem() > 1.0 {
+        ctx.request_repaint();
+    }
 }
 
 /// Settle the focus of a surface's text field, `id`, before the field is added
@@ -1345,6 +1433,40 @@ mod tests {
             open.press(&items, Key::ArrowUp);
             let seen = open.settle(&items);
             assert!(seen.find("row-59").is_some(), "{drawing:?}");
+        }
+    }
+
+    /// Rounding can change a size back and forth by half a point for ever, so
+    /// a change that small must not ask for a frame.
+    #[test]
+    fn only_a_change_of_size_beyond_rounding_asks_for_another_frame() {
+        let id = egui::Id::unique("resized area");
+        let size = egui::vec2(100.0, 50.0);
+        for scale in [1.0, 2.6, 4.0] {
+            let asks = |change: egui::Vec2| {
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(scale);
+                let mut asked = false;
+                // Enough for the area to have faded in, which asks for frames.
+                for _ in 0..30 {
+                    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        egui::Area::new(id).show(ui.ctx(), |ui| ui.allocate_space(size));
+                        let drawn = area_size(ui.ctx(), id).expect("the area is drawn");
+                        redraw_if_resized(ui.ctx(), id, Some(drawn + change));
+                    });
+                    asked = output
+                        .viewport_output
+                        .values()
+                        .any(|viewport| viewport.repaint_delay.is_zero());
+                    output.drop_without_applying_deltas();
+                }
+                asked
+            };
+            assert!(!asks(egui::Vec2::ZERO), "at rest at {scale}");
+            assert!(!asks(egui::vec2(0.6, 0.0)), "wider by rounding at {scale}");
+            assert!(!asks(egui::vec2(0.0, -0.6)), "lower by rounding at {scale}");
+            assert!(asks(egui::vec2(2.0, 0.0)), "wider at {scale}");
+            assert!(asks(egui::vec2(0.0, -2.0)), "lower at {scale}");
         }
     }
 }

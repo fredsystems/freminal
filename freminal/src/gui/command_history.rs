@@ -45,14 +45,15 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 
 use crossbeam_channel::Sender;
-use egui::{self, Align2, Area, Frame, Order, Pos2, Rect, Ui};
+use egui::{self, Area, Frame, Order, Pos2, Rect, Ui};
 use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId, CommandStatus};
 use freminal_terminal_emulator::io::InputEvent;
 use tracing::{debug, error, warn};
 
 use super::panes::{Pane, PaneId, PaneInputGate};
 use super::select_list::{
-    ListInput, ListItem, ListOutcome, ListWindow, RowKey, RowLimit, show_list_content,
+    ListInput, ListItem, ListOutcome, ListWindow, RowKey, RowLimit, area_size, label_within,
+    list_left, redraw_if_resized, set_list_width, show_list_content,
 };
 use super::view_state::CommandHistoryState;
 use super::window_overlay::PaneSurface;
@@ -287,9 +288,11 @@ pub fn submit_command_text(pane: &mut Pane, text: &str) -> CommandSubmit {
 /// Render the Quick Command History Palette modal and return the
 /// user's action this frame.
 ///
-/// The palette is anchored to the centre-top of `terminal_rect` so it
-/// stays inside the focused pane regardless of where that pane sits in
-/// the window.  It mirrors the structural pattern of
+/// The palette is anchored to the centre-top of `terminal_rect`, the pane's.
+/// It may hang over the panes beside a narrow one, so that its commands can
+/// still be read, but it is never wider than the window.
+///
+/// It mirrors the structural pattern of
 /// [`crate::gui::search::show_search_bar`] (an `egui::Area` overlay in
 /// `Order::Foreground` with a `Frame::popup` body) so behaviour is
 /// consistent across modal surfaces.
@@ -307,54 +310,69 @@ pub fn show_command_history_palette(
 ) -> PaletteAction {
     let merged = merge_entries(history.seed, history.recent, history.texts);
 
-    let anchor_pos = Pos2::new(terminal_rect.center().x, terminal_rect.top() + 24.0);
+    let frame = Frame::popup(ui.style()).inner_margin(egui::Margin::same(8));
+    let widths = 420.0..=720.0;
+    // Placed by its left edge: egui would centre the list, and keep it inside
+    // the window, by the width it had in the last frame.
+    let left = list_left(ui.ctx(), &frame, *widths.end(), terminal_rect.center().x);
+    let anchor_pos = Pos2::new(left, terminal_rect.top() + 24.0);
+    let window = ui.ctx().content_rect();
+    let any_width = window.expand2(egui::vec2(window.width() + widths.end(), 0.0));
 
     let mut action = PaletteAction::None;
 
-    Area::new(PaneSurface::CommandHistory.area_id(pane_id))
+    let area = PaneSurface::CommandHistory.area_id(pane_id);
+    let before = area_size(ui.ctx(), area);
+    Area::new(area)
         .order(Order::Foreground)
-        .pivot(Align2::CENTER_TOP)
         .fixed_pos(anchor_pos)
+        .constrain_to(any_width)
         .interactable(true)
         .show(ui.ctx(), |ui| {
-            Frame::popup(ui.style())
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.set_min_width(420.0);
-                    ui.set_max_width(720.0);
+            frame.show(ui, |ui| {
+                set_list_width(ui, &frame, widths);
 
-                    // ── Title row ────────────────────────────────────
-                    ui.horizontal(|ui| {
-                        ui.label(LIST.title);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("X").on_hover_text("Close (Esc)").clicked() {
-                                action = PaletteAction::Close;
-                            }
-                        });
-                    });
-
-                    ui.separator();
-
-                    let outcome = show_list_content(
+                // ── Title row ────────────────────────────────────
+                ui.horizontal(|ui| {
+                    let close = egui::WidgetText::from("X").into_galley(
                         ui,
-                        LIST,
-                        input,
-                        &mut state.list,
-                        &merged,
-                        || "No command history available.".to_owned(),
-                        entry_row,
+                        Some(egui::TextWrapMode::Extend),
+                        f32::INFINITY,
+                        egui::TextStyle::Button,
                     );
-                    match outcome {
-                        ListOutcome::Idle => {}
-                        ListOutcome::Chosen(index) => {
-                            if let Some(entry) = merged.get(index) {
-                                action = PaletteAction::Submit(entry.text.clone());
-                            }
+                    let close = 2.0_f32.mul_add(ui.spacing().button_padding.x, close.size().x);
+                    let room = ui.available_width() - close - ui.spacing().item_spacing.x;
+                    label_within(ui, LIST.title, room);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("X").on_hover_text("Close (Esc)").clicked() {
+                            action = PaletteAction::Close;
                         }
-                        ListOutcome::Closed => action = PaletteAction::Close,
-                    }
+                    });
                 });
+
+                ui.separator();
+
+                let outcome = show_list_content(
+                    ui,
+                    LIST,
+                    input,
+                    &mut state.list,
+                    &merged,
+                    || "No command history available.".to_owned(),
+                    entry_row,
+                );
+                match outcome {
+                    ListOutcome::Idle => {}
+                    ListOutcome::Chosen(index) => {
+                        if let Some(entry) = merged.get(index) {
+                            action = PaletteAction::Submit(entry.text.clone());
+                        }
+                    }
+                    ListOutcome::Closed => action = PaletteAction::Close,
+                }
+            });
         });
+    redraw_if_resized(ui.ctx(), area, before);
 
     action
 }

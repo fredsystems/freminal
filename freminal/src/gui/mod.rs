@@ -95,6 +95,8 @@ pub mod pane_preset;
 mod pane_title_bar;
 mod paste_events;
 pub mod paste_guard;
+#[cfg(test)]
+mod picker_width_tests;
 mod platform;
 mod pointer_motion;
 mod preset_picker;
