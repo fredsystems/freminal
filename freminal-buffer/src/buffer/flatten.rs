@@ -64,6 +64,7 @@ use crate::placement_store::{
 use crate::row::{LineWidth, Row, RowBlocks, RowJoin};
 use crate::url_detect;
 
+use super::compression::RowReader;
 use super::images::resolved_touched_rows;
 use super::row_store::RowCacheSlot;
 use super::selection_unit::wrapped_head_of;
@@ -2975,13 +2976,12 @@ impl Buffer {
 
         let mut result = String::new();
         let mut copied_blocks = CopiedBlocks::new();
+        // Copying only reads: a row in a compressed block is not restored. One
+        // reader serves the whole walk, so each block is decompressed once.
+        let mut reader = RowReader::new(self);
 
         for row_idx in start_row..=end_row {
-            // `extract_text` takes `&self`, so it cannot call
-            // `ensure_decompressed` (which needs `&mut self`). A row
-            // evicted to a compressed block is resolved via a transient,
-            // non-mutating peek instead — see `row_cells_for_read`.
-            let cells = self.row_cells_for_read(row_idx);
+            let cells = reader.cells(row_idx);
 
             let col_begin = if row_idx == start_row { start_col } else { 0 };
             let col_end = if row_idx == end_row {
@@ -2995,6 +2995,7 @@ impl Buffer {
 
             let mut row_text = String::new();
             self.write_selected_cells(
+                &mut reader,
                 &mut row_text,
                 row_idx,
                 &cells,
@@ -3007,7 +3008,7 @@ impl Buffer {
             // A row that wraps onto the next is kept whole, padded out to the
             // wrap column where its stored cells stop short.
             if row_idx < end_row && self.row_continues_on_next(row_idx) {
-                let padding = self.wrapped_row_padding(row_idx, &cells, col_begin);
+                let padding = self.wrapped_row_padding(&mut reader, row_idx, &cells, col_begin);
                 row_text.extend(std::iter::repeat_n(' ', padding));
                 result.push_str(&row_text);
             } else {
@@ -3049,7 +3050,13 @@ impl Buffer {
     /// short by fewer columns than the next row's first entry needs and nothing
     /// is added then ([`wrap_gap_joins`]). (Such an entry never wraps while it
     /// fits, so there is no "wrapped although it fit" case.)
-    fn wrapped_row_padding(&self, row_idx: usize, cells: &[Cell], col_begin: usize) -> usize {
+    fn wrapped_row_padding(
+        &self,
+        reader: &mut RowReader<'_>,
+        row_idx: usize,
+        cells: &[Cell],
+        col_begin: usize,
+    ) -> usize {
         let Some(row) = self.rows.get(row_idx) else {
             return 0;
         };
@@ -3062,8 +3069,8 @@ impl Buffer {
         if stored >= wrap_width {
             return 0;
         }
-        let head = self
-            .row_cells_for_read(row_idx.saturating_add(1))
+        let head = reader
+            .cells(row_idx.saturating_add(1))
             .first()
             .map_or(WrappedHead::Ordinary, |cell| wrapped_head_of(cell.role()));
         if wrap_gap_joins(wrap_width - stored, head) {
@@ -3104,15 +3111,14 @@ impl Buffer {
 
         let mut result = String::new();
         let mut copied_blocks = CopiedBlocks::new();
+        let mut reader = RowReader::new(self);
 
         for row_idx in start_row..=end_row {
-            // See the matching comment in `extract_text` — this
-            // also takes `&self` and must resolve an evicted row without
-            // mutating `Buffer` state.
-            let cells = self.row_cells_for_read(row_idx);
+            let cells = reader.cells(row_idx);
 
             let mut row_text = String::new();
             self.write_selected_cells(
+                &mut reader,
                 &mut row_text,
                 row_idx,
                 &cells,
@@ -3141,6 +3147,7 @@ impl Buffer {
     /// text an earlier row of the same selection already copied.
     fn write_selected_cells(
         &self,
+        reader: &mut RowReader<'_>,
         out: &mut String,
         row_idx: usize,
         cells: &[Cell],
@@ -3152,6 +3159,7 @@ impl Buffer {
         // A row that never held a block is copied cell by cell, as ever.
         if self.rows[row_idx].blocks() != RowBlocks::Absent {
             self.write_selected_cells_with_blocks(
+                reader,
                 out,
                 row_idx,
                 cells,
@@ -3181,6 +3189,7 @@ impl Buffer {
     #[cold]
     fn write_selected_cells_with_blocks(
         &self,
+        reader: &mut RowReader<'_>,
         out: &mut String,
         row_idx: usize,
         cells: &[Cell],
@@ -3197,7 +3206,7 @@ impl Buffer {
                 continue;
             }
             if let Some(geometry) = cell.multicell() {
-                self.write_block_once(out, cells, (row_idx, col), geometry, copied);
+                self.write_block_once(reader, out, cells, (row_idx, col), geometry, copied);
                 continue;
             }
             let tc = cell.tchar();
@@ -3223,6 +3232,7 @@ impl Buffer {
     /// that is the block's top row, and none is read more than once.
     fn write_block_once(
         &self,
+        reader: &mut RowReader<'_>,
         out: &mut String,
         cells: &[Cell],
         at: (usize, usize),
@@ -3245,7 +3255,7 @@ impl Buffer {
         let origin_cells = if origin_row == row_idx {
             cells
         } else {
-            top_row = self.row_cells_for_read(origin_row);
+            top_row = reader.cells(origin_row);
             &top_row[..]
         };
         let holds_row = |held: &[Cell], dy: u8| {
@@ -3260,7 +3270,7 @@ impl Buffer {
                 if row == row_idx {
                     holds_row(cells, dy)
                 } else {
-                    holds_row(&self.row_cells_for_read(row), dy)
+                    holds_row(&reader.cells(row), dy)
                 }
             })
         {
@@ -5219,7 +5229,7 @@ mod incremental_merge_tests {
 
         // Belt-and-suspenders: independently verify the visible window's
         // content directly via `Buffer::extract_text`, which reads
-        // `self.rows` / `row_cells_for_read` directly and goes through
+        // `self.rows` / a `RowReader` directly and goes through
         // NEITHER `row_cache` NOR `merge_cache` — a completely separate
         // code path from the one exercised (and cross-checked against the
         // oracle) above.

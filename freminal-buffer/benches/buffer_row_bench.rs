@@ -3065,6 +3065,41 @@ fn bench_cluster_reclaim(c: &mut Criterion) {
 // ---------------------------------------------------------------
 // Criterion bootstrap
 // ---------------------------------------------------------------
+// ---------------------------------------------------------------
+// Benchmark: copying a selection that covers a full scrollback.
+//
+// 10,000 rows of coloured shell-like content, copied whole, with the
+// scrollback as written and with it compressed as the idle tick leaves it.
+// Copying only reads, so one buffer serves every iteration.
+// ---------------------------------------------------------------
+fn bench_extract_text(c: &mut Criterion) {
+    let mut group = c.benchmark_group("bench_extract_text");
+    for storage in [ReflowStorage::Live, ReflowStorage::Compressed] {
+        let buf = build_reflow_buffer(10_000, storage);
+        let first = buf.row_number_at(0);
+        let last = buf.row_number_at(buf.rows().len() - 1);
+        // Outside the timing: a range that resolves to nothing would time
+        // nothing.
+        for copied in [
+            buf.extract_text(first, 0, last, REFLOW_WIDTH - 1),
+            buf.extract_block_text(first, 0, last, REFLOW_WIDTH - 1),
+        ] {
+            assert!(copied.len() > 500_000, "{} bytes copied", copied.len());
+        }
+        group.bench_function(BenchmarkId::new("linear", storage.label()), |b| {
+            b.iter(|| {
+                std::hint::black_box(buf.extract_text(first, 0, last, REFLOW_WIDTH - 1));
+            });
+        });
+        group.bench_function(BenchmarkId::new("block", storage.label()), |b| {
+            b.iter(|| {
+                std::hint::black_box(buf.extract_block_text(first, 0, last, REFLOW_WIDTH - 1));
+            });
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     name = benches;
     config = configure();
@@ -3075,6 +3110,7 @@ criterion_group!(
         bench_softwrap_heavy,
         bench_visible_flatten,
         bench_scrollback_flatten,
+        bench_extract_text,
         bench_flatten_url_heavy,
         bench_flatten_wrapped_url_heavy,
         bench_flatten_url_hostile,

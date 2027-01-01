@@ -114,6 +114,10 @@ const fn limit(fixed: u64, per_item: u64) -> Limit {
 /// measured to run over every shape: `fixed` covers what it does however little
 /// it reads, and `per_item` what it does for one item. So these catch work
 /// repeated for each item, not a consumer that merely became somewhat slower.
+///
+/// Reading packed scrollback is decoding the rows and then the work of the
+/// unpacked consumer, so that one is held to what packing the same rows costs,
+/// not to what it was measured to run.
 pub const CONSUMERS: &[Consumer] = &[
     Consumer {
         name: "parse and handle",
@@ -194,6 +198,13 @@ pub const CONSUMERS: &[Consumer] = &[
         operation: Operation::Extract(SelectionShape::Block, Extent::Everything),
         reads: Reads::All,
         limit: limit(100_000, 30),
+    },
+    Consumer {
+        name: "selection text of packed scrollback",
+        prepared: Prepared::Packed,
+        operation: Operation::Extract(SelectionShape::Linear, Extent::Everything),
+        reads: Reads::All,
+        limit: limit(500_000, 200),
     },
     Consumer {
         name: "resolve_word_around",
