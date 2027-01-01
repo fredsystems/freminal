@@ -20,7 +20,12 @@
 //! Finish, or close.
 
 use super::window_overlay::window_layer;
+use std::borrow::Cow;
 use std::fmt;
+use std::path::Path;
+
+use freminal_common::config::layout_library_dir;
+use freminal_common::keybindings::{BindingMap, KeyAction};
 
 use super::FreminalGui;
 
@@ -178,39 +183,106 @@ pub(super) const WINDOW_TITLE: &str = "Welcome to Freminal";
 ///
 /// Kept as a pure function so it can be unit-tested (by string inspection)
 /// without needing an egui context.  Returns `(heading, body_lines)`.
-pub(super) const fn panel_content(panel: Panel) -> (&'static str, &'static [&'static str]) {
+/// Shortcuts are read from `bindings`, so that the text says what the keys do,
+/// and `layouts_folder` is where this platform keeps layouts, when known.
+pub(super) fn panel_content(
+    panel: Panel,
+    bindings: &BindingMap,
+    layouts_folder: Option<&Path>,
+) -> (&'static str, Vec<Cow<'static, str>>) {
     match panel {
         Panel::MenuBar => (
             "Menu Bar",
-            &[
-                "Freminal keeps most commands in the menu bar at the top of the window.",
-                "",
-                "Press Ctrl+Shift+M (or Cmd+Shift+M on macOS) to hide or show the menu bar at any time.",
-                "",
-                "You can also right-click the title area of a tab for quick access to tab actions.",
+            vec![
+                "Freminal keeps most commands in the menu bar at the top of the window.".into(),
+                "".into(),
+                menu_bar_toggle_line(bindings),
+                "".into(),
+                "You can also right-click the title area of a tab for quick access to tab actions."
+                    .into(),
             ],
         ),
         Panel::Settings => (
             "Settings",
-            &[
-                "All preferences live in the Settings dialog: fonts, colors, themes, key bindings, and more.",
-                "",
-                "Open it from the Edit menu, or press Ctrl+, (Cmd+, on macOS).",
-                "",
-                "Changes apply live as you edit, and are saved to your config.toml when you click Apply.",
+            vec![
+                "All preferences live in the Settings dialog: fonts, colors, themes, key \
+                 bindings, and more."
+                    .into(),
+                "".into(),
+                open_settings_line(bindings),
+                "".into(),
+                "Appearance changes are previewed as you edit. Click Apply or OK to save your \
+                 changes to config.toml."
+                    .into(),
             ],
         ),
         Panel::Layouts => (
             "Layouts",
-            &[
-                "A layout is a saved arrangement of tabs and split panes — handy for restoring a project workspace.",
-                "",
-                "Layouts live in ~/.config/freminal/layouts/ as plain TOML files you can edit or share.",
-                "",
-                "Use the Layouts menu to save the current window, or to load a saved layout into a new tab.",
+            vec![
+                "A layout is a saved arrangement of tabs and split panes — handy for restoring \
+                 a project workspace."
+                    .into(),
+                "".into(),
+                layouts_folder_line(layouts_folder),
+                "".into(),
+                "Use the Layouts menu to save every open window as a layout, or to open a \
+                 saved layout in new windows."
+                    .into(),
             ],
         ),
     }
+}
+
+/// The shortcut of `action` as the menus write it, when it has one.
+fn shortcut(bindings: &BindingMap, action: KeyAction) -> Option<String> {
+    bindings
+        .combo_for(action)
+        .map(|combo| combo.display_platform())
+}
+
+/// How to hide or show the menu bar. It has no default shortcut, and the
+/// command palette is the way to it that still works with the bar hidden.
+fn menu_bar_toggle_line(bindings: &BindingMap) -> Cow<'static, str> {
+    let toggle = KeyAction::ToggleMenuBar;
+    let name = toggle.display_label();
+    if let Some(keys) = shortcut(bindings, toggle) {
+        return format!("Press {keys} to hide or show the menu bar at any time.").into();
+    }
+    shortcut(bindings, KeyAction::OpenCommandPalette).map_or_else(
+        || {
+            format!("{name} has no shortcut. You can give it one in Settings, under Keybindings.")
+                .into()
+        },
+        |keys| {
+            format!(
+                "To hide or show the menu bar, press {keys} and run {name} in the Command \
+                 Palette. You can also give it a shortcut of its own in Settings."
+            )
+            .into()
+        },
+    )
+}
+
+/// Where layouts are kept.
+fn layouts_folder_line(folder: Option<&Path>) -> Cow<'static, str> {
+    folder.map_or_else(
+        || "Layouts are plain TOML files you can edit or share.".into(),
+        |folder| {
+            format!(
+                "Layouts live in {} as plain TOML files you can edit or share.",
+                folder.display()
+            )
+            .into()
+        },
+    )
+}
+
+/// How to open the Settings dialog.
+fn open_settings_line(bindings: &BindingMap) -> Cow<'static, str> {
+    shortcut(bindings, KeyAction::OpenSettings).map_or_else(
+        || "Open it from the Freminal menu.".into(),
+        |keys| format!("Open it from the Freminal menu, or press {keys}.").into(),
+    )
 }
 
 impl FreminalGui {
@@ -229,7 +301,11 @@ impl FreminalGui {
         let mut window_open = true;
         let mut action = WelcomeAction::None;
         let panel = self.welcome.current_panel();
-        let (heading, body) = panel_content(panel);
+        let layouts_folder = match panel {
+            Panel::Layouts => layout_library_dir(),
+            Panel::MenuBar | Panel::Settings => None,
+        };
+        let (heading, body) = panel_content(panel, &self.binding_map, layouts_folder.as_deref());
 
         let layer = window_layer(WINDOW_TITLE);
         egui::Window::new(WINDOW_TITLE)
@@ -257,7 +333,7 @@ impl FreminalGui {
                     if line.is_empty() {
                         ui.add_space(6.0);
                     } else {
-                        ui.label(*line);
+                        ui.label(line.as_ref());
                     }
                 }
                 ui.add_space(10.0);
@@ -429,7 +505,7 @@ mod tests {
     #[test]
     fn panel_content_is_non_empty_for_all_panels() {
         for panel in [Panel::MenuBar, Panel::Settings, Panel::Layouts] {
-            let (heading, body) = panel_content(panel);
+            let (heading, body) = panel_content(panel, &BindingMap::default(), None);
             assert!(!heading.is_empty(), "heading empty for {panel:?}");
             assert!(!body.is_empty(), "body empty for {panel:?}");
             // Every body must contain at least one non-blank line.
@@ -438,5 +514,89 @@ mod tests {
                 "body has no real text for {panel:?}"
             );
         }
+    }
+
+    /// The text of `panel` under a config with `keybindings` in it.
+    fn text_of(panel: Panel, keybindings: &str) -> String {
+        let text = format!("[keybindings]\n{keybindings}\n");
+        let bindings = freminal_common::config::Config::from_toml_str(&text)
+            .expect("config loads")
+            .build_binding_map()
+            .expect("binding map");
+        panel_content(panel, &bindings, None).1.join("\n")
+    }
+
+    fn keys(combo: &str) -> String {
+        combo
+            .parse::<freminal_common::keybindings::KeyCombo>()
+            .expect("combo")
+            .display_platform()
+    }
+
+    #[test]
+    fn with_the_default_bindings_the_panels_name_the_keys_that_work() {
+        let menu_bar = text_of(Panel::MenuBar, "");
+        let palette = format!(
+            "press {} and run Toggle Menu Bar in the Command Palette",
+            keys("Ctrl+Shift+P")
+        );
+        assert!(menu_bar.contains(&palette), "{menu_bar}");
+
+        let settings = text_of(Panel::Settings, "");
+        let open = format!(
+            "Open it from the Freminal menu, or press {}.",
+            keys("Ctrl+Shift+,")
+        );
+        assert!(settings.contains(&open), "{settings}");
+    }
+
+    #[test]
+    fn a_moved_shortcut_is_the_one_named() {
+        let moved = "toggle_menu_bar = \"Ctrl+Alt+F12\"\nopen_settings = \"Ctrl+Alt+F11\"";
+        let menu_bar = text_of(Panel::MenuBar, moved);
+        let press = format!(
+            "Press {} to hide or show the menu bar at any time.",
+            keys("Ctrl+Alt+F12")
+        );
+        assert!(menu_bar.contains(&press), "{menu_bar}");
+
+        let settings = text_of(Panel::Settings, moved);
+        let open = format!("or press {}.", keys("Ctrl+Alt+F11"));
+        assert!(settings.contains(&open), "{settings}");
+    }
+
+    #[test]
+    fn with_no_shortcut_none_is_named() {
+        let none = "open_command_palette = \"none\"\nopen_settings = \"none\"";
+        let menu_bar = text_of(Panel::MenuBar, none);
+        assert!(
+            menu_bar.contains(
+                "Toggle Menu Bar has no shortcut. You can give it one in Settings, under \
+                 Keybindings."
+            ),
+            "{menu_bar}"
+        );
+        let settings = text_of(Panel::Settings, none);
+        assert!(
+            settings.contains("Open it from the Freminal menu.\n"),
+            "{settings}"
+        );
+    }
+
+    #[test]
+    fn the_layouts_panel_names_the_folder_it_is_given() {
+        let bindings = BindingMap::default();
+        let folder = Path::new("/home/me/layouts");
+        let named = panel_content(Panel::Layouts, &bindings, Some(folder))
+            .1
+            .join("\n");
+        let line = format!("Layouts live in {} as plain TOML files", folder.display());
+        assert!(named.contains(&line), "{named}");
+
+        let unknown = panel_content(Panel::Layouts, &bindings, None).1.join("\n");
+        assert!(
+            unknown.contains("Layouts are plain TOML files"),
+            "{unknown}"
+        );
     }
 }

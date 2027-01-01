@@ -2024,9 +2024,10 @@ pub(super) fn write_input_to_terminal(params: WriteInputParams<'_, '_>) -> Write
                 // is the user's.
                 //
                 // This is a paste the user made without the binding map: the
-                // Paste key, macOS Cmd+V, Shift+Insert on Windows, or the
-                // context menu. (A paste requested through the binding map is
-                // queued with its own guard mode when its read finishes.)
+                // Paste key, macOS Cmd+V or Windows Shift+Insert with nothing
+                // bound to it, or the context menu. (A paste requested through
+                // the binding map is queued with its own guard mode when its
+                // read finishes.)
                 // Alt held with Cmd (Cmd+Alt+V) skips the guard.
                 view_state.pending_pastes.push(PendingPaste {
                     text: text.clone(),

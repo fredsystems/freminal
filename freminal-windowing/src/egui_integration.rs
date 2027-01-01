@@ -1142,8 +1142,9 @@ impl EguiState {
         self.forward_event(window, event, ClipboardShortcuts::Unchanged)
     }
 
-    /// Forward a lone paste-shortcut key press (Ctrl + V off macOS) to
-    /// egui-winit as an ordinary key.
+    /// Forward a paste-shortcut key press that is not a paste here (see
+    /// [`crate::paste::PasteAction::ForwardAsKey`]) to egui-winit as an
+    /// ordinary key.
     ///
     /// egui-winit's own clipboard shortcuts are switched off for this one
     /// forward only, so the press reaches egui as an `Event::Key` (and the

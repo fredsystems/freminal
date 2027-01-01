@@ -1,0 +1,7 @@
+kind = "added"
+area = "keyboard"
+summary = "An action can have several shortcuts: give it a list under `[keybindings]`."
+details = """
+For example, `copy = ["Ctrl+Shift+C", "Ctrl+Insert"]`. An empty list means no shortcut, like `"none"`.
+Recording a shortcut in Settings replaces the whole list, and the dialog names what the action loses.
+"""

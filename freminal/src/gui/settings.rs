@@ -11,6 +11,7 @@ use super::icons::ChromeIcon;
 use super::osc99::Osc99Filter;
 use super::settings_presets::{PresetsAccess, PresetsEditor};
 use super::settings_theme::{self, ThemeAccess, ThemePointing};
+use super::terminal::key_identity::KeyIdentityTable;
 use super::theme_editor::{ThemeDraft, ThemeEditor};
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
@@ -26,9 +27,10 @@ use freminal_common::config::{
 };
 use freminal_common::config_reference::SettingsGroup;
 pub use freminal_common::config_reference::SettingsTab;
-use freminal_common::keybindings::{BindingMap, KeyAction, KeyCombo};
+use freminal_common::keybindings::{BindingKey, BindingMap, KeyAction, KeyCombo};
 use freminal_common::term_name::{TermPlatform, validate_term_name};
 use freminal_common::themes::SharedTheme;
+use freminal_windowing::{KeyRecord, SideModifiers};
 use std::path::PathBuf;
 
 /// The result of showing the settings modal for one frame.
@@ -114,8 +116,8 @@ enum KeyRecordingState {
         action: KeyAction,
         /// The captured combo.
         combo: KeyCombo,
-        /// If `Some`, the combo is already bound to this other action.
-        conflict: Option<KeyAction>,
+        /// The other actions that will lose the combo.
+        conflicts: Vec<KeyAction>,
     },
 }
 
@@ -302,6 +304,11 @@ pub struct SettingsModal {
     /// State for the press-to-record keybinding editor.
     key_recording: KeyRecordingState,
 
+    /// The key records of the frame about to be drawn, kept only while a
+    /// shortcut is being recorded. A copy or cut event names no key, so the
+    /// recorder reads it from these.
+    pending_key_records: Vec<KeyRecord>,
+
     /// Snapshot of discovered layout files for the Startup tab.
     ///
     /// Updated by the caller before opening or each frame via
@@ -430,6 +437,7 @@ impl SettingsModal {
             committed_preview: VisualPreview::from_config(&Config::default()),
             monospace_families: Vec::new(),
             key_recording: KeyRecordingState::Idle,
+            pending_key_records: Vec::new(),
             discovered_layouts: Vec::new(),
             pending_delete_layout: None,
             baseline_toml: String::new(),
@@ -564,6 +572,31 @@ impl SettingsModal {
     #[must_use]
     pub(super) const fn committed_preview(&self) -> &VisualPreview {
         &self.committed_preview
+    }
+
+    /// Whether the next key press is being recorded as a shortcut.
+    #[must_use]
+    pub const fn is_recording_shortcut(&self) -> bool {
+        matches!(self.key_recording, KeyRecordingState::Recording { .. })
+    }
+
+    /// Keep `record` for the recorder, if a shortcut is being recorded.
+    pub(super) fn note_key_record(&mut self, record: KeyRecord) {
+        if self.is_recording_shortcut() {
+            self.pending_key_records.push(record);
+        }
+    }
+
+    /// How many key records are waiting for the recorder.
+    #[cfg(test)]
+    pub(super) const fn waiting_key_records(&self) -> usize {
+        self.pending_key_records.len()
+    }
+
+    /// Start recording a shortcut for `action`, as its row's button does.
+    #[cfg(test)]
+    pub(super) fn start_recording(&mut self, action: KeyAction) {
+        self.key_recording = KeyRecordingState::Recording { action };
     }
 
     /// Request to close the modal, consulting the dirty state.
@@ -767,6 +800,9 @@ impl SettingsModal {
         self.theme_editor
             .update_status(&self.draft.custom_themes, &mut self.status_message);
         self.update_notice_status();
+        // Records belong to this frame's events. The Keybindings tab takes
+        // them; on any other tab they are dropped here.
+        self.pending_key_records.clear();
 
         if self.active_tab != SettingsTab::Theme {
             self.theme_pointing.leave(ctx.input(|input| input.time));
@@ -1999,9 +2035,7 @@ impl SettingsModal {
         ui.add_space(4.0);
 
         let effective_map = self.draft.build_binding_map().unwrap_or_default();
-        let binding_text = effective_map
-            .combo_for(KeyAction::ToggleBroadcastInput)
-            .map_or_else(|| "unbound".to_owned(), |c| c.to_string());
+        let binding_text = shortcut_text(&effective_map, KeyAction::ToggleBroadcastInput);
         ui.horizontal(|ui| {
             ui.label("Shortcut:");
             ui.monospace(&binding_text);
@@ -3069,13 +3103,13 @@ impl SettingsModal {
         ui.colored_label(
             ui.visuals().weak_text_color(),
             "Click a binding to change it.  Press the new key combination \
-             when prompted.",
+             when prompted.  It replaces every shortcut the action has.",
         );
         ui.add_space(8.0);
 
         // ── Recording overlay ────────────────────────────────────────────
         // When recording, intercept key events before the grid consumes them.
-        self.handle_key_recording(ui, &effective_map);
+        self.handle_key_recording(ui);
 
         egui::Grid::new("keybindings_grid")
             .num_columns(3)
@@ -3124,29 +3158,29 @@ impl SettingsModal {
     /// When in `Recording` state, intercepts key events from the current frame
     /// and transitions to `Confirming` (with conflict info) or directly writes
     /// the new binding.
-    fn handle_key_recording(&mut self, ui: &Ui, effective_map: &BindingMap) {
+    fn handle_key_recording(&mut self, ui: &Ui) {
         match &self.key_recording {
             KeyRecordingState::Idle => {}
             KeyRecordingState::Recording { action } => {
                 let action = *action;
-                self.handle_recording_state(ui, effective_map, action);
+                self.handle_recording_state(ui, action);
             }
             KeyRecordingState::Confirming {
                 action,
                 combo,
-                conflict,
+                conflicts,
             } => {
                 let action = *action;
                 let combo = *combo;
-                let conflict = *conflict;
-                self.show_confirm_dialog(ui, action, combo, conflict);
+                let conflicts = conflicts.clone();
+                self.show_confirm_dialog(ui, action, combo, &conflicts);
             }
         }
     }
 
     /// Drive the recording overlay: show prompt, capture key events, transition
     /// to `Confirming` or back to `Idle` on Escape.
-    fn handle_recording_state(&mut self, ui: &Ui, effective_map: &BindingMap, action: KeyAction) {
+    fn handle_recording_state(&mut self, ui: &Ui, action: KeyAction) {
         // Show a non-interactive overlay prompting for key input.
         egui::Area::new(ui.scope_id().with("key_recording_overlay"))
             .order(egui::Order::Foreground)
@@ -3166,7 +3200,12 @@ impl SettingsModal {
             });
 
         // Scan this frame's events for a key press.
-        let captured = ui.input(|input| Self::scan_key_events(&input.raw.events));
+        let records = std::mem::take(&mut self.pending_key_records);
+        let captured = ui.input(|input| {
+            let keys =
+                KeyIdentityTable::build(&input.raw.events, SideModifiers::default(), records);
+            Self::scan_key_events(&input.raw.events, &keys, input.modifiers)
+        });
 
         match captured {
             Some(KeyCapture::Cancelled) => {
@@ -3175,11 +3214,11 @@ impl SettingsModal {
             }
             Some(KeyCapture::Combo(combo)) => {
                 // Check for conflicts.
-                let conflict = effective_map.lookup(&combo).filter(|a| *a != action);
+                let conflicts = self.draft.keybindings.holders(action, combo);
                 self.key_recording = KeyRecordingState::Confirming {
                     action,
                     combo,
-                    conflict,
+                    conflicts,
                 };
             }
             None => {
@@ -3193,10 +3232,30 @@ impl SettingsModal {
     /// Returns `Some(KeyCapture::Cancelled)` for Escape,
     /// `Some(KeyCapture::Combo(..))` for a valid binding, or `None` if no
     /// relevant key was pressed this frame.
-    fn scan_key_events(events: &[egui::Event]) -> Option<KeyCapture> {
+    fn scan_key_events(
+        events: &[egui::Event],
+        keys: &KeyIdentityTable,
+        held: egui::Modifiers,
+    ) -> Option<KeyCapture> {
         use crate::gui::terminal::input::{egui_key_to_binding_key, egui_mods_to_binding_mods};
 
-        for event in events {
+        for (index, event) in events.iter().enumerate() {
+            // egui-winit gives Ctrl+C and Ctrl+X, and on Windows Ctrl+Insert
+            // and Shift+Delete, as these and not as key events.
+            let clipboard_key = match event {
+                egui::Event::Copy => Some(BindingKey::C),
+                egui::Event::Cut => Some(BindingKey::X),
+                _ => None,
+            };
+            // With no record of the key there is nothing to tell which it
+            // was, so nothing is recorded.
+            if let Some(letter) = clipboard_key
+                && let Some(combo) = keys
+                    .identity_at(index)
+                    .and_then(|key| key.clipboard_combo(letter, held))
+            {
+                return Some(KeyCapture::Combo(combo));
+            }
             if let egui::Event::Key {
                 key,
                 pressed: true,
@@ -3275,8 +3334,24 @@ impl SettingsModal {
         ui: &Ui,
         action: KeyAction,
         combo: KeyCombo,
-        conflict: Option<KeyAction>,
+        conflicts: &[KeyAction],
     ) {
+        let bound = self
+            .draft
+            .build_binding_map()
+            .unwrap_or_default()
+            .all_combos_for(action);
+        // With a single shortcut, the heading already says what happens.
+        let lost: Vec<String> = if bound.len() > 1 {
+            bound
+                .iter()
+                .filter(|kept| **kept != combo)
+                .map(ToString::to_string)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         egui::Area::new(ui.scope_id().with("key_confirm_overlay"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -3288,27 +3363,40 @@ impl SettingsModal {
                         ui.heading(format!("Assign {} to {}?", combo, action.display_label()));
                         ui.add_space(8.0);
 
-                        if let Some(other) = conflict {
+                        if !lost.is_empty() {
+                            let line = format!(
+                                "{} will no longer use {}.",
+                                action.display_label(),
+                                lost.join(", ")
+                            );
+                            // A long list wraps; the dialog does not grow
+                            // with it.
+                            ui.scope(|ui| {
+                                ui.set_max_width(400.0);
+                                ui.add(egui::Label::new(line).wrap());
+                            });
+                            ui.add_space(8.0);
+                        }
+
+                        if !conflicts.is_empty() {
                             let warn = ui.visuals().warn_fg_color;
+                            let names: Vec<&str> =
+                                conflicts.iter().map(|a| a.display_label()).collect();
                             ui.horizontal(|ui| {
                                 ui.label(ChromeIcon::Warning.rich_text_colored(warn));
                                 ui.colored_label(
                                     warn,
-                                    format!(
-                                        "{} is already bound to {}.",
-                                        combo,
-                                        other.display_label()
-                                    ),
+                                    format!("{combo} is already set for {}.", names.join(", ")),
                                 );
                             });
-                            ui.label("Accepting will unbind the other action.");
+                            ui.label("Accepting will remove it there.");
                             ui.add_space(8.0);
                         }
 
                         ui.horizontal(|ui| {
                             if ui.button("Accept").clicked() {
                                 // Write the new binding.
-                                self.apply_recorded_binding(action, combo, conflict);
+                                self.draft.keybindings.assign(action, combo);
                                 self.key_recording = KeyRecordingState::Idle;
                             }
                             if ui.button("Cancel").clicked() {
@@ -3321,61 +3409,15 @@ impl SettingsModal {
             });
     }
 
-    /// Apply a recorded key binding to the draft config overrides.
-    ///
-    /// If there is a conflict, the conflicting action's override is set to
-    /// `"none"` to unbind it.
-    fn apply_recorded_binding(
-        &mut self,
-        action: KeyAction,
-        combo: KeyCombo,
-        conflict: Option<KeyAction>,
-    ) {
-        let combo_str = combo.to_string();
-        self.draft
-            .keybindings
-            .overrides
-            .insert(action.name().to_owned(), combo_str);
-
-        if let Some(other) = conflict {
-            self.draft
-                .keybindings
-                .overrides
-                .insert(other.name().to_owned(), "none".to_owned());
-        }
-    }
-
-    /// Render one row of the keybindings grid: action label + current combo
-    /// button + clear button.
+    /// Render one row of the keybindings grid: action label + a button reading
+    /// what is bound + clear button.
     fn show_keybinding_row(&mut self, ui: &mut Ui, action: KeyAction, effective_map: &BindingMap) {
         ui.label(action.display_label());
 
-        // Show the current combo (from override or effective map).
-        let override_key = action.name().to_owned();
         let is_recording = matches!(
             &self.key_recording,
             KeyRecordingState::Recording { action: a } if *a == action
         );
-
-        let current_text = self
-            .draft
-            .keybindings
-            .overrides
-            .get(&override_key)
-            .map_or_else(
-                || {
-                    effective_map
-                        .combo_for(action)
-                        .map_or_else(|| "unbound".to_owned(), |c| c.to_string())
-                },
-                |ov| {
-                    if ov.eq_ignore_ascii_case("none") {
-                        "unbound".to_owned()
-                    } else {
-                        ov.clone()
-                    }
-                },
-            );
 
         let button_label: egui::WidgetText = if is_recording {
             // Bundled record glyph (monospace family) + text; built as layout
@@ -3396,7 +3438,7 @@ impl SettingsModal {
             );
             job.into()
         } else {
-            current_text.into()
+            shortcut_text(effective_map, action).into()
         };
 
         let btn = ui.add_sized([180.0, 20.0], egui::Button::new(button_label));
@@ -3406,10 +3448,7 @@ impl SettingsModal {
 
         // Clear button to unbind this action.
         if ui.small_button("X").on_hover_text("Unbind").clicked() {
-            self.draft
-                .keybindings
-                .overrides
-                .insert(override_key, "none".to_owned());
+            self.draft.keybindings.set(action, &[]);
             self.key_recording = KeyRecordingState::Idle;
         }
     }
@@ -3922,6 +3961,22 @@ const fn freminal_toast_routing_label(routing: config::FreminalToastRouting) -> 
     }
 }
 
+/// What the Settings window shows as the shortcut of `action`: every combo
+/// `map` has for it, so that it shows what the keys do rather than what the
+/// config file says.
+fn shortcut_text(map: &BindingMap, action: KeyAction) -> String {
+    let combos: Vec<String> = map
+        .all_combos_for(action)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    if combos.is_empty() {
+        "unbound".to_owned()
+    } else {
+        combos.join(", ")
+    }
+}
+
 /// Returns `true` when a startup layout is configured but not present in
 /// the discovered layout list.  Extracted for unit testing since the
 /// `ComboBox` UI itself is hard to exercise in isolation.
@@ -3937,6 +3992,12 @@ fn startup_layout_is_missing(
 mod tests {
     use super::*;
     use freminal_common::config::ThemeMode;
+    use freminal_common::shortcut_setting::ShortcutSetting;
+    use freminal_windowing::{
+        ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRepeat, KeyTransition,
+        ModifierSide,
+    };
+    use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey};
 
     /// The raw text of the string literal that starts right after its opening
     /// quote in `after_quote`, and what follows its closing quote.
@@ -5290,6 +5351,566 @@ mod tests {
         modal.draft.ui.background_opacity =
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         assert!(modal.is_dirty(), "edited draft should be dirty");
+    }
+
+    // ── Shortcuts ───────────────────────────────────────────
+
+    /// Every text the Keybindings tab paints for one frame, as its string,
+    /// rect and number of laid-out lines. The screen is tall enough for the
+    /// whole table.
+    fn keybindings_frame(
+        ctx: &egui::Context,
+        modal: &mut SettingsModal,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect, usize)> {
+        keybindings_frame_holding(ctx, modal, egui::Modifiers::NONE, events)
+    }
+
+    /// [`keybindings_frame`] with `held` as the modifiers down.
+    fn keybindings_frame_holding(
+        ctx: &egui::Context,
+        modal: &mut SettingsModal,
+        held: egui::Modifiers,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect, usize)> {
+        fn collect(shape: &egui::epaint::Shape, into: &mut Vec<(String, egui::Rect, usize)>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => into.push((
+                    text.galley.text().to_owned(),
+                    text.visual_bounding_rect(),
+                    text.galley.rows.len(),
+                )),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for inner in shapes {
+                        collect(inner, into);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // egui learns what is held from this event, as egui-winit sends it.
+        let events = std::iter::once(egui::Event::ModifiersChanged(held))
+            .chain(events)
+            .collect();
+        let raw_input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 8000.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw_input, |ui| modal.show_keybindings_tab(ui));
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    /// The text of the shortcut button in the row of `action`.
+    fn drawn_shortcut(modal: &mut SettingsModal, action: KeyAction) -> String {
+        let ctx = egui::Context::default();
+        // A grid's first frame only measures it.
+        keybindings_frame(&ctx, modal, Vec::new());
+        let texts = keybindings_frame(&ctx, modal, Vec::new());
+        let (_, label, _) = texts
+            .iter()
+            .find(|(text, ..)| *text == action.display_label())
+            .unwrap_or_else(|| panic!("the row of {} is drawn", action.name()));
+        let row: Vec<_> = texts
+            .iter()
+            .filter(|(text, rect, _)| {
+                (rect.center().y - label.center().y).abs() < 6.0
+                    && *text != action.display_label()
+                    && text != "X"
+            })
+            .collect();
+        assert_eq!(row.len(), 1, "one shortcut text in the row: {row:?}");
+        let (text, _, lines) = row[0];
+        assert_eq!(*lines, 1, "{text:?} is drawn on one line");
+        text.clone()
+    }
+
+    fn modal_with_keybindings(entries: &[(&str, &str)]) -> SettingsModal {
+        let mut modal = SettingsModal::new(None);
+        for (name, combo) in entries {
+            modal.draft.keybindings.overrides.insert(
+                (*name).to_string(),
+                ShortcutSetting::One((*combo).to_string()),
+            );
+        }
+        modal
+    }
+
+    #[test]
+    fn a_configured_shortcut_is_drawn_without_the_default() {
+        let mut modal = modal_with_keybindings(&[("new_tab", "Ctrl+Alt+F12")]);
+        assert_eq!(
+            drawn_shortcut(&mut modal, KeyAction::NewTab),
+            "Ctrl+Alt+F12"
+        );
+    }
+
+    /// The row says what is bound, not what the file asks for.
+    #[test]
+    fn a_configured_shortcut_that_another_action_won_is_drawn_unbound() {
+        let mut modal =
+            modal_with_keybindings(&[("new_tab", "Ctrl+Alt+F12"), ("close_tab", "Ctrl+Alt+F12")]);
+        assert_eq!(drawn_shortcut(&mut modal, KeyAction::NewTab), "unbound");
+        assert_eq!(
+            drawn_shortcut(&mut modal, KeyAction::CloseTab),
+            "Ctrl+Alt+F12"
+        );
+    }
+
+    #[test]
+    fn every_bound_combo_of_an_action_is_drawn() {
+        let mut modal = modal_with_keybindings(&[]);
+        let text = drawn_shortcut(&mut modal, KeyAction::ZoomIn);
+        let mut combos: Vec<&str> = text.split(", ").collect();
+        combos.sort_unstable();
+        assert_eq!(combos, ["Ctrl+Equals", "Ctrl+Plus"]);
+    }
+
+    fn shortcut_list(combos: &[&str]) -> ShortcutSetting {
+        ShortcutSetting::Several(combos.iter().map(|c| (*c).to_string()).collect())
+    }
+
+    #[test]
+    fn every_combo_of_a_configured_list_is_drawn() {
+        let mut modal = modal_with_keybindings(&[]);
+        modal.draft.keybindings.overrides.insert(
+            "copy".to_string(),
+            shortcut_list(&["Ctrl+Alt+F12", "Ctrl+Alt+F11"]),
+        );
+        assert_eq!(
+            drawn_shortcut(&mut modal, KeyAction::Copy),
+            "Ctrl+Alt+F11, Ctrl+Alt+F12"
+        );
+    }
+
+    #[test]
+    fn recording_over_lists_takes_only_that_combo_and_replaces_the_recorded_list() {
+        let mut modal = modal_with_keybindings(&[]);
+        for (name, combos) in [
+            ("close_tab", ["Ctrl+Alt+F12", "Ctrl+Alt+F11"]),
+            ("new_tab", ["Ctrl+Alt+F12", "Ctrl+Alt+F10"]),
+            ("paste", ["Ctrl+Alt+F9", "Ctrl+Alt+F8"]),
+        ] {
+            modal
+                .draft
+                .keybindings
+                .overrides
+                .insert(name.to_string(), shortcut_list(&combos));
+        }
+        record_through_the_tab(&mut modal, KeyAction::Paste, egui::Key::F12, CTRL_ALT);
+        for (action, drawn) in [
+            (KeyAction::Paste, "Ctrl+Alt+F12"),
+            (KeyAction::CloseTab, "Ctrl+Alt+F11"),
+            (KeyAction::NewTab, "Ctrl+Alt+F10"),
+        ] {
+            assert_eq!(drawn_shortcut(&mut modal, action), drawn);
+        }
+    }
+
+    #[test]
+    fn a_long_pair_of_combos_is_drawn_inside_the_button() {
+        fn shapes(
+            shape: &egui::epaint::Shape,
+            texts: &mut Vec<(String, egui::Rect, usize, bool)>,
+            rects: &mut Vec<egui::Rect>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Text(text) => texts.push((
+                    text.galley.text().to_owned(),
+                    text.visual_bounding_rect(),
+                    text.galley.rows.len(),
+                    text.galley.elided,
+                )),
+                egui::epaint::Shape::Rect(rect) => rects.push(rect.rect),
+                egui::epaint::Shape::Vec(inner) => {
+                    for shape in inner {
+                        shapes(shape, texts, rects);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let action = KeyAction::ZoomIn;
+        let mut modal = SettingsModal::new(None);
+        modal.draft.keybindings.overrides.insert(
+            action.name().to_string(),
+            shortcut_list(&["Ctrl+Shift+Alt+Backspace", "Ctrl+Shift+Alt+PageDown"]),
+        );
+        let map = modal.draft.build_binding_map().expect("binding map");
+        let wanted = shortcut_text(&map, action);
+        assert!(wanted.contains(", "), "both are bound: {wanted}");
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        let mut rects = Vec::new();
+        // A grid's first frame only measures it.
+        for _ in 0..3 {
+            let raw_input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw_input, |ui| {
+                egui::Grid::new("one_row").num_columns(3).show(ui, |ui| {
+                    modal.show_keybinding_row(ui, action, &map);
+                });
+            });
+            texts.clear();
+            rects.clear();
+            for clipped in &output.shapes {
+                shapes(&clipped.shape, &mut texts, &mut rects);
+            }
+            output.drop_without_applying_deltas();
+        }
+
+        let (_, text, lines, elided) = texts
+            .iter()
+            .find(|(text, ..)| *text == wanted)
+            .expect("the combos are drawn");
+        assert_eq!(*lines, 1);
+        assert!(!elided, "the combos are cut short");
+        // The narrowest frame under the middle of the text is the button's.
+        let button = rects
+            .iter()
+            .filter(|rect| rect.contains(text.center()))
+            .min_by(|a, b| a.width().total_cmp(&b.width()))
+            .expect("the button's frame is drawn");
+        assert!(
+            button.contains_rect(*text),
+            "text {text:?} spills out of the button {button:?}"
+        );
+    }
+
+    #[test]
+    fn the_tabs_page_shortcut_shows_every_bound_combo_or_unbound() {
+        let mut map = BindingMap::empty();
+        let action = KeyAction::ToggleBroadcastInput;
+        assert_eq!(shortcut_text(&map, action), "unbound");
+        for combo in ["Ctrl+Alt+K", "Ctrl+Alt+J"] {
+            map.bind(combo.parse().expect("combo"), action);
+        }
+        assert_eq!(shortcut_text(&map, action), "Ctrl+Alt+J, Ctrl+Alt+K");
+    }
+
+    /// Record `combo` for `action` as a user does: press it while the tab is
+    /// recording, then click Accept. Returns the texts of the confirm dialog.
+    fn record_through_the_tab(
+        modal: &mut SettingsModal,
+        action: KeyAction,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) -> Vec<String> {
+        let press = egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        record_event_through_the_tab(modal, action, press, modifiers)
+    }
+
+    /// [`record_through_the_tab`] for any event, with `held` down.
+    fn record_event_through_the_tab(
+        modal: &mut SettingsModal,
+        action: KeyAction,
+        event: egui::Event,
+        held: egui::Modifiers,
+    ) -> Vec<String> {
+        record_with_records_through_the_tab(modal, action, event, held, Vec::new())
+    }
+
+    /// [`record_event_through_the_tab`] with the key records of its frame.
+    fn record_with_records_through_the_tab(
+        modal: &mut SettingsModal,
+        action: KeyAction,
+        event: egui::Event,
+        held: egui::Modifiers,
+        records: Vec<KeyRecord>,
+    ) -> Vec<String> {
+        let ctx = egui::Context::default();
+        modal.key_recording = KeyRecordingState::Recording { action };
+        keybindings_frame(&ctx, modal, Vec::new());
+        for record in records {
+            modal.note_key_record(record);
+        }
+        keybindings_frame_holding(&ctx, modal, held, vec![event]);
+        // The dialog's first frame only measures it.
+        keybindings_frame(&ctx, modal, Vec::new());
+        let texts = keybindings_frame(&ctx, modal, Vec::new());
+        let accept = texts
+            .iter()
+            .find(|(text, ..)| text == "Accept")
+            .expect("the confirm dialog is drawn")
+            .1
+            .center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: accept,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        keybindings_frame(&ctx, modal, vec![egui::Event::PointerMoved(accept)]);
+        keybindings_frame(&ctx, modal, vec![button(true)]);
+        keybindings_frame(&ctx, modal, vec![button(false)]);
+        assert!(matches!(modal.key_recording, KeyRecordingState::Idle));
+        texts.into_iter().map(|(text, ..)| text).collect()
+    }
+
+    const CTRL_ALT: egui::Modifiers = egui::Modifiers {
+        ctrl: true,
+        alt: true,
+        ..egui::Modifiers::NONE
+    };
+
+    /// Unbinding only the action that holds the combo would hand it to the
+    /// next one that lists it.
+    #[test]
+    fn recording_takes_the_combo_from_every_action_that_lists_it() {
+        let mut modal = modal_with_keybindings(&[
+            ("close_tab", "Ctrl+Alt+F12"),
+            ("New_Tab", "control+alt+f12"),
+        ]);
+        record_through_the_tab(&mut modal, KeyAction::Paste, egui::Key::F12, CTRL_ALT);
+        assert_eq!(drawn_shortcut(&mut modal, KeyAction::Paste), "Ctrl+Alt+F12");
+        assert_eq!(drawn_shortcut(&mut modal, KeyAction::CloseTab), "unbound");
+        assert_eq!(drawn_shortcut(&mut modal, KeyAction::NewTab), "unbound");
+    }
+
+    fn held(ctrl: ModifierSide, shift: ModifierSide) -> SideModifiers {
+        SideModifiers {
+            control: ctrl,
+            shift,
+            ..SideModifiers::default()
+        }
+    }
+
+    /// The record of the press of `key` with `sides` held that made the
+    /// clipboard event of a recording frame, which follows the modifiers'.
+    fn clipboard_record(key: Key, clipboard: ClipboardEvent, sides: SideModifiers) -> KeyRecord {
+        KeyRecord {
+            physical_key: PhysicalKey::Code(KeyCode::KeyC),
+            location: KeyLocation::Standard,
+            logical_key: key.clone(),
+            key_without_modifiers: key,
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides,
+            emitted: EmittedEvents {
+                clipboard: Some((clipboard, EventIndex::new(1))),
+                ..EmittedEvents::default()
+            },
+            queued_at: EventIndex::new(1),
+        }
+    }
+
+    fn egui_held(sides: SideModifiers) -> egui::Modifiers {
+        egui::Modifiers {
+            ctrl: sides.control.is_held(),
+            command: sides.control.is_held(),
+            shift: sides.shift.is_held(),
+            ..egui::Modifiers::NONE
+        }
+    }
+
+    #[test]
+    fn a_copy_or_cut_event_records_the_key_that_made_it() {
+        use ClipboardEvent::{Copy, Cut};
+        use ModifierSide::{Left, None as Up};
+
+        let letter = |c: &str| Key::Character(c.into());
+        let insert = Key::Named(NamedKey::Insert);
+        let delete = Key::Named(NamedKey::Delete);
+        for (key, clipboard, sides, combo) in [
+            (letter("c"), Copy, held(Left, Up), "Ctrl+C"),
+            (letter("x"), Cut, held(Left, Up), "Ctrl+X"),
+            (insert, Copy, held(Left, Up), "Ctrl+Insert"),
+            (delete.clone(), Cut, held(Up, Left), "Shift+Delete"),
+            (delete, Cut, held(Left, Left), "Ctrl+Shift+Delete"),
+        ] {
+            let event = match clipboard {
+                Copy => egui::Event::Copy,
+                _ => egui::Event::Cut,
+            };
+            let mut modal = modal_with_keybindings(&[]);
+            record_with_records_through_the_tab(
+                &mut modal,
+                KeyAction::NewTab,
+                event,
+                egui_held(sides),
+                vec![clipboard_record(key, clipboard, sides)],
+            );
+            assert_eq!(drawn_shortcut(&mut modal, KeyAction::NewTab), combo);
+        }
+    }
+
+    /// With no record, or from the keyboard's own Copy key, there is no
+    /// combination to offer.
+    #[test]
+    fn a_copy_event_with_no_key_to_name_records_nothing() {
+        let sides = held(ModifierSide::Left, ModifierSide::None);
+        let copy_key = clipboard_record(Key::Named(NamedKey::Copy), ClipboardEvent::Copy, sides);
+        for records in [Vec::new(), vec![copy_key]] {
+            let mut modal = modal_with_keybindings(&[]);
+            modal.start_recording(KeyAction::NewTab);
+            let ctx = egui::Context::default();
+            for record in records {
+                modal.note_key_record(record);
+            }
+            keybindings_frame_holding(&ctx, &mut modal, egui_held(sides), vec![egui::Event::Copy]);
+            assert!(matches!(
+                modal.key_recording,
+                KeyRecordingState::Recording { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn a_frame_on_another_tab_drops_the_key_records() {
+        let mut modal = modal_with_keybindings(&[]);
+        modal.open(&Config::default(), Vec::new());
+        modal.start_recording(KeyAction::NewTab);
+        modal.note_key_record(clipboard_record(
+            Key::Named(NamedKey::Insert),
+            ClipboardEvent::Copy,
+            SideModifiers::default(),
+        ));
+        assert_eq!(modal.waiting_key_records(), 1);
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            modal.show_standalone(ui.ctx());
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(modal.waiting_key_records(), 0);
+    }
+
+    #[test]
+    fn the_confirm_dialog_names_the_shortcuts_the_action_will_lose() {
+        let mut modal = modal_with_keybindings(&[]);
+        let texts = record_through_the_tab(&mut modal, KeyAction::ZoomIn, egui::Key::F12, CTRL_ALT);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Zoom In will no longer use Ctrl+Plus, Ctrl+Equals."),
+            "{texts:?}"
+        );
+
+        // With one shortcut there is nothing to add to the heading.
+        let mut modal = modal_with_keybindings(&[]);
+        let texts = record_through_the_tab(&mut modal, KeyAction::NewTab, egui::Key::F12, CTRL_ALT);
+        assert!(
+            !texts.iter().any(|text| text.contains("will no longer use")),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn the_confirm_dialog_with_a_long_list_stays_on_screen() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let mut modal = modal_with_keybindings(&[]);
+        modal.draft.keybindings.overrides.insert(
+            "copy".to_string(),
+            shortcut_list(&[
+                "Ctrl+Shift+Alt+Backspace",
+                "Ctrl+Shift+Alt+PageDown",
+                "Ctrl+Shift+Alt+PageUp",
+                "Ctrl+Shift+Alt+Insert",
+            ]),
+        );
+        modal.key_recording = KeyRecordingState::Confirming {
+            action: KeyAction::Copy,
+            combo: "Ctrl+Alt+F12".parse().expect("combo"),
+            conflicts: Vec::new(),
+        };
+        let ctx = egui::Context::default();
+        let mut shown = Vec::new();
+        // The dialog's first frame only measures it.
+        for _ in 0..3 {
+            let raw_input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw_input, |ui| modal.show_keybindings_tab(ui));
+            shown = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(text) => {
+                        Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+        for start in ["Assign ", "Copy will no longer use ", "Accept", "Cancel"] {
+            let (text, rect) = shown
+                .iter()
+                .find(|(text, _)| text.starts_with(start))
+                .unwrap_or_else(|| panic!("{start:?} is drawn: {shown:?}"));
+            assert!(screen.contains_rect(*rect), "{text:?} at {rect:?}");
+        }
+    }
+
+    #[test]
+    fn a_recorded_shortcut_replaces_every_spelling_and_survives_a_reload() {
+        let (mut modal, dir) = modal_with_temp_config();
+        modal.draft.keybindings.overrides.insert(
+            "Copy".to_string(),
+            ShortcutSetting::One("Ctrl+Alt+F11".to_string()),
+        );
+
+        record_through_the_tab(&mut modal, KeyAction::Copy, egui::Key::F12, CTRL_ALT);
+        assert_eq!(modal.draft.keybindings.overrides.len(), 1);
+        let drawn = drawn_shortcut(&mut modal, KeyAction::Copy);
+        assert_eq!(drawn, "Ctrl+Alt+F12");
+
+        assert_eq!(modal.apply_without_dismissing(), SettingsAction::Applied);
+        let map = config::load_config(Some(&dir.path().join("config.toml")))
+            .expect("the saved config loads")
+            .build_binding_map()
+            .expect("binding map");
+        assert_eq!(shortcut_text(&map, KeyAction::Copy), drawn);
+    }
+
+    #[test]
+    fn the_confirm_dialog_names_every_action_that_will_lose_the_combo() {
+        let mut modal =
+            modal_with_keybindings(&[("close_tab", "Ctrl+Alt+F12"), ("new_tab", "Ctrl+Alt+F12")]);
+        let texts = record_through_the_tab(&mut modal, KeyAction::Paste, egui::Key::F12, CTRL_ALT);
+        let warning = format!(
+            "Ctrl+Alt+F12 is already set for {}, {}.",
+            KeyAction::CloseTab.display_label(),
+            KeyAction::NewTab.display_label()
+        );
+        assert!(texts.contains(&warning), "{texts:?}");
+    }
+
+    #[test]
+    fn recording_one_zoom_in_default_leaves_it_the_other() {
+        let mut modal = modal_with_keybindings(&[]);
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        record_through_the_tab(&mut modal, KeyAction::Paste, egui::Key::Plus, ctrl);
+        assert_eq!(drawn_shortcut(&mut modal, KeyAction::Paste), "Ctrl+Plus");
+        assert_eq!(drawn_shortcut(&mut modal, KeyAction::ZoomIn), "Ctrl+Equals");
     }
 
     // ── Apply without dismissing ────────────────────────────

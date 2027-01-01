@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,9 +18,10 @@ use crate::buffer_states::word_characters::{WordCharacterSet, WordCharacters};
 use crate::colors::resolve_transparent_background_colors;
 use crate::config_write::{ConfigContents, write_config_file};
 use crate::custom_theme::CustomThemesConfig;
-use crate::keybindings::{BindingMap, KeyAction, KeyCombo};
+use crate::keybindings::{BindingMap, KeyAction, KeyCombo, listed_overrides};
 pub use crate::parse_detail::ParseDetail;
 use crate::preset::PresetsConfig;
+use crate::shortcut_setting::ShortcutSetting;
 use crate::term_name::{TermPlatform, validate_term_name};
 
 // ---------------------------------------------------------------------------------------------
@@ -82,7 +83,7 @@ pub struct Config {
     /// Colour themes of your own, one `[custom_themes.NAME]` table each. `foreground`, `background` and `ansi` (16 colours) are required; `cursor`, `cursor_text`, `selection_bg` and `selection_fg` are optional. Every colour is written `"#rrggbb"`. A theme is named wherever a built-in one can be, by exactly the name of its table. A name must not be blank. One that a built-in theme has, whatever the case, is accepted with a warning in the log; where it is the built-in theme's name as written in `[theme]`, yours is used in its place. When more than one configuration file has a `[custom_themes]` section, the one read last is used on its own: themes from different files are not combined. There are none by default.
     // Always written, even when empty, for the same reason as `presets`.
     pub custom_themes: CustomThemesConfig,
-    /// Keyboard shortcut overrides. Each key is an action name and each value is a key combination; only the shortcuts you list change.
+    /// Keyboard shortcut overrides. Each key is an action name and each value is a key combination, a list of them, or `"none"` for no shortcut. What you set replaces the action's default, so list the default too if you want to keep it. A combination you set is taken from any other action that has it by default. If you set the same one for two actions, the action whose name comes first in the alphabet gets it, and the other does not go back to its default.
     #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
     pub keybindings: KeybindingsConfig,
     // New sections go above this comment.
@@ -2357,17 +2358,20 @@ impl SelectionConfig {
 /// User-specified key binding overrides.
 ///
 /// Each entry maps an action name (matching [`KeyAction`] `snake_case` names)
-/// to a key combo string (e.g. `"Ctrl+Shift+C"`). A value of `"none"` or `""`
-/// disables the binding for that action.
+/// to a key combo string (e.g. `"Ctrl+Shift+C"`) or a list of them. A value of
+/// `"none"`, `""` or `[]` disables the binding for that action.
 ///
-/// Only overridden actions need to be listed — omitted actions keep their
-/// default bindings from [`BindingMap::default()`].
+/// Only overridden actions need to be listed. A listed action has the
+/// configured combos in place of its default bindings from
+/// [`BindingMap::default()`]. An omitted action keeps its defaults, except a
+/// combo that a listed action has taken. [`BindingMap::apply_overrides`] has
+/// the full rule.
 ///
 /// ## TOML example
 ///
 /// ```toml
 /// [keybindings]
-/// copy = "Ctrl+C"
+/// copy = ["Ctrl+Shift+C", "Ctrl+Insert"]
 /// paste = "Ctrl+V"
 /// new_tab = "none"
 /// ```
@@ -2375,13 +2379,13 @@ impl SelectionConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct KeybindingsConfig {
-    /// Override map: action name → key combo string.
+    /// Override map: action name → its shortcuts.
     ///
     /// Stored as flat key-value pairs so that the TOML representation is a
     /// simple table of `action = "combo"` entries. The struct is transparent
     /// and not flattened so that an error keeps the position of its entry.
     #[serde(deserialize_with = "crate::preset::string_table")]
-    pub overrides: HashMap<String, String>,
+    pub overrides: HashMap<String, ShortcutSetting>,
 }
 
 impl KeybindingsConfig {
@@ -2389,6 +2393,88 @@ impl KeybindingsConfig {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.overrides.is_empty()
+    }
+
+    /// Give `action` exactly `combos`, replacing whatever was configured for
+    /// it under any spelling of its name.
+    pub fn set(&mut self, action: KeyAction, combos: &[KeyCombo]) {
+        self.overrides
+            .retain(|name, _| KeyAction::from_str(name) != Ok(action));
+        self.overrides.insert(
+            action.name().to_owned(),
+            ShortcutSetting::from_combos(combos),
+        );
+    }
+
+    /// The actions other than `action` that lose `combo` when it is assigned
+    /// to `action`, in alphabetical order of the listed ones.
+    ///
+    /// These are every listed action that asks for the combo, including one
+    /// that asks and does not get it, or else the unlisted action that has it
+    /// by default. Settings only holds configs that loaded, so every entry
+    /// parses.
+    #[must_use]
+    pub fn holders(&self, action: KeyAction, combo: KeyCombo) -> Vec<KeyAction> {
+        let listed = listed_overrides(&self.overrides).unwrap_or_default();
+        let mut holders: Vec<KeyAction> = listed
+            .values()
+            .filter(|(_, asked)| asked.contains(&combo))
+            .map(|(holder, _)| *holder)
+            .collect();
+        if holders.is_empty() {
+            holders.extend(
+                BindingMap::default()
+                    .lookup(&combo)
+                    .filter(|holder| !listed.contains_key(holder.name())),
+            );
+        }
+        holders.retain(|holder| *holder != action);
+        holders
+    }
+
+    /// Give `action` the combo `combo`, and nothing else, and take that combo
+    /// from every other action.
+    ///
+    /// Each of [`Self::holders`] is written with what it has left, so that it
+    /// cannot take the combo back. An unlisted holder has left only those of
+    /// its defaults that no other listed action asks for: writing one that
+    /// another action asks for would contend for it. What `action` itself
+    /// asks for is about to be replaced, so it holds nothing back.
+    pub fn assign(&mut self, action: KeyAction, combo: KeyCombo) {
+        let defaults = BindingMap::default();
+        for holder in self.holders(action, combo) {
+            let listed = listed_overrides(&self.overrides).unwrap_or_default();
+            let mut left = listed.get(holder.name()).map_or_else(
+                || {
+                    let mut left = defaults.all_combos_for(holder);
+                    left.retain(|default| {
+                        !listed
+                            .values()
+                            .any(|(other, asked)| *other != action && asked.contains(default))
+                    });
+                    left
+                },
+                |(_, asked)| asked.clone(),
+            );
+            left.retain(|kept| *kept != combo);
+            self.set(holder, &left);
+        }
+        self.set(action, &[combo]);
+    }
+
+    /// Lay the entries of a later config file over these. An action the later
+    /// file names loses its entries here, however either file spells it. Names
+    /// that are no action are kept, for validation to report.
+    fn merge(&mut self, later: Self) {
+        let replaced: Vec<KeyAction> = later
+            .overrides
+            .keys()
+            .filter_map(|name| KeyAction::from_str(name).ok())
+            .collect();
+        self.overrides.retain(|name, _| {
+            KeyAction::from_str(name).map_or(true, |action| !replaced.contains(&action))
+        });
+        self.overrides.extend(later.overrides);
     }
 }
 
@@ -2529,10 +2615,9 @@ impl Config {
             self.custom_themes = custom_themes;
         }
         if let Some(keybindings) = partial.keybindings {
-            // Merge override maps: later layers add to / overwrite earlier ones.
-            for (action, combo) in keybindings.overrides {
-                self.keybindings.overrides.insert(action, combo);
-            }
+            // Merged, not replaced: a later layer changes only the actions it
+            // names.
+            self.keybindings.merge(keybindings);
         }
         if partial.managed_by.is_some() {
             self.managed_by = partial.managed_by;
@@ -2662,22 +2747,25 @@ impl Config {
             .map_err(|error| ConfigError::Validation(error.to_string()))?;
 
         // Validate keybinding overrides: every action name must be recognized,
-        // and every combo string must parse (or be "none" / empty to disable).
-        for (action_str, combo_str) in &self.keybindings.overrides {
+        // and every combo must parse. In order of the names, so that which of
+        // several bad entries is reported does not vary between runs.
+        let overrides: BTreeMap<_, _> = self.keybindings.overrides.iter().collect();
+        for (action_str, setting) in overrides {
             KeyAction::from_str(action_str).map_err(|e| {
                 ConfigError::Validation(format!(
                     "keybindings: invalid action \"{action_str}\": {e}"
                 ))
             })?;
 
-            let trimmed = combo_str.trim();
-            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("none") {
-                KeyCombo::from_str(trimmed).map_err(|e| {
-                    ConfigError::Validation(format!(
-                        "keybindings.{action_str}: invalid combo \"{combo_str}\": {e}"
-                    ))
-                })?;
-            }
+            setting.parse().map_err(|(entry, e)| {
+                let within = match setting {
+                    ShortcutSetting::One(_) => "",
+                    ShortcutSetting::Several(_) => " in its list",
+                };
+                ConfigError::Validation(format!(
+                    "keybindings.{action_str}: invalid combo \"{entry}\"{within}: {e}"
+                ))
+            })?;
         }
 
         Ok(())
@@ -4730,6 +4818,10 @@ transparent_background_colors = ["red@0.5", "#00ff00@0.3"]
     //  keybindings
     // -----------------------------------------------------------------
 
+    fn one(combo: &str) -> ShortcutSetting {
+        ShortcutSetting::One(combo.to_string())
+    }
+
     #[test]
     fn default_config_keybindings_is_empty() {
         let cfg = Config::default();
@@ -4747,8 +4839,8 @@ paste = "Ctrl+V"
         let kb = partial
             .keybindings
             .expect("keybindings section should be present");
-        assert_eq!(kb.overrides.get("copy").unwrap(), "Ctrl+C");
-        assert_eq!(kb.overrides.get("paste").unwrap(), "Ctrl+V");
+        assert_eq!(kb.overrides.get("copy").unwrap(), &one("Ctrl+C"));
+        assert_eq!(kb.overrides.get("paste").unwrap(), &one("Ctrl+V"));
     }
 
     #[test]
@@ -4777,7 +4869,10 @@ copy = "Ctrl+C"
 "#;
         let partial: ConfigPartial = toml::from_str(toml_str).expect("valid TOML");
         cfg.apply_partial(partial);
-        assert_eq!(cfg.keybindings.overrides.get("copy").unwrap(), "Ctrl+C");
+        assert_eq!(
+            cfg.keybindings.overrides.get("copy").unwrap(),
+            &one("Ctrl+C")
+        );
     }
 
     #[test]
@@ -4799,8 +4894,14 @@ paste = "Ctrl+V"
         cfg.apply_partial(partial2);
 
         assert_eq!(cfg.keybindings.overrides.len(), 2);
-        assert_eq!(cfg.keybindings.overrides.get("copy").unwrap(), "Ctrl+C");
-        assert_eq!(cfg.keybindings.overrides.get("paste").unwrap(), "Ctrl+V");
+        assert_eq!(
+            cfg.keybindings.overrides.get("copy").unwrap(),
+            &one("Ctrl+C")
+        );
+        assert_eq!(
+            cfg.keybindings.overrides.get("paste").unwrap(),
+            &one("Ctrl+V")
+        );
     }
 
     #[test]
@@ -4823,7 +4924,7 @@ copy = "Ctrl+Shift+C"
 
         assert_eq!(
             cfg.keybindings.overrides.get("copy").unwrap(),
-            "Ctrl+Shift+C"
+            &one("Ctrl+Shift+C")
         );
     }
 
@@ -4842,10 +4943,10 @@ copy = "Ctrl+Shift+C"
         let mut cfg = Config::default();
         cfg.keybindings
             .overrides
-            .insert("copy".to_string(), "Ctrl+C".to_string());
+            .insert("copy".to_string(), one("Ctrl+C"));
         cfg.keybindings
             .overrides
-            .insert("new_tab".to_string(), "none".to_string());
+            .insert("new_tab".to_string(), one("none"));
 
         let toml_str = toml::to_string_pretty(&cfg).expect("should serialize");
         assert!(
@@ -4856,11 +4957,11 @@ copy = "Ctrl+Shift+C"
         let deserialized: Config = toml::from_str(&toml_str).expect("should deserialize");
         assert_eq!(
             deserialized.keybindings.overrides.get("copy").unwrap(),
-            "Ctrl+C"
+            &one("Ctrl+C")
         );
         assert_eq!(
             deserialized.keybindings.overrides.get("new_tab").unwrap(),
-            "none"
+            &one("none")
         );
     }
 
@@ -4869,13 +4970,13 @@ copy = "Ctrl+Shift+C"
         let mut cfg = Config::default();
         cfg.keybindings
             .overrides
-            .insert("copy".to_string(), "Ctrl+C".to_string());
+            .insert("copy".to_string(), one("Ctrl+C"));
         cfg.keybindings
             .overrides
-            .insert("paste".to_string(), "none".to_string());
+            .insert("paste".to_string(), one("none"));
         cfg.keybindings
             .overrides
-            .insert("new_tab".to_string(), String::new());
+            .insert("new_tab".to_string(), one(""));
         cfg.validate().expect("valid overrides should pass");
     }
 
@@ -4884,7 +4985,7 @@ copy = "Ctrl+Shift+C"
         let mut cfg = Config::default();
         cfg.keybindings
             .overrides
-            .insert("launch_rockets".to_string(), "Ctrl+R".to_string());
+            .insert("launch_rockets".to_string(), one("Ctrl+R"));
         let err = cfg.validate().unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -4898,7 +4999,7 @@ copy = "Ctrl+Shift+C"
         let mut cfg = Config::default();
         cfg.keybindings
             .overrides
-            .insert("copy".to_string(), "Super+C".to_string());
+            .insert("copy".to_string(), one("Super+C"));
         let err = cfg.validate().unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -4926,7 +5027,7 @@ copy = "Ctrl+Shift+C"
         let mut cfg = Config::default();
         cfg.keybindings
             .overrides
-            .insert("copy".to_string(), "Ctrl+C".to_string());
+            .insert("copy".to_string(), one("Ctrl+C"));
         let map = cfg
             .build_binding_map()
             .expect("should build map with override");
@@ -4934,6 +5035,348 @@ copy = "Ctrl+Shift+C"
         // The override Ctrl+C should now trigger Copy.
         let new_combo = KeyCombo::new(BindingKey::C, BindingModifiers::CTRL);
         assert_eq!(map.lookup(&new_combo), Some(KeyAction::Copy));
+        // And the default no longer does.
+        let default = KeyCombo::new(BindingKey::C, BindingModifiers::CTRL_SHIFT);
+        assert_eq!(map.lookup(&default), None);
+    }
+
+    #[test]
+    fn the_order_of_two_contending_lines_does_not_matter() {
+        use crate::keybindings::{KeyAction, KeyCombo};
+
+        let lines = [
+            r#"new_tab = "Ctrl+Alt+F12""#,
+            r#"close_tab = "Ctrl+Alt+F12""#,
+        ];
+        let contended: KeyCombo = "Ctrl+Alt+F12".parse().unwrap();
+        // Every load reads a new `HashMap`, with its own iteration order.
+        for _ in 0..64 {
+            for [first, second] in [[lines[0], lines[1]], [lines[1], lines[0]]] {
+                let text = format!("[keybindings]\n{first}\n{second}\n");
+                let map = Config::from_toml_str(&text)
+                    .unwrap()
+                    .build_binding_map()
+                    .unwrap();
+                assert_eq!(map.lookup(&contended), Some(KeyAction::CloseTab));
+                assert_eq!(map.all_combos_for(KeyAction::NewTab), []);
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_layer_replaces_an_entry_of_another_spelling() {
+        let mut cfg = Config::default();
+        for toml_str in [
+            "[keybindings]\nCOPY = \"Ctrl+Alt+F10\"\ncopy = \"Ctrl+Alt+F11\"\n",
+            "[keybindings]\nCopy = \"Ctrl+Alt+F12\"\n",
+        ] {
+            let partial: ConfigPartial = toml::from_str(toml_str).expect("valid TOML");
+            cfg.apply_partial(partial);
+        }
+        assert_eq!(
+            cfg.keybindings.overrides,
+            std::collections::HashMap::from([("Copy".to_string(), one("Ctrl+Alt+F12"))])
+        );
+    }
+
+    #[test]
+    fn a_layer_keeps_both_its_spellings_and_an_unknown_name() {
+        let mut cfg = Config::default();
+        for toml_str in [
+            "[keybindings]\nlaunch_rockets = \"Ctrl+R\"\n",
+            "[keybindings]\nCopy = \"Ctrl+Alt+F11\"\ncopy = \"Ctrl+Alt+F12\"\n",
+        ] {
+            let partial: ConfigPartial = toml::from_str(toml_str).expect("valid TOML");
+            cfg.apply_partial(partial);
+        }
+        assert_eq!(cfg.keybindings.overrides.len(), 3);
+    }
+
+    fn keybindings_of(entries: &[(&str, &str)]) -> KeybindingsConfig {
+        KeybindingsConfig {
+            overrides: entries
+                .iter()
+                .map(|(name, combo)| ((*name).to_string(), one(combo)))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn assigning_a_combo_unbinds_every_action_that_lists_it() {
+        use crate::keybindings::{KeyAction, KeyCombo};
+
+        let mut keybindings = keybindings_of(&[
+            ("New_Tab", "control+alt+f12"),
+            ("close_tab", "Ctrl+Alt+F12"),
+            ("copy", "Ctrl+Alt+F11"),
+        ]);
+        let combo: KeyCombo = "Ctrl+Alt+F12".parse().unwrap();
+        assert_eq!(
+            keybindings.holders(KeyAction::Paste, combo),
+            [KeyAction::CloseTab, KeyAction::NewTab]
+        );
+        keybindings.assign(KeyAction::Paste, combo);
+        assert_eq!(
+            keybindings.overrides,
+            keybindings_of(&[
+                ("close_tab", "none"),
+                ("copy", "Ctrl+Alt+F11"),
+                ("new_tab", "none"),
+                ("paste", "Ctrl+Alt+F12"),
+            ])
+            .overrides
+        );
+    }
+
+    #[test]
+    fn assigning_the_default_of_an_unlisted_action_writes_it_out_as_unbound() {
+        use crate::keybindings::{KeyAction, KeyCombo};
+
+        let mut keybindings = KeybindingsConfig::default();
+        let combo: KeyCombo = "Ctrl+Shift+T".parse().unwrap();
+        keybindings.assign(KeyAction::Paste, combo);
+        assert_eq!(
+            keybindings.overrides,
+            keybindings_of(&[("new_tab", "none"), ("paste", "Ctrl+Shift+T")]).overrides
+        );
+    }
+
+    #[test]
+    fn a_default_that_a_listed_action_has_is_not_held_by_its_unlisted_owner() {
+        use crate::keybindings::{KeyAction, KeyCombo};
+
+        let keybindings = keybindings_of(&[("copy", "Ctrl+Shift+T")]);
+        let combo: KeyCombo = "Ctrl+Shift+T".parse().unwrap();
+        assert_eq!(
+            keybindings.holders(KeyAction::Paste, combo),
+            [KeyAction::Copy]
+        );
+        assert_eq!(keybindings.holders(KeyAction::Copy, combo), []);
+    }
+
+    #[test]
+    fn assigning_one_zoom_in_default_leaves_it_the_other() {
+        use crate::keybindings::{KeyAction, KeyCombo};
+
+        let mut cfg = Config::default();
+        let combo: KeyCombo = "Ctrl+Plus".parse().unwrap();
+        cfg.keybindings.assign(KeyAction::Copy, combo);
+        assert_eq!(cfg.keybindings.overrides["zoom_in"], one("Ctrl+Equals"));
+
+        let map = cfg.build_binding_map().unwrap();
+        assert_eq!(map.all_combos_for(KeyAction::Copy), [combo]);
+        assert_eq!(
+            map.all_combos_for(KeyAction::ZoomIn),
+            ["Ctrl+Equals".parse().unwrap()]
+        );
+    }
+
+    fn several(combos: &[&str]) -> ShortcutSetting {
+        ShortcutSetting::Several(combos.iter().map(|c| (*c).to_string()).collect())
+    }
+
+    #[test]
+    fn what_the_recorded_action_had_does_not_count_against_a_holder() {
+        let mut cfg =
+            Config::from_toml_str("[keybindings]\ncopy = \"Ctrl+Equals\"\n").expect("loads");
+        let plus: KeyCombo = "Ctrl+Plus".parse().expect("combo");
+        cfg.keybindings.assign(KeyAction::Copy, plus);
+        assert_eq!(
+            cfg.keybindings.overrides.get("zoom_in"),
+            Some(&ShortcutSetting::One("Ctrl+Equals".to_owned()))
+        );
+        let map = cfg.build_binding_map().expect("binding map");
+        assert_eq!(map.all_combos_for(KeyAction::Copy), vec![plus]);
+        assert_eq!(map.all_combos_for(KeyAction::ZoomIn).len(), 1);
+    }
+
+    /// Assigning changes nothing but the recorded action's entry and who else
+    /// has the recorded combo.
+    #[test]
+    fn assigning_leaves_every_other_combo_where_replacing_the_entry_would() {
+        const CONFIGS: [&str; 6] = [
+            "",
+            "copy = \"Ctrl+Equals\"",
+            "Copy = \"Ctrl+Plus\"\nnew_tab = [\"Ctrl+Equals\", \"Ctrl+Alt+F12\"]",
+            "zoom_in = \"Ctrl+Alt+F12\"\npaste = \"Ctrl+Plus\"",
+            "close_tab = [\"Ctrl+Alt+F12\", \"Ctrl+Shift+T\"]\npaste = \"Ctrl+Alt+F12\"",
+            "new_tab = \"none\"\ncopy = [\"Ctrl+Shift+T\", \"Ctrl+Equals\"]",
+        ];
+        const ACTIONS: [KeyAction; 5] = [
+            KeyAction::Copy,
+            KeyAction::Paste,
+            KeyAction::NewTab,
+            KeyAction::CloseTab,
+            KeyAction::ZoomIn,
+        ];
+        let combos: Vec<KeyCombo> = [
+            "Ctrl+Equals",
+            "Ctrl+Plus",
+            "Ctrl+Shift+C",
+            "Ctrl+Shift+T",
+            "Ctrl+Alt+F12",
+        ]
+        .iter()
+        .map(|combo| combo.parse().expect("combo"))
+        .collect();
+        let defaults = BindingMap::default();
+        let universe: Vec<KeyCombo> = KeyAction::ALL
+            .iter()
+            .flat_map(|action| defaults.all_combos_for(*action))
+            .chain(combos.iter().copied())
+            .collect();
+
+        for entries in CONFIGS {
+            let text = format!("[keybindings]\n{entries}\n");
+            let start = Config::from_toml_str(&text).expect("loads");
+            for action in ACTIONS {
+                for &combo in &combos {
+                    let mut assigned = start.clone();
+                    assigned.keybindings.assign(action, combo);
+
+                    let mut replaced = start.clone();
+                    let others = listed_overrides(&start.keybindings.overrides).expect("parses");
+                    for (other, mut asked) in others.into_values() {
+                        if other != action && asked.contains(&combo) {
+                            asked.retain(|kept| *kept != combo);
+                            replaced.keybindings.set(other, &asked);
+                        }
+                    }
+                    replaced.keybindings.set(action, &[combo]);
+
+                    let assigned = assigned.build_binding_map().expect("binding map");
+                    let replaced = replaced.build_binding_map().expect("binding map");
+                    let case = format!("{entries:?}: {combo} to {}", action.name());
+                    assert_eq!(assigned.lookup(&combo), Some(action), "{case}");
+                    for other in universe.iter().filter(|other| **other != combo) {
+                        assert_eq!(
+                            assigned.lookup(other),
+                            replaced.lookup(other),
+                            "{case}: {other}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn assigning_a_combo_takes_only_it_from_a_list() {
+        use crate::keybindings::{KeyAction, KeyCombo};
+
+        let mut keybindings = KeybindingsConfig::default();
+        keybindings.overrides.insert(
+            "copy".to_string(),
+            several(&["Ctrl+Alt+F12", "Ctrl+Alt+F11", "Ctrl+Alt+F10"]),
+        );
+        keybindings.overrides.insert(
+            "close_tab".to_string(),
+            several(&["Ctrl+Alt+F12", "Ctrl+Alt+F9"]),
+        );
+        keybindings.overrides.insert(
+            "paste".to_string(),
+            several(&["Ctrl+Alt+F8", "Ctrl+Alt+F7"]),
+        );
+        let combo: KeyCombo = "Ctrl+Alt+F12".parse().unwrap();
+
+        keybindings.assign(KeyAction::Paste, combo);
+
+        assert_eq!(
+            keybindings.overrides["copy"],
+            several(&["Ctrl+Alt+F11", "Ctrl+Alt+F10"])
+        );
+        assert_eq!(keybindings.overrides["close_tab"], one("Ctrl+Alt+F9"));
+        assert_eq!(keybindings.overrides["paste"], one("Ctrl+Alt+F12"));
+    }
+
+    #[test]
+    fn assigning_a_zoom_in_default_does_not_claim_the_other_from_its_taker() {
+        use crate::keybindings::{KeyAction, KeyCombo};
+
+        // `zoom_reset` sorts after `zoom_in`, so a `zoom_in` entry naming the
+        // combo would win it.
+        let mut cfg = Config::default();
+        cfg.keybindings
+            .overrides
+            .insert("zoom_reset".to_string(), one("Ctrl+Equals"));
+        let plus: KeyCombo = "Ctrl+Plus".parse().unwrap();
+        cfg.keybindings.assign(KeyAction::Copy, plus);
+
+        let map = cfg.build_binding_map().unwrap();
+        assert_eq!(
+            map.lookup(&"Ctrl+Equals".parse().unwrap()),
+            Some(KeyAction::ZoomReset)
+        );
+        assert_eq!(cfg.keybindings.overrides["zoom_in"], one("none"));
+    }
+
+    #[test]
+    fn a_later_layer_replaces_a_list_whole() {
+        let mut cfg = Config::default();
+        for toml_str in [
+            "[keybindings]\ncopy = [\"Ctrl+Alt+F10\", \"Ctrl+Alt+F11\"]\n",
+            "[keybindings]\ncopy = [\"Ctrl+Alt+F12\"]\n",
+        ] {
+            let partial: ConfigPartial = toml::from_str(toml_str).expect("valid TOML");
+            cfg.apply_partial(partial);
+        }
+        assert_eq!(
+            cfg.keybindings.overrides["copy"],
+            several(&["Ctrl+Alt+F12"])
+        );
+    }
+
+    #[test]
+    fn a_string_and_a_list_are_saved_and_loaded_as_written() {
+        let dir = crate::test_temp::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let mut cfg = Config::default();
+        cfg.keybindings
+            .overrides
+            .insert("new_tab".to_string(), one("Ctrl+Alt+F12"));
+        cfg.keybindings.overrides.insert(
+            "copy".to_string(),
+            several(&["Ctrl+Shift+C", "Ctrl+Insert"]),
+        );
+
+        save_config(&cfg, Some(&path)).expect("saves");
+
+        let written = std::fs::read_to_string(&path).expect("reads");
+        assert!(written.contains("new_tab = \"Ctrl+Alt+F12\""), "{written}");
+        let loaded = load_config(Some(&path)).expect("loads");
+        assert_eq!(loaded.keybindings.overrides, cfg.keybindings.overrides);
+    }
+
+    #[test]
+    fn which_bad_keybinding_is_reported_does_not_vary() {
+        let text = "[keybindings]\npaste = \"Ctrl+?\"\ncopy = [\"Ctrl+!\"]\n\
+                    new_tab = \"Hyper+T\"\nzoom_in = \"Ctrl+?\"\nclose_tab = \"Ctrl+?\"\n";
+        // Every load reads a new `HashMap`, with its own iteration order.
+        for _ in 0..64 {
+            let shown = Config::from_toml_str(text).expect_err(text).to_string();
+            assert!(shown.contains("keybindings.close_tab:"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn setting_a_shortcut_removes_every_other_spelling_of_the_action() {
+        use crate::keybindings::{KeyAction, KeyCombo};
+
+        let mut keybindings = KeybindingsConfig::default();
+        for name in ["Copy", "COPY", "paste"] {
+            keybindings
+                .overrides
+                .insert(name.to_string(), one("Ctrl+Alt+F11"));
+        }
+        let combo: KeyCombo = "Ctrl+Alt+F12".parse().unwrap();
+
+        keybindings.set(KeyAction::Copy, &[combo]);
+        assert_eq!(keybindings.overrides.len(), 2);
+        assert_eq!(keybindings.overrides["copy"], one("Ctrl+Alt+F12"));
+        assert_eq!(keybindings.overrides["paste"], one("Ctrl+Alt+F11"));
+
+        keybindings.set(KeyAction::Copy, &[]);
+        assert_eq!(keybindings.overrides["copy"], one("none"));
     }
 
     #[test]
@@ -4943,7 +5386,7 @@ copy = "Ctrl+Shift+C"
         let mut cfg = Config::default();
         cfg.keybindings
             .overrides
-            .insert("copy".to_string(), "none".to_string());
+            .insert("copy".to_string(), one("none"));
         let map = cfg.build_binding_map().expect("should build map");
 
         // Copy should have no bindings.
@@ -5227,10 +5670,10 @@ mode = "none"
         original
             .custom_themes
             .set("mine".to_owned(), custom_theme.clone());
-        original
-            .keybindings
-            .overrides
-            .insert("copy".to_owned(), "Ctrl+Shift+C".to_owned());
+        original.keybindings.overrides.insert(
+            "copy".to_owned(),
+            ShortcutSetting::One("Ctrl+Shift+C".to_owned()),
+        );
         original.startup.restore_last_session = !Config::default().startup.restore_last_session;
         original.onboarding.first_run_complete = !Config::default().onboarding.first_run_complete;
 
@@ -5409,8 +5852,8 @@ mode = "none"
             "selection.word_characters_forward dropped"
         );
         assert_eq!(
-            loaded.keybindings.overrides.get("copy").map(String::as_str),
-            Some("Ctrl+Shift+C"),
+            loaded.keybindings.overrides.get("copy"),
+            Some(&ShortcutSetting::One("Ctrl+Shift+C".to_owned())),
             "keybindings section dropped"
         );
         assert_eq!(
@@ -5913,7 +6356,8 @@ mode = "both"
             (
                 "[keybindings]\ncopy = 90210",
                 "90210",
-                "line 2, column 8: keybindings.copy: invalid type: integer, expected a string",
+                "line 2, column 8: keybindings.copy: invalid type: integer, expected a key \
+                 combination or a list of them",
             ),
             (
                 "[presets.\"a.b \\\"q\\\"\\n\"]\nbell = \"SECRET\"",

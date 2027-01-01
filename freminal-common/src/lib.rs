@@ -69,6 +69,8 @@ pub mod pty_write;
 pub mod selection_policy;
 /// SGR (Select Graphic Rendition) parameter types.
 pub mod sgr;
+/// The value of one action under `[keybindings]`.
+pub mod shortcut_setting;
 /// Colours a tab group can take.
 pub mod tab_group;
 pub mod term_name;

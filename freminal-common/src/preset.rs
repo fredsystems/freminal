@@ -298,7 +298,7 @@ impl<'de, K: DeserializeSeed<'de>> DeserializeSeed<'de> for RefuseDatetime<K> {
     }
 }
 
-/// Reads a table of names to strings, `M`.
+/// Reads a table of names to values, `M`.
 struct StringTable<M>(PhantomData<M>);
 
 impl<'de, M: Deserialize<'de>> Visitor<'de> for StringTable<M> {
@@ -316,7 +316,8 @@ impl<'de, M: Deserialize<'de>> Visitor<'de> for StringTable<M> {
     }
 }
 
-/// Deserialize a table of names to strings, refusing a date or time.
+/// Deserialize a table of names to values, refusing a date or time where the
+/// table belongs.
 pub(crate) fn string_table<'de, D, M>(deserializer: D) -> Result<M, D::Error>
 where
     D: serde::Deserializer<'de>,
