@@ -229,8 +229,26 @@ pub(super) fn classify(units: &[Unit], named: &NamedUnits) -> Vec<Verdict> {
         .collect()
 }
 
+/// Fail when `target/debug` or `target/debug/build` is a symbolic link.
+///
+/// Cargo follows such a link, for instance to a faster disk, so the units would
+/// be outside the worktree, which is out of this tool's scope.
+pub(super) fn ensure_units_are_inside(target: &Path) -> Result<()> {
+    let mut dir = target.to_path_buf();
+    for part in UNITS_DIR {
+        dir.push(part);
+        ensure!(
+            !fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_symlink()),
+            "{} is a symbolic link; only build directories inside the worktree are pruned",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
 /// Read every first-party unit, sorted. Symbolic links are never followed.
 pub(super) fn scan(target: &Path) -> Result<Vec<Unit>> {
+    ensure_units_are_inside(target)?;
     let root = units_root(target);
     let mut units = Vec::new();
     if !is_real_dir(&root) {
@@ -277,20 +295,29 @@ fn read_unit(target: &Path, id: UnitId) -> Result<Unit> {
     let dir = id.dir(target);
     let files = files_under(&dir)?;
     let mut bytes = 0;
+    let mut all_regular = true;
     for file in &files {
-        bytes += fs::symlink_metadata(file)?.len();
+        let metadata = fs::symlink_metadata(file)?;
+        bytes += metadata.len();
+        all_regular &= metadata.is_file();
     }
     let out = dir.join("out");
     let outputs: Vec<&PathBuf> = files.iter().filter(|file| file.starts_with(&out)).collect();
     Ok(Unit {
-        kind: read_kind(&id, &dir.join("fingerprint"), &files, &outputs),
+        // A link could bring in something from outside `target/` to decide what
+        // the unit is, so a unit with one is not understood, and is kept.
+        kind: if all_regular {
+            read_kind(&id, &dir.join("fingerprint"), &files, &outputs)
+        } else {
+            None
+        },
         files: outputs.iter().filter_map(|file| FileId::of(file)).collect(),
         id,
         bytes,
     })
 }
 
-/// Every file below `dir`, without following links.
+/// Everything below `dir` that is not a directory, without following links.
 fn files_under(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
@@ -690,6 +717,48 @@ mod tests {
         delete(&tree.target, &ids[0]).unwrap();
         assert!(outside.join("keep").exists());
         assert!(outside.join(LIVE).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_unit_containing_a_link_is_kept() {
+        use std::os::unix::fs::symlink;
+        for linked in ["fingerprint/bin-xtask.json", "out/xtask"] {
+            let tree = Tree::new();
+            let live = tree.unit("xtask", LIVE, "bin-xtask", &["xtask"]);
+            let old = tree.unit("xtask", OLD, "bin-xtask", &["xtask"]);
+            let named = tree.names(&[&live.join("out/xtask")]);
+            assert_eq!(
+                tree.verdict(&named, "xtask", OLD),
+                Some(Verdict::Superseded)
+            );
+            // The same content, reached through a link out of `target/`.
+            let outside = tree.target.parent().unwrap().join("outside");
+            fs::rename(old.join(linked), &outside).unwrap();
+            symlink(&outside, old.join(linked)).unwrap();
+            assert_eq!(
+                tree.verdict(&named, "xtask", OLD),
+                Some(Verdict::Unmatched),
+                "{linked}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn units_behind_a_linked_build_directory_are_not_read() {
+        let tree = Tree::new();
+        tree.unit("xtask", OLD, "bin-xtask", &["xtask"]);
+        let outside = tree.target.parent().unwrap().join("outside");
+        for part in ["debug/build", "debug"] {
+            let dir = tree.target.join(part);
+            fs::rename(&dir, &outside).unwrap();
+            std::os::unix::fs::symlink(&outside, &dir).unwrap();
+            assert!(scan(&tree.target).is_err(), "{part}");
+            fs::remove_file(&dir).unwrap();
+            fs::rename(&outside, &dir).unwrap();
+        }
+        assert_eq!(scan(&tree.target).unwrap().len(), 1);
     }
 
     #[test]

@@ -894,7 +894,12 @@ const CROSS_CARGO_MACOS: &str = "FREMINAL_MACOS_CARGO";
 fn run_cross_cargo(env_var: &str, args: Vec<&str>) -> Result<()> {
     match std::env::var(env_var) {
         Ok(cargo) if !cargo.is_empty() => {
-            cross_cargo_command(env_var, &cargo, args)?.run_with_trace()?;
+            let [rustc, path] = cross_cargo_env(env_var, &cargo)?;
+            cmd(&cargo, args)
+                .env_remove("CARGO")
+                .env(rustc.0, rustc.1)
+                .env(path.0, path.1)
+                .run_with_trace()?;
             Ok(())
         }
         _ => {
@@ -907,22 +912,22 @@ fn run_cross_cargo(env_var: &str, args: Vec<&str>) -> Result<()> {
     }
 }
 
-/// `cargo` with `args` on the cross-check toolchain whose cargo is at `cargo`,
-/// the value of the environment variable `env_var`.
-fn cross_cargo_command(env_var: &str, cargo: &str, args: Vec<&str>) -> Result<duct::Expression> {
-    // cargo resolves `rustc` via `RUSTC`/PATH, not its own sibling, and
-    // the CI toolchain (without the target std) is also on PATH.
-    // Pin `RUSTC` to the sibling rustc and prepend the toolchain's bin
-    // dir to PATH so cargo uses the cross-capable rustc, not the CI
-    // one. Drop the inherited `CARGO` (the outer `cargo xtask` binary).
+/// The variables that select the cross-check toolchain whose cargo is at
+/// `cargo`, the value of the environment variable `env_var`.
+///
+/// cargo resolves `rustc` via `RUSTC`/PATH, not its own sibling, and the CI
+/// toolchain (without the target std) is also on PATH. So `RUSTC` is the sibling
+/// rustc, and the toolchain's bin dir comes first in PATH. The caller must also
+/// drop the inherited `CARGO`, which names the outer `cargo xtask` binary.
+fn cross_cargo_env(env_var: &str, cargo: &str) -> Result<[(&'static str, std::ffi::OsString); 2]> {
     let bin_dir = std::path::Path::new(cargo)
         .parent()
         .ok_or_else(|| color_eyre::eyre::eyre!("{env_var} has no parent dir: {cargo}"))?;
     let path = std::env::var("PATH").unwrap_or_default();
-    Ok(cmd(cargo, args)
-        .env_remove("CARGO")
-        .env("RUSTC", bin_dir.join("rustc"))
-        .env("PATH", format!("{}:{path}", bin_dir.display())))
+    Ok([
+        ("RUSTC", bin_dir.join("rustc").into()),
+        ("PATH", format!("{}:{path}", bin_dir.display()).into()),
+    ])
 }
 
 /// Run cargo-rdme to check if README.md is up-to-date with the library documentation

@@ -365,28 +365,21 @@ pub const fn own_process_group(_command: &mut Command) {}
 /// positional parameter, never spliced into the script. The script uses the
 /// POSIX `kill -s KILL -- -pgid` form: dash (`/bin/sh` on Debian and Ubuntu)
 /// rejects `kill -KILL -- -pgid`, so that form signals nothing there.
-fn kill_process_tree(child: &mut Child) {
-    kill_process_group(child.id());
+pub fn kill_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("sh")
+            .args(["-c", "kill -s KILL -- \"-$1\"", "sh"])
+            .arg(child.id().to_string())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     // Also the direct child, for a host without process groups or a group that
     // could not be signalled.
     let _ = child.kill();
     let _ = child.wait();
 }
-
-/// Kills every process in the group `leader` leads, where there are process
-/// groups; see [`kill_process_tree`] for how.
-#[cfg(unix)]
-pub fn kill_process_group(leader: u32) {
-    let _ = Command::new("sh")
-        .args(["-c", "kill -s KILL -- \"-$1\"", "sh"])
-        .arg(leader.to_string())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-#[cfg(not(unix))]
-pub const fn kill_process_group(_leader: u32) {}
 
 /// A flag that SIGINT or SIGTERM sets for the rest of the process.
 ///

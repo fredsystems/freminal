@@ -10751,17 +10751,20 @@ knowing.
   configured are compared too, and binaries are also matched by hard link. Do not simplify this back.
 - **`R286.7`** (maintainer, 2027-01-01) The tool gets `--only-when-warm`, and **nothing drives it for now**: a weekly
   systemd unit was considered and declined, and no timer, hook, CI step or `cargo xtask ci` step was added. Subtask
-  286.6 stays open. The flag guarantees that an unattended run cannot start a full build. An idle worktree is the one
+  286.6 stays open. The flag guarantees that an unattended run cannot turn into a build. An idle worktree is the one
   nobody has built in, and it gains no generations either, so declining is the right answer there. The tool stops cargo
-  at the first crate it has to compile, because checking after the builds would be too late. A run that declines says so
-  and why, and cannot report the superseded units, because the live set is then incomplete. Done in this task. On the
-  copy used for 286.5 a cold run was stopped inside clippy after 2 s with no build process left, and a warm one deleted
-  678 units in 3 s: the same units as the first version of the tool, which also deleted the nine from the plain clippy
-  run described under 286.5.
+  at the status line it prints on stderr when it **starts** on a crate (`Compiling`, `Checking`, `Documenting`). The
+  first version waited for the JSON message with `fresh: false`, which comes only when the crate is **done**: with only
+  `freminal` out of date that was up to 42 s later, so the flag paid the cost it exists to avoid. Found in review of
+  the pull request. Stable cargo has no other signal before the work; the JSON message is still a second trigger, for a
+  status line that is not recognised. Every command of the set was measured to print the line first. A run that declines
+  says so and why, and cannot report the superseded units, because the live set is then incomplete. Done in this task.
 - **`R286.8`** (orchestrator, 2027-01-01) Paths follow the same principle as units: only
   `target/debug/build/<first-party crate>/<hash>/` is in scope, and every other path under `target/` is left alone
   without being listed. This replaced a check for one directory by name, which protected nothing once that directory
-  was gone.
+  was gone. `target/debug` and `target/debug/build` may not be symbolic links either: that is checked before cargo runs
+  and again before the units are read. A unit containing any link is not understood and is kept, so nothing outside
+  `target/` can decide what is deleted.
 
 ### Task 286 findings
 
@@ -10790,6 +10793,9 @@ knowing.
   wrong liveness set breaks something. A process counts when the program file it runs is cargo, a cargo subcommand or a
   compiler and it works in the worktree, **not** by a bare `pgrep`: a bare match caught the orchestrator's own shell and
   reported two builds that did not exist. The deletion also holds cargo's own lock files, so no build can start during it.
+  Cargo runs in a process group of its own, and the whole group is killed when the run is interrupted (SIGINT or
+  SIGTERM), declines, or cannot read cargo's output, even if the process that was started has already ended. A cargo
+  that ends by itself, with or without an error, has waited for its own jobs, and is not followed by a kill.
 - **286.3 — Reporting, with sizes, is the default.** **Done.** It runs most of the builds CI runs and deletes nothing. It is
   how a reviewer checks the liveness computation without losing a day to rebuilds. The eight commands took 4 min 51 s on
   an empty `target/` and about 2 s on one just built, so on a tree in use it is nearly free.
