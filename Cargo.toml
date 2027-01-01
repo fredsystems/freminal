@@ -19,7 +19,7 @@ keywords = ["emulator", "terminal", "terminal-emulator", "tty", "vt100"]
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
-anyhow = "1.0.105"
+anyhow = "1.0.106"
 arboard = "3.7.0"
 arc-swap = "1.9.5"
 assert_cmd = "2.2.2"
@@ -34,13 +34,13 @@ clap-verbosity-flag = "3.0.4"
 # The Windows clipboard backend's API. The version arboard already pulls in, so
 # the graph holds one copy. Only its safe functions are used; the `unsafe fn`
 # items stay unused.
-clipboard-win = "5.5.0"
+clipboard-win = "5.5.1"
 color-eyre = "0.6.5"
 conv2 = "0.4.2"
 criterion = "0.8.2"
 crossbeam-channel = "0.5.17"
 dirs = "7.0.0"
-downcast-rs = "2.0.2"
+downcast-rs = "2.0.3"
 duct = "1.1.2"
 # Exact-pinned (`=`) as a matched set: the chrome cache relies on egui_glow's
 # (undocumented) tolerance of multiple `paint_primitives` calls per frame for
@@ -62,7 +62,7 @@ egui_glow = { version = "=0.38.1", default-features = false }
 # `EGUI_UPGRADE_ASSUMPTIONS.md` checklist still governs any bump.
 egui-winit = { version = "=0.38.1", default-features = false, features = ["links", "wayland", "x11"] }
 filedescriptor = { path = "filedescriptor", version = "0.9.0" }
-flate2 = "1.1.11"
+flate2 = "1.2.0"
 # Direct dependency for the glyph cache's keyed hasher (`foldhash::fast::RandomState`).
 # 0.2 is the version `hashbrown` 0.17 already resolves; 0.1 is the transitive
 # duplicate noted below, so this adds no new version to the graph.
@@ -124,12 +124,12 @@ rustc-hash = "2.1.5"
 schemars = "1.2.3"
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = "1.0.158"
 serial2 = "0.2.41"
 sha2 = "0.11.3"
 shared_library = "0.1.9"
 shell-words = "1.1.1"
-signal-hook = "0.4.6"
+signal-hook = "0.4.7"
 # Exact version winit 0.30 resolves (see the Wayland comment further down).
 smithay-client-toolkit = { version = "=0.19.2", default-features = false }
 smol = "2.0.2"
@@ -147,7 +147,7 @@ tar = "0.4.47"
 tauri-winrt-notification = "0.8.1"
 tempfile = "3.27.0"
 test-log = { version = "0.2.21", features = ["trace"] }
-thiserror = "2.0.21"
+thiserror = "2.0.30"
 time = "0.3.55"
 toml = "1.2.3"
 tracing = "0.1.45"
