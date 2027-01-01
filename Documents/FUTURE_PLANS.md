@@ -3141,7 +3141,6 @@ has. The check comes from the shared `pre-commit-checks` flake, so the first cho
 
 ---
 
-### B.154 — Other Windows With a Fixed Least Width
 ### B.154 — Windows That Do Not Fit a Very Small Terminal Window
 
 **Severity: Low** | **Reference: Task 293, `293.C1` and `293.C3` to `293.C5`, 2027-01-01**
