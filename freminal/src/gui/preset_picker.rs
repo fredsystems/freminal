@@ -2039,11 +2039,11 @@ mod tests {
 
     /// Open a long list with `open`, go to its last row with `ups` presses of
     /// Up, close it and open it again. The first preset, highlighted both
-    /// times, must be in view.
+    /// times, must be in view. Returns the texts in view each time.
     fn assert_reopens_at_its_highlight(
         ups: usize,
         open: impl Fn(&mut PresetPicker, &PresetsConfig),
-    ) {
+    ) -> (Vec<String>, Vec<String>) {
         let names: Vec<String> = (0..60).map(|i| format!("preset-{i:03}")).collect();
         let entries: Vec<_> = names
             .iter()
@@ -2075,18 +2075,21 @@ mod tests {
 
         assert!(first.contains(&"preset-000".to_owned()), "{first:?}");
         assert!(again.contains(&"preset-000".to_owned()), "{again:?}");
+        (first, again)
     }
 
     #[test]
     fn a_reopened_new_tab_list_shows_its_highlighted_row() {
-        assert_reopens_at_its_highlight(1, |picker, _| picker.open());
+        let (first, again) = assert_reopens_at_its_highlight(1, |picker, _| picker.open());
+        assert_eq!(again, first);
     }
 
     #[test]
     fn a_reopened_switch_list_shows_its_highlighted_row() {
         let (_gui, panes) = gui_with_windows(&Config::default(), &[1]);
         let pane = panes[0][0].0;
-        // "No preset" is above the first preset.
+        // "No preset" is above the first preset, and may be just out of view
+        // when the list opens again.
         assert_reopens_at_its_highlight(2, |picker, presets| {
             picker.open_switch(pane, presets, None);
         });

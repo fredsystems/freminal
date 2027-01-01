@@ -12221,7 +12221,9 @@ The band of the wrong colour the maintainer saw afterwards is Task 297.
   `removing_the_highlighted_preset_does_not_switch_to_a_neighbour` start one row further down.
 - `a_reopened_switch_list_shows_its_highlighted_row` checks that the highlighted preset is in view and no longer that the
   whole list looks as it did. In a list too long for its window that was scrolled to the end, "No preset" can be just above
-  the first row shown when it opens again.
+  the first row shown when it opens again. The looser assertion still does its job: with the scroll to the highlighted row
+  taken out, it is the line that fails, with `preset-044` to `preset-059` in view. The new-tab test shares the helper and
+  still compares the whole list.
 
 ### Task 298 break-checks
 
