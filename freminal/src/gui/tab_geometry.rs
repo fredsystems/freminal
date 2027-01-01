@@ -327,8 +327,8 @@ mod tests {
     /// meaning.
     #[test]
     fn text_close_button_and_bell_icon_are_legible_on_every_fill_in_every_theme() {
-        use crate::gui::FreminalGui;
         use crate::gui::chrome_damage::TabActivity;
+        use crate::gui::chrome_paint::tab::tab_text_color;
 
         let states = [
             ("active", TabActivity::Active, SurfaceLook::Selected),
@@ -348,7 +348,7 @@ mod tests {
                 let shape = ChromeShape::of(profile);
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     for (what, activity, look) in states {
-                        let text = rgb(FreminalGui::tab_text_color(ui, activity));
+                        let text = rgb(tab_text_color(ui, activity));
                         let fill = composite(shape.item_frame(ui, look).fill, bar);
                         let name = format!("{} {profile:?} {what}", theme.slug);
                         // The label, the bell icon (the same colour), and under

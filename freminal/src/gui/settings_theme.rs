@@ -17,6 +17,7 @@ use freminal_common::config::ThemeMode;
 use freminal_common::custom_theme::CustomThemesConfig;
 use freminal_common::themes::{self, SharedTheme, ThemePalette};
 
+use super::chrome_paint::prose::help_text;
 use super::chrome_paint::row::{RowLabel, RowState, item_row_with_stop};
 use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
@@ -422,7 +423,7 @@ pub(super) fn show(
         ThemeAccess::Editable | ThemeAccess::ReadOnly => Listening::Choosing,
     };
     if access == ThemeAccess::ReadOnly {
-        ui.label(SCROLL_HINT);
+        help_text(ui, SCROLL_HINT);
         scroll_by_keys(ui);
     }
 
@@ -526,8 +527,8 @@ fn show_mode_selector(ui: &mut Ui, mode: &mut ThemeMode) {
     });
     ui.add_space(4.0);
     if *mode == ThemeMode::Auto {
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Auto mode uses the dark theme when the OS is in dark mode,\nand the light theme when the OS is in light mode.",
         );
     }

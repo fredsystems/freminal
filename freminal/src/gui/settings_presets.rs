@@ -23,6 +23,7 @@ use freminal_common::config::BellMode;
 use freminal_common::custom_theme::CustomThemesConfig;
 use freminal_common::preset::{EnvFault, Preset, PresetEnv, PresetsConfig};
 
+use super::chrome_paint::prose::{help_text, section_heading};
 use super::chrome_paint::row::{RowState, item_row_with_stop};
 use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
@@ -466,7 +467,7 @@ impl PresetsEditor {
         }
 
         if presets.is_empty() {
-            ui.label(PURPOSE);
+            help_text(ui, PURPOSE);
         }
         self.arrange(ui, presets);
         let row_id = |name: &str| Id::unique((LIST_SALT, name));
@@ -769,21 +770,20 @@ fn free_name(presets: &PresetsConfig, base: &str) -> String {
 
 /// When a change is felt, and where values end up.
 fn show_notes(ui: &mut Ui) {
-    let weak = ui.visuals().weak_text_color();
-    ui.colored_label(
-        weak,
+    help_text(
+        ui,
         "Changes take effect on Apply. An open pane takes a changed theme, bell or ligatures \
          setting at once; shell, command and environment apply to panes opened afterwards. The \
          command is typed into new tabs and saved layouts, not into splits or a restored \
          session.",
     );
-    ui.colored_label(
-        weak,
+    help_text(
+        ui,
         "Renaming or deleting a preset: open panes that use it go back to the global theme, bell \
          and ligatures, and saved layouts that name it open without it.",
     );
-    ui.colored_label(
-        weak,
+    help_text(
+        ui,
         "Environment values are stored as plain text in the config file.",
     );
 }
@@ -970,13 +970,13 @@ fn show_optional_text(ui: &mut Ui, label: &str, salt: (&str, u64), value: &mut O
 /// Every preset and what it sets, for a config that cannot be changed.
 fn show_read_only(ui: &mut Ui, presets: &PresetsConfig, custom_themes: &CustomThemesConfig) {
     if presets.is_empty() {
-        ui.label(PURPOSE);
+        help_text(ui, PURPOSE);
     } else {
-        ui.label(SCROLL_HINT);
+        help_text(ui, SCROLL_HINT);
         scroll_by_keys(ui);
     }
     for (name, preset) in presets.iter() {
-        ui.strong(name);
+        section_heading(ui, name);
         ui.indent(("preset_read_only", name), |ui| {
             let theme = |name: &Option<String>| {
                 name.as_deref().map_or_else(

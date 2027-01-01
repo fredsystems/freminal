@@ -18,6 +18,7 @@ use egui::{
 use freminal_common::custom_theme::ThemeColor;
 use freminal_common::themes::ThemePalette;
 
+use super::chrome_paint::prose::{help_text, section_heading};
 use super::chrome_paint::row::{RowLabel, RowState, item_row_with_stop};
 use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
@@ -102,8 +103,8 @@ pub(super) fn show(
     let [theme_list, color_list] = lists;
     ui.add_space(8.0);
     ui.separator();
-    ui.heading("Your themes");
-    ui.label(PURPOSE);
+    section_heading(ui, "Your themes");
+    help_text(ui, PURPOSE);
     ui.add_space(4.0);
     let copy_dark = stable(ui, "custom_theme_copy", |ui| {
         show_copy_buttons(ui, draft, editor)
@@ -474,7 +475,7 @@ fn show_controls(
         return;
     };
     let id = editor.box_id(name);
-    ui.label(egui::RichText::new(color_name).strong());
+    ui.label(color_name);
     if source != ColorSource::Required {
         let mut automatic = source == ColorSource::Automatic;
         let response = stable(ui, ("custom_theme_automatic", id, slot), |ui| {

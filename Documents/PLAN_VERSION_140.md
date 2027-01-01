@@ -5977,6 +5977,43 @@ looks like.
   some width, that is reported as its own decision.
 - **Verified by:** a headless look at every tab in both profiles, at 600 pt wide and much narrower, for
   text that is cut, elided or overlapping; the longest tab name and a translated length; every pill state.
+- **Status: built (2027-01-01); the hand checks below are the maintainer's.**
+- **Pills:** `label_tab` in `chrome_paint/tab.rs`, on `ChromeShape::item_frame`. `tab_text_color` and
+  `resting_look` moved there from `menu.rs` unchanged, and both strips use them. Each tab is still a Tab stop of its
+  own; the focus shows as the hover look, and on the active tab as the ring of `262.5`.
+- **In view:** a tab reached by keys, or one Settings opens on, is scrolled into view. Before, it could be outside a
+  narrow strip. The strip is not pulled back when the user scrolls it.
+- **Text:** `section_heading` and `help_text` in `chrome_paint/prose.rs`. Help text is the faintest mix of the text
+  and window colours that reaches 4.5:1. It is as large as a label everywhere; the Startup tab's was smaller.
+- **Found here, and fixed for Settings: strong text is invisible in most dark themes.** egui gives it the colour for
+  text on the accent, which is the window's own colour there: 1.33:1 or less in 19 of the 27 themes. It hid the
+  Startup tab's three group titles and its layout names, the preset names of a managed config and the colour's name in
+  the theme editor. egui's weak text, which most help used, was under 4.5:1 in 15 themes.
+- **Source guard:** the title scan knows the new helper, every `SettingsGroup` must have exactly one heading, and the
+  four Settings files may not use egui's strong or weak text.
+- **Hovered tab, awaiting a ruling:** `tab_text_color` gives 3.86 to 4.39:1 on the hover fill in `ayu-light`,
+  `catppuccin-latte`, both `everforest` themes and `one-dark`, in both strips. It was moved and not changed (`R262.5`).
+- **Damage:** none. The Settings window always presents in full.
+- **Tests mutated:** 26 deliberate breakages, all caught. One showed that no test covered the shape of the Theme tab's
+  lists; one does now.
+- **What the tests cannot see, left to the hand checks:** whether help is easy to tell from a label in the themes with
+  little room between them (`solarized-light` has almost none); whether the strip looks like the main tab bar; how the
+  scrolling feels; text a tab shows only in some states, such as a layout library with layouts in it.
+
+**Hand checks for 262.6.** Each line says what a failure looks like.
+
+1. _The strip._ Open Settings beside a window with several tabs, in Modern and in Retro. **Fails if** the two strips
+   differ in corners, outline or colours, if a Settings tab moves or changes size when pointed at or clicked, or if the
+   scroll bar under the strip covers a tab.
+2. _Keys._ Make the window about 300 wide and press Tab through the strip. **Fails if** the tab with the focus is ever
+   outside the window, if you cannot tell which one it is, or if Enter shows another.
+3. _Opening on a tab._ Close Settings, and with the window still narrow choose a route that opens it on a later tab, or
+   click the link on the Tabs tab that goes to Keybindings. **Fails if** the active tab is not visible in the strip.
+4. _Headings._ On the Startup tab, in your usual theme, in a light one and in `solarized-dark`. **Fails if** "Session
+   Restore", "Default Layout", "Layout Library" or the name of a saved layout cannot be read.
+5. _Help text._ Go through the tabs in `solarized-light`, `everforest-light` and your own theme. **Fails if** any
+   explanation is hard to read, or looks different from the others. That it is nearly as dark as its label in the first
+   two is expected.
 
 #### 262.7 — Text-field padding
 
@@ -5994,7 +6031,8 @@ looks like.
 - **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
-  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). **Still open: `262.C4`**, planned before 262.2 and not
+  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). **Still open: `262.C10`**, the invisible text in the prompts, which Task 294 filed
+  (`R294.3`); `262.C11` and `262.C12`; and **`262.C4`**, planned before 262.2 and not
   done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
@@ -6194,6 +6232,24 @@ line marked as a continuation of the first, so widening the window joins them: `
 
 Goal: an erase that ends a wrap also ends the mark, for every reader of it. Rows that really wrapped
 still join, unless ECH or DCH acts on them. Governed by `freminal-escape-sequence-docs` and `freminal-changelog`.
+
+**`262.C11` — faint and warning text is illegible outside the Settings tabs.** Found by 262.6, by calculation.
+
+- **Where:** egui's weak text is still used in the prompts, the welcome text, the pickers and the menus. The warning
+  colour as text is used there and in Settings. Hints inside empty text boxes are weak too.
+- **Impact:** weak text is under 4.5:1 in 15 of the 27 themes, 2.37 at worst. Warning text is 2.05 to 3.06:1 in seven
+  light themes. Old, and in released versions.
+- **Fix:** use `help_text`'s colour, given the ground it is on; choose a legible warning colour for text.
+- **Verified by:** a contrast test over every theme for each surface.
+- **Status: open. Where it is scheduled is the orchestrator's to rule.**
+
+**`262.C12` — two footer buttons of Settings overlap in a very narrow window.** Found by 262.6: in Retro at 300 points
+"Reset to Defaults" and "Cancel" are painted over each other. At 400 they are not. Old.
+
+- **Impact:** cosmetic, in a window no one has reason to make. The window has no minimum size.
+- **Fix:** a minimum size, or a footer that wraps.
+- **Verified by:** the overlap test of 262.6 at 300 points.
+- **Status: open. Where it is scheduled is the orchestrator's to rule.**
 
 ### Task 263 activation pass
 

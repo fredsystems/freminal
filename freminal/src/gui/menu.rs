@@ -27,6 +27,7 @@ use super::chrome_damage::{
 use super::chrome_paint::badge::{BadgeInk, count_badge};
 use super::chrome_paint::close_button::{CloseInk, Reveal, close_button};
 use super::chrome_paint::surface::{ChromeShape, SurfaceLook, clipped_row, item_stroke_width};
+use super::chrome_paint::tab::{resting_look, tab_text_color};
 use super::chrome_preview::GalleryTabState;
 use super::chrome_style::ui_font_of;
 use super::colors::rgb_to_color32;
@@ -187,14 +188,6 @@ impl StripOutcome {
         if interaction.pickup == TabPickup::PickedUp {
             self.pickup = Some((index, rect));
         }
-    }
-}
-
-/// The look of a tab at rest: selected if it is the active one, else idle.
-const fn resting_look(activity: TabActivity) -> SurfaceLook {
-    match activity {
-        TabActivity::Active => SurfaceLook::Selected,
-        TabActivity::Background => SurfaceLook::Idle,
     }
 }
 
@@ -3259,18 +3252,6 @@ impl super::FreminalGui {
         egui::Rect::from_x_y_ranges(across.x_range(), ui.max_rect().y_range())
     }
 
-    /// The text colour of a tab: legible `OnAccent` over the active tab's accent
-    /// fill; otherwise the normal inactive colour. A belled tab keeps it: the
-    /// bell is marked by its icon and the underline, because in some themes the
-    /// warning colour is not legible as text.
-    pub(super) fn tab_text_color(ui: &egui::Ui, activity: TabActivity) -> egui::Color32 {
-        if activity == TabActivity::Active {
-            ui.visuals().selection.stroke.color
-        } else {
-            ui.visuals().widgets.inactive.fg_stroke.color
-        }
-    }
-
     /// The colours of a tab's close button: its text colour, and the fill the
     /// button sits on, which is the selected fill on the active tab and the
     /// hover fill on any other tab that shows the button.
@@ -3280,7 +3261,7 @@ impl super::FreminalGui {
             TabActivity::Background => SurfaceLook::Hovered,
         };
         CloseInk {
-            text: Self::tab_text_color(ui, activity),
+            text: tab_text_color(ui, activity),
             under: style.geometry.shape().item_frame(ui, look).fill,
         }
     }

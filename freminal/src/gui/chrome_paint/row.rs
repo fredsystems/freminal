@@ -78,7 +78,7 @@ fn row_ink(ui: &egui::Ui, shape: ChromeShape, look: SurfaceLook) -> egui::Color3
 ///
 /// A hard item's border is in `ink` too. One point between them can be rounded
 /// away on a display with one pixel to the point, so there are two.
-fn focus_ring(ui: &egui::Ui, shape: ChromeShape, rect: egui::Rect, ink: egui::Color32) {
+pub(super) fn focus_ring(ui: &egui::Ui, shape: ChromeShape, rect: egui::Rect, ink: egui::Color32) {
     let gap = match shape {
         ChromeShape::Soft => 1.0,
         ChromeShape::Hard => 2.0,
