@@ -442,9 +442,10 @@ pub struct TerminalHandler {
     /// Cells for a printable-ASCII chunk, kept between chunks so the common
     /// case of short text runs does not allocate one vector per chunk.
     ascii_cell_scratch: Vec<Cluster>,
-    /// Current working directory reported by the shell via OSC 7.
+    /// Current working directory reported by the shell, via OSC 7 (`file://`
+    /// or `kitty-shell-cwd://`) or `OSC 9;9`.
     ///
-    /// Stores the decoded path component from `file://hostname/path`, at most
+    /// Stores the path alone, decoded where the report encodes it, at most
     /// `MAX_REPORTED_CWD_BYTES` long. Every command block opened while it is
     /// current shares this text.
     current_working_directory: Option<Arc<str>>,

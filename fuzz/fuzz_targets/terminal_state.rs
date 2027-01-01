@@ -108,7 +108,8 @@
 //! `freminal_fuzz::command_blocks::check_command_blocks`: there are at most as
 //! many blocks as the scrollback limit, no open block from another emitter
 //! sits beside a block from freminal's own integration (the presence latch),
-//! no `aid` exceeds `MAX_FTCS_AID_LEN`, and block ids strictly increase. Row
+//! no `aid` exceeds `MAX_FTCS_AID_LEN` and no working directory
+//! `MAX_REPORTED_CWD_BYTES`, and block ids strictly increase. Row
 //! order within a block is not checked: a program may move the cursor between
 //! markers. The legacy path checks them too: the check only reads the
 //! snapshot, so it changes nothing that path does.

@@ -75,7 +75,8 @@ cap is the protocol's 4096-byte limit for the whole sequence less the four
 bytes of `ESC ]` and `ESC \`.
 
 Window and icon titles (OSC 0/1/2) are also truncated to 4096 bytes, at a
-character boundary.
+character boundary. A working directory (OSC 7 or OSC 9;9) longer than 4096
+bytes, once decoded, is refused and not truncated.
 
 A sequence over its cap is consumed through its terminator and is not acted
 on. For most numbers nothing is written back to the application. Two

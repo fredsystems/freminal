@@ -5,5 +5,5 @@ details = """
 freminal keeps the directory with every shell prompt in the scrollback. A program could report a path of up to a
 megabyte and print a few thousand prompt marks, and the system could then end freminal, with every pane in it. A
 directory reported with OSC 7 or OSC 9;9 that is longer than 4096 bytes is now ignored, and freminal uses the
-shell's real directory instead. Prompts in the same directory share one copy of its name.
+shell's real directory instead. Consecutive prompts in the same directory share one copy of its name.
 """

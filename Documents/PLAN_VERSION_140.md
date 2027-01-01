@@ -10877,17 +10877,25 @@ Task 276's own measurement, which reported the fault, retained about 2.5 GiB at 
   reports its directory before every prompt, so a report that repeats the current directory keeps the existing copy.
   `TerminalSnapshot` is unchanged. The test compares the address of the text in every block of 50 snapshots, and finds
   one.
+- **289.3 — Branch review.** **Done** (2027-01-01): no blocking finding, six others, all fixed: the changelog claimed
+  more sharing than there is, the fuzz oracle did not check the new limit, `289.C1` had no home, and three wording
+  points.
 
-**Fuzzing.** `terminal_state` reaches both sequences and the blocks, but no target found this: it needs one path of many
-kilobytes and then many prompt marks, and nothing asserts on retained directory bytes. None was added. The cap and the
-sharing are each pinned by a unit test, and together they bound the total to one capped path per change of directory.
+**What is left.** Only consecutive reports of the same directory share a copy: `/a`, `/b`, `/a` holds `/a` twice, and so
+does a refused report between two good ones. A program that changes directory at every prompt therefore keeps 4,096 bytes
+per block, about 41 MB at the default 10,000 blocks and 410 MB at the largest scrollback limit, 100,000. Snapshots no
+longer multiply that. A table of every directory seen would not lower it, since a program can send distinct paths.
+
+**Fuzzing.** `terminal_state` reaches both sequences and the blocks, but it could not find this fault: nothing it checks
+looked at a block's directory. Its command-block oracle now refuses one over `MAX_REPORTED_CWD_BYTES`, beside the same
+check on the marker's `aid`. An input may be 32 KiB, so a path over the limit fits in one.
 
 ### Task 289 cleanup entries
 
 - **`289.C1` — the shell history path has no length limit of its own.** _Surface:_ the search for the same shape in
   289.2. _Impact:_ small. OSC 1338 stores one path per pane, up to the 1 MiB sequence cap, and each snapshot copies it;
   it is not kept per block, so it does not multiply. _Scope:_ the OSC 1338 arm of `handle_osc`. _Approach:_ the same
-  cap. _Verification:_ a boundary test. _Status:_ open, not fixed here; the orchestrator schedules it.
+  cap. _Verification:_ a boundary test. _Status:_ not fixed here; scheduled as `FUTURE_PLANS.md` B.151.
 
 The other program-supplied string in a command block, the marker's `aid`, is one copy per block but already limited to
 128 bytes (`MAX_FTCS_AID_LEN`), so it is bounded.

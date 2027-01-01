@@ -4741,9 +4741,9 @@ A DECCOLM resize is not a reply and travels the user channel, coalesced.
 ### Paths and URLs
 
 - **OSC 7 is checked, not trusted:** the host must be empty, `localhost` or the local host name;
-  the path absolute, valid UTF-8, free of control characters and at most 4096 bytes. The spawn directory is used only
-  if it is a directory, checked on a helper thread under a 250 ms deadline so a hung network
-  mount cannot stall the GUI. A rejected URI clears the stored directory.
+  the path absolute, valid UTF-8, free of control characters and at most 4096 bytes. The spawn
+  directory is used only if it is a directory, checked on a helper thread under a 250 ms deadline
+  so a hung network mount cannot stall the GUI. A rejected URI clears the stored directory.
 - **OSC 8 links and detected URLs share one rule:** `http`, `https`, `ftp`, `mailto` and local
   `file` (no remote authority, no UNC, no backslash); everything else is refused with a warn
   naming only the reason. There is no confirm dialog, because refusing is a strict subset of
