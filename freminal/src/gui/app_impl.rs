@@ -29,8 +29,8 @@ use super::effective_theme::EffectiveTheme;
 use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
 use super::frame_drain::{
-    CellPixels, DeadPaneOutcome, ViewportMemory, WindowFocus, WindowManipulationEvents,
-    drain_command_finished_events, drain_frame_window_commands,
+    CellPixels, DeadPaneOutcome, DrainedWindow, ViewportMemory, WindowFocus,
+    WindowManipulationEvents, drain_command_finished_events, drain_frame_window_commands,
     drain_window_commands_without_frame, process_dead_panes,
 };
 use super::frame_wake::{FrameRequest, frame_wake};
@@ -2613,7 +2613,10 @@ impl FreminalGui {
             &self.config.tab_title,
             &self.config.notifications,
             &self.config.bell,
-            window_focus,
+            DrainedWindow {
+                id: window_id,
+                focus: window_focus,
+            },
             &self.toasts,
             || {
                 self.system_notify_sink(
@@ -3019,6 +3022,7 @@ impl FreminalGui {
                 &mut win.tabs,
                 &status_look,
                 WindowSight {
+                    window_id,
                     focus: WindowFocus::from_bool(window_focused),
                     minimized: win
                         .last_viewport_facts
@@ -5762,7 +5766,10 @@ impl FreminalGui {
             &self.config.tab_title,
             &self.config.notifications,
             &self.config.bell,
-            window_focus,
+            DrainedWindow {
+                id: window_id,
+                focus: window_focus,
+            },
             &self.toasts,
             || system_notifications(self),
         );
@@ -5778,6 +5785,7 @@ impl FreminalGui {
             &mut win.tabs,
             &status_look,
             WindowSight {
+                window_id,
                 focus: window_focus,
                 minimized: window_minimized,
             },

@@ -222,6 +222,15 @@ pub(super) enum DeadPaneOutcome {
     CloseWindow,
 }
 
+/// The window [`drain_command_finished_events`] runs for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DrainedWindow {
+    /// Which window it is.
+    pub(super) id: WindowId,
+    /// Whether it has the keyboard focus.
+    pub(super) focus: WindowFocus,
+}
+
 /// Drain `CommandFinishedEvent`s from every pane's `command_event_rx`,
 /// append each finished block to its owning pane's `recent_commands` ring,
 /// flag non-active tabs that received an event, ring the bell
@@ -231,7 +240,7 @@ pub(super) enum DeadPaneOutcome {
 /// Extracted from `App::update` as a zero-egui helper: the
 /// only egui touch in the original inline block —
 /// `ctx.input(|i| i.focused)` — is hoisted to the caller and passed in as
-/// `window_focus`.
+/// part of `window`.
 ///
 /// `system_notifications` makes the [`PlainSink`] that says where a
 /// system (desktop) notification goes to be shown. It is called at most once,
@@ -248,7 +257,7 @@ pub(super) fn drain_command_finished_events(
     tab_title: &TabTitleConfig,
     notifications_config: &NotificationsConfig,
     bell_config: &BellConfig,
-    window_focus: WindowFocus,
+    window: DrainedWindow,
     toasts: &std::cell::RefCell<toast::ToastStack>,
     system_notifications: impl FnOnce() -> PlainSink,
 ) {
@@ -283,6 +292,7 @@ pub(super) fn drain_command_finished_events(
                         &event.block,
                         command_text.as_deref().unwrap_or(""),
                         &tab_name,
+                        (window.id, pane.id),
                         notifications_config,
                     ) {
                         command_notifications.push(req);
@@ -323,7 +333,7 @@ pub(super) fn drain_command_finished_events(
             crate::gui::notifications::NotificationRouter::route(
                 req,
                 notifications_config,
-                window_focus.is_focused(),
+                window.focus.is_focused(),
                 &mut toasts,
                 &system_notifications,
             );
@@ -770,9 +780,10 @@ pub(super) fn drain_window_commands_without_frame(
 #[cfg(test)]
 mod tests {
     use super::{
-        CellPixels, DeadPaneOutcome, ViewportMemory, WindowFocus, WindowManipulationEvents,
-        drain_command_finished_events, drain_for_frame, drain_frame_window_commands,
-        drain_window_commands_without_frame, drain_window_manipulation_commands, osc99_pane_state,
+        CellPixels, DeadPaneOutcome, DrainedWindow, ViewportMemory, WindowFocus,
+        WindowManipulationEvents, drain_command_finished_events, drain_for_frame,
+        drain_frame_window_commands, drain_window_commands_without_frame,
+        drain_window_manipulation_commands, osc99_pane_state,
     };
     use crate::gui::osc99::{
         Osc99Request, PaneKeyboardFocus, PaneVisibility, TabActivity, WindowMinimized,
@@ -788,12 +799,15 @@ mod tests {
     };
     use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId};
     use freminal_common::buffer_states::ftcs::MarkerKey;
+    use freminal_common::buffer_states::osc::OscNotifySource;
     use freminal_common::buffer_states::osc99_notification::{
         Notification99Data, NotificationOccasion, NotificationUrgency, Osc99ActivationFocus,
         Osc99ActivationReporting, Osc99CloseReporting, Osc99Expiry, Osc99Sound,
     };
     use freminal_common::buffer_states::row_number::RowNumber;
-    use freminal_common::buffer_states::window_manipulation::WindowManipulation;
+    use freminal_common::buffer_states::window_manipulation::{
+        NotificationKind, WindowManipulation,
+    };
     use freminal_common::config::{BellConfig, Config, NotificationsConfig, TabTitleConfig};
     use freminal_notify::PlainSink;
     use freminal_terminal_emulator::io::WindowCommand;
@@ -949,6 +963,14 @@ mod tests {
         assert_ne!(DeadPaneOutcome::Continue, DeadPaneOutcome::CloseWindow);
     }
 
+    /// Window 1 with `focus`.
+    fn drained_window(focus: WindowFocus) -> DrainedWindow {
+        DrainedWindow {
+            id: WindowId::for_test(1),
+            focus,
+        }
+    }
+
     // ── drain_command_finished_events ───────────────────────
     //
     // Unlike `process_dead_panes`, this function takes only `&mut
@@ -1046,7 +1068,7 @@ mod tests {
             &TabTitleConfig::default(),
             &notifications_config,
             &bell_config,
-            WindowFocus::Unfocused,
+            drained_window(WindowFocus::Unfocused),
             &toasts,
             PlainSink::nowhere,
         );
@@ -1107,7 +1129,7 @@ mod tests {
             &TabTitleConfig::default(),
             &notifications_config,
             &bell_config,
-            WindowFocus::Focused,
+            drained_window(WindowFocus::Focused),
             &toasts,
             PlainSink::nowhere,
         );
@@ -1117,6 +1139,45 @@ mod tests {
             Some(crate::gui::toast::ToastKind::Info),
             "a successful command-finished notification must land as an Info toast"
         );
+    }
+
+    #[test]
+    fn the_same_command_finishing_in_two_panes_shows_two_toasts() {
+        let mut ids = PaneIdGenerator::new(0);
+        let (first_tx, first_rx) = crossbeam_channel::unbounded();
+        let (second_tx, second_rx) = crossbeam_channel::unbounded();
+        let mut tabs =
+            TabManager::new(Tab::new(TabId::first(), test_pane(ids.next_id(), first_rx)));
+        tabs.add_tab(Tab::new(
+            TabId::offset(1),
+            test_pane(ids.next_id(), second_rx),
+        ));
+        for tx in [&first_tx, &second_tx] {
+            tx.send(CommandFinishedEvent {
+                pane_id: 0,
+                block: finished_block(Some(0), 30),
+                command_text: None,
+            })
+            .expect("the pane is listening");
+        }
+        let toasts = std::cell::RefCell::new(crate::gui::toast::ToastStack::default());
+
+        drain_command_finished_events(
+            &mut tabs,
+            &TabTitleConfig::default(),
+            &NotificationsConfig {
+                enabled: true,
+                on_command_finished: true,
+                command_finished_threshold_secs: 1.0,
+                ..NotificationsConfig::default()
+            },
+            &BellConfig::default(),
+            drained_window(WindowFocus::Focused),
+            &toasts,
+            PlainSink::nowhere,
+        );
+
+        assert_eq!(toasts.borrow().len(), 2, "each pane is heard");
     }
 
     /// Drain one finished command under `notifications_config` and return how
@@ -1141,7 +1202,7 @@ mod tests {
             &TabTitleConfig::default(),
             notifications_config,
             &BellConfig::default(),
-            WindowFocus::Focused,
+            drained_window(WindowFocus::Focused),
             &toasts,
             || {
                 requests.set(requests.get() + 1);
@@ -1206,7 +1267,7 @@ mod tests {
             &TabTitleConfig::default(),
             &notifications_config,
             &bell_config,
-            WindowFocus::Unfocused,
+            drained_window(WindowFocus::Unfocused),
             &toasts,
             PlainSink::nowhere,
         );
@@ -1276,7 +1337,7 @@ mod tests {
                     on_command_finished: true,
                     mode: global,
                 },
-                WindowFocus::Unfocused,
+                drained_window(WindowFocus::Unfocused),
                 &std::cell::RefCell::default(),
                 PlainSink::nowhere,
             );
@@ -1444,7 +1505,7 @@ mod tests {
         // must not spuriously populate any of the routed vectors.
         assert!(events.osc_notifications.is_empty());
         assert!(events.osc99_requests.is_empty());
-        assert!(events.osc52_events.toasts.is_empty());
+        assert_eq!(events.osc52_events.toasts, []);
     }
 
     fn title_effect(text: &str) -> ViewportEffect {
@@ -1805,6 +1866,40 @@ mod tests {
         assert_eq!(background.origin.window_id, WindowId::for_test(5));
         assert_eq!(background.pane_state.focus, PaneKeyboardFocus::Unfocused);
         assert_eq!(background.pane_state.visibility, PaneVisibility::Hidden);
+    }
+
+    #[test]
+    fn drain_marks_notifications_and_clipboard_toasts_with_their_pane() {
+        let (events, active_id, bg_id) = drain_command_from_two_tabs(WindowFocus::Focused, || {
+            WindowManipulation::Notification {
+                kind: NotificationKind::OscText,
+                source: OscNotifySource::Osc9,
+                title: None,
+                body: "done".to_owned(),
+            }
+        });
+        let origins: Vec<_> = events.osc_notifications.iter().map(|r| r.origin).collect();
+        let window = WindowId::for_test(5);
+        assert_eq!(
+            origins,
+            [Some((window, active_id)), Some((window, bg_id))],
+            "OSC 9"
+        );
+
+        let (events, active_id, bg_id) = drain_command_from_two_tabs(WindowFocus::Focused, || {
+            WindowManipulation::ClipboardReadDenied
+        });
+        let origins: Vec<_> = events
+            .osc52_events
+            .toasts
+            .iter()
+            .map(|t| t.origin)
+            .collect();
+        assert_eq!(
+            origins,
+            [(window, active_id), (window, bg_id)],
+            "a blocked clipboard read"
+        );
     }
 
     #[test]

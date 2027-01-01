@@ -39,6 +39,7 @@ use freminal_common::config::{FreminalToastCategory, NotificationRouting, Notifi
 use freminal_common::send_or_log;
 use freminal_notify::{LinuxDaemon, PlainNotification, PlainSink, SYSTEM_LEG, SystemLeg};
 use freminal_terminal_emulator::io::{GuiReply, InputEvent};
+use freminal_windowing::WindowId;
 
 use super::command_blocks::format_command_duration;
 use super::frame_drain::WindowFocus;
@@ -46,7 +47,8 @@ use super::osc99::{
     Osc99DisplayRequest, Osc99Effect, Osc99FilterVerdict, Osc99IconCache, Osc99Leg, Osc99PaneState,
     Osc99Registry, Osc99Request, PaneKeyboardFocus, PaneVisibility,
 };
-use super::toast::{ToastKind, ToastStack};
+use super::panes::PaneId;
+use super::toast::{ToastKind, ToastPlacement, ToastStack};
 
 /// A fully-formed notification ready to be routed.
 ///
@@ -69,6 +71,11 @@ pub(super) struct NotificationRequest {
     pub title: Option<String>,
     /// The notification body text.
     pub body: String,
+    /// The window and pane the notification came from, or `None` for one no
+    /// pane caused (the Settings "Test Notification" button). It keeps the
+    /// same words from two panes two notifications on the toast stack; it does
+    /// not change where the toast is drawn.
+    pub origin: Option<(WindowId, PaneId)>,
 }
 
 impl NotificationRequest {
@@ -82,6 +89,7 @@ impl NotificationRequest {
             source: None,
             title: Some("Freminal".to_owned()),
             body: "Test notification".to_owned(),
+            origin: None,
         }
     }
 
@@ -143,7 +151,8 @@ impl NotificationRequest {
 /// unknown-exit produces [`NotificationKind::CommandFinished`]. `command`
 /// is the extracted command text (may be empty if it scrolled out of the
 /// buffer before extraction). `tab_name` is the display name of the tab the
-/// command ran in, used for the `{tab_name}` template token.
+/// command ran in, used for the `{tab_name}` template token. `origin` is the
+/// window and pane it ran in.
 ///
 /// The body is rendered from
 /// [`NotificationsConfig::command_finished_template`] via
@@ -152,6 +161,7 @@ pub(super) fn command_finished_request(
     block: &CommandBlock,
     command: &str,
     tab_name: &str,
+    origin: (WindowId, PaneId),
     config: &NotificationsConfig,
 ) -> Option<NotificationRequest> {
     if !config.enabled || !config.on_command_finished {
@@ -203,6 +213,7 @@ pub(super) fn command_finished_request(
         source: None,
         title: None,
         body,
+        origin: Some(origin),
     })
 }
 
@@ -357,30 +368,22 @@ impl NotificationRouter {
 
     /// Push the notification onto the in-app toast stack. Error-category
     /// notifications use the error styling, a blocked program the warning
-    /// styling; everything else is informational.
+    /// styling; everything else is informational. All of them stack top-right.
     fn push_toast(req: &NotificationRequest, toasts: &mut ToastStack) {
         let detail = (!req.body.is_empty()).then(|| req.body.clone());
-        match req.kind {
-            NotificationKind::Error | NotificationKind::ProgramError => {
-                toasts.error(req.summary().to_owned(), detail);
-            }
-            // `ToastStack` has no warning helper by design: its `info` and
-            // `error` helpers fix the anchor, and `push_positioned` is the one
-            // way to pick a severity. `TOP_RIGHT` is the anchor those helpers
-            // use, so a blocked program's toast stacks with the other routed
-            // notifications.
-            NotificationKind::ProgramBlocked => toasts.push_positioned(
-                ToastKind::Warning,
-                req.summary().to_owned(),
-                detail,
-                super::toast::ToastPlacement::TOP_RIGHT,
-            ),
+        let kind = match req.kind {
+            NotificationKind::Error | NotificationKind::ProgramError => ToastKind::Error,
+            NotificationKind::ProgramBlocked => ToastKind::Warning,
             NotificationKind::OscText
             | NotificationKind::CommandFinished
-            | NotificationKind::ProgramDone => {
-                toasts.info(req.summary().to_owned(), detail);
-            }
-        }
+            | NotificationKind::ProgramDone => ToastKind::Info,
+        };
+        toasts.push_positioned(
+            kind,
+            req.summary().to_owned(),
+            detail,
+            ToastPlacement::TOP_RIGHT.with_origin(req.origin),
+        );
     }
 
     /// Route a freminal-derived, toast-only notification (e.g. "Copied to
@@ -827,12 +830,18 @@ mod tests {
         );
     }
 
+    /// The window and pane a command under test ran in.
+    fn test_origin() -> (WindowId, PaneId) {
+        (WindowId::for_test(1), PaneId::first())
+    }
+
     fn osc_req(body: &str) -> NotificationRequest {
         NotificationRequest {
             kind: NotificationKind::OscText,
             source: Some(OscNotifySource::Osc9),
             title: None,
             body: body.to_owned(),
+            origin: None,
         }
     }
 
@@ -848,6 +857,7 @@ mod tests {
             source: Some(OscNotifySource::Osc777),
             title: Some(text.to_owned()),
             body: text.to_owned(),
+            origin: None,
         };
 
         let plain = req.plain_notification();
@@ -926,6 +936,7 @@ mod tests {
             source: Some(OscNotifySource::Osc777),
             title: Some("Build".to_owned()),
             body: "done".to_owned(),
+            origin: None,
         };
         assert_eq!(req.summary(), "Build");
     }
@@ -938,6 +949,7 @@ mod tests {
             source: Some(OscNotifySource::Osc9),
             title: Some("Hello".to_owned()),
             body: "world".to_owned(),
+            origin: None,
         };
         assert_eq!(
             req.plain_notification(),
@@ -1123,6 +1135,7 @@ mod tests {
                 source: None,
                 title: None,
                 body: "b".to_owned(),
+                origin: None,
             };
             assert_eq!(req.summary(), summary, "{kind:?}");
             assert_eq!(req.plain_notification().urgency, urgency, "{kind:?}");
@@ -1325,6 +1338,7 @@ mod tests {
             source: Some(OscNotifySource::Osc777),
             title: None,
             body: body.to_owned(),
+            origin: None,
         }
     }
 
@@ -1563,7 +1577,7 @@ mod tests {
         let block = finished_block(Some(0), 30);
         let mut config = enabled_config(1.0);
         config.enabled = false;
-        assert!(command_finished_request(&block, "ls", "tab", &config).is_none());
+        assert!(command_finished_request(&block, "ls", "tab", test_origin(), &config).is_none());
     }
 
     #[test]
@@ -1571,7 +1585,7 @@ mod tests {
         let block = finished_block(Some(0), 30);
         let mut config = enabled_config(1.0);
         config.on_command_finished = false;
-        assert!(command_finished_request(&block, "ls", "tab", &config).is_none());
+        assert!(command_finished_request(&block, "ls", "tab", test_origin(), &config).is_none());
     }
 
     #[test]
@@ -1579,7 +1593,7 @@ mod tests {
         // 2s command, 10s threshold -> suppressed.
         let block = finished_block(Some(0), 2);
         let config = enabled_config(10.0);
-        assert!(command_finished_request(&block, "ls", "tab", &config).is_none());
+        assert!(command_finished_request(&block, "ls", "tab", test_origin(), &config).is_none());
     }
 
     #[test]
@@ -1600,7 +1614,7 @@ mod tests {
             verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         };
         let config = enabled_config(0.0);
-        assert!(command_finished_request(&running, "ls", "tab", &config).is_none());
+        assert!(command_finished_request(&running, "ls", "tab", test_origin(), &config).is_none());
     }
 
     #[test]
@@ -1631,7 +1645,7 @@ mod tests {
         };
         let config = enabled_config(0.0);
         assert!(
-            command_finished_request(&ctrl_c, "", "tab", &config).is_none(),
+            command_finished_request(&ctrl_c, "", "tab", test_origin(), &config).is_none(),
             "an aborted prompt that never executed a command must not notify"
         );
     }
@@ -1640,7 +1654,8 @@ mod tests {
     fn command_finished_request_success_is_command_finished_kind() {
         let block = finished_block(Some(0), 30);
         let config = enabled_config(1.0);
-        let req = command_finished_request(&block, "cargo build", "tab", &config).expect("request");
+        let req = command_finished_request(&block, "cargo build", "tab", test_origin(), &config)
+            .expect("request");
         assert_eq!(req.kind, NotificationKind::CommandFinished);
         assert!(req.body.contains("cargo build"), "body: {}", req.body);
         assert!(req.body.contains("finished in"), "body: {}", req.body);
@@ -1650,7 +1665,8 @@ mod tests {
     fn command_finished_request_failure_is_error_kind() {
         let block = finished_block(Some(127), 30);
         let config = enabled_config(1.0);
-        let req = command_finished_request(&block, "nope", "tab", &config).expect("request");
+        let req = command_finished_request(&block, "nope", "tab", test_origin(), &config)
+            .expect("request");
         // A non-zero exit drives the Error kind regardless of the template
         // body (which uses {exit_code} rather than a "failed" verb).
         assert_eq!(req.kind, NotificationKind::Error);
@@ -1664,7 +1680,8 @@ mod tests {
         let mut block = finished_block(None, 30);
         block.record_finish(FinishStatus::FailedNoCode);
         let config = enabled_config(1.0);
-        let req = command_finished_request(&block, "nope", "tab", &config).expect("request");
+        let req = command_finished_request(&block, "nope", "tab", test_origin(), &config)
+            .expect("request");
         assert_eq!(req.kind, NotificationKind::Error);
         assert!(req.body.contains("exit ?"), "no number in {}", req.body);
     }
@@ -1675,7 +1692,8 @@ mod tests {
         let mut block = finished_block(None, 30);
         block.record_finish(FinishStatus::Failed(0));
         let config = enabled_config(1.0);
-        let req = command_finished_request(&block, "nope", "tab", &config).expect("request");
+        let req = command_finished_request(&block, "nope", "tab", test_origin(), &config)
+            .expect("request");
         assert_eq!(req.kind, NotificationKind::Error);
         assert!(req.body.contains("exit 0"), "body: {}", req.body);
     }
@@ -1684,7 +1702,8 @@ mod tests {
     fn command_finished_request_empty_command_uses_placeholder() {
         let block = finished_block(Some(0), 30);
         let config = enabled_config(1.0);
-        let req = command_finished_request(&block, "   ", "tab", &config).expect("request");
+        let req = command_finished_request(&block, "   ", "tab", test_origin(), &config)
+            .expect("request");
         assert!(req.body.starts_with("Command "), "body: {}", req.body);
     }
 
@@ -1785,7 +1804,8 @@ mod tests {
             command_finished_template: "{tab_name}: {command} ({cwd})".to_owned(),
             ..enabled_config(1.0)
         };
-        let req = command_finished_request(&block, "make", "build", &config).expect("request");
+        let req = command_finished_request(&block, "make", "build", test_origin(), &config)
+            .expect("request");
         assert_eq!(req.body, "build: make (/srv)");
         assert_eq!(req.kind, NotificationKind::CommandFinished);
     }
@@ -1794,7 +1814,8 @@ mod tests {
     fn default_template_matches_documented_format() {
         let block = block_with_cwd(Some(2), 30, None);
         let config = enabled_config(1.0);
-        let req = command_finished_request(&block, "test", "tab", &config).expect("request");
+        let req = command_finished_request(&block, "test", "tab", test_origin(), &config)
+            .expect("request");
         // Default: "{command} finished in {duration} (exit {exit_code})".
         assert_eq!(req.body, "test finished in 30s (exit 2)");
         // Non-zero exit -> Error kind.
@@ -3243,6 +3264,7 @@ mod tests {
             source: Some(OscNotifySource::Osc9),
             title: Some("a<b>".to_owned()),
             body: "x & y".to_owned(),
+            origin: None,
         };
         let mut toasts = ToastStack::default();
 
@@ -3274,6 +3296,7 @@ mod tests {
             source: None,
             title: None,
             body: "exit 2".to_owned(),
+            origin: None,
         };
 
         NotificationRouter::route(
@@ -3351,6 +3374,7 @@ mod tests {
                 source: Some(OscNotifySource::Osc9),
                 title: Some("a<b>".to_owned()),
                 body: "x & y".to_owned(),
+                origin: None,
             };
             let mut toasts = ToastStack::default();
 
@@ -3380,6 +3404,7 @@ mod tests {
                 source: None,
                 title: None,
                 body: "exit 2".to_owned(),
+                origin: None,
             };
             let config = NotificationsConfig {
                 routing_error: NotificationRouting::System,
@@ -3444,6 +3469,7 @@ mod tests {
                 source: Some(OscNotifySource::Osc9),
                 title: Some("Hello".to_owned()),
                 body: "world".to_owned(),
+                origin: None,
             };
             let mut toasts = ToastStack::default();
 

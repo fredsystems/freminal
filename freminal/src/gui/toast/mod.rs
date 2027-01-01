@@ -658,6 +658,9 @@ pub(super) enum ToastReach {
 /// [`ToastPosition::PaneCentered`]; it is resolved to a pane rect at render
 /// time in the toast's origin window and, per `reach`, either falls back to
 /// window-centered in any other window (or when `None`) or is left out there.
+/// A toast placed by the window can carry an origin too: it then says which
+/// pane the toast is about without moving it, so that the same words from two
+/// panes are two toasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct ToastPlacement {
     /// The anchor placement (top-right stack, window-centered, pane-centered).
@@ -687,6 +690,16 @@ impl ToastPlacement {
         origin: None,
         reach: ToastReach::EveryWindow,
     };
+
+    /// This placement for a toast about `origin`, or about no pane. Only a
+    /// pane-centered toast moves with its origin; see the struct docs.
+    pub(super) const fn with_origin(self, origin: Option<(WindowId, PaneId)>) -> Self {
+        Self {
+            position: self.position,
+            origin,
+            reach: self.reach,
+        }
+    }
 
     /// A pane-centered placement originating from `(window_id, pane_id)` —
     /// used by pane-specific toasts (e.g. "Copied to clipboard") so they

@@ -2854,12 +2854,8 @@ mod tests {
 
         for placement in [ToastPlacement::WINDOW_CENTERED, ToastPlacement::TOP_RIGHT] {
             for window in [origin_window, other_window] {
-                let with_origin = ToastPlacement {
-                    origin,
-                    ..placement
-                };
                 assert_eq!(
-                    drawn_at(with_origin, window).map(f32::to_bits),
+                    drawn_at(placement.with_origin(origin), window).map(f32::to_bits),
                     drawn_at(placement, window).map(f32::to_bits),
                     "{placement:?} in {window:?}"
                 );

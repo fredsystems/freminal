@@ -64,7 +64,7 @@ use super::kitty_clipboard::{KittyReads, KittyWrites, ReadStarter, list_outcome}
 use super::panes::PaneId;
 use super::paste_events::{PasteRead, request_paste_reads};
 use super::rendering::{
-    Osc52Events, Osc52ToastEvent, WriteSource, send_gui_completion, send_gui_reply,
+    Osc52Events, Osc52Toast, Osc52ToastEvent, WriteSource, send_gui_completion, send_gui_reply,
 };
 use super::view_state::{PasteAudience, PasteGuardMode, PasteOrigin, PendingPaste};
 use super::window::PerWindowState;
@@ -110,6 +110,8 @@ pub(super) struct Osc52Write {
     pub(super) selection: Osc52Selection,
     /// The decoded bytes, unchanged. Empty clears the locations.
     pub(super) bytes: Osc52Payload,
+    /// The window and pane whose program sent the write.
+    pub(super) origin: (WindowId, PaneId),
 }
 
 /// The system selection an OSC 52 location is.
@@ -196,12 +198,15 @@ fn osc52_write_plans(
 fn osc52_write_toast(
     write: &Osc52Write,
     plans: &[(SelectionKind, Osc52WritePlan)],
-) -> Option<Osc52ToastEvent> {
+) -> Option<Osc52Toast> {
     plans
         .iter()
         .any(|(_, plan)| !matches!(plan, Osc52WritePlan::Ignore(_)))
-        .then(|| Osc52ToastEvent::Wrote {
-            bytes: write.bytes.len(),
+        .then(|| Osc52Toast {
+            event: Osc52ToastEvent::Wrote {
+                bytes: write.bytes.len(),
+            },
+            origin: write.origin,
         })
 }
 
@@ -214,7 +219,7 @@ fn apply_osc52_write(
     write: &Osc52Write,
     window_id: WindowId,
     handle: &WindowHandle<'_>,
-) -> Option<Osc52ToastEvent> {
+) -> Option<Osc52Toast> {
     let plans = osc52_write_plans(write, |kind| {
         (
             handle.clipboard_supports(kind),
@@ -639,15 +644,18 @@ impl FreminalGui {
     }
 
     /// Show the toasts OSC 52 events earn: a write carried out, a read blocked.
-    pub(super) fn route_osc52_toasts(&self, events: &[Osc52ToastEvent]) {
-        for event in events {
+    ///
+    /// Each is centered in the window, and carries its pane so that the same
+    /// words from two panes stay two toasts.
+    pub(super) fn route_osc52_toasts(&self, toasts: &[Osc52Toast]) {
+        for Osc52Toast { event, origin } in toasts {
             let (title, detail) = super::rendering::osc52_toast_text(event);
             self.route_freminal_toast(
                 freminal_common::config::FreminalToastCategory::ClipboardRemote,
                 super::toast::ToastKind::Info,
                 title,
                 detail,
-                super::toast::ToastPlacement::WINDOW_CENTERED,
+                super::toast::ToastPlacement::WINDOW_CENTERED.with_origin(Some(*origin)),
             );
         }
     }
@@ -665,7 +673,7 @@ pub(super) fn request_queued(
     win: &mut PerWindowState,
     window_id: WindowId,
     handle: &WindowHandle<'_>,
-) -> Vec<Osc52ToastEvent> {
+) -> Vec<Osc52Toast> {
     let (osc52_writes, order) = win.clipboard_reads.take_queued_writes();
     let toasts = apply_writes_in_order(
         osc52_writes,
@@ -696,10 +704,10 @@ fn apply_writes_in_order<T: Copy + Eq + Hash>(
     osc52_writes: Vec<Osc52Write>,
     order: VecDeque<WriteSource>,
     kitty: &mut KittyWrites<T>,
-    mut osc52: impl FnMut(&Osc52Write) -> Option<Osc52ToastEvent>,
+    mut osc52: impl FnMut(&Osc52Write) -> Option<Osc52Toast>,
     support: impl Fn(SelectionKind) -> SelectionAvailability,
     mut start: impl FnMut(SelectionKind, ClipboardContent) -> T,
-) -> Vec<Osc52ToastEvent> {
+) -> Vec<Osc52Toast> {
     let mut toasts = Vec::new();
     let mut osc52_writes = osc52_writes.into_iter();
     for source in order {
@@ -1442,16 +1450,23 @@ mod tests {
 
     const AVAILABLE: SelectionAvailability = SelectionAvailability::Available;
 
+    /// The pane the writes under test come from.
+    fn test_origin() -> (WindowId, PaneId) {
+        (WindowId::for_test(1), PaneId::first())
+    }
+
     #[test]
     fn queued_writes_are_taken_once_and_in_order() {
         let mut reads = ClipboardReads::default();
         let first = Osc52Write {
             selection: Osc52Selection::Primary,
             bytes: Osc52Payload::new(b"one".to_vec()),
+            origin: test_origin(),
         };
         let second = Osc52Write {
             selection: Osc52Selection::Clipboard,
             bytes: Osc52Payload::new(Vec::new()),
+            origin: test_origin(),
         };
         let mut events = Osc52Events {
             toasts: Vec::new(),
@@ -1483,6 +1498,7 @@ mod tests {
         Osc52Write {
             selection: Osc52Selection::Clipboard,
             bytes: Osc52Payload::new(bytes.to_vec()),
+            origin: test_origin(),
         }
     }
 
@@ -1626,6 +1642,7 @@ mod tests {
         let write = Osc52Write {
             selection: Osc52Selection::PrimaryThenClipboard,
             bytes: Osc52Payload::new(b"x".to_vec()),
+            origin: test_origin(),
         };
         let plans = osc52_write_plans(&write, |kind| match kind {
             SelectionKind::Clipboard => (AVAILABLE, MimeSupport::TextOnly),
@@ -1650,6 +1667,7 @@ mod tests {
         Osc52Write {
             selection,
             bytes: Osc52Payload::new(bytes.to_vec()),
+            origin: test_origin(),
         }
     }
 
@@ -1675,7 +1693,10 @@ mod tests {
         let plans = osc52_write_plans(&write, |_| (AVAILABLE, MimeSupport::TextOnly));
         assert!(matches!(
             osc52_write_toast(&write, &plans),
-            Some(Osc52ToastEvent::Wrote { bytes: 7 })
+            Some(Osc52Toast {
+                event: Osc52ToastEvent::Wrote { bytes: 7 },
+                ..
+            })
         ));
     }
 
@@ -1686,7 +1707,10 @@ mod tests {
         assert_eq!(plans.len(), 2);
         assert!(matches!(
             osc52_write_toast(&write, &plans),
-            Some(Osc52ToastEvent::Wrote { bytes: 3 })
+            Some(Osc52Toast {
+                event: Osc52ToastEvent::Wrote { bytes: 3 },
+                ..
+            })
         ));
     }
 
@@ -1699,7 +1723,10 @@ mod tests {
         });
         assert!(matches!(
             osc52_write_toast(&write, &plans),
-            Some(Osc52ToastEvent::Wrote { bytes: 3 })
+            Some(Osc52Toast {
+                event: Osc52ToastEvent::Wrote { bytes: 3 },
+                ..
+            })
         ));
     }
 
@@ -1708,6 +1735,7 @@ mod tests {
         let write = Osc52Write {
             selection: Osc52Selection::Primary,
             bytes: Osc52Payload::new(b"sel".to_vec()),
+            origin: test_origin(),
         };
         let plans = osc52_write_plans(&write, |_| (AVAILABLE, MimeSupport::TextOnly));
         assert_eq!(

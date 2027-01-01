@@ -34,6 +34,7 @@ use freminal_common::buffer_states::window_manipulation::NotificationKind;
 use freminal_common::config::{NotificationRouting, NotificationsConfig, ProgramStatusUrgency};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::snapshot::ProgramStatusEntry;
+use freminal_windowing::WindowId;
 
 use crate::gui::frame_drain::{WindowFocus, osc99_pane_state};
 use crate::gui::notifications::{NotificationRequest, NotificationRouter};
@@ -187,9 +188,11 @@ const fn window_out_of_sight(window_focus: WindowFocus, window_minimized: Window
         || matches!(window_minimized, WindowMinimized::Minimized)
 }
 
-/// What the user can see of the window a drain runs for.
+/// The window a drain runs for, and what the user can see of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowSight {
+    /// Which window it is.
+    pub window_id: WindowId,
     /// Whether the window has the keyboard focus.
     pub focus: WindowFocus,
     /// Whether the window is minimised.
@@ -597,6 +600,7 @@ pub(super) fn drain_program_status_attention(
     system_notifications: impl FnOnce() -> PlainSink,
 ) -> ProgramStatusAttentionRequest {
     let WindowSight {
+        window_id,
         focus: window_focus,
         minimized: window_minimized,
     } = sight;
@@ -664,6 +668,7 @@ pub(super) fn drain_program_status_attention(
                 source: None,
                 title: Some(notice.summary()),
                 body: notice.body(tab_index.saturating_add(1), pane_index.saturating_add(1)),
+                origin: Some((window_id, pane.id)),
             });
         }
     }
@@ -1441,6 +1446,8 @@ mod tests {
         request: ProgramStatusAttentionRequest,
         system: Vec<PlainNotification>,
         toasts: usize,
+        /// Which pane the newest toast is about.
+        toast_origin: Option<(WindowId, PaneId)>,
         sink_made: bool,
     }
 
@@ -1458,7 +1465,11 @@ mod tests {
         let request = drain_program_status_attention(
             tabs,
             &look,
-            WindowSight { focus, minimized },
+            WindowSight {
+                window_id: WindowId::for_test(1),
+                focus,
+                minimized,
+            },
             config,
             now,
             &toasts,
@@ -1471,6 +1482,7 @@ mod tests {
             request,
             system: recorder.taken(),
             toasts: toasts.borrow().len(),
+            toast_origin: toasts.borrow().last_placement().and_then(|p| p.origin),
             sink_made: made.get() > 0,
         }
     }
@@ -1500,6 +1512,21 @@ mod tests {
         assert_eq!(out.system[0].summary, "cargo: has a question");
         assert_eq!(out.system[0].body, "Build — ok?\nIn tab 1, pane 1");
         assert_eq!(out.toasts, 0, "system_when_unfocused is system only");
+    }
+
+    #[test]
+    fn a_notice_toast_says_which_pane_it_is_about() {
+        let (mut tabs, ids) = window(&[2]);
+        publish(&mut tabs, 0, ids[0][1], vec![entry(None, blocked(None), 1)]);
+        let config = NotificationsConfig {
+            routing_program_blocked: NotificationRouting::Toast,
+            ..enabled()
+        };
+
+        let out = unfocused(&mut tabs, &config, Instant::now());
+
+        assert_eq!(out.toasts, 1);
+        assert_eq!(out.toast_origin, Some((WindowId::for_test(1), ids[0][1])));
     }
 
     #[test]
@@ -1757,6 +1784,7 @@ mod tests {
                 tabs,
                 &look,
                 WindowSight {
+                    window_id: WindowId::for_test(1),
                     focus: WindowFocus::Unfocused,
                     minimized: WindowMinimized::Restored,
                 },

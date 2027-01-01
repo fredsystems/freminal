@@ -1309,8 +1309,8 @@ pub struct DrainFixture {
     /// The two record lists [`Self::program_status_one_change_frame`]
     /// publishes in turn.
     changes: AlternatingRecords,
-    /// Where the program-status drain would send a system notification.
-    system: SystemSinkFactory,
+    /// The window the program-status drain runs for.
+    window: DrainWindow,
 }
 
 /// Which of two lists comes next.
@@ -1404,13 +1404,25 @@ fn silent_notifications() -> NotificationsConfig {
 /// fixtures are built with that support and pass `PlainSink::nowhere`.
 pub type SystemSinkFactory = fn() -> PlainSink;
 
+/// The window a program-status fixture's drain runs for.
+///
+/// The caller supplies the id as well as the sink: an id comes only from a
+/// running event loop or the windowing crate's `test-utils` feature.
+#[derive(Debug, Clone, Copy)]
+pub struct DrainWindow {
+    /// The id the drain's notifications are marked with.
+    pub window_id: WindowId,
+    /// Where the drain would send a system notification.
+    pub system: SystemSinkFactory,
+}
+
 /// Time one program-status pass over `tabs` in an unfocused window: the
 /// refresh that loads every pane's records and the drain that reads them, so
 /// the figure is the whole watch's cost for a frame.
 fn timed_program_status_drain(
     tabs: &mut TabManager,
     config: &NotificationsConfig,
-    system: SystemSinkFactory,
+    window: DrainWindow,
 ) -> Duration {
     let toasts = std::cell::RefCell::new(ToastStack::default());
     let start = Instant::now();
@@ -1419,13 +1431,14 @@ fn timed_program_status_drain(
         tabs,
         &look,
         WindowSight {
+            window_id: window.window_id,
             focus: WindowFocus::Unfocused,
             minimized: WindowMinimized::Restored,
         },
         config,
         start,
         &toasts,
-        system,
+        window.system,
     );
     let elapsed = start.elapsed();
     std::hint::black_box(request);
@@ -1434,12 +1447,12 @@ fn timed_program_status_drain(
 
 impl DrainFixture {
     /// Build `tabs` tabs of `panes_per_tab` panes each, all with empty
-    /// window-command channels. `system` is where the program-status drain
-    /// would send a system notification (see [`SystemSinkFactory`]).
+    /// window-command channels. `window` is the window the program-status
+    /// drain runs for.
     ///
     /// `None` if a split fails, which no benchmark can recover from.
     #[must_use]
-    pub fn new(tabs: usize, panes_per_tab: usize, system: SystemSinkFactory) -> Option<Self> {
+    pub fn new(tabs: usize, panes_per_tab: usize, window: DrainWindow) -> Option<Self> {
         let mut panes = Vec::new();
         let tabs = tab_manager_of(tabs, panes_per_tab, |id| {
             let (pane, reply_rx, window_cmd_tx) = detached_pane_with_window_commands(id);
@@ -1453,9 +1466,9 @@ impl DrainFixture {
         // Every watch looks at its pane's records once now, so the timed
         // drains of an unchanged window are all steady.
         let mut tabs = tabs;
-        let _ = timed_program_status_drain(&mut tabs, &NotificationsConfig::default(), system);
+        let _ = timed_program_status_drain(&mut tabs, &NotificationsConfig::default(), window);
         Some(Self {
-            system,
+            window,
             tabs,
             panes,
             config: Config::default(),
@@ -1498,7 +1511,7 @@ impl DrainFixture {
     /// pays: one snapshot load and one pointer comparison per pane. The window is unfocused, so a notice would reach
     /// the full routing path; none is due.
     pub fn program_status_frame(&mut self) -> Duration {
-        timed_program_status_drain(&mut self.tabs, &NotificationsConfig::default(), self.system)
+        timed_program_status_drain(&mut self.tabs, &NotificationsConfig::default(), self.window)
     }
 
     /// Replace the first pane's records with the other of two prebuilt lists
@@ -1519,7 +1532,7 @@ impl DrainFixture {
         {
             publish_records(pane, &records);
         }
-        timed_program_status_drain(&mut self.tabs, &silent_notifications(), self.system)
+        timed_program_status_drain(&mut self.tabs, &silent_notifications(), self.window)
     }
 
     /// [`Self::drain_frame`], also returning the replies the drain produced.
@@ -1700,20 +1713,20 @@ enum FloodSource {
 pub struct ProgramStatusFloodFixture {
     tabs: TabManager,
     source: FloodSource,
-    /// Where the drain would send a system notification.
-    system: SystemSinkFactory,
+    /// The window the drain runs for.
+    window: DrainWindow,
 }
 
 impl ProgramStatusFloodFixture {
-    /// Build the window of one tab holding one pane. `system` is where the
-    /// drain would send a system notification (see [`SystemSinkFactory`]).
+    /// Build the window of one tab holding one pane. `window` is the window
+    /// the drain runs for.
     ///
     /// `None` if the window cannot be built, which no benchmark can recover
     /// from.
     #[must_use]
-    pub fn new(system: SystemSinkFactory) -> Option<Self> {
+    pub fn new(window: DrainWindow) -> Option<Self> {
         Some(Self {
-            system,
+            window,
             tabs: tab_manager_of(1, 1, |id| detached_pane(id).0)?,
             source: FloodSource::Alternating(AlternatingRecords::new(
                 flood_records(WORKING),
@@ -1734,13 +1747,13 @@ impl ProgramStatusFloodFixture {
     ///
     /// `None` if the window cannot be built.
     #[must_use]
-    pub fn evicting(system: SystemSinkFactory) -> Option<Self> {
+    pub fn evicting(window: DrainWindow) -> Option<Self> {
         let ring = EvictionRing::new(FLOOD_EVICTION_WINDOWS);
         let mut tabs = tab_manager_of(1, 1, |id| detached_pane(id).0)?;
         publish_first_pane(&tabs, &ring.start()?);
-        let _ = timed_program_status_drain(&mut tabs, &silent_notifications(), system);
+        let _ = timed_program_status_drain(&mut tabs, &silent_notifications(), window);
         Some(Self {
-            system,
+            window,
             tabs,
             source: FloodSource::Evicting(ring),
         })
@@ -1764,7 +1777,7 @@ impl ProgramStatusFloodFixture {
                     let _ = timed_program_status_drain(
                         &mut self.tabs,
                         &silent_notifications(),
-                        self.system,
+                        self.window,
                     );
                     Some(then)
                 }
@@ -1774,7 +1787,7 @@ impl ProgramStatusFloodFixture {
         if let Some(records) = records {
             publish_first_pane(&self.tabs, &records);
         }
-        timed_program_status_drain(&mut self.tabs, &silent_notifications(), self.system)
+        timed_program_status_drain(&mut self.tabs, &silent_notifications(), self.window)
     }
 }
 
@@ -1806,6 +1819,14 @@ mod tests {
         width: 1200.0,
         height: 800.0,
     };
+
+    /// Window 1, sending no system notification.
+    fn drain_window() -> DrainWindow {
+        DrainWindow {
+            window_id: WindowId::for_test(1),
+            system: PlainSink::nowhere,
+        }
+    }
 
     fn fixture() -> WindowFixture {
         WindowFixture::new(SHAPE).expect("the bundled font loads")
@@ -1926,7 +1947,7 @@ mod tests {
     /// then looks at it, so the span is always a real change.
     #[test]
     fn each_changing_program_status_frame_is_a_real_change_that_is_looked_at() {
-        let mut fixture = DrainFixture::new(4, 4, PlainSink::nowhere).expect("the window builds");
+        let mut fixture = DrainFixture::new(4, 4, drain_window()).expect("the window builds");
         let mut lists = Vec::new();
         for _ in 0..3 {
             let _ = fixture.program_status_one_change_frame();
@@ -2002,7 +2023,7 @@ mod tests {
     #[test]
     fn the_evicting_fixture_only_ever_steps_forward_by_one() {
         let mut fixture =
-            ProgramStatusFloodFixture::evicting(PlainSink::nowhere).expect("the window builds");
+            ProgramStatusFloodFixture::evicting(drain_window()).expect("the window builds");
         let (primed, looked) = first_pane_records(&fixture.tabs);
         assert!(looked, "the pane is primed on the first window");
         assert_eq!(flood_number(&primed[0]), 0);
@@ -2026,7 +2047,7 @@ mod tests {
     /// call, so no timed call observes anything.
     #[test]
     fn the_steady_program_status_frame_observes_nothing_from_the_first_call() {
-        let mut fixture = DrainFixture::new(4, 4, PlainSink::nowhere).expect("the window builds");
+        let mut fixture = DrainFixture::new(4, 4, drain_window()).expect("the window builds");
         let all_seen = |fixture: &DrainFixture| {
             fixture.tabs.iter().all(|tab| {
                 tab.pane_tree
@@ -2047,7 +2068,7 @@ mod tests {
     #[test]
     fn the_flood_fixture_looks_at_each_list_it_publishes() {
         let mut fixture =
-            ProgramStatusFloodFixture::new(PlainSink::nowhere).expect("the window builds");
+            ProgramStatusFloodFixture::new(drain_window()).expect("the window builds");
         for _ in 0..3 {
             let _ = fixture.frame();
             let (list, looked) = first_pane_records(&fixture.tabs);
@@ -2278,7 +2299,7 @@ mod tests {
     }
 
     fn drain_fixture() -> DrainFixture {
-        DrainFixture::new(2, 2, PlainSink::nowhere).expect("the window builds")
+        DrainFixture::new(2, 2, drain_window()).expect("the window builds")
     }
 
     /// One queued size report per pane of a 2x2 window yields exactly one
