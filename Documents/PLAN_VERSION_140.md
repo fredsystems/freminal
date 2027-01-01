@@ -8772,6 +8772,9 @@ Verification: `cargo xtask test`, clippy, `fuzz-replay`; `bench_extract_text`, a
 
 Prohibitions: change only the code that copying uses; do not change a limit.
 
+**Done (2026-12-31).** Copying 10,000 compressed coloured rows: 606 ms to 16 ms, linear and block alike (best of four
+passes, load mostly 2 to 5). The check passes with the limit it was written with.
+
 #### 276.2 — Find each block's rows once
 
 Scope: `freminal-buffer/src/buffer/compression.rs`, `fuzz/tests/scaling/consumers.rs`.
@@ -8787,6 +8790,18 @@ Verification: as 276.1; `reflow_full_depth` (its `compressed` IDs), `bench_scrol
 `bench_build_snapshot_with_scrollback`.
 
 Prohibitions: do not hold more than one block's unpacked rows at a time; do not change what is restored or when.
+
+**Done (2026-12-31).** The check passes with the limit it was written with. At 10,000 rows a resize is 3 to 8% faster,
+close to the noise, so no changelog entry claims it.
+
+**Timings of the whole task** (171 benchmarks, `95970e45` against `60097d00`). Over the 5% gate and steady:
+
+- Leaving the alternate screen: 0.14 to 0.19 us. Real work, 650 to 1,223 instructions, to check the rows' widths.
+  Accepted.
+- A line feed in a scroll region with 10,000 marks: +8%. This subtask's edit to `compression.rs` made the compiler stop
+  inlining `Vec::splice` in `RowStore::insert_rows`. `insert_rows` now appends and rotates, and takes 146,137
+  instructions against 161,744 before the task.
+- A fully redrawn snapshot: +5%, 0.6 us, with the same number of instructions. Code layout; nothing changed for it.
 
 #### 276.3 — Keep the two lockfiles together
 
@@ -8940,15 +8955,25 @@ verification.
     at 100,000. That is about 0.13 s and 2.1 s for 64 KiB (worked out). Keys still get through between batches.
   - **Fix:** remember the first block changed since the alternate screen was entered, and go through the blocks from there.
   - **Verification:** a scaling check over many command blocks, failing first; the marks and blocks left are the same.
-  - **Scheduled:** v0.14.0, in this task, before 276.7.
-- **276.C3 — `CSI 3 J` can leave the lower rows of a sized text block on the screen.**
+  - **Fixed in this task (2026-12-31).** The log's `reach` bounds already say which blocks can name a row that high, so the
+    blocks are visited from the first of those. 64 visits over 16,000 blocks: 25.7 million instructions to 73 thousand,
+    and no longer growing.
+- **276.C3 — `CSI 3 J` can leave the lower rows of a sized text block on the screen.** Needs a ruling.
   - **Found:** 2026-12-31, by the recheck of 276.8. Older than this task.
   - **Cause:** the block's upper rows are in the history and go; its lower rows stay, without the rows they belong to.
-  - **Impact:** at most six rows of stale text until they are written over or the screen is cleared. No panic, no growth.
-  - **Fix:** erase a block that crosses from the history onto the screen whole, as ED 2 and a column switch do. What kitty
-    does in this case is checked first.
-  - **Verification:** a test over live and packed history; the fuzz target's rule for partial blocks gets narrower.
-  - **Scheduled:** v0.14.0, in this task, before 276.7.
+  - **Impact:** at most six rows of text that cannot be copied, until they are written over or cleared. No panic.
+  - **Not a plain defect:** `DESIGN_DECISIONS.md` (R246, R249) names ED 3 as not erasing blocks. kitty's specification has
+    "Any multicell character intersecting with the erased region of the screen must be erased", which says nothing of the
+    history. Erasing the block whole would overturn that ruling, so nothing was changed.
+  - **Scheduled:** this task, for the ruling, before 276.7.
+- **276.C4 — A prompt mark searches every command block while one is open.**
+  - **Found:** 2026-12-31, while fixing 276.C2. Older than this task.
+  - **Cause:** from reading: an OSC 133 `A` looks for an open block with its key among all of them, unless none is open.
+  - **Impact:** about 33,000 instructions for a mark at 16,000 blocks, some microseconds. It grows with the history, and the
+    default scrollback limit keeps it to 10,000 blocks. Not noticeable.
+  - **Fix:** keep the positions of the open blocks, and search only those.
+  - **Verification:** the scaling check of 276.C2 with one block left open, failing first at a limit that sees it.
+  - **Scheduled:** `FUTURE_PLANS.md`, category B, at this task's close-out (276.7). It is too small to hold v0.14.0.
 
 **Fuzzing decision.** The two scaling checks cover both faults, and `fuzz-replay` runs them on every pull request.
 

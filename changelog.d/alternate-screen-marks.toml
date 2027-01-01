@@ -1,0 +1,3 @@
+kind = "fixed"
+area = "shell-integration"
+summary = "Leaving the alternate screen after a shell-integration mark was written there no longer slows down as command history grows."

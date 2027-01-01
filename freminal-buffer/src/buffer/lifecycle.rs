@@ -338,52 +338,39 @@ impl Buffer {
         // Alternate marks are only ever recorded while the alternate screen
         // is active (a mark takes the active store's row number), and they
         // are dropped when it is left, so they are never followed by a
-        // primary mark: in `prompt_rows` they form a suffix, and the last
-        // element tells whether there are any.
-        if self
-            .prompt_rows
-            .last()
-            .is_some_and(|row| row.is_alternate())
-        {
-            self.prompt_rows.retain(|row| !row.is_alternate());
-        }
-        debug_assert!(
-            !self.prompt_rows.iter().any(|row| row.is_alternate()),
-            "alternate prompt marks must form a suffix of prompt_rows"
-        );
+        // primary mark: in `prompt_rows` they form a suffix.
+        let first_alternate = self.prompt_rows.partition_point(|row| !row.is_alternate());
+        self.prompt_rows.truncate(first_alternate);
 
         // A block's later boundaries can land on the alternate screen while
         // the block itself is older (a block opened on the primary and
-        // continued under it), so the blocks have no such order. What they do
-        // have is the log's generation: it was checkpointed free of alternate
-        // marks when the alternate screen was entered, and any change since
-        // advances it. Only then is a scan needed -- and the log is only
-        // rewritten if the scan finds something, because rewriting
-        // invalidates the snapshot's cached copy of the blocks.
-        if self.command_blocks.changed_since_checkpoint() {
-            if self.command_blocks_have_alternate_marks() {
-                self.command_blocks.retain_mut(|block| {
-                    if block.prompt_start_row.is_alternate() {
-                        return false;
+        // continued under it), so the blocks have no such order. The log
+        // finds the first block that can name a row this high, and visits
+        // none before it: a program can leave the alternate screen as often
+        // as it likes, whatever is held.
+        self.command_blocks
+            .remap_rows_from(RowNumber::ALTERNATE_BASE, |block| {
+                if block.prompt_start_row.is_alternate() {
+                    return BlockRemap::Drop;
+                }
+                for field in [
+                    &mut block.command_start_row,
+                    &mut block.output_start_row,
+                    &mut block.end_row,
+                ] {
+                    if field.is_some_and(RowNumber::is_alternate) {
+                        *field = None;
                     }
-                    for field in [
-                        &mut block.command_start_row,
-                        &mut block.output_start_row,
-                        &mut block.end_row,
-                    ] {
-                        if field.is_some_and(RowNumber::is_alternate) {
-                            *field = None;
-                        }
-                    }
-                    true
-                });
-            }
-            self.command_blocks.checkpoint();
-        }
+                }
+                BlockRemap::Keep
+            });
+        self.command_blocks
+            .tighten_reach_from(RowNumber::ALTERNATE_BASE);
     }
 
     /// Whether any command block names a row in the alternate namespace.
-    /// O(blocks); see [`Self::drop_alternate_marks`] for when it is needed.
+    /// O(blocks), debug-only.
+    #[cfg(debug_assertions)]
     fn command_blocks_have_alternate_marks(&self) -> bool {
         self.command_blocks.iter().any(|block| {
             block.prompt_start_row.is_alternate()
@@ -398,23 +385,15 @@ impl Buffer {
     }
 
     /// The mark bookkeeping around the alternate screen: while the primary
-    /// screen is active no mark names an alternate row, and while the
-    /// alternate is active a log that is unchanged since its checkpoint holds
-    /// none either (the guard [`Self::drop_alternate_marks`] relies on).
-    /// O(marks), debug-only.
+    /// screen is active no mark names an alternate row. O(marks), debug-only.
     #[cfg(debug_assertions)]
     fn debug_assert_alternate_marks(&self) {
-        let alt_prompts = self.prompt_rows.iter().any(|row| row.is_alternate());
-        let alt_blocks = self.command_blocks_have_alternate_marks();
-        match self.kind {
-            BufferType::Primary => debug_assert!(
-                !alt_prompts && !alt_blocks,
+        if self.kind == BufferType::Primary {
+            debug_assert!(
+                !self.prompt_rows.iter().any(|row| row.is_alternate())
+                    && !self.command_blocks_have_alternate_marks(),
                 "the primary screen is active but an alternate-namespace mark survives"
-            ),
-            BufferType::Alternate => debug_assert!(
-                !alt_blocks || self.command_blocks.changed_since_checkpoint(),
-                "the command-block log is unchanged since its checkpoint but holds alternate marks"
-            ),
+            );
         }
         // Prompt marks are kept in row order, which the lookups rely on.
         debug_assert!(

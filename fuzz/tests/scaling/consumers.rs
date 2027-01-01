@@ -36,6 +36,14 @@ pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\
 /// whatever is held.
 const COLUMN_SWITCH_ROUNDS: usize = 16;
 
+/// A visit to the alternate screen that writes a shell-integration mark there,
+/// which leaving it drops again.
+const ALTERNATE_MARK_VISIT: &[u8] = b"\x1b[?1049h\x1b]133;A\x07\x1b[?1049l";
+
+/// How many times [`Operation::MarkAlternate`] makes [`ALTERNATE_MARK_VISIT`],
+/// whatever is held.
+const ALTERNATE_MARK_VISITS: usize = 64;
+
 /// What follows each of [`COLUMN_SWITCH_ROUNDS`] column switches each way.
 #[derive(Clone, Copy, Debug)]
 pub enum Then {
@@ -82,6 +90,8 @@ pub enum Reads {
     Writes,
     /// The bytes [`Operation::SwitchColumns`] sends, whatever is held.
     Switches,
+    /// The bytes [`Operation::MarkAlternate`] sends, whatever is held.
+    Visits,
     /// Everything held.
     All,
     /// The window's rows, and nothing of a line that runs past them.
@@ -116,6 +126,8 @@ pub enum Operation {
     WriteAtTop,
     /// A fixed number of column switches.
     SwitchColumns,
+    /// A fixed number of visits to the alternate screen, each writing a mark.
+    MarkAlternate,
     /// A fixed number of column switches, each followed by something.
     SwitchThen(Then),
     /// The wrap of a history a column switch left at another width.
@@ -203,6 +215,15 @@ pub const CONSUMERS: &[Consumer] = &[
         operation: Operation::SwitchColumns,
         reads: Reads::Switches,
         limit: limit(2_000_000, 1_000),
+    },
+    // Leaving the alternate screen drops the marks made there, and visits no
+    // mark or command block made before.
+    Consumer {
+        name: "marks on the alternate screen",
+        prepared: Prepared::Fed,
+        operation: Operation::MarkAlternate,
+        reads: Reads::Visits,
+        limit: limit(1_000_000, 1_000),
     },
     Consumer {
         name: "column switches with unscrolling",
@@ -389,6 +410,7 @@ struct Held {
     input: usize,
     writes: usize,
     switches: usize,
+    visits: usize,
     all: usize,
     window: usize,
 }
@@ -412,6 +434,7 @@ fn held(shape: &Shape, size: usize, input: usize, buffer: &Buffer) -> Held {
         input,
         writes: (size / SIZE_PER_WRITE) * WRITE_AT_TOP.len(),
         switches: COLUMN_SWITCH_ROUNDS * COLUMN_SWITCHES.len(),
+        visits: ALTERNATE_MARK_VISITS * ALTERNATE_MARK_VISIT.len(),
         all: content(buffer, 0) + extra,
         window: content(buffer, rows.saturating_sub(ROWS)) + extra,
     }
@@ -423,6 +446,7 @@ impl Held {
             (Reads::Input, _) => self.input,
             (Reads::Writes, _) => self.writes,
             (Reads::Switches, _) => self.switches,
+            (Reads::Visits, _) => self.visits,
             (Reads::All, _) | (Reads::Line, Layout::OneLine) => self.all,
             (Reads::Window, _) | (Reads::Line, Layout::ManyLines) => self.window,
         }
@@ -483,6 +507,10 @@ fn count(
             emulator.handle_incoming_data(b"\x1b[?40h");
             let switches = COLUMN_SWITCHES.repeat(COLUMN_SWITCH_ROUNDS);
             counter.measure(|| emulator.handle_incoming_data(&switches))
+        }
+        Operation::MarkAlternate => {
+            let visits = ALTERNATE_MARK_VISIT.repeat(ALTERNATE_MARK_VISITS);
+            counter.measure(|| emulator.handle_incoming_data(&visits))
         }
         Operation::WrapHistory => {
             emulator.handle_incoming_data(b"\x1b[?40h\x1b[?3h");

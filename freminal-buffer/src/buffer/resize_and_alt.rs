@@ -1951,11 +1951,6 @@ impl Buffer {
         // nothing to show.
         self.history_epoch.advance();
 
-        // No mark names an alternate row yet (they are all dropped when the
-        // alternate screen is left), so `drop_alternate_marks` can skip its
-        // scan of the command blocks if none are recorded during this visit.
-        self.command_blocks.checkpoint();
-
         // The row cache was just replaced wholesale — the
         // outgoing screen's `merge_cache` must not be reused against it (a
         // matching `fp` here would be entirely coincidental).
