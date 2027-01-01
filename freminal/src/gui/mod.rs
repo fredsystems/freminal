@@ -88,6 +88,7 @@ mod menu;
 mod menu_bar_visibility;
 mod notifications;
 mod notify_wake;
+mod one_stop_list;
 mod osc99;
 mod pane_grid;
 mod pane_ligatures;

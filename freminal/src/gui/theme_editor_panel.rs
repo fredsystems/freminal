@@ -21,8 +21,8 @@ use freminal_common::themes::ThemePalette;
 use super::chrome_paint::row::{RowLabel, RowState, item_row_with_stop};
 use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
+use super::one_stop_list::{ListInput, one_stop_list};
 use super::settings_scroll::keep_in_view;
-use super::settings_theme::{ListInput, one_stop_list};
 use super::theme_editor::{
     AnsiColor, AnsiIntensity, Brightness, ColorSlot, ColorSource, EditorFocus, Hsv, Hue,
     Saturation, ThemeBox, ThemeDraft, ThemeEditor,
