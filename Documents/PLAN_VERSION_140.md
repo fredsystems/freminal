@@ -3857,6 +3857,7 @@ cargo xtask check-docs
 | 82.C6 | The findings of the recheck                            | Done        |
 | 82.C7 | A tag on a blank part of a link                        | Done        |
 | 82.C8 | The findings of the second review                      | Done        |
+| 82.C9 | The findings of the recheck                            | Done        |
 | 82.6  | Fuzz target (after Task 269, `R82.8`)                  | Done        |
 | 82.7  | Docs, changelog, branch review                         | Done        |
 
@@ -3947,7 +3948,8 @@ cargo xtask check-docs
   that one call compares. A program that sends an 8 KB address again for each of 40,000 cells would otherwise
   have 328 MB read, by `find_hints` and again by `presences` for each new snapshot. Past the limit `find_hints`
   ends the search, and `presences` says `Gone`. A 200-byte address sent again for each cell of a 400 by 100
-  window is within it. Two copies found equal are read once in a call (82.C8).
+  window is within it. The pair of copies found equal last is remembered
+  (82.C8, 82.C9), so a new copy under a target is read once.
 - **Limit on the count (`R82.13`):** `MAX_HINT_TARGETS` (4,096) covers the window, links included. The targets
   nearest the bottom are kept, and the search ends once there is one more than that. No more than that are
   built, however many a line has. It is above the 676 tags
@@ -4151,7 +4153,8 @@ cargo xtask check-docs
 - **R16, a fault of 82.2 that users can meet.** A detected URL is a new copy each time its row is searched again.
   `presences` compared the copy with the address it held once for each cell, so the cost was the square of the URL's
   length, and past the limit on address bytes the answer was `Gone`. One plain URL of 3,019 characters lost its tag with
-  the next output, and so did one of nine of 1,019. **Fix:** a copy already found equal is known by its pointer.
+  the next output, and so did one of nine of 1,019. **Fix:** a copy already found equal is known by its
+  pointer (as 82.C9 left it).
 - **R17.** The target reached that case and excused it: its rule for when the limit can be met also took every cell to
   hold its own copy. It counts the copies that are on the screen. The claim that no input reaches the limit was wrong.
 - **R18.** The seeds for the limits on a window and a line met the limit on a row first. **R19.** No oracle saw a target
@@ -4166,6 +4169,27 @@ cargo xtask check-docs
   tests only (`one_comparison_over_the_address_limit_ends_the_search`, `a_target_whose_cells_grew_is_not_read_to_the_end`).
 - **Not asked by the oracles, and said so in the target:** hashes, IPv6 addresses and detected URLs that are missing, and
   `Incomplete` said without a reason.
+
+#### 82.C9 — The findings of the recheck
+
+- **Found:** the recheck of 82.C8 (`27cd31b0..64627a53`), which closed R16 to R23. R24 to R29.
+- **R24. Nine bytes of input timed the target out** (limit 25 s): text sizing blocks between margins a few columns apart.
+  The cost is the emulator's own (`FUTURE_PLANS.md` B.146). Once margins are set, a byte counts three times toward the
+  size of an input, and each row a block can scroll ten bytes more. The slowest inputs found went from 76 s to 3.5 s.
+- **R25. The fix of R16 made hostile screens up to 4.9 times slower.** It kept a set of pairs. It keeps the last pair, which
+  covers the same cases. Median of three alternating passes, in microseconds, at a load average of 3 to 22:
+
+  | Case at 400x100                | Before 82.C8 | 82.C8 | Now   |
+  | ------------------------------ | ------------ | ----- | ----- |
+  | `presence_resent`              | 346          | 1,574 | 367   |
+  | `one_link_resent_within_limit` | 1,044        | 2,303 | 958   |
+  | `one_link_resent`              | 1,417        | 1,679 | 1,326 |
+
+  The other cases are within 7%, but for one reading of `dense_links` at 21%. Three more alternating passes put it within
+  2% at both sizes (load average 5 to 13).
+- **R26.** Nothing in the fuzz crate noticed a target whose text had moved past its edges, or a pair known by one copy
+  only. Seeds for each. **R27.** The target claimed more than its oracle asks. **R28.** The oracle could count less than
+  `presences` reads, and call a right answer wrong. **R29.** The work figures were measured again.
 
 #### 82.6 — Fuzz target
 
@@ -4195,16 +4219,17 @@ cargo xtask check-docs
 - **Recorded in the Done note:** a run's time, exec/s, `cov` and `ft`; and the largest sizes it reached (bytes of a line
   and of a window, targets, cells of one target), because a covered line does not show that a cost was exercised.
 
-- **Done,** with the oracles and seeds of 82.C8. Run of 601 s in the default sandbox, from the seeds: 14,600 executions at
-  24/s (load average 2 to 21), `cov` 13,666, `ft` 56,640, no finding. **No production fault was found by fuzzing.** 82.C7
-  was seen while writing a seed; the long URL of 82.C8 was found by the reviewer, in a case the target had excused.
-  - **Largest sizes reached,** in bytes that are searched, over the corpus of that run and the seeds: 8,160 in a row
-    (limit 8,192), 65,111 in a line (65,536), 261,128 in a window (262,144), and 4,096 targets (4,096). An earlier figure
-    of 580,905 for a window counted text that the limit on a row keeps from being searched.
-  - **The limit on address bytes is not known to be reached.** The seed `long-url-stays-shown` reads one address of 4,108
-    bytes once, and fails when it is read for each cell. The limit itself is held by the production tests the target names.
+- **Done,** with the oracles and seeds of 82.C8 and 82.C9. Run of 601 s in the default sandbox, from the seeds: 24,251
+  executions at 40/s (load average 2), `cov` 13,875, `ft` 59,534, slowest input 1.2 s, no finding. **No production fault was
+  found by fuzzing.** 82.C7 was seen while writing a seed; the long URL of 82.C8 was found by the reviewer, in a case the
+  target had excused.
+  - **Largest sizes reached,** in bytes that are searched: 8,168 in a row (limit 8,192), 65,400 in a line (65,536), 261,608
+    in a window (262,144), and 4,096 targets (4,096). An earlier figure of 580,905 for a window counted text that the limit
+    on a row keeps from being searched.
+  - **Comparing addresses is hardly exercised:** at most 12,116 bytes in a call, of 8 MiB. Whether an input can reach that
+    limit is not known. The production tests that the target names hold it.
   - **Work:** `find_hints` is held to 20,000 + 200 for each item and `presences` to 10,000 + 20; the closest measured
-    calls are at 40% and 49% of that. The scaling test uses the same bounds, and a planted quadratic trips both.
+    calls are at 44% and 50% of that. The scaling test uses the same bounds, and a planted quadratic trips both.
   - **Breaks:** `presences` ignoring the link, two targets in one cell, columns off by one, and the cut-off rule removed are
     each found by an oracle and by a seed. The first two needed a seed that was not there at first. A detector that
     re-reads its run passed every seed, and is found by the scaling test and by a time-out of the target.

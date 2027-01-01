@@ -16,7 +16,6 @@
 //! the bytes of link addresses compared all have limits. What a limit leaves
 //! out is reported as [`HintSearch::Incomplete`].
 
-use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -50,13 +49,15 @@ pub const MAX_HINT_TARGETS: usize = 4_096;
 /// separate copies, in bytes of address and id.
 ///
 /// Two cells of one link usually share one copy, and telling that costs
-/// nothing. Two copies found equal are read once: after that the pair is known.
-/// That is how a plain URL, which is a new copy each time its line is searched
-/// again, costs its length once. A program can send the address again for every
-/// cell, and then each comparison reads all of it. The sender chooses both the
-/// length of the address and how often it is sent, so without a limit the reads
-/// of one window could reach hundreds of megabytes. The comparison that passes
-/// the limit is the last one that reads anything.
+/// nothing. The last pair of copies found equal is remembered, so comparing the
+/// same two again straight after reads nothing either. That is how a plain URL,
+/// which is a new copy each time its line is searched again, costs its length
+/// once for all the cells of a target, and how two copies that take turns cost
+/// it once. A program can send the address again for every cell, and then each
+/// comparison reads all of it. The sender chooses both the length of the address
+/// and how often it is sent, so without a limit the reads of one window could
+/// reach hundreds of megabytes. The comparison that passes the limit is the last
+/// one that reads anything.
 pub const MAX_HINT_ADDRESS_BYTES: usize = 8 * 1024 * 1024;
 
 /// Whether the text of a link's cells is its address.
@@ -307,17 +308,17 @@ struct AddressBudget {
     /// What is left of [`MAX_HINT_ADDRESS_BYTES`], or `None` once it has been
     /// passed.
     left: Option<usize>,
-    /// The pairs of copies found equal, each by where its two copies are, the
+    /// The pair of copies found equal last, by where its two copies are, the
     /// lower first. Every copy outlives the call, so no other can take its
     /// place.
-    equal: HashSet<(usize, usize)>,
+    last_equal: Option<(usize, usize)>,
 }
 
 impl AddressBudget {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             left: Some(MAX_HINT_ADDRESS_BYTES),
-            equal: HashSet::new(),
+            last_equal: None,
         }
     }
 
@@ -325,11 +326,11 @@ impl AddressBudget {
         self.left.is_none()
     }
 
-    /// Whether two cells have the same link. Once the budget is spent only
-    /// cells that share a copy of it do, or whose copies were found equal
-    /// before, because no more text is read.
+    /// Whether two cells have the same link. Once the budget is spent no more
+    /// text is read: only cells that share a copy do, or whose two copies are
+    /// the pair found equal last before it was spent.
     ///
-    /// The pointers are compared first, and then the pairs already found equal.
+    /// The pointers are compared first, and then with the pair found equal last.
     /// Comparing two copies that differ reads no text, as their digests tell
     /// them apart; comparing two that are equal reads the whole of one, and that
     /// is what is charged.
@@ -339,7 +340,7 @@ impl AddressBudget {
         }
         let (a_at, b_at) = (Arc::as_ptr(a).addr(), Arc::as_ptr(b).addr());
         let pair = (a_at.min(b_at), a_at.max(b_at));
-        if self.equal.contains(&pair) {
+        if self.last_equal == Some(pair) {
             return true;
         }
         let Some(left) = self.left else {
@@ -353,7 +354,7 @@ impl AddressBudget {
         record_work(|work| work.address_bytes_read += read);
         self.left = left.checked_sub(read);
         if !self.is_spent() {
-            self.equal.insert(pair);
+            self.last_equal = Some(pair);
         }
         !self.is_spent()
     }

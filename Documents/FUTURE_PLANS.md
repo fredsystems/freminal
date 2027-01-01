@@ -2296,6 +2296,12 @@ that copying the cells between margins one by one cannot come back unnoticed. Be
 an input that sent sized text needs a much higher limit, and with margins at half the width of the
 screen that copying would be missed. Once the scan is gone, the two limits can be one.
 
+**Blocks that are still there cost more** (Task 82, 2026-12-31, in a release build). Blocks of scale 3 sent between margins
+four columns apart wrap at nearly every character and scroll the region each time; most of the time is in
+`swap_row_columns`. 64 KB took 0.65 s on a 400x100 screen, against about 0.02 s without margins. It grows in proportion to
+the bytes (128 KB: 1.28 s) and nearly to the rows (25 rows: 0.21 s, 400 rows: 2.40 s), and hardly with the columns.
+`hint_targets` charges such input more, so that it does not time out; take that charge away again if this gets cheap.
+
 **Why it is low, and not an advisory.** It costs a fixed number of reads for each scroll, in the pane
 that sent the output, and Task 274's limit on a batch of output already bounds how long that pane
 can stand still.

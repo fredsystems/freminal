@@ -7,8 +7,9 @@ use freminal_terminal_emulator::hints::{HintContent, HintTargetKind, HintTargets
 
 use crate::consumer_work::input as shared;
 use crate::hint_targets::input::{
-    Action, COLUMN_CHOICES, EXPANDED_CAP, EXTRA_ROW_CHOICES, MAX_STEPS, NAMED_TOKENS, ROW_CHOICES,
-    SAMPLES, SIZES, THICK_MARKS, Token, decode, token_count,
+    Action, COLUMN_CHOICES, EXPANDED_CAP, EXTRA_ROW_CHOICES, MARGIN_WEIGHT, MAX_STEPS,
+    NAMED_TOKENS, ROW_CHOICES, SAMPLES, SCROLL_CHARGE, SIZES, THICK_MARKS, Token, decode,
+    token_count,
 };
 use crate::hint_targets::session::snapshots;
 
@@ -175,6 +176,27 @@ fn links_with_an_id_differ_in_the_id_or_in_the_address() {
         let wanted = [0, 1].map(|at| (ids[at].to_owned(), format!("http://a.b/{}", addresses[at])));
         assert_eq!(links, wanted, "{arg}");
     }
+}
+
+#[test]
+fn blocks_between_margins_are_charged_by_the_rows_they_can_scroll() {
+    // A block of scale 3 holding two targets.
+    let block = [Token::Sized.byte(), 12, 0x2c];
+    let margins = [Token::Margins.byte(), 0, 4];
+    let off = [Token::Margins.byte(), 0, 0];
+    let shared = [Token::Block.byte(), 12, 1];
+    let sent = |operations: &[[u8; 3]]| sent(operations).len();
+    let free = sent(&[block]);
+    assert!(free > EXPANDED_CAP / 2, "{free}");
+    assert!(sent(&[margins, block]) < EXPANDED_CAP / SCROLL_CHARGE);
+    assert!(sent(&[margins, off, block]) > EXPANDED_CAP / 2);
+    assert!(sent(&[margins, shared]) < sent(&[shared]));
+    // Plain output counts more than its bytes too.
+    let line_feeds = [Token::LineBreak.byte(), 12, 1];
+    let between: Vec<[u8; 3]> = std::iter::once(margins)
+        .chain(std::iter::repeat_n(line_feeds, 20))
+        .collect();
+    assert!(sent(&between) <= EXPANDED_CAP / MARGIN_WEIGHT);
 }
 
 #[test]

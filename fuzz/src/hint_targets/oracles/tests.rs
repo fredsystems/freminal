@@ -410,6 +410,32 @@ fn resent(cells: usize) -> String {
 }
 
 #[test]
+fn a_target_that_no_longer_fits_its_cells_still_counts_toward_the_limit() {
+    let address = format!("http://a.b/{}", "p".repeat(8_000));
+    let second = format!("\x1b[3;1H{}", link("http://a.b/", "docs"));
+    let first = snapshot(
+        2_000,
+        &format!("{}{second}", link(&address, &"x".repeat(1_100))),
+    );
+    let targets = find_hints(&first).targets;
+    let origins = check_found(&Screen::read(&first), &targets).unwrap();
+    // A copy for every cell, and a wide glyph over the last column of the
+    // first target. The second link is sent again, as it was.
+    let later = snapshot(
+        2_000,
+        &format!("{}\x1b[1;1100H\u{6f22}{second}", resent(1_099)),
+    );
+    let answers = presences(&targets, &later);
+    assert_eq!(answers, [Gone, Gone]);
+    let screen = Screen::read(&later);
+    assert!(address_limit_reachable(&screen, &targets));
+    assert_eq!(
+        check_presences(&screen, &targets, &origins, &answers),
+        Ok(())
+    );
+}
+
+#[test]
 fn gone_passes_only_when_the_copies_on_the_screen_can_pass_the_limit() {
     let address = format!("http://a.b/{}", "p".repeat(8_000));
     let first = snapshot(2_000, &link(&address, &"x".repeat(1_100)));

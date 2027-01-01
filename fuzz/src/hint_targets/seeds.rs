@@ -92,6 +92,10 @@ const STORIES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "block-now-ends-past-the-target",
+        &["Complete: Number 1234", "Complete: Number 1234 | Gone"],
+    ),
+    (
         "block-now-starts-before-the-target",
         &["Complete: Number 1234", "Complete:  | Gone"],
     ),
@@ -157,6 +161,10 @@ const STORIES: &[(&str, &[&str])] = &[
         &["Complete: Link <39761 bytes> on 100 rows"],
     ),
     (
+        "one-link-over-two-that-differed",
+        &["Complete: Link xx x2", "Complete: Link xxxx | Shown, Gone"],
+    ),
+    (
         "overwritten-scrolled-away-and-shown",
         &[
             "Complete: Number 1111, Number 2222, Number 3333",
@@ -190,11 +198,23 @@ const STORIES: &[(&str, &[&str])] = &[
         &["Complete: Link docs", "Complete: Link docs | Gone"],
     ),
     (
+        "second-half-of-a-link-changed",
+        &["Complete: Link xxxx", "Complete: Link xx x2 | Gone"],
+    ),
+    (
+        "sized-text-between-narrow-margins",
+        &["Complete: Ipv6 fe80::1%eth0"],
+    ),
+    (
         "sized-text-block",
         &[
             "Complete: Number 1234, Ipv4 10.0.0.1",
             "Complete: Ipv4 10.0.0.1 | Gone, Shown",
         ],
+    ),
+    (
+        "target-text-moved-right-of-its-start",
+        &["Complete: Number 1234", "Complete: Number 1234 | Gone"],
     ),
     ("two-targets-in-one-block", &["Incomplete: Ipv4 10.0.0.1"]),
     ("url", &["Complete: Link https://a.b/x, Link file:///tmp/a"]),

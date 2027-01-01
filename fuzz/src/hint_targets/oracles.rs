@@ -4,7 +4,6 @@
 //! No violation says what a cell or an address holds: that is the program's
 //! output.
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::ops::Range;
@@ -434,11 +433,15 @@ pub fn check_found(screen: &Screen<'_>, targets: &[HintTarget]) -> Result<Vec<Or
     Ok(origins)
 }
 
-/// The pairs of copies of equal addresses that one call has to compare, and
-/// what reading each pair once comes to.
+/// What one call can be charged for comparing copies of equal addresses, as it
+/// remembers only the pair it found equal last.
+///
+/// Fed every comparison the call can make, in the order it makes them, this is
+/// never under what the call reads: leaving comparisons out can only bring two
+/// of the same pair together, never part them.
 #[derive(Default)]
 struct Copies {
-    pairs: BTreeSet<(usize, usize)>,
+    last: Option<(usize, usize)>,
     read: usize,
 }
 
@@ -449,7 +452,9 @@ impl Copies {
             return;
         }
         let (a_at, b_at) = (Arc::as_ptr(a).addr(), Arc::as_ptr(b).addr());
-        if self.pairs.insert((a_at.min(b_at), a_at.max(b_at))) {
+        let pair = (a_at.min(b_at), a_at.max(b_at));
+        if self.last != Some(pair) {
+            self.last = Some(pair);
             let bytes = a.url.len() + a.id.as_ref().map_or(0, String::len);
             self.read = self.read.saturating_add(bytes);
         }
@@ -461,20 +466,27 @@ impl Copies {
 }
 
 /// Whether one call for `targets` on `screen` could have read more of equal
-/// addresses than the limit: each copy under the cells of a target, compared
-/// once with the one it holds.
+/// addresses than the limit.
+///
+/// The copy each target holds is compared with the one of every cell in the
+/// columns it was on, whether or not those are still its cells: the call reads
+/// the addresses of cells before it finds that they no longer fit.
 fn address_limit_reachable(screen: &Screen<'_>, targets: &[HintTarget]) -> bool {
     let mut copies = Copies::default();
-    for (index, target) in targets.iter().enumerate() {
+    for target in targets {
         let HintContent::Address(url) = &target.content else {
             continue;
         };
-        let Ok(rows) = cells_of(screen, target, index) else {
-            continue;
-        };
-        for cell in rows.iter().flat_map(|(_, cells)| cells) {
-            if let Some(link) = cell.link {
-                copies.compare(url, link);
+        for held in &target.cells {
+            let Some(row) = screen.row_of(held.row).and_then(|at| screen.rows.get(at)) else {
+                continue;
+            };
+            for cell in &row.cells {
+                if held.columns.contains(&cell.column)
+                    && let Some(link) = cell.link
+                {
+                    copies.compare(url, link);
+                }
             }
         }
     }

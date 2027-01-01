@@ -22,7 +22,10 @@
 //!   under its cells can pass the limit on address bytes;
 //! - on the lines within the limits on a row, a line and the window, each run
 //!   of linked text has a target, and so has each number of 4 to 64 digits and
-//!   each dotted quad that stands between blanks on cells without a link;
+//!   each dotted quad that stands between blanks on cells without a link. Not
+//!   asked for: a link over its own address or a word that may be cut off by
+//!   the window, and a word that has other text before it in its first cell,
+//!   as in a text sizing block;
 //! - `Complete` is not said when a line was over a limit, or when one of those
 //!   links and words was left out;
 //! - the counted work of each call is at most a fixed amount plus a multiple of
@@ -32,13 +35,19 @@
 //!
 //! - Whether anything else is found: hashes, IPv6 addresses, detected URLs,
 //!   and numbers or dotted quads that touch other text.
+//! - A link over its own address, or a number or dotted quad, that may be cut
+//!   off by the window, and a number or dotted quad after other text in one
+//!   cell.
+//! - That `presences` reads nothing of a cell past the length the target's
+//!   cells had: the work counter does not see the copy. Tested by
+//!   `a_target_whose_cells_grew_is_not_read_to_the_end` in
+//!   `freminal-terminal-emulator/src/hints/tests.rs`.
 //! - `Incomplete` said with no reason for it.
 //! - Anything missing on a screen whose copies of one address can pass the
 //!   limit on address bytes.
 //! - The cost of comparing long link addresses held as separate copies. The
 //!   work counter does not see inside the precompiled standard library. That
-//!   cost is held by the limit on address bytes, which no input here is known
-//!   to reach, and tested in
+//!   cost is held by the limit on address bytes, tested in
 //!   `freminal-terminal-emulator/src/hints/tests.rs` by:
 //!   - `equal_copies_of_an_address_are_read_up_to_the_limit`
 //!   - `one_comparison_over_the_address_limit_ends_the_search`

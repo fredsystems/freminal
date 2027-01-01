@@ -7,24 +7,23 @@ use crate::consumer_work::limits::Limit;
 /// The call being bounded.
 ///
 /// Work is in executed counter increments. The figures were measured in a
-/// counted build over the shapes of the scaling test, the seeds of the target
-/// and a corpus of about 1,500 inputs that it built. Each bound is 2 to 2.5
-/// times the call of those that came closest to it.
+/// counted build over the seeds of the target and a corpus of about 2,400
+/// inputs that it built. Each bound is about twice the call that came closest
+/// to it, or more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
     /// `find_hints`. Items are [`crate::hint_targets::screen::Screen::items`].
     ///
-    /// Largest measured: 4.8 million (a link of 8,192 bytes on every cell), and
-    /// 83 per item on 200 items or more. A window with more text than is
-    /// searched counts far less than one per item. Under 200 items, at most
-    /// 12,727.
+    /// Largest measured: 7.1 million, and 93 per item on 200 items or more. A
+    /// window with more text than is searched counts far less than one per
+    /// item. Under 200 items, at most 18,349. Closest to the bound: 0.44 of it.
     Find,
     /// `presences`. Items are
     /// [`crate::hint_targets::oracles::presence_items`].
     ///
-    /// Largest measured: 6.2 million for 882,704 items (thousands of targets on
+    /// Largest measured: 6.2 million for 862,157 items (thousands of targets on
     /// long rows), and 13 per item on 200 items or more. Under 200 items, at
-    /// most 2,305.
+    /// most 1,657. Closest to the bound: 0.50 of it.
     Presences,
 }
 

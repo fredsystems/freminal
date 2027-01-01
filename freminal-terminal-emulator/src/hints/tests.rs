@@ -1000,6 +1000,43 @@ fn two_copies_of_an_address_that_take_turns_are_read_once() {
     assert_eq!(there, [Shown]);
 }
 
+/// `count` copies of one link, held apart.
+fn copies(count: usize) -> Vec<Arc<Url>> {
+    (0..count)
+        .map(|_| Arc::new(Url::new(Some("i".to_owned()), "http://a.b/".to_owned())))
+        .collect()
+}
+
+/// The length of the address and id of [`copies`].
+const COPY_READ: usize = 12;
+
+#[test]
+fn an_equal_pair_is_not_charged_again_straight_after() {
+    let held = copies(2);
+    let mut budget = AddressBudget::new();
+    let (all, work) = measured(|| {
+        budget.same_link(&held[0], &held[1])
+            && budget.same_link(&held[0], &held[1])
+            && budget.same_link(&held[1], &held[0])
+    });
+    assert!(all);
+    assert_eq!(work.address_bytes_read, COPY_READ);
+}
+
+#[test]
+fn three_copies_in_turn_are_charged_each_time() {
+    let held = copies(3);
+    let mut budget = AddressBudget::new();
+    let turns = [(0, 1), (1, 2), (2, 0), (0, 1)];
+    let (all, work) = measured(|| {
+        turns
+            .iter()
+            .all(|&(a, b)| budget.same_link(&held[a], &held[b]))
+    });
+    assert!(all);
+    assert_eq!(work.address_bytes_read, turns.len() * COPY_READ);
+}
+
 // ── Following a target ──────────────────────────────────────────────────
 
 #[test]

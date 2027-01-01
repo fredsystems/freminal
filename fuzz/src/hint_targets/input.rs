@@ -11,6 +11,15 @@
 //! Three tokens end a step: draw, scroll the view and resize. The bytes after
 //! the last of them make a final step. An input never has more than
 //! [`MAX_STEPS`] steps nor more than [`EXPANDED_CAP`] expanded bytes.
+//!
+//! **Output between margins costs more than its bytes.** A scroll between left
+//! and right margins moves the cells of every row of the region one by one.
+//! Between margins a few columns apart, every second character or so scrolls,
+//! and each character of a text sizing block of scale `s` can take a line of
+//! its own and scroll by `s` rows. Blocks in every byte of an input would take
+//! the terminal more than a minute. So once margins have been set, each byte
+//! counts as [`MARGIN_WEIGHT`] expanded bytes, and each row a block can scroll
+//! as [`SCROLL_CHARGE`] more.
 
 use crate::consumer_work::input::{self as shared, repeat_count};
 
@@ -23,6 +32,14 @@ pub const OPERATION_BYTES: usize = 3;
 /// Most expanded bytes one input can make. Enough for more targets than a
 /// window is allowed, with room for the rest of an input around them.
 pub const EXPANDED_CAP: usize = 64_000;
+
+/// What each byte sent once margins have been set counts for, in expanded
+/// bytes.
+pub const MARGIN_WEIGHT: usize = 3;
+
+/// What each row that a block can scroll between margins counts for, in
+/// expanded bytes.
+pub const SCROLL_CHARGE: usize = 10;
 
 /// Most steps one input has, the final one included.
 pub const MAX_STEPS: usize = 6;
@@ -188,16 +205,36 @@ fn sample(arg: u8) -> Vec<u8> {
 /// pick the target, the high four the size. The choices past the last sample
 /// put two targets in the one block, so that they share its cells.
 fn sized(arg: u8) -> Vec<u8> {
+    let (size, text) = sized_parts(arg);
+    format!("\x1b]66;{size};{text}\x1b\\").into_bytes()
+}
+
+/// The metadata and text of the block `arg` asks for.
+fn sized_parts(arg: u8) -> (&'static str, String) {
     let choice = usize::from(arg & 0x0f);
     let text = choice.checked_sub(SAMPLES.len()).map_or_else(
         || SAMPLES[choice].to_owned(),
         |pair| format!("{} {}", SAMPLES[pair], SAMPLES[pair + 4]),
     );
-    format!(
-        "\x1b]66;{};{text}\x1b\\",
-        SIZES[usize::from(arg >> 4) % SIZES.len()],
-    )
-    .into_bytes()
+    (SIZES[usize::from(arg >> 4) % SIZES.len()], text)
+}
+
+/// The rows that one block of `token` with `arg` can scroll: its scale for each
+/// character of its text. Zero for a token that sends no block.
+fn scrolled_rows(token: u8, arg: u8) -> usize {
+    if token == Token::Sized.byte() {
+        let (size, text) = sized_parts(arg);
+        let scale = match size.as_bytes() {
+            [b's', b'=', scale @ b'1'..=b'7', ..] => usize::from(scale - b'0'),
+            _ => 1,
+        };
+        scale * text.len()
+    } else if token == Token::Block.byte() {
+        // What `consumer_work` sends: two characters of scale 2 to 4.
+        2 * (2 + usize::from(arg % 3))
+    } else {
+        0
+    }
 }
 
 /// One cell of many bytes: a letter and combining marks.
@@ -265,12 +302,64 @@ struct Pending {
     expanded: usize,
     /// The width the bytes are applied at.
     width: usize,
+    margins: Margins,
+}
+
+/// Whether left and right margins have been asked for. Resets that clear them
+/// are not followed, which only charges more.
+#[derive(Clone, Copy)]
+enum Margins {
+    Unset,
+    Set,
 }
 
 impl Pending {
     /// Append what the operation sends, or return the action it ends the step
     /// with.
     fn take(&mut self, token: u8, count: usize, arg: u8) -> Option<Action> {
+        if token == Token::Margins.byte() {
+            self.margins = if arg == 0 {
+                Margins::Unset
+            } else {
+                Margins::Set
+            };
+        }
+        let charge = match self.margins {
+            Margins::Unset => 0,
+            Margins::Set => SCROLL_CHARGE * scrolled_rows(token, arg),
+        };
+        if charge == 0 {
+            return self.send(token, count, arg);
+        }
+        // One block at a time, so that each is charged as it is sent.
+        for _ in 0..count {
+            let before = self.expanded;
+            self.expanded = before.saturating_add(charge);
+            if self.expanded > EXPANDED_CAP {
+                self.expanded = before;
+                break;
+            }
+            let sent = self.bytes.len();
+            let action = self.send(token, 1, arg);
+            debug_assert!(action.is_none(), "a block ends no step");
+            if self.bytes.len() == sent {
+                self.expanded = before;
+                break;
+            }
+        }
+        None
+    }
+
+    /// Append what the token sends `count` times, or return the action it ends
+    /// the step with.
+    fn send(&mut self, token: u8, count: usize, arg: u8) -> Option<Action> {
+        let weight = match self.margins {
+            Margins::Unset => 1,
+            Margins::Set => MARGIN_WEIGHT,
+        };
+        let before = self.expanded;
+        // As much as fits when each byte counts `weight` times.
+        let cap = before + EXPANDED_CAP.saturating_sub(before) / weight;
         let effect = token
             .checked_sub(PRINTABLE)
             .and_then(|index| NAMED_TOKENS.get(usize::from(index)))
@@ -283,12 +372,13 @@ impl Pending {
                 let unit = unit(arg);
                 for _ in 0..count {
                     let total = self.expanded.saturating_add(unit.len());
-                    if total > EXPANDED_CAP {
+                    if total > cap {
                         break;
                     }
                     self.expanded = total;
                     self.bytes.extend_from_slice(&unit);
                 }
+                self.weigh(before, weight);
                 return None;
             }
             Some(Effect::Ends(action)) => return Some(action),
@@ -300,9 +390,15 @@ impl Pending {
             self.width,
             &mut self.bytes,
             &mut self.expanded,
-            EXPANDED_CAP,
+            cap,
         );
+        self.weigh(before, weight);
         None
+    }
+
+    /// Count the bytes sent since `before` `weight` times.
+    const fn weigh(&mut self, before: usize, weight: usize) {
+        self.expanded = before + (self.expanded - before) * weight;
     }
 }
 
@@ -316,6 +412,7 @@ pub fn decode(data: &[u8]) -> Option<Plan> {
         bytes: Vec::new(),
         expanded: 0,
         width: columns,
+        margins: Margins::Unset,
     };
     for &[token, count, arg] in operations.as_chunks::<OPERATION_BYTES>().0 {
         let Some(action) = pending.take(token % token_count(), repeat_count(count), arg) else {

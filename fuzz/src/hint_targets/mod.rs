@@ -21,12 +21,12 @@
 //! - `a_target_is_shown_up_to_the_address_limit`
 //! - `the_targets_of_one_call_share_the_address_limit`
 //!
-//! No input of this target is known to reach that limit. Each pair of copies
-//! is read once, so passing it takes many copies, every one sent in full
-//! within [`input::EXPANDED_CAP`], and placed so that they meet in very many
-//! different pairs of neighbouring cells. The oracles do not depend on that:
-//! [`oracles`] counts the pairs on each screen, and excuses the answers only
-//! where the limit can have been met.
+//! A screen passes that limit when copies take turns: only the pair found equal
+//! last is remembered, so three copies in turn are read at every change.
+//! Whether an input can arrange that within [`input::EXPANDED_CAP`], with the
+//! cursor moves its tokens have, is not established. The oracles do not depend
+//! on it: [`oracles`] counts the changes of pair on each screen, and excuses the
+//! answers only where the limit can have been met.
 
 pub mod input;
 pub mod limits;
