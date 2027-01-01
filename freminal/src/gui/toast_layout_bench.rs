@@ -256,8 +256,9 @@ impl ToastPushFixture {
 
 #[cfg(test)]
 mod tests {
-    //! The two cases must differ in what this window draws, or the benchmark
-    //! would time the same work twice.
+    //! The two cases of each fixture must differ, in what this window draws or
+    //! in what a push does to the stack, or the benchmark would time the same
+    //! work twice.
     use super::*;
 
     fn drawn(case: ToastLayoutCase) -> usize {
@@ -268,5 +269,43 @@ mod tests {
     fn every_window_draws_all_five_and_mixed_leaves_two_out() {
         assert_eq!(drawn(ToastLayoutCase::EveryWindow), 5);
         assert_eq!(drawn(ToastLayoutCase::Mixed), 3);
+    }
+
+    /// Enough pushes for the titles to come round again.
+    const PUSHES: usize = PUSH_TITLES.len() * 2;
+
+    #[test]
+    fn a_distinct_push_adds_an_absent_title_and_evicts_the_oldest() {
+        let mut fixture = ToastPushFixture::new(ToastPushCase::Distinct);
+        for push in 0..PUSHES {
+            let before = fixture.stack.titles();
+            assert_eq!(before.len(), 5, "full before push {push}");
+
+            fixture.run();
+
+            let after = fixture.stack.titles();
+            let (pushed, kept) = after.split_last().unwrap();
+            assert!(!before.contains(pushed), "{pushed} was on the stack");
+            assert_eq!(kept, &before[1..], "only the oldest made way");
+        }
+    }
+
+    #[test]
+    fn a_repeated_push_refreshes_a_toast_and_keeps_all_five() {
+        let mut fixture = ToastPushFixture::new(ToastPushCase::Repeated);
+        let mut all = fixture.stack.titles();
+        all.sort();
+        assert_eq!(all.len(), 5);
+
+        // One push proves nothing: the toast it repeats is the oldest, so
+        // evicting that and adding it again would leave the same titles.
+        for push in 0..PUSHES {
+            fixture.run();
+
+            let mut after = fixture.stack.titles();
+            assert!(all.contains(after.last().unwrap()), "it was showing");
+            after.sort();
+            assert_eq!(after, all, "push {push} added or evicted a toast");
+        }
     }
 }
