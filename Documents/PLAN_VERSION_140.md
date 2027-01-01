@@ -5787,6 +5787,14 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
   windows is accepted.
 - **`R262.12` (maintainer, 2027-01-01) — Add, Duplicate and Delete acting behind the unsaved-changes prompt is
   Task 295, v0.15.0**, an audit of the whole Settings window. It is not fixed in 262.5.
+- **`R262.13` (orchestrator, 2027-01-01) — the hovered tab's text colour is fixed, in both tab strips.** This amends
+  `R262.5` from "a move, not a rewrite" to "a move, except the hover colour". 262.6 had made that colour worse in
+  Settings, so it is this task's to fix, and both strips share the one rule.
+- **`R262.14` (orchestrator, 2027-01-01) — `262.C10` is fixed here, as an exception to the cadence contract.** It is an
+  old fault, so by the contract it is patch material. The maintainer ruled it into v0.14.0 all the same (`R294.3`): a
+  question that cannot be read is not polish, and they meet it in Task 294's smoke check. This is the first exception.
+- **`R262.15` (orchestrator, 2027-01-01) — `262.C11` goes to v0.14.1,** the first patch. `262.C12` and `262.C13` go with
+  it if its budget has room.
 
 ### Task 262 breakdown (2026-12-31)
 
@@ -5995,13 +6003,22 @@ looks like.
 - **Not met for a config that cannot be changed.** Its whole tab is disabled, which egui shows by fading: help is as low
   as 1.95:1 and headings 2.01:1. Help alone could be kept bright, but would then stand
   out more than the settings it explains. It is in `262.C11`.
-- **Hovered tab, awaiting a ruling** (for the Settings strip this subtask made it worse: its old tabs used the hover
-  text colour, at least 4.5:1)**:** `tab_text_color` gives 3.86 to 4.39:1 on the hover fill in `ayu-light`,
-  `catppuccin-latte`, both `everforest` themes and `one-dark`, in both strips. It was moved and not changed (`R262.5`).
-- **Damage:** none. The Settings window always presents in full.
+- **Hovered tab (`R262.13`).** `tab_text_color` gave one colour for every tab that is not active: 3.86 to 4.39:1 on
+  the hover fill in `ayu-light`, `catppuccin-latte`, both `everforest` themes and `one-dark`. The strip's old tabs had
+  a legible one, so for Settings this subtask had made it worse. It now takes the look and gives each look its own
+  colour, the list rows' one for a hovered tab. The tab bar's label, bell, badge and close button follow it. The
+  contrast test holds the text of a tab to 4.5:1 in every look, no longer 3:1.
+- **A tab's look is now decided before its content is laid out,** because the text needs it. It used to be decided
+  after. egui's own hover answer is settled when a pass starts, so it can be read early. The old and the new answer
+  were compared in one run of the crate's tests and over some 5,700 places of the pointer. They differ for one frame
+  only: at a drop, a cancelled drag and the opening of a tab's menu. The comparison also showed that the first tab's
+  coming frame was 6 points too short, so that its close button did not appear there; that is fixed with it.
+- **Damage:** none new. The Settings window always presents in full, and the tab bar already repaints a tab whose hover
+  changes, because its fill does.
 - **Tests mutated:** 35 deliberate breakages, all caught now. The review found six that the first tests let through:
   help at 30% opacity, a frame painted over its label, pointer clicks that do nothing, small help text, a scroll bar
-  over the tabs, and a reopened window that did not scroll to its tab.
+  over the tabs, and a reopened window that did not scroll to its tab. For the hover colour, 9
+  more, all caught now. Four passed at first: the tests used a theme in which the two colours are the same one.
 - **What the tests cannot see, left to the hand checks:** whether help is easy to tell from a label in the themes with
   little room between them (`solarized-light` has almost none); whether the strip looks like the main tab bar; how the
   scrolling feels; text a tab shows only in some states, such as an error message.
@@ -6010,7 +6027,8 @@ looks like.
 
 1. _The strip._ Open Settings beside a window with several tabs, in Modern and in Retro. **Fails if** the two strips
    differ in corners, outline or colours, if a Settings tab moves or changes size when pointed at or clicked, or if the
-   scroll bar under the strip covers a tab.
+   scroll bar under the strip covers a tab. In `one-dark` or `everforest-light`, **fails if** the name or the close
+   button of the tab under the mouse is harder to read than the others, or if its text and its fill change apart.
 2. _Keys._ Make the window about 300 wide and press Tab through the strip. **Fails if** the tab with the focus is ever
    outside the window, if you cannot tell which one it is, or if Enter shows another.
 3. _Opening on a tab._ Close Settings, and with the window still narrow choose a route that opens it on a later tab, or
@@ -6240,7 +6258,7 @@ of its own for the draft.
   light themes. Old, and in released versions.
 - **Fix:** use `help_text`'s colour, given the ground it is on; choose a legible warning colour for text.
 - **Verified by:** a contrast test over every theme for each surface.
-- **Severity: Medium.** Old, so patch material. **Status: open; which patch is the orchestrator's to rule.**
+- **Severity: Medium.** Old, so patch material. **Status: scheduled for v0.14.1 (`R262.15`).**
 
 **`262.C12` — two footer buttons of Settings overlap in a very narrow window.** Found by 262.6: in Retro at 300 points
 "Reset to Defaults" and "Cancel" are painted over each other. At 400 they are not. Old.
@@ -6248,7 +6266,7 @@ of its own for the draft.
 - **Impact:** cosmetic, in a window no one has reason to make. The window has no minimum size.
 - **Fix:** a minimum size, or a footer that wraps.
 - **Verified by:** the overlap test of 262.6 at 300 points.
-- **Severity: Low.** Old, so patch material. **Status: open; which patch is the orchestrator's to rule.**
+- **Severity: Low.** Old, so patch material. **Status: scheduled for v0.14.1 if there is room (`R262.15`).**
 
 **`262.C13` — a saved layout's long description hides its Delete button.** Found by the review of 262.6: on the Startup
 tab, in Retro at 600 points, the button is pushed out of sight to the right. Old.
@@ -6257,7 +6275,7 @@ tab, in Retro at 600 points, the button is pushed out of sight to the right. Old
 - **Fix:** lay the button out first, from the right, and the name and description in the room it leaves, cut with an
   ellipsis (`show_layout_library_group`). Tried here and it works; taken out again, because this task did not cause it.
 - **Verified by:** a test that name, description and button are all in sight and apart, in both profiles at 600 points.
-- **Severity: Low.** Patch material. **Status: open; which patch is the orchestrator's to rule.**
+- **Severity: Low.** Patch material. **Status: scheduled for v0.14.1 if there is room (`R262.15`).**
 
 ## Task 263 — Stale Soft-Wrap Marks After an Erase
 

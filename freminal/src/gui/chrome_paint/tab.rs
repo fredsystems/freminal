@@ -20,15 +20,16 @@ pub(in crate::gui) const fn resting_look(activity: TabActivity) -> SurfaceLook {
     }
 }
 
-/// The text colour of a tab: legible `OnAccent` over the active tab's accent
-/// fill; otherwise the normal inactive colour. A belled tab keeps it: the
-/// bell is marked by its icon and the underline, because in some themes the
-/// warning colour is not legible as text.
-pub(in crate::gui) fn tab_text_color(ui: &egui::Ui, activity: TabActivity) -> egui::Color32 {
-    if activity == TabActivity::Active {
-        ui.visuals().selection.stroke.color
-    } else {
-        ui.visuals().widgets.inactive.fg_stroke.color
+/// The text colour of a tab drawn in `look`: each look's fill has a colour
+/// that is legible on it. A belled tab keeps it: the bell is marked by its
+/// icon and the underline, because in some themes the warning colour is not
+/// legible as text.
+pub(in crate::gui) fn tab_text_color(ui: &egui::Ui, look: SurfaceLook) -> egui::Color32 {
+    let v = ui.visuals();
+    match look {
+        SurfaceLook::Selected => v.selection.stroke.color,
+        SurfaceLook::Hovered => v.widgets.hovered.fg_stroke.color,
+        SurfaceLook::Idle => v.widgets.inactive.fg_stroke.color,
     }
 }
 
@@ -42,9 +43,12 @@ pub(in crate::gui) fn label_tab(
     activity: TabActivity,
     label: &str,
 ) -> egui::Response {
-    let ink = tab_text_color(ui, activity);
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
+    // The colour is known once the response is.
+    let uncoloured = egui::Color32::PLACEHOLDER;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, uncoloured);
     let margin = shape.item_frame(ui, SurfaceLook::Idle).total_margin();
     let line = galley.size().y.max(ui.spacing().interact_size.y);
     let size = egui::vec2(galley.size().x, line) + margin.sum();
@@ -62,6 +66,7 @@ pub(in crate::gui) fn label_tab(
         SurfaceLook::Idle if response.hovered() || response.has_focus() => SurfaceLook::Hovered,
         resting => resting,
     };
+    let ink = tab_text_color(ui, look);
     let content = rect - margin;
     ui.painter().add(shape.item_frame(ui, look).paint(content));
     if look == SurfaceLook::Selected && response.has_focus() {
@@ -77,7 +82,7 @@ pub(in crate::gui) fn label_tab(
 mod tests {
     use egui::epaint::Shape;
     use freminal_common::gui_theme::StyleProfile;
-    use freminal_common::themes::CATPPUCCIN_MOCHA;
+    use freminal_common::themes::{CATPPUCCIN_MOCHA, ONE_DARK};
 
     use super::label_tab;
     use crate::gui::chrome_damage::TabActivity;
@@ -167,6 +172,37 @@ mod tests {
             assert_ne!(hovered.rects[0].fill, active.rects[0].fill, "{profile:?}");
             assert_eq!(rest.selected, Some(false));
             assert_eq!(active.selected, Some(true));
+        }
+    }
+
+    /// The colour the label is painted in goes with the fill behind it.
+    #[test]
+    fn a_label_has_the_colour_made_for_its_fill() {
+        for profile in PROFILES {
+            let ctx = styled(profile);
+            // In many themes the two colours are the same one.
+            let v = build_visuals(&profile.defaults(), &ONE_DARK, 1.0);
+            ctx.global_style_mut(|style| style.visuals = v.clone());
+            assert_ne!(
+                v.widgets.hovered.fg_stroke.color, v.widgets.inactive.fg_stroke.color,
+                "setup"
+            );
+            let background = (profile, TabActivity::Background);
+            let rest = draw(&ctx, background, "Bell", Vec::new());
+            assert_eq!(rest.text.fallback_color, v.widgets.inactive.fg_stroke.color);
+            let active = draw(&ctx, (profile, TabActivity::Active), "Bell", Vec::new());
+            assert_eq!(active.text.fallback_color, v.selection.stroke.color);
+
+            ctx.memory_mut(|memory| memory.request_focus(rest.response.id));
+            let focused = draw(&ctx, background, "Bell", Vec::new());
+            ctx.memory_mut(|memory| memory.surrender_focus(rest.response.id));
+            let over = egui::Event::PointerMoved(rest.response.rect.center());
+            draw(&ctx, background, "Bell", vec![over]);
+            let hovered = draw(&ctx, background, "Bell", Vec::new());
+            for drawn in [focused, hovered] {
+                assert_eq!(drawn.rects[0].fill, v.widgets.hovered.bg_fill, "setup");
+                assert_eq!(drawn.text.fallback_color, v.widgets.hovered.fg_stroke.color);
+            }
         }
     }
 

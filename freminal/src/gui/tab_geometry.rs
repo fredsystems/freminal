@@ -273,6 +273,9 @@ mod tests {
     /// on.
     const COMPONENT_CONTRAST: f32 = 3.0;
 
+    /// The contrast text needs against what it is on.
+    const TEXT_CONTRAST: f32 = 4.5;
+
     /// A colour as linear-light-free sRGB channels in `0.0..=1.0`.
     type Rgb = [f32; 3];
 
@@ -318,7 +321,8 @@ mod tests {
 
     /// Label, close button and bell icon are legible on the fill they sit on,
     /// in every state a tab is drawn in, under both profiles and in every
-    /// bundled theme, at the component floor of 3:1.
+    /// bundled theme: the text at 4.5:1, and the close button at rest at the
+    /// component floor of 3:1.
     ///
     /// A belled tab keeps the fill of its state, so the pairs are the same
     /// with and without a bell. The bell icon is drawn in the text colour. The
@@ -327,13 +331,12 @@ mod tests {
     /// meaning.
     #[test]
     fn text_close_button_and_bell_icon_are_legible_on_every_fill_in_every_theme() {
-        use crate::gui::chrome_damage::TabActivity;
         use crate::gui::chrome_paint::tab::tab_text_color;
 
         let states = [
-            ("active", TabActivity::Active, SurfaceLook::Selected),
-            ("hovered", TabActivity::Background, SurfaceLook::Hovered),
-            ("resting", TabActivity::Background, SurfaceLook::Idle),
+            ("active", SurfaceLook::Selected),
+            ("hovered", SurfaceLook::Hovered),
+            ("resting", SurfaceLook::Idle),
         ];
         for profile in [StyleProfile::Modern, StyleProfile::Retro] {
             let gui_theme = profile.defaults();
@@ -347,8 +350,8 @@ mod tests {
                 });
                 let shape = ChromeShape::of(profile);
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    for (what, activity, look) in states {
-                        let text = rgb(tab_text_color(ui, activity));
+                    for (what, look) in states {
+                        let text = rgb(tab_text_color(ui, look));
                         let fill = composite(shape.item_frame(ui, look).fill, bar);
                         let name = format!("{} {profile:?} {what}", theme.slug);
                         // The label, the bell icon (the same colour), and under
@@ -356,7 +359,7 @@ mod tests {
                         // colour against the fill under it (the cross in that
                         // fill against the circle is the same pair).
                         assert!(
-                            contrast(text, fill) >= COMPONENT_CONTRAST,
+                            contrast(text, fill) >= TEXT_CONTRAST,
                             "{name}: label, bell icon and hovered close button {}",
                             contrast(text, fill)
                         );
