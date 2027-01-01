@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvError};
 use freminal_terminal_emulator::io::{InputEvent, PtyRead};
+use freminal_terminal_emulator::terminal_handler::InputHold;
 
 use super::PublishCause;
 
@@ -52,12 +53,17 @@ pub(super) const READ_BATCH_TIME_LIMIT: Duration = Duration::from_millis(16);
 /// repaint many times for one visible change.
 ///
 /// `first` (the message the blocking `recv` already took) is always applied.
-/// Further queued messages are taken with `try_recv` until the queue is empty,
+/// `sink` says after each read whether output is now held. Further queued
+/// messages are taken with `try_recv` until output is held, the queue is empty,
 /// [`MAX_PTY_READ_BATCH`] of them have been taken, or `elapsed` (the time since
 /// the batch started) has reached `limit`. A producer that outpaces parsing
 /// therefore cannot keep the consumer in here, away from input and the child's
-/// exit. The time is checked before a read is taken off the channel, so what
-/// is left over stays queued, in order, for a later batch.
+/// exit. These checks come before a read is taken off the channel, so what is
+/// left over stays queued, in order, for a later batch.
+///
+/// A held read is only stored, which costs almost nothing, so the time limit
+/// would not end the batch. Everything stored is applied in one go when the
+/// hold ends, with no publish and no input in between.
 ///
 /// Ordering is preserved (crossbeam channels are FIFO), which both correct
 /// escape-sequence parsing and byte-accurate recording require.
@@ -68,15 +74,15 @@ pub(super) fn drain_pty_reads<F>(
     elapsed: impl Fn() -> Duration,
     mut sink: F,
 ) where
-    F: FnMut(PtyRead),
+    F: FnMut(PtyRead) -> InputHold,
 {
-    sink(first);
+    let mut hold = sink(first);
     for _ in 0..MAX_PTY_READ_BATCH {
-        if elapsed() >= limit {
+        if matches!(hold, InputHold::Held) || elapsed() >= limit {
             break;
         }
         match rx.try_recv() {
-            Ok(read) => sink(read),
+            Ok(read) => hold = sink(read),
             Err(_) => break,
         }
     }
@@ -147,6 +153,7 @@ mod tests {
             |read| {
                 applied.push(read.read_amount);
                 clock.set(clock.get() + cost);
+                InputHold::Flowing
             },
         );
         applied
@@ -177,6 +184,7 @@ mod tests {
         let mut seen: Vec<usize> = Vec::new();
         drain_pty_reads(first, &rx, READ_BATCH_TIME_LIMIT, stopped_clock, |read| {
             seen.push(read.read_amount);
+            InputHold::Flowing
         });
 
         assert_eq!(
@@ -199,6 +207,7 @@ mod tests {
         let mut count = 0u32;
         drain_pty_reads(first, &rx, READ_BATCH_TIME_LIMIT, stopped_clock, |_read| {
             count += 1;
+            InputHold::Flowing
         });
         assert_eq!(count, 1, "a lone message must be processed exactly once");
     }
@@ -227,6 +236,7 @@ mod tests {
         let mut count = 0usize;
         drain_pty_reads(first, &rx, READ_BATCH_TIME_LIMIT, stopped_clock, |_read| {
             count += 1;
+            InputHold::Flowing
         });
 
         // Exactly first (1) + MAX_PTY_READ_BATCH processed this call.
@@ -267,6 +277,7 @@ mod tests {
         };
         drain_pty_reads(first, &rx, READ_BATCH_TIME_LIMIT, stopped_clock, |read| {
             emu.handle_incoming_data(&read.buf[0..read.read_amount]);
+            emu.internal.handler.input_hold()
         });
 
         let text = emu.extract_selection_text(
@@ -334,6 +345,53 @@ mod tests {
 
         assert_eq!(applied.len(), 1 + MAX_PTY_READ_BATCH);
         assert_eq!(rx.len(), MAX_PTY_READ_BATCH - 1);
+    }
+
+    /// Run one batch over `rx` with no time passing, in which output is held
+    /// from the read numbered `held_at` on, and return the numbers applied.
+    fn batch_held_at(rx: &Receiver<PtyRead>, held_at: usize) -> Vec<usize> {
+        let mut applied = Vec::new();
+        drain_pty_reads(
+            rx.try_recv().unwrap(),
+            rx,
+            READ_BATCH_TIME_LIMIT,
+            stopped_clock,
+            |read| {
+                applied.push(read.read_amount);
+                if read.read_amount < held_at {
+                    InputHold::Flowing
+                } else {
+                    InputHold::Held
+                }
+            },
+        );
+        applied
+    }
+
+    #[test]
+    fn a_batch_stops_once_output_is_held_and_leaves_the_rest_queued() {
+        let (tx, rx) = unbounded::<PtyRead>();
+        for number in 0..6 {
+            tx.send(numbered_read(number)).unwrap();
+        }
+
+        let applied = batch_held_at(&rx, 2);
+
+        assert_eq!(applied, vec![0, 1, 2]);
+        assert_eq!(queued_numbers(&rx), vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn a_first_read_that_holds_output_is_applied_alone() {
+        let (tx, rx) = unbounded::<PtyRead>();
+        for number in 0..3 {
+            tx.send(numbered_read(number)).unwrap();
+        }
+
+        let applied = batch_held_at(&rx, 0);
+
+        assert_eq!(applied, vec![0]);
+        assert_eq!(queued_numbers(&rx), vec![1, 2]);
     }
 
     #[test]

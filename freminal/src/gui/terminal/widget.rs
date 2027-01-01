@@ -3753,6 +3753,18 @@ impl FreminalTerminalWidget {
         &self.key_identities
     }
 
+    /// Where the widget's chrome fonts look for installed fonts.
+    #[cfg(test)]
+    pub(in crate::gui) const fn chrome_font_source(&self) -> crate::gui::fonts::FontSource {
+        self.chrome_fonts.font_source()
+    }
+
+    /// Where the widget's terminal fonts look for installed fonts.
+    #[cfg(test)]
+    pub(in crate::gui) const fn terminal_font_source(&self) -> crate::gui::fonts::FontSource {
+        self.font_manager.font_source()
+    }
+
     /// Returns the authoritative cell size in integer pixels `(width, height)`.
     ///
     /// Computed once from swash font metrics and updated on font change.
@@ -12249,6 +12261,57 @@ mod pane_cursor_focus_geometry_tests {
         assert!(
             registered(&ctx).font_data.contains_key("marker"),
             "a size-only flush must not re-register the chrome font definitions"
+        );
+    }
+}
+
+#[cfg(test)]
+mod production_constructor_tests {
+    use super::FreminalTerminalWidget;
+    use crate::gui::font_fallback_index::FallbackIndexHandle;
+    use crate::gui::fonts::FontSource;
+    use freminal_common::config::Config;
+
+    /// This calls the production constructor, so it reads the installed fonts
+    /// on purpose. The family is a font file, read by its path, so the
+    /// outcome does not depend on what is installed.
+    #[test]
+    fn the_production_widget_uses_the_configured_font_for_the_chrome_and_the_terminal() {
+        let dir = freminal_common::test_temp::tempdir().expect("temp dir");
+        let path = dir.path().join("Chosen.ttf");
+        std::fs::write(
+            &path,
+            include_bytes!("../../../../res/CaskaydiaCoveNerdFont-Regular.ttf"),
+        )
+        .expect("write temp font");
+        let mut config = Config::default();
+        config.font.family = Some(path.to_str().expect("utf-8 temp path").to_owned());
+        let ctx = egui::Context::default();
+
+        let widget = FreminalTerminalWidget::new(&ctx, &config, FallbackIndexHandle::empty())
+            .expect("widget construction must succeed");
+
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        // The pass is only run to apply pending font changes; nothing paints it.
+        output.textures_delta.clear();
+        let definitions = ctx.fonts(|fonts| fonts.definitions().clone());
+        let first = |family: egui::FontFamily| {
+            definitions
+                .families
+                .get(&family)
+                .and_then(|faces| faces.first())
+                .map(String::as_str)
+        };
+        assert_eq!(first(egui::FontFamily::Monospace), Some("user-primary"));
+        assert_eq!(
+            first(egui::FontFamily::Proportional),
+            Some("freminal-chrome-regular")
+        );
+        assert_eq!(widget.chrome_font_source(), FontSource::Host);
+        assert_eq!(
+            widget.font_manager.active_family(),
+            config.font.family.as_deref(),
+            "the terminal fonts"
         );
     }
 }

@@ -242,7 +242,30 @@ pub struct ChromeFonts {
     test_families: Option<Box<TestFamilies>>,
 }
 
+/// Where a font consumer looks for installed fonts, so that a test can check
+/// that a fixture does not read the host's.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FontSource {
+    /// The fonts installed on the host.
+    Host,
+    /// A database that belongs to the test and starts out empty.
+    Test,
+}
+
 impl ChromeFonts {
+    /// Where this value looks up family names and fallbacks. It reports how
+    /// the value was built, so it says [`FontSource::Host`] even on a host with
+    /// no fonts installed.
+    #[cfg(test)]
+    pub(crate) const fn font_source(&self) -> FontSource {
+        if self.test_families.is_some() {
+            FontSource::Test
+        } else {
+            FontSource::Host
+        }
+    }
+
     /// Build and register the chrome fonts for `family` (`None` is the
     /// bundled default).
     #[must_use]
@@ -368,6 +391,12 @@ impl SettingsFonts {
             fonts,
             check: FontCheck::Done,
         }
+    }
+
+    /// [`ChromeFonts::font_source`] of the fonts held.
+    #[cfg(test)]
+    pub(crate) const fn font_source(&self) -> FontSource {
+        self.fonts.font_source()
     }
 
     /// Have the next [`Self::refresh`] compare the fonts with the config.
@@ -1268,38 +1297,44 @@ mod tests {
         (icon.uv_rect.size.x > 0.0).then_some(word.pos.x + word.uv_rect.offset.x - icon_end)
     }
 
-    #[test]
-    fn no_icon_is_drawn_over_the_space_after_it() {
+    /// Every icon `family` draws leaves at least `least_room` points before
+    /// the word after it.
+    fn assert_room_after_every_icon(family: &egui::FontFamily, least_room: f32) {
         // The private-use ranges Nerd Fonts puts its icons in.
-        let icons = || (0xe000..=0xf8ff_u32).chain(0xf_0000..=0xf_2000);
-        // Most icons of the monospace family are wider than their cell too, but
-        // the space after them is a whole cell: the widest just touch the word.
-        for (family, least_room) in [
-            (egui::FontFamily::Proportional, 1.0),
-            (egui::FontFamily::Monospace, 0.0),
-        ] {
-            let ctx = egui::Context::default();
-            let _fonts = ChromeFonts::without_system_fonts(&ctx, None);
-            registered_fonts(&ctx);
-            let font = egui::FontId::new(13.0, family.clone());
+        let icons = (0xe000..=0xf8ff_u32).chain(0xf_0000..=0xf_2000);
+        let ctx = egui::Context::default();
+        let _fonts = ChromeFonts::without_system_fonts(&ctx, None);
+        registered_fonts(&ctx);
+        let font = egui::FontId::new(13.0, family.clone());
 
-            let rooms: Vec<(char, f32)> = icons()
-                .filter_map(char::from_u32)
-                .filter_map(|icon| Some((icon, room_after(&ctx, &font, icon)?)))
-                .collect();
-            assert!(rooms.len() > 9000, "setup: {} icons", rooms.len());
-            let covered: Vec<_> = rooms
-                .iter()
-                .filter(|(_, room)| *room < least_room)
-                .collect();
-            assert!(
-                covered.is_empty(),
-                "{family:?}: {} of {} icons reach the next word: {:?}",
-                covered.len(),
-                rooms.len(),
-                covered.iter().take(5).collect::<Vec<_>>()
-            );
-        }
+        let rooms: Vec<(char, f32)> = icons
+            .filter_map(char::from_u32)
+            .filter_map(|icon| Some((icon, room_after(&ctx, &font, icon)?)))
+            .collect();
+        assert!(rooms.len() > 9000, "setup: {} icons", rooms.len());
+        let covered: Vec<_> = rooms
+            .iter()
+            .filter(|(_, room)| *room < least_room)
+            .collect();
+        assert!(
+            covered.is_empty(),
+            "{family:?}: {} of {} icons reach the next word: {:?}",
+            covered.len(),
+            rooms.len(),
+            covered.iter().take(5).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn no_icon_is_drawn_over_the_space_after_it_in_proportional_text() {
+        assert_room_after_every_icon(&egui::FontFamily::Proportional, 1.0);
+    }
+
+    // Most icons of the monospace family are wider than their cell too, but the
+    // space after them is a whole cell: the widest just touch the word.
+    #[test]
+    fn no_icon_is_drawn_over_the_space_after_it_in_monospace_text() {
+        assert_room_after_every_icon(&egui::FontFamily::Monospace, 0.0);
     }
 
     #[test]

@@ -868,10 +868,14 @@ impl TerminalState {
     /// drain to the closed PTY), and OSC 5113 is ignored from here on. An image
     /// request waiting for the user has its prompt withdrawn and is dropped
     /// unanswered, and later ones are refused without a prompt. With
-    /// nothing able to hold, one pass acts on the waiting outputs in order and
-    /// then parses the bytes that waited, so what the program printed last
-    /// reaches the screen and the waiting work is emptied. Safe to call again:
-    /// later calls find nothing to do.
+    /// nothing able to hold during this call, one pass acts on the waiting
+    /// outputs in order and then parses the bytes that waited, so what the
+    /// program printed last reaches the screen and the waiting work is emptied.
+    ///
+    /// Safe to call again, and usually there is nothing left to do. But a
+    /// change of the host's file-transmission policy lets a later image request
+    /// ask the user and hold output once more. A caller that still feeds output
+    /// after such a change must call this again whenever output is held.
     pub(crate) fn finish_deferred_work(&mut self) {
         self.handler.end_file_transfers_exited();
         self.handler.end_image_consent_exited();

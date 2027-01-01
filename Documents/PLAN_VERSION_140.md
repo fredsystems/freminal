@@ -103,18 +103,20 @@ in this version is withheld pending the maintainer's approval.
 | 266 | Keys Reach the Shell Past a Surface  | Medium | Complete      | Task 83 (found it)    |
 | 267 | A Covered Dialog Still Answers Keys  | Medium | Complete      | Task 83 (found it)    |
 | 268 | URL Detection Cost and Caps          | Medium | Complete      | None (security fix)   |
-| 269 | Fuzz the Consumers of Stored State   | Medium | In progress   | None                  |
+| 269 | Fuzz the Consumers of Stored State   | Medium | Complete      | None                  |
 | 270 | OSC 8 Link Hashing and Comparison    | Medium | Complete      | None (from Task 269)  |
 | 272 | OSC 8 Link Memory in Scrollback      | Small  | Complete      | Lands in Task 270     |
 | 271 | Line Feed With Left/Right Margins    | Small  | Complete      | 142, 195, 207, 213    |
 | 273 | Held-Writer Recording Test Hang      | Small  | Complete      | Task 259 (its tests)  |
 | 274 | A Time Limit for a Batch of Output   | Small  | Complete      | None (from 271.C1)    |
-| 275 | Pane Freeze When a Program Ends      | Medium | In progress   | Task 274              |
+| 275 | Pane Freeze When a Program Ends      | Medium | Complete      | Task 274              |
 | 276 | Copy and Resize Packed Scrollback    | Small  | Stub          | Task 269 (its tests)  |
 | 208 | Nix Binary Cache (Cachix)            | Medium | Complete      | None                  |
 | 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
-| 278 | Build Script Churn and `vergen`      | Medium | In progress   | None                  |
-| 279 | The Right Checks for the Change      | Small  | In progress   | None (from Task 277)  |
+| 278 | Build Script Churn and `vergen`      | Medium | Complete      | None                  |
+| 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
+| 280 | Dependency Bump Round                | Medium | Planned       | None                  |
+| 281 | A Shortcut Replaces the Default      | Small  | In progress   | None (was B.147)      |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -5726,10 +5728,129 @@ the work is the same work, and it belongs here.
 
 Also scheduled here from Task 261: `261.C5`, the resize readout's hard-coded colours.
 
-Open for the lead (`Q262.x`): how far to go on the menu bar.
+The lead's open question (`Q262.x`), how far to go on the menu bar, is answered by `R262.1`.
 
-**262.1 started ahead of the rest** (2026-12-31), because `R261.9` and `R79.4` already rule it. The
-other subtasks wait for the maintainer's taste rulings and are not decomposed yet.
+**262.1 started ahead of the rest** (2026-12-31), because `R261.9` and `R79.4` already rule it.
+
+### Task 262 rulings (2026-12-31)
+
+- **`R262.1` (orchestrator) — the menu bar and the context menus stay as they are.** They already follow
+  the theme, and a height change there resizes every terminal, so restyling them would reflow the user's
+  text. Task 82's footer and labels are left alone too.
+- **`R262.2` (orchestrator) — the "Drop files here" overlay takes theme colours**, with contrast tests per
+  theme and per profile. If a bundled theme cannot give legible text there, report it; do not pick a
+  colour that is nearly legible.
+  **Amended the same day: a light theme-coloured scrim, with the text on an opaque card.** Text straight
+  on a scrim needs 93 to 96% opacity to reach 4.5:1 over any content in `solarized-light`,
+  `everforest-light` and `solarized-dark` (calculated), which would hide the terminal the drop is aimed
+  at. On an opaque card all 27 themes reach it; the lowest is 4.99:1.
+- **`R262.3` (orchestrator) — the Presets list is one Tab stop, and the arrow keys move within it.** Tab
+  must still leave the list, and both directions are tested. For the startup layout: if the value is a
+  draft that Cancel reverts, the arrows select there too; if it is applied at once, they only move the
+  highlight. Say in the commit which it is.
+  **Settled the same day:** in the Presets list the arrows also select. The startup layout is a combo box,
+  already one Tab stop, and its value is a draft that Cancel discards, so it is left alone.
+- **`R262.4` (orchestrator) — the search bar's buttons become icons and keep their tooltips.** The glyphs
+  must come from a bundled face, checked with the fallback chain unavailable.
+- **`R262.5` (maintainer) — the Settings tab strip becomes pills matching the main tab bar**: the same 15
+  tabs in the same order. One painter decides what a pill is; a second one that looks like it is not
+  acceptable. Check the narrowest window, both profiles, the longest name and a translated length.
+  The rule for a tab's text colour (`tab_text_color`) moves from `menu.rs` into `chrome_paint/`: a move,
+  not a rewrite, and the main tab bar uses the moved function, so there is one copy.
+- **`R262.6` (maintainer) — the resize readout becomes a theme card**: theme fill, rounded, chrome font,
+  fading as now. It closes `261.C5`. It must not become a toast: no placement, category, routing field or
+  `push_positioned`. It is drawn during a drag, so its cost per frame is compared with what it replaces.
+
+### Task 262 breakdown (2026-12-31)
+
+| Order | Subtask                                  | Main files                                                                      |
+| ----- | ---------------------------------------- | ------------------------------------------------------------------------------- |
+| 1     | 262.2 Drop overlay and resize readout    | `chrome_paint/`, `terminal/widget.rs`, `app_impl.rs`                            |
+| 2     | 262.3 Picker rows                        | `select_list.rs`, `command_history.rs`, the two pickers, `command_palette.rs`   |
+| 3     | 262.4 Search and command history buttons | `search.rs`, `command_history.rs`, `icons.rs`                                   |
+| 4     | 262.6 Settings pills, headings and help  | `settings.rs`, `theme_editor_panel.rs`, `menu.rs`, `chrome_paint/`              |
+| 5     | 262.5 Presets list                       | `settings_presets.rs`, `settings_theme.rs`, `theme_editor_panel.rs`             |
+| 6     | 262.7 Text-field padding                 | every file with a product text field                                            |
+| 7     | 262.8 Close-out                          | plan, docs, changelog                                                           |
+
+- **One editor at a time.** 262.3 and 262.4 both edit `command_history.rs`, 262.5 to 262.7 all edit the
+  Settings files, and 262.7 returns to files of 262.3 and 262.4. The subtasks do not run in parallel.
+- **Task 284 lands before 262.4.** The search bar's border is drawn at its old size after a resize, and
+  262.4 changes the button widths that depends on. If 284 is not merged when 262.4 is reached, 262.6 and
+  262.5 go first.
+- **262.3 does not wait for Task 82.** The only overlap is a few lines of `command_palette.rs`.
+- **Every subtask:** contrast of at least 4.5:1 for its text in every bundled theme and both profiles, a
+  `widget_info` entry for newly painted text, no change to `build_visuals`, no new config option.
+
+#### 262.2 — The drop overlay and the resize readout
+
+- **What:** one painter in `chrome_paint/` draws a centred label on `card_frame`, with an opacity for the
+  fade. The "Drop files here" overlay uses it over a light theme-coloured scrim (`R262.2`), and the resize
+  readout uses it in place of its white-on-black box (`R262.6`, closes `261.C5`).
+- **Not:** no toast machinery; no other change in `app_impl.rs`; not `FUTURE_PLANS.md` B.101,
+  whose readout half 96.4 already fixed and whose `pty.rs` half is outside this task.
+- **Verified by:** contrast tests; the fade reaches zero; the shown size is still never under two columns; the
+  readout's cost per frame against the box it replaces.
+
+#### 262.3 — Picker rows in the chrome idiom
+
+- **What:** the command history, the layout picker and the preset picker draw their rows as
+  `RowDrawing::Item`, as the command palette does: rounded, roomier, highlighted on hover.
+  `RowDrawing::Plain` then has no user and is deleted, with `plain_row` and `list_row`.
+- **Not:** the hints surface is left alone.
+- **Watch:** a `Plain` row's closure draws the whole row, and an `Item` row's closure draws only what
+  stands at the right of the label, so each list's row content is divided again.
+- **Verified by:** the list tests in both shapes; in each list, a long entry is cut and does not push out
+  what stands at its right; unavailable rows stay unchoosable; keyboard and pointer choose as before.
+
+#### 262.4 — Search bar and command history buttons
+
+- **What:** the search bar's previous, next and close buttons and the command history window's `X` become
+  icons and keep their tooltips (`R262.4`). Close is the shared `close_button`; previous and next are new
+  `ChromeIcon`s. Each gets an accessible name.
+- **After:** Task 284, and 262.3, which edits `command_history.rs` too.
+- **Verified by:** each codepoint is in the bundled face alone; the search bar is no wider than before; a
+  click and the keys do what they did.
+
+#### 262.5 — The Presets list
+
+- **What:** `one_stop_list`, `keys_in_lists` and their types such as `ListInput` move out of
+  `settings_theme.rs` into a module both tabs use (`theme_editor_panel.rs` imports them too), and the Presets list draws its rows with `item_row_with_stop`: one Tab stop, and the arrow keys
+  move and select (`R262.3`). Closes B.124.
+- **Verified by:** Tab and Shift-Tab leave the list; the arrows stop at its ends; the Theme tab's own
+  tests pass unchanged.
+
+#### 262.6 — Settings: tab pills, one heading style, one help-text style
+
+- **What:** the tab strip becomes pills drawn with `ChromeShape::item_frame`, and `tab_text_color` moves
+  into `chrome_paint/` (`R262.5`). Across all 15 tabs there is then **one heading style and one help-text
+  style**. Headings are now drawn two ways (`ui.heading` and strong labels), and help text as weak, weak
+  and small, or plain labels.
+- **Size:** the headings and help text are the larger part, done by hand tab by tab.
+- **Watch:** a test in `settings.rs` finds group titles by searching the source for `.heading(` and
+  `.strong(`. It must be taught the new helper, or it will pass while checking nothing.
+- **Known:** the Settings window has no minimum size. None is added here; if the strip cannot work below
+  some width, that is reported as its own decision.
+- **Verified by:** a headless look at every tab in both profiles, at 600 pt wide and much narrower, for
+  text that is cut, elided or overlapping; the longest tab name and a translated length; every pill state.
+
+#### 262.7 — Text-field padding
+
+- **What:** `text_edit_margin`, which the style defines and nothing uses yet, is applied to the product
+  text fields: search, the list filters, Settings, Save Layout, the theme editor, the tab-group name and
+  the paste prompt.
+- **Deliberately not the tab rename field.** That field once made the tab bar taller while a tab was
+  renamed (`261.C11`), and a change of the bar's height resizes every terminal. It pads its text with only
+  what the row leaves. The difference is intended; do not make it consistent.
+- **Verified by:** each named field takes the margin in both profiles; the tab bar is as tall while
+  renaming as at rest; fields that share a row still fit at 600 pt.
+
+#### 262.8 — Close-out
+
+- **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
+  and docs pages; the whole-branch review with every finding settled.
+- **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
+  `262.C3` (done), and `262.C4`. B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -5757,7 +5878,46 @@ which reads the installed fonts, although `DESIGN_DECISIONS.md` says font tests 
 - **Fix:** build the fixture's widgets with `FreminalTerminalWidget::new_for_tests`, and let
   `register_settings_fonts` be tested without the system fonts.
 - **Verified by:** the whole suite, and a run with no system fonts installed.
-- **Scheduled:** the next subtask of this task, before the task closes.
+- **Status: done (2026-12-31).** The fixture was not the only path: 12 tests scanned through
+  `new_terminal_widget_or_exit` and 2 through the tab-width helpers, so those are fixed too. One test
+  still scans, on purpose (two since `262.C3`). Guard tests cover the fixture, a window built from a layout and the Settings
+  window's fonts. No assertion needed the host's fonts: all tests pass with none installed.
+
+**`262.C2` — two tests are large enough to hit the 120 s limit under load.** Found while timing
+`262.C1`: `a_prompt_over_a_focused_menu_entry_leaves_it_alone` timed out once at load 63.
+
+- **Impact:** a sporadic suite failure on a busy machine. The font scan is not the main cause: without
+  it the test still took 25 to 42 s in full runs at load 68 to 107, and 8.5 s alone (7.1 s of CPU). It
+  builds a window for each of 54 cases. `no_icon_is_drawn_over_the_space_after_it` took 13.6 s alone.
+- **Fix:** split each into tests that run in parallel and together cover the same cases. No longer limit
+  and no fewer cases.
+- **Verified by:** the case count before and after, and the time of the slowest part, alone and loaded.
+- **Status: done (2026-12-31).** Six tests of 9 cases each, one per menu entry and prompt, and one icon
+  test per font family. The 54 cases and the icon counts are unchanged. Alone, at load about 50, each
+  menu part takes about 2 s. The slowest part is the proportional icons: 4 to 14 s alone, depending on
+  the load, and up to 19 s in a full run.
+
+**`262.C3` — the production font constructors lost their only test.** Found by the review of `262.C1`
+and `262.C2`. Two Settings font tests had covered `ChromeFonts::new` indirectly; after `262.C1` they
+checked only the line a test build compiles. No assertion had changed.
+
+- **Impact:** tests only. A `ChromeFonts::new` that ignored the configured family passed the suite.
+- **Fix:** one named test runs the production widget constructor with a font given as a file, so it holds
+  on any host. The guards now check which constructor was used and not how many fonts were found, so
+  they also work on a host with no fonts. The fixture is back on the method production uses, and the
+  comment in `.config/nextest.toml` about the slowest test is corrected.
+- **Verified by:** breaking each constructor in turn; the matching test fails each time.
+- **Status: done (2026-12-31).**
+
+**`262.C4` — a graphics test is now the closest to the 120 s limit.** Found by the same review:
+`instances_sample_their_own_glyph_from_a_small_gpu_atlas` takes 13 to 22 s alone, and took over 30 s in
+one full run.
+
+- **Impact:** a possible sporadic failure on a very busy machine. It has not failed.
+- **Fix:** it runs 24 cases, 8 seeds at each of 3 atlas sizes. Split it into one test per size, with the
+  same cases and the same limit, as `262.C2` did.
+- **Verified by:** the case count before and after, and the time of the slowest part.
+- **Scheduled:** the first subtask on the restyle branch, before 262.2.
 
 **Open for the maintainer (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
@@ -9158,29 +9318,264 @@ Nothing blocking, and no fault in the code's behaviour. Each finding and what wa
 
 ## Task 275 — A Pane Freezes When Its Program Ends During a Flood
 
-**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. Stub: not decomposed.
+**In v0.14.0 (`R275.1`, maintainer, 2026-12-30).** From `274.C2`. Reproduced and timed on 2026-12-31.
 
 **The fault.** When a program ends, `drain_after_child_exit` (`freminal/src/gui/pty.rs`) applies every read already queued
 in one go, with no time limit, no publish and no input in between. For output that is slow to apply, the pane stands
 still until that is done, and only then closes or shows that the program ended. Task 274 does not cover it: its limit is
 on the batches of a running program.
 
-**How long.** Up to 256 reads can be queued (`PTY_READ_QUEUE_CAPACITY`). For line feeds between margins 1 and 150 of a
-300x120 screen that is about 23 s, and about 35 s with a text sizing block on each row. **Both are calculated, not
-measured** (256 reads at the measured 90 and 137 ms). The fault was found by reading and has not been reproduced. By the
-same arithmetic ordinary output takes about 30 ms.
+**How long.** First calculated from the code (256 queued reads at 90 and 137 ms: 23 and 35 s), then **measured** at 22.3
+to 22.7 s and 33.6 s. See "Task 275 reproduction".
 
 **Why it is so today.** On purpose: a held pane must keep its program's last lines, so everything queued is applied. The
 one-second limit on output that arrives later (`EXIT_DRAIN_TOTAL`) does not apply to it.
 
-**Approach, not ruled.** Publish and serve input between batches limited as in Task 274, and still apply every read.
-Settle at activation: what keys do once the program has gone (closing the pane is the one that matters), and that the
-pane does not look ended before its last output is in.
+### Task 275 reproduction
 
-**Verification.** First reproduce and time it. Then a consumer-thread test with a limit of zero that sees publishes while
-the queue drains, the existing exit tests unchanged, and a test that a held pane keeps its last line.
+A real program under `/bin/sh`, the real reader thread and the production consumer loop, with no window. The program
+fills a 300x120 screen, sets the margins, prints line feeds, prints a last line and ends. The probe watched the published
+snapshots and kept asking the pane a question (a copy of its text for the search). AMD Ryzen 9 9950X, Linux 7.4.0, on
+`main` at `91ddb587`; CPU pressure under 2% as each run started. The probe is not part of the test suite; it is kept in
+`assets/profiling/exit-drain/`.
+
+| Output                                                               | Runs | Longest time with no update and no answer |
+| -------------------------------------------------------------------- | ---- | ----------------------------------------- |
+| Line feeds, margins 11 to 290                                        | 2    | 5.2 s                                     |
+| Line feeds, margins 1 to 150                                         | 4    | 22.3 to 22.7 s                            |
+| The same, with line breaks as a terminal normally sends them (CR LF) | 1    | 10.0 s                                    |
+| Margins 1 to 150 with a text sizing block a row                      | 1    | 33.6 s                                    |
+| Plain lines, 20 MB, 200x50                                           | 2    | 2 ms or less                              |
+
+- **Left out, for load:** one run with margins 11 to 290 (12.0 s) and two with blocks (48.4 and 36.3 s). Other work
+  started on the machine during those passes. The block figure therefore rests on one quiet run.
+- **The queue was full (256 reads) each time it froze,** and 258 to 262 reads were applied in one go. The last line was
+  always on screen at the end, with a pane that closes and with one that is held.
+- **Ordinary output does not freeze.** The queue is empty by the time the program has ended, so the pane ends by the
+  other route, the closed read channel, and never enters this drain.
+- **A pane the user closes meanwhile keeps working out of sight:** its thread ran on for 21 s, because the drain never
+  looks at its input.
+
+### Task 275 findings
+
+- **A second drain loop is not needed.** `drain_after_child_exit` exists only because the main loop stops being a loop
+  once the child has ended. If the end of the child is instead remembered and the main loop goes on, the batches of
+  Task 274, the publish after each and the turn for waiting input all apply as they are. Two things are new: how many of
+  the reads queued at the exit are still to be applied, and the two waits that follow them (200 ms of silence, one second
+  in all). `drain_after_child_exit` then goes, and so does one of the two copies of the code that ends the pane.
+- **Input must be handled as for an ended child during the drain.** Otherwise a key pressed then would count as input
+  the program received (`ChildInput::Received`), which decides whether a restored session is saved.
+- **No wait is shared with Task 273 or `B.130`** (read, not run). The drain waits only on its own read channel and always
+  with a limit. Recording from it uses `try_send` and never waits for the disk. It learns of the child's end from
+  the thread that waits for the process, not from the end of a pipe.
+- **A related fault, `275.C1`,** below.
+
+### Task 275 rulings
+
+- **`R275.1`** (maintainer) — the task ships in v0.14.0.
+- **`R275.2`** (orchestrator) — the main loop finishes the drain. There is no second drain loop. **This removes a duplicate
+  on purpose:** `drain_after_child_exit` and one of the two copies of the code that ends a pane go away.
+- **`R275.3`** (orchestrator) — all output is kept. The drain takes as long as before, but the pane scrolls, takes input and
+  can be closed. Dropping the rest would lose it from the scrollback of a held pane, which the user kept open to read it,
+  and from a recording.
+- **`R275.4`** (orchestrator) — `275.C1` is fixed in this task, in a commit of its own.
+- **`R275.5`** (orchestrator) — when the user closes a pane during the drain, the rest of its output may go unrecorded. It
+  was recorded before. Closing a running pane already works that way. The changelog must say it in users' terms.
+- **`R275.6`** (orchestrator) — four comments in `freminal-terminal-emulator` and one sentence in
+  `KITTY_PROTOCOL_REFERENCE.md` said that nothing can hold an ended program's output again. They are corrected here, prose
+  only. The cost of the second round (a background job can about double the drain) goes in the changelog too.
+
+**The drain waits only on its own output queue, always with a limit, and recording from it never waits for the disk.** So
+this is not `B.130`, and the two must not be merged.
+
+### Task 275 subtasks
+
+In order, one commit each.
+
+#### 275.1 — Reproduce and time the freeze
+
+- _Done:_ `d0c01dac`. See "Task 275 reproduction".
+
+#### 275.2 — End a batch once output is held (`275.C1`)
+
+- _Done:_ `5c819801`.
+- _Scope:_ `freminal/src/gui/pty/read_batch.rs`, and the read arm and tests in `freminal/src/gui/pty.rs`.
+- _What:_ the `sink` of `drain_pty_reads` returns the emulator's `InputHold` after the read it applied. `Held` ends the
+  batch, so no further read is taken off the queue. This is the same question `read_arm_for` asks before each wait.
+- _Deliverable:_ the change; a fake-sink test that a hold ends the batch and leaves the rest queued in order; and a
+  consumer-thread test with an image-file request, showing that the reads behind it stay on the channel.
+- _Verification:_ `cargo xtask test`, clippy, `check-docs`, `cargo machete`; each new test shown to fail with the check
+  removed.
+- _Prohibitions:_ no change to what is held or for how long; nothing outside the two files.
+
+#### 275.3 — The main loop finishes the output of an ended program
+
+- _Done:_ `8bb72144`, and `fix: 275.3 -- review` for what the review found.
+- _Scope:_ `freminal/src/gui/pty.rs` and a new module `freminal/src/gui/pty/exit_drain.rs`.
+- _What:_
+  - `ExitDrain` holds the exit status, how many of the reads queued at the exit are still to be applied, and the two
+    limits that start once those are applied: `EXIT_DRAIN_IDLE` with no read, and `EXIT_DRAIN_TOTAL` in all. It takes
+    the time as an argument, so its tests need no real time.
+  - The child-exit arm calls `finish_before_pane_ends`, sets `child_life` to `Ended`, replaces `child_exit` by a channel
+    that never yields, starts the `ExitDrain` and goes back to the loop. It applies nothing itself.
+  - While an `ExitDrain` is active the loop works as before: timed batches, a publish after each, one turn for waiting input.
+    Input is handled as for an ended child, so a key does not count as input the program received.
+  - The drain is over when the total limit has passed, when the idle limit has passed **and** the queue is empty, or when
+    the read channel closes. It is never over while a read queued at the exit is still to be applied.
+    (After the review: nor while one that was waiting when those were done is. The two limits start after both rounds.)
+  - The pane ends in one place in the loop, for the closed read channel and for the finished drain, with the same steps
+    in the same order as today for each `PaneExitPolicy`. (One step moved: a held pane whose read channel closes now
+    waits up to 500 ms for the exit status before it finishes held output, not after. The reader has ended by then.)
+  - `drain_after_child_exit` goes away.
+- _Deliverable:_ the change and the tests under "Verification" below.
+- _Verification:_ as 275.2.
+- _Prohibitions:_ no read queued at the exit is dropped; no change to the two limits, to `PaneDeath` or to what a held
+  pane shows; no `bool` parameter; no new `#[allow]`; nothing outside the scope.
+
+#### 275.4 — Measure again, changelog, review
+
+- _Done:_ measured on 2026-12-31. See "Task 275 measurements".
+- _Scope:_ this section, `Documents/MASTER_PLAN.md` (this task's rows) and `changelog.d/`.
+
+**Verification.** The probe above, before and after, for every row. Tests of the real consumer thread with all of its
+channels filled before it starts, so that no outcome depends on speed:
+
+- input is served between the reads applied after the program has ended;
+- a pane whose input channel closes during the drain ends its thread without applying the rest;
+- a key that arrives during the drain is not counted as input the program received;
+- every read queued at the exit is applied, for both exit policies, and a held pane shows its last line;
+- a snapshot is published for the reads applied after the program has ended;
+- output of an ended program is not held after the image-file policy changes.
+
+**Break-checks**, each alone and restored afterwards, over the `freminal` tests:
+
+| Break                                                           | Tests that fail                           |
+| --------------------------------------------------------------- | ----------------------------------------- |
+| Output that is held does not end a batch                        | 3                                         |
+| The whole queue is applied at the exit, as before               | 2: input between the reads; a closed pane |
+| Waiting input gets no turn during the drain                     | 3: the two above; a key during the drain  |
+| A closed input channel is ignored during the drain              | 1: a closed pane                          |
+| Input is handled as for a running program                       | 1: a key during the drain                 |
+| The total limit runs from the exit, the queued count is ignored | 4                                         |
+| The idle limit ends the drain with a read waiting               | 2                                         |
+| The total limit is never reached                                | 6                                         |
+
+- **A closed pane's thread ends** (it ran on for 21 s before). `a_pane_closed_during_the_drain_leaves_the_rest_of_the_output`
+  pins it. It fails when the old drain is put back.
+- **After the review,** each alone, over the 7,030 `freminal` tests: held output not let go during the drain, 1; no second
+  round, 1; a second round that repeats, 1; nothing published during the drain, 1.
+- **No Callgrind run.** Only `freminal/src/gui/pty*` changed, and no benchmark builds that loop. The library code that
+  `bench_flood_pipeline` counts is untouched, and so are `Cell` and `Row`.
+- **Fuzzing:** none. No parser, buffer or protocol code changed, and no fuzz target runs the consumer thread.
+- **File transfers (275.2), read and not measured:** only a delta packet that is partly applied holds output. Each one
+  already waits for its own step, so ending the batch there adds at most one publish a packet.
+
+**Review.** An independent review found nothing blocking. What it found, and what became of it:
+
+- **A settings change could make an ended program's output be held again** (a stall of over 10 s reproduced). The loop now serves input during
+  the drain, so a change of the image-file policy to `ask` made the next request prompt for a dead program. By reading: a
+  stall of up to 30 s for each request, and lost output if it came after the queued reads. Fixed: held output is let go at once during the drain. The prompt is taken back in the same
+  step as it is raised, so it can show for one frame at most, as when a program ends with a prompt open.
+- **The program's very last reads could be lost** (by reading). Only the reads queued at the exit had no time limit; those
+  still with the blocked reader shared one second with publishing and input. Fixed: the reads waiting when the first ones
+  are done are also applied without a limit, once. This relies on the reader having run meanwhile. It is covered by unit
+  tests of `ExitDrain`, not by a test of the thread. **Its cost, accepted:** a background job that keeps printing slow
+  output after the program has ended can fill the queue again meanwhile, so the drain can take about twice as long (by
+  reading). The pane scrolls and can be closed, and the drain still ends.
+- **No test failed when nothing was published during the drain.** Fixed with a test.
+- **Smaller ones:** a stale comment, a test that drove its own copy of the loop (removed), the odds in the test comments,
+  the changelog's figure, a sentence in `docs/shell-integration.md`, and one in the contract of 275.3. All fixed.
+
+- **Pull request review: the queue and the clock were looked at too early.** Right, and fixed after the measurements. When
+  the last read of a round held output, the reads waiting were counted and the limits started before that output was let
+  go. Reads that arrived during that time, about 0.1 s for slow output, then had one second in all instead of no limit,
+  and those not applied by then were lost. It takes an ended program whose last output in a round asks for an image file
+  or the like, after a change to the `ask` policy, and more than a second of slow output behind it. `ExitDrain::finish_batch` now
+  holds the order: let go, count, start the limits. Two unit tests pin it, and both fail with the old order. They run that
+  function, not the thread.
 
 **Dependencies:** Task 274. **Scope:** Small to Medium.
+
+### Task 275 measurements
+
+**The pane no longer stands still while an ended program's output is applied. The output is not finished any sooner.** That
+is by design (`R275.3`: all of it is kept). In the first table, "freeze" is what the task changes; "program end to pane
+end" is the time the output takes, and it is about the same before and after.
+
+Each figure is the range over 3 runs per build. "Freeze" is the longest time with no published update. The longest wait for
+an answer from the pane was within 1 ms of it in every run.
+
+| Workload                                        | Freeze before      | Freeze after  | Program end to pane end, before | Program end to pane end, after |
+| ----------------------------------------------- | ------------------ | ------------- | ------------------------------- | ------------------------------ |
+| Line feeds, margins 11 to 290                   | 5.22 to 5.32 s     | 0.031-0.033 s | 5.24 to 5.34 s                  | 5.27 to 5.33 s                 |
+| Line feeds, margins 1 to 150                    | 22.39 to 22.48 s   | 0.087-0.096 s | 22.48 to 22.58 s                | 22.08 to 22.29 s               |
+| The same, CR LF                                 | 10.81 to 11.13 s   | 0.054-0.058 s | 10.83 to 11.26 s                | 10.39 to 11.03 s               |
+| Margins 1 to 150 with a text sizing block a row | 32.96 to 33.27 s   | 0.132-0.134 s | 33.48 to 33.79 s                | 33.25 to 33.45 s               |
+| Plain lines, 20 MB, 200x50                      | 1 to 2 ms (2 runs) | 1 to 2 ms     | 1 ms or less                    | 1 ms or less                   |
+
+The last line was on screen at the end of every completed run.
+
+| Check                                                  | Runs per build | Before              | After               |
+| ------------------------------------------------------ | -------------- | ------------------- | ------------------- |
+| The thread runs on after the user closes the pane      | 3              | 20.4 to 21.0 s      | 0.025 to 0.031 s    |
+| Longest step once an image-file prompt ends (`275.C1`) | 3              | 5.45 to 5.55 s      | 0.086 to 0.087 s    |
+| Ordinary output, `flood_seq`, median (range)           | 10             | 792 ms (768 to 814) | 783 ms (756 to 804) |
+| Ordinary output, `flood_zeros`, median (range)         | 10             | 852 ms (846 to 882) | 848 ms (842 to 856) |
+
+`flood_seq` and `flood_zeros` show no slowdown for ordinary output.
+
+**Why the worst case is 0.13 s and not 16 ms, or zero.** The 16 ms limit of Task 274 is looked at between reads, never
+inside one. One read of up to 4 KB of this output takes about 90 to 130 ms to apply and cannot be split, so a batch is then
+one read long and the pane updates about 8 to 11 times a second. A shorter limit would change nothing; only applying such
+a read faster, or in parts, would.
+
+**Method.** Headless: a real program under `/bin/sh` on a PTY, the real reader thread and the production consumer loop. No
+window and no desktop input. The `275.C1` check drives the emulator and the batch code without the thread. The machine is
+the one of the reproduction, just restarted and otherwise idle. The two builds alternated, and the one that went first
+changed each pass.
+
+- **82 runs:** 30 for the first table, 12 for the two checks with 3 runs per build, 40 for ordinary output. (The first
+  report to the orchestrator said 76. That was wrong.)
+- **Load average** 1.61 at the start, 2.39 at the end, 1.37 to 2.39 throughout. CPU stall was under 0.1% in the slow runs
+  and under 1% in the short ones.
+- **Builds:** "before" is `91ddb587` plus the probe. "After" is the code of `23758d12` plus the probe; the tree it was built
+  from differed from that commit in comments and documents only.
+- **The tables describe `23758d12`, not the code as merged.** One fix came later: `ExitDrain::finish_batch` (see "Review").
+  It was not measured again. It changes only what happens when a batch ends with output held, and no program in the tables
+  asks for an image file or transfers a file, so none of them holds any. For them the loop does the same steps, in
+  another order. The `275.C1` check does not run `ExitDrain` at all.
+  The merge of `main` after the measurements (`9d91d8d4`) changed no consumer, emulator or buffer source, only a build script.
+- **Evidence:** `assets/profiling/exit-drain/` has the script, its raw output and the probe as a diff for each build.
+
+**Limits.**
+
+- One "before" run (plain lines, second pass) ended in a panic of the probe and gave no figure. It is a race in the probe,
+  not a fault in the fix (`275.C2`).
+- The "freeze" is taken over the whole run, the time before the program ended included. After the change its longest gap
+  often fell there, so it is an upper bound for the drain.
+- **Not measured:** the background job that keeps printing. That it can make the drain take about twice as long still rests
+  on reading the code.
+
+### Task 275 cleanup entries
+
+- **`275.C1` — output held behind a prompt is applied in one go.** _Found:_ 275, by reading, then timed. _Impact:_ while a
+  program waits for the user to allow an image file, or for a file-transfer step, its later output is kept unread.
+  Keeping it costs almost nothing, so the 16 ms limit does not end the batch: 65 reads were taken in 0.07 ms. When the
+  wait ends all of it is applied at once, 5.5 s for line feeds at margins 1 to 150 (two runs of the emulator alone, not
+  through the consumer thread). It happens to a running program as well as at the exit. Task 274 missed it.
+  _Scope:_ `drain_pty_reads` in `freminal/src/gui/pty/read_batch.rs`. _Approach:_ end a batch once output is held; the
+  rest stays queued and is applied in batches later. _Verification:_ a test that counts the reads taken after such a
+  request. _Status:_ fixed in 275.2 (`R275.4`).
+- **`275.C2` — the probe can panic when a pane closes under it.** _Found:_ 275.4, one run of 82. _Impact:_ a pane that closes
+  reports its end and then drops its input channel. If both happen between the probe's check for the end and its next
+  question, sending that question fails and the probe unwraps the error. **It can lose a run but not change a figure:**
+  the panic comes before anything is printed, so there is no partial result. It needs a pane that closes (not one that is
+  held) and no question open at that moment, so it cannot strike a frozen pane, whose question is open until the end.
+  Which runs are lost therefore depends on half a millisecond of timing, not on the length of a freeze. Only the
+  plain-lines row lost one. _Scope:_ `probe_exit` in `assets/profiling/exit-drain/`; no product code and no test of the
+  suite. _Approach:_ take a failed send as the end of the pane and read the reported end. _Verification:_ repeated runs of the
+  plain-lines workload. _Status:_ recorded, and left as it ran, because the diffs are the evidence for the figures above. To be
+  fixed by whoever next uses the probe, before the first run.
 
 ---
 
@@ -9531,6 +9926,28 @@ Nothing blocking. Each finding and what was done:
   the right result, because the classification would then be wrong.
 
 ---
+
+---
+
+## Task 280 — Dependency Bump Round
+
+Stub. The dependencies held back during v0.14.0, each with its own gate rather than one
+sweeping bump, so a failure names the crate that caused it.
+
+- **`lz4_flex` v1** — scrollback compression (Task 119) depends on it, so the gate is the
+  compression benchmarks and the ratio figures, not only that it builds.
+- **`x11rb` 0.14** — reached through the clipboard's X11 backend; the gate is
+  `cargo xtask test-x11`, which runs the live X11 clipboard test under `xvfb-run`.
+- **`tauri-winrt-notification` 0.9** — the Windows notification backend; `check-windows` is
+  a compile gate only, so say plainly what is unverified until someone runs Windows.
+- **`zbus` 6.11.1** — the Linux and BSD notification service (Tasks 149, 150).
+- **Rust 1.101.0** — a toolchain bump lands with the lints it introduces fixed, never with
+  them allowed. Task 244's `244.C1` is the precedent.
+
+`vergen` is **not** on this list: Task 278 removed it.
+
+The version pins and the "one gate per crate" rule are the point of this task. A single
+commit bumping everything would pass or fail as a unit and tell nobody which crate did it.
 
 ## Settings tab consolidation — ideas, not a plan
 

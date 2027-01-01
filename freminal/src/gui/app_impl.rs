@@ -5447,12 +5447,15 @@ impl FreminalGui {
         &self,
         ctx: &egui::Context,
     ) -> FreminalTerminalWidget {
-        FreminalTerminalWidget::new(ctx, &self.config, self.fallback_index.clone()).unwrap_or_else(
-            |e| {
-                tracing::error!("fatal: failed to initialise terminal widget (font manager): {e}");
-                crate::recording_exit::exit_fatally(1);
-            },
-        )
+        // Test builds skip the installed fonts, so no test depends on the host.
+        #[cfg(test)]
+        let build = FreminalTerminalWidget::new_for_tests;
+        #[cfg(not(test))]
+        let build = FreminalTerminalWidget::new;
+        build(ctx, &self.config, self.fallback_index.clone()).unwrap_or_else(|e| {
+            tracing::error!("fatal: failed to initialise terminal widget (font manager): {e}");
+            crate::recording_exit::exit_fatally(1);
+        })
     }
 
     /// Do what a pane's frame asks of the window: open the address hints mode
