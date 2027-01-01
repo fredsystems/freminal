@@ -403,11 +403,12 @@ impl PerWindowState {
     /// size of the active tab: the configured size with that tab's zoom.
     ///
     /// Call this before `cell_size()` is read in a frame: otherwise the first
-    /// frame after a DPI change lays out with stale metrics. The font manager
-    /// holds one size at a time per window, so the size follows the tab in
-    /// view. It runs every frame and is cheap when nothing changed. On a change
-    /// every pane's atlas and cached content are dropped, so glyphs are
-    /// rasterised at the new size.
+    /// frame after a display scale change, or after switching to a tab of
+    /// another font size, lays out with stale metrics. The font manager holds
+    /// one size at a time per window, so the size follows the tab in view. It
+    /// runs every frame and is cheap when nothing changed. On a change every
+    /// pane's atlas and cached content are dropped, so glyphs are rasterised
+    /// at the new size.
     pub(super) fn sync_tab_font(
         &mut self,
         base_font_size: f32,

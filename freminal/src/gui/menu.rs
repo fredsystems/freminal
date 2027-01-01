@@ -627,7 +627,7 @@ impl super::FreminalGui {
     /// The zoom entries only enqueue their `KeyAction` onto
     /// `win.pending_menu_actions`; `dispatch_menu_action` forwards it to the
     /// deferred-action pipeline, so a click is applied by exactly the code the
-    /// zoom keys and Ctrl + wheel reach, to the active pane, with its
+    /// zoom keys and Ctrl + wheel reach, to the active tab, with its
     /// follow-up frame request.
     fn show_window_menu(&self, ui: &mut egui::Ui, win: &mut PerWindowState) {
         if ui
@@ -7577,7 +7577,7 @@ mod tests {
     }
 
     #[test]
-    fn each_zoom_entry_queues_its_action_and_zooms_the_active_pane_with_a_frame() {
+    fn each_zoom_entry_queues_its_action_and_zooms_the_active_tab_with_a_frame() {
         let (mut gui, mut win) = app_with_window();
         let base = gui.config.font.size;
 

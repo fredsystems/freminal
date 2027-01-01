@@ -400,6 +400,29 @@ mod tab_tests {
         }
     }
 
+    // A new display scale rasterises the same font size differently.
+    #[test]
+    fn a_display_scale_change_clears_the_atlas_of_every_pane_of_every_tab() {
+        let mut window = Window::new(2);
+        window.split_active_pane();
+        let base = window.base();
+        window.win.sync_tab_font(base, 1.0);
+        let before = window.atlas_epochs();
+        assert_eq!(before.len(), 3, "setup: three panes in two tabs");
+
+        let scaled = window.win.sync_tab_font(base, 2.0);
+
+        assert!(scaled.ppp_changed && !scaled.size_changed, "{scaled:?}");
+        let after = window.atlas_epochs();
+        assert!(
+            before.iter().zip(&after).all(|(old, new)| new > old),
+            "a new scale: {before:?} -> {after:?}"
+        );
+
+        window.win.sync_tab_font(base, 2.0);
+        assert_eq!(window.atlas_epochs(), after, "the same scale again");
+    }
+
     #[test]
     fn moving_focus_within_a_zoomed_tab_resizes_and_rebuilds_nothing() {
         type Route = fn(&mut Window, PaneId, KeyAction);
@@ -445,13 +468,33 @@ mod tab_tests {
         }
     }
 
+    // The real split, which spawns a real child (a plain shell), so this is
+    // Unix only.
+    #[cfg(unix)]
     #[test]
     fn splitting_a_zoomed_tab_keeps_its_font_size() {
+        use std::sync::Arc;
+
+        use clap::Parser as _;
+        use freminal_common::args::Args;
+
         let mut window = Window::new(1);
+        window.gui.args = Args::parse_from(["freminal", "--shell", "/bin/sh"]);
+        // The split starts in the focused pane's directory. With none, the
+        // child starts in `$HOME`, which does not exist in a build sandbox.
+        let pane = window.win.tabs.active_tab().active_pane();
+        let pane = pane.expect("the tab has an active pane");
+        let mut snapshot = TerminalSnapshot::clone(&pane.arc_swap.load());
+        snapshot.cwd = Some("/".to_owned());
+        pane.arc_swap.store(Arc::new(snapshot));
+        let old = window.active_pane();
         let size = window.zoom_in_four_steps().sync.effective_size;
 
-        window.split_active_pane();
+        window
+            .gui
+            .spawn_split_pane(&mut window.win, SplitDirection::Horizontal);
 
+        assert_ne!(window.active_pane(), old, "setup: a new pane has focus");
         window.assert_size(size, "the new pane has focus");
     }
 

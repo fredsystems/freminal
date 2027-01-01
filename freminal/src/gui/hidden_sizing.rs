@@ -1429,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_pane_whose_font_size_cannot_be_measured_is_not_targeted() {
+    fn a_hidden_tab_whose_font_size_cannot_be_measured_is_not_targeted() {
         let mut f = Fixture::new(3, 8);
         // 14 + 4 is a size the test measurement does not answer for.
         tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, 4.0);
@@ -1724,7 +1724,7 @@ mod tests {
     }
 
     #[test]
-    fn a_zoomed_hidden_pane_is_sized_at_its_own_cells() {
+    fn a_zoomed_hidden_tab_is_sized_at_its_own_cells() {
         let rect = central(800.0);
         let mut f = Fixture::new(3, 8);
         tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);
@@ -1875,7 +1875,7 @@ mod tests {
     }
 
     #[test]
-    fn a_zoomed_hidden_panes_changed_cell_size_is_sent_with_an_unchanged_grid() {
+    fn a_zoomed_hidden_tabs_changed_cell_size_is_sent_with_an_unchanged_grid() {
         let rect = central(800.0);
         let mut f = Fixture::new(2, 8);
         tab_mut(&mut f, 1).font_zoom.adjust(FONTS.base, ZOOM_POINTS);

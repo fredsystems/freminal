@@ -8890,8 +8890,8 @@ mod pane_title_bar_damage_tests {
         /// what the next frame compares them with.
         fn derive_inputs(&self, win: &mut PerWindowState) -> Derived {
             let ppp_changed = win
-                .terminal_widget
-                .sync_pixels_per_point(self.ctx.pixels_per_point());
+                .sync_tab_font(self.gui.config.font.size, self.ctx.pixels_per_point())
+                .ppp_changed;
             let focused = self.ctx.input(|i| i.focused);
             let chrome_focus_changed = focused != win.prev_window_focused;
             win.prev_window_focused = focused;
