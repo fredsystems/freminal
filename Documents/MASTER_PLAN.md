@@ -397,7 +397,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 277 | Documentation Filter for `xtask-check`      | `PLAN_VERSION_140.md` (Task 277)              | Complete    | None (from the PCC audit)     |
 | 278 | Build Script Churn and `vergen`             | `PLAN_VERSION_140.md` (Task 278)              | Complete    | None (absorbs B.145)          |
 | 279 | Docs-Only PRs Skip the Clippy Hook          | `PLAN_VERSION_140.md` (Task 279)              | Complete    | None (from the PCC audit)     |
-| 280 | Dependency Bump Round                       | `PLAN_VERSION_140.md` (Task 280)              | In progress | None                          |
+| 280 | Dependency Bump Round                       | `PLAN_VERSION_140.md` (Task 280)              | Complete    | None                          |
 | 281 | A Shortcut Replaces the Default             | `PLAN_VERSION_140.md` (Task 281)              | Complete    | None (was B.147)              |
 | 282 | Font Zoom Belongs to the Tab                | `PLAN_VERSION_140.md` (Task 282)              | Complete    | None (found in validation)    |
 | 284 | Search Bar Border Left Behind               | `PLAN_VERSION_140.md` (Task 284)              | Complete    | None; before the rest of 262  |
@@ -410,7 +410,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 291 | Session-Scoped Settings                     | `PLAN_VERSION_150.md` (Task 291)              | Stub        | None                          |
 | 292 | Repeated Toasts Are Shown Once              | `PLAN_VERSION_140.md` (Task 292)              | Complete    | None (maintainer)             |
 | 293 | A Picker Window Fits Its Terminal           | `PLAN_VERSION_140.md` (Task 293)              | In progress | None (from Task 262)          |
-| 294 | A Dead Last Pane Strands Its Window         | `PLAN_VERSION_140.md` (Task 294)              | In progress | None (265.C7 exposed it)      |
+| 294 | A Dead Last Pane Strands Its Window         | `PLAN_VERSION_140.md` (Task 294)              | Complete    | None (265.C7 exposed it)      |
 | 299 | Track Held-Back Dependencies                | `PLAN_VERSION_150.md` (Task 299)              | Stub        | Task 280 (its seed list)      |
 
 ---
@@ -1178,11 +1178,11 @@ Update this section as tasks complete:
 | 287  | 2027-01-01 | 2027-01-01 | a typos commit hook beside codespell; the whole tree, no filenames; PR #823                               |
 | 288  | 2027-01-01 | 2027-01-01 | CI runs the repository markdown config, and so does the hook; MD060 back; PR #823                         |
 | 289  | 2027-01-01 | 2027-01-01 | a reported directory is refused over 4096 bytes and shared; 2.69 GiB -> 9.6 MiB; PR #827                  |
-| 294  | 2027-01-01 |            | a refused close left no way to answer it; the Settings route too; smoke check passed; R294.1-R294.7       |
+| 294  | 2027-01-01 | 2027-01-01 | a refused close left no way to answer it; the Settings route too; smoke check passed; R294.1-7; PR #834   |
 | 276  | 2026-12-31 | 2027-01-01 | every reader of the history copes with several widths; 8 faults a fresh reviewer found; PR #826           |
 | 292  | 2027-01-01 | 2027-01-01 | a repeated toast refreshes the one showing; three pre-existing click and wake faults; PR #831             |
 | 286  | 2026-12-31 | 2027-01-01 | 377 units and 28.3 GB pruned, 698 kept; five review findings, one a false guarantee; PR #829              |
-| 280  | 2027-01-01 |            | one branch for the open dependency updates, a commit for each gate; not `x11rb` or `lz4_flex`             |
+| 280  | 2027-01-01 | 2027-01-01 | ten of twelve updates taken; four crates pinned with their blocker and a clearing test; PR #835           |
 
 ---
 

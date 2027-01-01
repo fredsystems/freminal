@@ -115,7 +115,7 @@ in this version is withheld pending the maintainer's approval.
 | 277 | Docs Filter for `xtask-check`        | Small  | Complete      | None                  |
 | 278 | Build Script Churn and `vergen`      | Medium | Complete      | None                  |
 | 279 | The Right Checks for the Change      | Small  | Complete      | None (from Task 277)  |
-| 280 | Dependency Bump Round                | Medium | In progress   | None                  |
+| 280 | Dependency Bump Round                | Medium | Complete      | None                  |
 | 281 | A Shortcut Replaces the Default      | Small  | Complete      | None (was B.147)      |
 | 282 | Font Zoom Belongs to the Tab         | Small  | Complete      | None                  |
 | 284 | Search Bar Border Left Behind        | Small  | Complete      | None; before 262      |
@@ -126,7 +126,7 @@ in this version is withheld pending the maintainer's approval.
 | 289 | Bounds on Reported Directories       | Small  | Complete      | None (from Task 276)  |
 | 292 | Repeated Toasts Are Shown Once       | Small  | Complete      | None (maintainer)     |
 | 293 | A Picker Window Fits Its Terminal    | Small  | In progress   | None (from Task 262)  |
-| 294 | A Dead Last Pane Strands Its Window  | Medium | In progress   | None (265.C7)         |
+| 294 | A Dead Last Pane Strands Its Window  | Medium | Complete      | None (265.C7)         |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
