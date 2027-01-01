@@ -189,7 +189,7 @@ winreg = "0.56.0"
 # already pull in, so the graph holds one copy. Only
 # `RustConnection` is used (the pure-Rust connection); the `allow-unsafe-code`
 # feature, and with it the libxcb connection, stays off.
-x11rb = "0.13.2"
+x11rb = "0.14.0"
 # Direct dependency for the Linux/BSD notification service: one D-Bus
 # connection carries every Linux/BSD notification (OSC 99, OSC 9 / 777,
 # OSC 133 D and the Settings "Test Notification" button). It owns
