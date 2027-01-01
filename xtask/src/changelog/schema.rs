@@ -14,6 +14,8 @@
 //! they run without a filesystem. The file-level and cross-file rules live in
 //! the parent module.
 
+use std::collections::BTreeSet;
+
 use regex::Regex;
 use serde::Deserialize;
 
@@ -267,6 +269,16 @@ impl Fragment {
     }
 }
 
+/// A published advisory that a released version does not fix, and why.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UnfixedAdvisory {
+    /// The GitHub security advisory id.
+    pub id: String,
+    /// Why the version does not fix it.
+    pub reason: String,
+}
+
 /// A released version: one file in `changelog/`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -280,6 +292,10 @@ pub struct ReleasedVersion {
     pub roadmap: Vec<String>,
     /// Markdown saying what the release is about.
     pub highlights: String,
+    /// The published advisories this version does not fix. A note for the
+    /// checks only: it is neither rendered nor exported.
+    #[serde(default)]
+    pub unfixed_advisories: Vec<UnfixedAdvisory>,
     /// The release's changes, the `[[entry]]` tables of the file.
     #[serde(default)]
     pub entry: Vec<Entry>,
@@ -373,6 +389,42 @@ pub fn entry_problems(entry: &Entry, patterns: &Patterns) -> Vec<String> {
                 ));
             }
             problems.extend(text_problems(name, text, patterns.published()));
+        }
+    }
+    problems
+}
+
+/// The rules for the `unfixed_advisories` of a version file: each id is a GHSA
+/// id, listed once, with a reason, and not one an entry of the same file fixes.
+#[must_use]
+pub fn unfixed_advisory_problems(released: &ReleasedVersion, patterns: &Patterns) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut seen = BTreeSet::new();
+    for UnfixedAdvisory { id, reason } in &released.unfixed_advisories {
+        if !patterns.advisory.is_match(id) {
+            problems.push(format!(
+                "unfixed advisory {id:?} is not a GHSA id (expected GHSA-xxxx-xxxx-xxxx)"
+            ));
+        }
+        if !seen.insert(id.as_str()) {
+            problems.push(format!("`unfixed_advisories` lists {id} more than once"));
+        }
+        if reason.trim().is_empty() {
+            problems.push(format!("the reason for unfixed advisory {id} is blank"));
+        }
+        problems.extend(text_problems(
+            &format!("unfixed_advisories reason for {id}"),
+            reason,
+            patterns.published(),
+        ));
+        if released
+            .entry
+            .iter()
+            .any(|entry| entry.advisories.contains(id))
+        {
+            problems.push(format!(
+                "{id} is in `unfixed_advisories` and also in the `advisories` of an entry"
+            ));
         }
     }
     problems

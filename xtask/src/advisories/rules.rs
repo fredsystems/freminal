@@ -1,0 +1,443 @@
+// Copyright (C) 2024-2026 Fred Clausen and the ratatui project contributors
+// Use of this source code is governed by an MIT-style
+// license that can be found in the LICENSE file or at
+// https://opensource.org/licenses/MIT.
+
+//! What the version files and the published advisories must agree on while a
+//! release is being prepared. Pure functions: nothing is read or written.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use semver::Version;
+use serde_json::Value;
+
+use super::range::VersionRange;
+use crate::changelog::schema::ReleasedVersion;
+
+/// The package name of freminal in an advisory's vulnerabilities.
+const PACKAGE: &str = "freminal";
+
+/// What the `patched_versions` of one vulnerability holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Patched<'a> {
+    /// Null, missing or blank text.
+    Empty,
+    /// Some text.
+    Set(&'a str),
+    /// Not text at all.
+    Malformed,
+}
+
+fn patched(vulnerability: &Value) -> Patched<'_> {
+    match vulnerability.get("patched_versions") {
+        None | Some(Value::Null) => Patched::Empty,
+        Some(Value::String(text)) if text.trim().is_empty() => Patched::Empty,
+        Some(Value::String(text)) => Patched::Set(text),
+        Some(_) => Patched::Malformed,
+    }
+}
+
+/// The vulnerabilities of an advisory; none when it has no such array.
+fn vulnerabilities(advisory: &Value) -> &[Value] {
+    advisory
+        .get("vulnerabilities")
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Every problem between `files` and the `published` advisories, each naming
+/// its advisory. `newest` is the version being released: the file in `files`
+/// with that version is the one it names, and every other file is an earlier
+/// release.
+#[must_use]
+pub fn problems(files: &[ReleasedVersion], published: &[Value], newest: &Version) -> Vec<String> {
+    let mut problems = Vec::new();
+
+    let mut by_id: BTreeMap<&str, &Value> = BTreeMap::new();
+    for advisory in published {
+        match advisory.get("ghsa_id").and_then(Value::as_str) {
+            Some(id) => {
+                by_id.insert(id, advisory);
+            }
+            None => problems.push("a published advisory has no `ghsa_id`".to_owned()),
+        }
+    }
+
+    let mut named_now = BTreeSet::new();
+    let mut named_before = BTreeSet::new();
+    let mut unfixed = BTreeSet::new();
+    let newest_text = newest.to_string();
+    for file in files {
+        let is_newest = file.version == newest_text;
+        let named = if is_newest {
+            &mut named_now
+        } else {
+            &mut named_before
+        };
+        named.extend(
+            file.entry
+                .iter()
+                .flat_map(|entry| entry.advisories.iter().map(String::as_str)),
+        );
+        if is_newest {
+            unfixed.extend(
+                file.unfixed_advisories
+                    .iter()
+                    .map(|advisory| advisory.id.as_str()),
+            );
+        }
+    }
+
+    for id in by_id.keys() {
+        if !named_now.contains(id) && !named_before.contains(id) && !unfixed.contains(id) {
+            problems.push(format!(
+                "{id} is published, but no version file names it in `advisories` and \
+                 v{newest} does not list it in `unfixed_advisories`"
+            ));
+        }
+    }
+
+    for id in &named_now {
+        match by_id.get(id) {
+            Some(advisory) => problems.extend(fixed_now_problems(id, advisory, newest)),
+            None => problems.push(format!(
+                "{id} is named by v{newest} but is not a published advisory"
+            )),
+        }
+    }
+
+    for id in named_before.difference(&named_now) {
+        match by_id.get(id) {
+            Some(advisory) => {
+                let found = vulnerabilities(advisory);
+                if found.is_empty()
+                    || found
+                        .iter()
+                        .any(|vulnerability| !matches!(patched(vulnerability), Patched::Set(_)))
+                {
+                    problems.push(format!(
+                        "{id} is named by an earlier version but still has no patched version"
+                    ));
+                }
+            }
+            None => problems.push(format!(
+                "{id} is named by an earlier version but is not a published advisory"
+            )),
+        }
+    }
+
+    for id in &unfixed {
+        match by_id.get(id) {
+            Some(advisory) => {
+                if vulnerabilities(advisory)
+                    .iter()
+                    .any(|vulnerability| patched(vulnerability) != Patched::Empty)
+                {
+                    problems.push(format!(
+                        "{id} is listed as unfixed by v{newest} but has a patched version"
+                    ));
+                }
+            }
+            None => problems.push(format!(
+                "{id} is listed as unfixed by v{newest} but is not a published advisory"
+            )),
+        }
+    }
+
+    problems
+}
+
+/// The problems of an advisory that `version` says it fixes.
+fn fixed_now_problems(id: &str, advisory: &Value, version: &Version) -> Vec<String> {
+    let ours: Vec<&Value> = vulnerabilities(advisory)
+        .iter()
+        .filter(|vulnerability| {
+            vulnerability
+                .pointer("/package/name")
+                .and_then(Value::as_str)
+                == Some(PACKAGE)
+        })
+        .collect();
+    let [vulnerability] = ours.as_slice() else {
+        return vec![format!(
+            "{id} must have exactly one vulnerability for the package `{PACKAGE}`, found {}",
+            ours.len()
+        )];
+    };
+
+    let mut problems = Vec::new();
+    match patched(vulnerability) {
+        Patched::Empty => {}
+        Patched::Set(text) if text == version.to_string() => {}
+        Patched::Set(text) => problems.push(format!(
+            "{id} already has the patched version {text:?}, not {version}"
+        )),
+        Patched::Malformed => {
+            problems.push(format!("{id} has a `patched_versions` that is not text"));
+        }
+    }
+
+    let Some(text) = vulnerability
+        .get("vulnerable_version_range")
+        .and_then(Value::as_str)
+    else {
+        problems.push(format!("{id} has no vulnerable version range"));
+        return problems;
+    };
+    match VersionRange::parse(text) {
+        Ok(range) => {
+            if !range.has_upper_bound() {
+                problems.push(format!(
+                    "{id} has the open-ended vulnerable range {text:?}, \
+                     which includes every later version"
+                ));
+            } else if range.contains(version) {
+                problems.push(format!(
+                    "{id} has the vulnerable range {text:?}, which contains {version}"
+                ));
+            }
+        }
+        Err(error) => problems.push(format!(
+            "{id} has a vulnerable range that cannot be read: {error}"
+        )),
+    }
+    problems
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const ONE: &str = "GHSA-2222-2222-2222";
+    const TWO: &str = "GHSA-3333-3333-3333";
+    const RANGE: &str = ">= 0.1.1, <= 0.13.4";
+
+    fn vulnerability(package: &str, range: &Value, patched: &Value) -> Value {
+        json!({
+            "package": { "ecosystem": "rust", "name": package },
+            "vulnerable_version_range": range,
+            "patched_versions": patched,
+            "vulnerable_functions": [],
+        })
+    }
+
+    fn advisory_with(id: &str, vulnerabilities: &[Value]) -> Value {
+        json!({
+            "ghsa_id": id,
+            "state": "published",
+            "summary": "A flaw.",
+            "cwe_ids": ["CWE-400"],
+            "credits": [],
+            "vulnerabilities": vulnerabilities,
+        })
+    }
+
+    /// An advisory for freminal with this range and patched version.
+    fn advisory(id: &str, range: &str, patched: &Value) -> Value {
+        advisory_with(id, &[vulnerability(PACKAGE, &json!(range), patched)])
+    }
+
+    /// A version file that fixes `fixed` and lists `unfixed`.
+    fn file(version: &str, fixed: &[&str], unfixed: &[&str]) -> ReleasedVersion {
+        let unfixed: Vec<String> = unfixed
+            .iter()
+            .map(|id| format!("{{ id = \"{id}\", reason = \"Open.\" }}"))
+            .collect();
+        let fixed: Vec<String> = fixed.iter().map(|id| format!("\"{id}\"")).collect();
+        ReleasedVersion::parse(&format!(
+            "version = \"{version}\"\ndate = \"2026-01-01\"\nhighlights = \"H.\"\n\
+             unfixed_advisories = [{}]\n\
+             [[entry]]\nkind = \"security\"\narea = \"terminal\"\nsummary = \"S.\"\n\
+             advisories = [{}]\n",
+            unfixed.join(", "),
+            fixed.join(", ")
+        ))
+        .unwrap()
+    }
+
+    fn check(files: &[ReleasedVersion], published: &[Value]) -> Vec<String> {
+        problems(files, published, &Version::new(0, 14, 0))
+    }
+
+    fn assert_none(problems: &[String]) {
+        assert_eq!(problems, Vec::<String>::new());
+    }
+
+    /// Exactly one problem, naming `id` and containing `expected`.
+    fn assert_one(problems: &[String], id: &str, expected: &str) {
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains(id), "{problems:?}");
+        assert!(problems[0].contains(expected), "{problems:?}");
+    }
+
+    /// The problems when the release fixes one advisory with this content.
+    fn fixing(published: Value) -> Vec<String> {
+        check(&[file("0.14.0", &[ONE], &[])], &[published])
+    }
+
+    #[test]
+    fn a_published_advisory_must_be_named_or_listed_as_unfixed() {
+        let open = [advisory(ONE, RANGE, &Value::Null)];
+        assert_one(
+            &check(&[file("0.14.0", &[], &[])], &open),
+            ONE,
+            "no version file names it",
+        );
+        assert_none(&check(&[file("0.14.0", &[ONE], &[])], &open));
+        assert_none(&check(&[file("0.14.0", &[], &[ONE])], &open));
+        let fixed = [advisory(ONE, RANGE, &json!("0.13.4"))];
+        let files = [file("0.14.0", &[], &[]), file("0.13.4", &[ONE], &[])];
+        assert_none(&check(&files, &fixed));
+    }
+
+    #[test]
+    fn an_unfixed_list_of_an_earlier_version_does_not_cover_an_advisory() {
+        let files = [file("0.13.4", &[], &[ONE]), file("0.14.0", &[], &[])];
+        assert_one(
+            &check(&files, &[advisory(ONE, RANGE, &Value::Null)]),
+            ONE,
+            "no version file names it",
+        );
+    }
+
+    #[test]
+    fn a_fixed_advisory_may_have_no_patched_version_or_this_one() {
+        for patched in [Value::Null, json!(""), json!("  "), json!("0.14.0")] {
+            assert_none(&fixing(advisory(ONE, RANGE, &patched)));
+        }
+        let mut missing = advisory(ONE, RANGE, &Value::Null);
+        missing["vulnerabilities"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("patched_versions");
+        assert_none(&fixing(missing));
+        assert_none(&fixing(advisory(ONE, "< 0.13.0-beta.2", &Value::Null)));
+    }
+
+    #[test]
+    fn a_fixed_advisory_must_be_published() {
+        assert_one(
+            &check(&[file("0.14.0", &[ONE], &[])], &[]),
+            ONE,
+            "not a published advisory",
+        );
+    }
+
+    #[test]
+    fn a_fixed_advisory_needs_exactly_one_freminal_vulnerability() {
+        let ours = vulnerability(PACKAGE, &json!(RANGE), &Value::Null);
+        let other = vulnerability("zbus", &json!(">= 1.0.0"), &json!("9.0.0"));
+        assert_none(&fixing(advisory_with(ONE, &[other.clone(), ours.clone()])));
+        for vulnerabilities in [vec![], vec![other], vec![ours.clone(), ours]] {
+            assert_one(
+                &fixing(advisory_with(ONE, &vulnerabilities)),
+                ONE,
+                "exactly one vulnerability",
+            );
+        }
+    }
+
+    #[test]
+    fn a_fixed_advisory_may_not_carry_another_patched_version() {
+        for patched in ["0.13.5", "v0.14.0", ">= 0.14.0", "0.14.0 "] {
+            assert_one(
+                &fixing(advisory(ONE, RANGE, &json!(patched))),
+                ONE,
+                "already has the patched version",
+            );
+        }
+        assert_one(
+            &fixing(advisory(ONE, RANGE, &json!(14))),
+            ONE,
+            "is not text",
+        );
+    }
+
+    #[test]
+    fn a_fixed_advisory_needs_a_closed_range_that_excludes_the_version() {
+        for (range, expected) in [
+            (json!(">= 0.1.1"), "open-ended"),
+            (json!("<= 0.14.0"), "contains 0.14.0"),
+            (json!("< 0.15.0"), "contains 0.14.0"),
+            (json!("all versions"), "cannot be read"),
+            (json!(""), "cannot be read"),
+            (Value::Null, "no vulnerable version range"),
+        ] {
+            let found = fixing(advisory_with(
+                ONE,
+                &[vulnerability(PACKAGE, &range, &Value::Null)],
+            ));
+            assert_one(&found, ONE, expected);
+        }
+    }
+
+    #[test]
+    fn an_earlier_versions_advisory_needs_a_patched_version() {
+        let files = [file("0.14.0", &[], &[]), file("0.13.4", &[ONE], &[])];
+        // Its range is not looked at: only this release's advisories are.
+        assert_none(&check(
+            &files,
+            &[advisory(ONE, ">= 0.1.1", &json!("0.13.4"))],
+        ));
+        for patched in [Value::Null, json!(" "), json!(7)] {
+            assert_one(
+                &check(&files, &[advisory(ONE, RANGE, &patched)]),
+                ONE,
+                "still has no patched version",
+            );
+        }
+        assert_one(
+            &check(&files, &[advisory_with(ONE, &[])]),
+            ONE,
+            "still has no patched version",
+        );
+        assert_one(&check(&files, &[]), ONE, "not a published advisory");
+    }
+
+    #[test]
+    fn an_advisory_named_again_by_the_release_is_judged_as_this_releases() {
+        let files = [file("0.14.0", &[ONE], &[]), file("0.13.4", &[ONE], &[])];
+        assert_none(&check(&files, &[advisory(ONE, RANGE, &Value::Null)]));
+        assert_one(&check(&files, &[]), ONE, "named by v0.14.0");
+    }
+
+    #[test]
+    fn an_unfixed_advisory_must_be_published_and_unpatched() {
+        let files = [file("0.14.0", &[], &[ONE])];
+        assert_none(&check(&files, &[advisory(ONE, ">= 0.1.1", &Value::Null)]));
+        assert_one(
+            &check(&files, &[advisory(ONE, RANGE, &json!("0.13.4"))]),
+            ONE,
+            "has a patched version",
+        );
+        assert_one(&check(&files, &[]), ONE, "not a published advisory");
+    }
+
+    #[test]
+    fn every_problem_is_reported_at_once() {
+        let files = [file("0.14.0", &[ONE], &[]), file("0.13.4", &[TWO], &[])];
+        let found = check(
+            &files,
+            &[
+                advisory(ONE, ">= 0.1.1", &json!("0.1.0")),
+                advisory("GHSA-4444-4444-4444", RANGE, &Value::Null),
+                json!({ "state": "published" }),
+            ],
+        );
+        for expected in [
+            "no `ghsa_id`",
+            "GHSA-4444-4444-4444 is published",
+            "GHSA-2222-2222-2222 already has the patched version",
+            "GHSA-2222-2222-2222 has the open-ended",
+            "GHSA-3333-3333-3333 is named by an earlier version",
+        ] {
+            assert!(
+                found.iter().any(|problem| problem.contains(expected)),
+                "{expected}: {found:?}"
+            );
+        }
+        assert_eq!(found.len(), 5, "{found:?}");
+    }
+}

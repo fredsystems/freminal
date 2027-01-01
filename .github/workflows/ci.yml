@@ -261,6 +261,14 @@ jobs:
             cargo-machete
           '
 
+      # Makes requests only while a release is being prepared. Reading
+      # published advisories needs no permission. `gh` comes from the runner
+      # image.
+      - name: Check the security advisories a release names
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: nix develop --impure .#ci --command cargo xtask advisories check
+
   # Run cargo coverage. This will generate a coverage report and upload it to codecov.
   coverage:
     name: Coverage Report

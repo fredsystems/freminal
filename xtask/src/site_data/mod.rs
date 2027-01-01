@@ -280,7 +280,7 @@ fn git_command(directory: &Path, args: &[&str]) -> std::process::Command {
 
 /// The workspace version, read from `[workspace.package]` in the root
 /// `Cargo.toml`.
-fn workspace_version(root: &Path) -> Result<String> {
+pub fn workspace_version(root: &Path) -> Result<String> {
     let path = root.join("Cargo.toml");
     let text =
         fs::read_to_string(&path).wrap_err_with(|| format!("failed to read {}", path.display()))?;

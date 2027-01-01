@@ -9944,7 +9944,8 @@ that input reliable, checks it against GitHub, and has Deploy write the result b
   been tried in a run.
 - **Reading needs no permission.** GitHub documents the list endpoint as usable without
   authentication when only public resources are requested, and an unauthenticated request returned all
-  19 published advisories. Only 285.4 waits for a credential.
+  19 published advisories. The Actions token itself has not been tried; if GitHub refused it, the
+  check could read without one. Only 285.4 needs a credential.
 - **`patched_versions` is inside the `vulnerabilities` array**, and a PATCH replaces the array. A
   request holding only the changed field would drop the package, the range and the functions.
 - **All five unpatched advisories have a closed range** (each ends in `<= 0.13.4`).
@@ -9967,10 +9968,35 @@ that input reliable, checks it against GitHub, and has Deploy write the result b
 - **R285.4 — A version file lists the published advisories it does not fix**, in
   `unfixed_advisories`, each with a reason. An id that is also in an entry's `advisories`, or that
   GitHub already shows a patched version for, is an error.
-- **R285.5 — The credential is the maintainer's choice** (pending). Recommended: a GitHub App
-  installed on this repository only, holding only "Repository security advisories: write", with its key
-  in an environment only `v*` tags can use. A personal token can expire unnoticed between releases.
-  285.3 reads whatever token `gh` is given, so the choice does not change its code.
+- **R285.5 — A GitHub App of its own writes the advisories** (maintainer). Not a personal token, which
+  is tied to a person and can expire unnoticed between releases. What it must be is below.
+
+### Task 285: what the GitHub App must be
+
+This is the requirement to audit the App against, not a record of how it was set up. The App is
+created by the maintainer; until then nothing here exists.
+
+| Item                   | Must be                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------- |
+| Installed on           | `fredsystems/freminal` only ("Only select repositories", one entry)                         |
+| Repository permissions | "Repository security advisories": read and write. GitHub adds "Metadata": read to every App |
+| Other permissions      | None: no other repository permission, no organization or account permission                 |
+| Webhook                | Off                                                                                         |
+| Environment            | `security-advisories` on `fredsystems/freminal`, deployments limited to tags matching `v*`  |
+| Environment variable   | `SECURITY_ADVISORIES_CLIENT_ID`, the App's client ID                                        |
+| Environment secret     | `SECURITY_ADVISORIES_APP_PRIVATE_KEY`. Never a repository or organization secret            |
+
+- **How the token is made.** The Deploy job mints an installation token with the pinned
+  `actions/create-github-app-token`, with `owner: fredsystems` and `repositories: freminal`. The token
+  lasts at most an hour and is passed to `gh` as `GH_TOKEN` in the one step that needs it.
+- **The token holds everything the App holds.** The action can narrow a token only through its
+  `permission-*` inputs, and the pinned version has none for repository advisories
+  (`permission-security-events` is code scanning). With none set, the token gets every permission of
+  the installation. The App's own permission list is therefore the only limit, which is why it must
+  hold nothing else.
+- **The `site-sync` App must not be reused.** Giving it this permission would put it in every token
+  minted from that App without narrowing, and its key is also available to `main`, not only to `v*`
+  tags.
 
 ### Task 285 subtasks
 
@@ -9994,7 +10020,9 @@ that input reliable, checks it against GitHub, and has Deploy write the result b
   with neither field, and the message names both ways to fix it. Committed only once the branch has
   #799, which names the advisory in `changelog.d/url-detection-freeze.toml`; until then `check` fails
   on exactly that file.
-- **285.2 — `cargo xtask advisories check`, read-only.** A new `xtask/src/advisories/` module.
+- **285.2 — `cargo xtask advisories check`, read-only.** Done (2026-12-31), against fakes and a stub `gh`: it
+  makes no request until a release is being prepared, so its first real read is the 0.14.0 release PR.
+  A new `xtask/src/advisories/` module.
   `ReleasedVersion` gains `unfixed_advisories`, a list of `{ id, reason }`; `changelog check` validates
   it offline (id pattern, a real reason, no duplicate, no id that an entry of the same file fixes).
   The online command reads the published advisories through `gh` and fails, naming each id, when:
@@ -10007,15 +10035,27 @@ that input reliable, checks it against GitHub, and has Deploy write the result b
 
   Versions compare by SemVer precedence, and a range that does not parse is an error.
 
-  It applies when the workspace version equals the newest version file's, which is a release being
-  prepared. On a beta it says that it checked nothing and why. It runs as a step of
-  `ci.yml`'s `build-and-check` job, which `ci-success` needs.
-- **285.3 — `cargo xtask advisories apply <VERSION>`.** Runs every rule of 285.2 over every id before
-  the first write. Then, per id: skip when the patched version is already this one; otherwise send the
-  whole `vulnerabilities` array as it was read, with that one field changed, read the advisory back and
-  compare every other field except `updated_at`. Any difference fails and names the field.
-- **285.4 — The Deploy job** (waits for R285.5). Its own job after `release`, without
-  `continue-on-error`, so it can be re-run alone once a credential is fixed.
+  It applies when the workspace version, without its pre-release part, equals the newest version
+  file's: the changelog is folded, so a release is being prepared, whether or not the version is bumped
+  yet. When the workspace is ahead it makes no request and says that it checked nothing and why; when
+  it is behind, that is an error. It runs as a step of `ci.yml`'s `build-and-check` job, which
+  `ci-success` needs.
+- **285.3 — `cargo xtask advisories apply <VERSION>`.** Runs every rule of 285.2 before the first
+  write. A problem with an id this version names stops everything, with nothing written. Any other
+  problem (an advisory published since the release was prepared, say) does not hold back the patched
+  versions, because the tagged tree can no longer be changed to answer it: the writes are made and the
+  command then fails, naming it. Per id: skip when the patched version is already this one; otherwise
+  send the whole `vulnerabilities` array as it was read, with that one field changed, read the advisory
+  back and compare every other field except `updated_at`. Any difference fails, names the field and
+  stops before the next id.
+- **285.4 — The Deploy job.** Its own job after `release`, only for `v*` tags, in the
+  `security-advisories` environment, with `permissions: contents: read` and without
+  `continue-on-error`, so a failure turns the run red and the job can be re-run alone once its cause is
+  fixed. It checks out the tag, mints the token and runs `cargo xtask advisories apply` for the tag's
+  version. A missing credential fails the job and never skips it. **Built and tested against a stub
+  only:** the stub proves the logic, not the credential. It has never authenticated, and its first real
+  run is the first release after the App exists; this entry stays marked "not exercised live" until
+  then.
 - **285.5 — Tests against a stub `gh`:** same value, different value, missing id, unpublished, 403, 422,
   a failure between two writes and the re-run after it, and a response that drops a credit or a CWE.
   The plan records what the stub cannot prove: that the real token is accepted, that GitHub keeps the
@@ -10023,7 +10063,8 @@ that input reliable, checks it against GitHub, and has Deploy write the result b
 - **285.6 — The skills:** `freminal-release` (the step, and what a failure means) and
   `freminal-changelog` (`no_advisory`, `unfixed_advisories`).
 
-Order: 285.1a, 285.2, 285.3 with 285.5, 285.6; 285.1b as soon as #799 is in the branch; 285.4 last.
+Order: 285.1a, 285.2, 285.3 with 285.5, 285.6; 285.1b as soon as #799 is in the branch; 285.4 last. It can merge before the App
+exists; a release published without the App is still published, and its run ends red.
 
 The reasons 285.1a writes:
 
