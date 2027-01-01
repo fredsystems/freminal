@@ -209,6 +209,26 @@ fn a_wide_window_leaves_a_picker_at_its_full_width() {
     }
 }
 
+#[test]
+fn a_picker_is_as_wide_as_its_window_until_it_has_its_full_width() {
+    for picker in Picker::ALL {
+        for profile in PROFILES {
+            let mut live = opened(picker, profile, 1200.0);
+            let full = picker.rect(&live).width();
+            for step in 7_u16..=40 {
+                let width = f32::from(step) * 20.0;
+                resize(&mut live, width);
+                live.settle();
+                let (is, expected) = (picker.rect(&live).width(), width.min(full));
+                assert!(
+                    (is - expected).abs() <= 1.0,
+                    "{picker:?} {profile:?} is {is} wide in {width}, not {expected}"
+                );
+            }
+        }
+    }
+}
+
 /// The narrowest window, in points, in which all of a picker can be read
 /// without scrolling, apart from the palette's shortcuts.
 const fn readable_from(picker: Picker) -> f32 {
@@ -435,8 +455,9 @@ fn an_open_picker_comes_to_rest_at_every_scale() {
     }
 }
 
-/// A palette in the widest window under 400 points that cuts `shortcut` short, and where the
-/// shortcut is. How wide that is depends on the platform's way to write it.
+/// A palette in the widest window under 400 points that cuts `shortcut`
+/// short, and where the shortcut is. How wide that is depends on the
+/// platform's way to write it.
 fn palette_cutting(profile: StyleProfile, shortcut: &str) -> (Live, Rect) {
     let mut live = opened(Picker::Palette, profile, 400.0);
     for width in (100_u16..400).rev() {
@@ -504,7 +525,7 @@ fn the_history_list_of_a_split_stays_inside_a_window_while_it_is_resized() {
 }
 
 /// What assistive technology reads out: each node under `node` that has a name
-/// or can be acted on, in order.
+/// or a description or can be acted on, in order.
 ///
 /// The runs of glyphs inside a label are not read on their own, and a hidden
 /// node is not read at all, nor is anything in it.
@@ -518,7 +539,7 @@ fn read_out(tree: &TreeUpdate, node: NodeId) -> Vec<&Node> {
         .iter()
         .any(|action| node.supports_action(*action));
     let below = node.children().iter().flat_map(|id| read_out(tree, *id));
-    (acts || name_of(node).is_some())
+    (acts || name_of(node).is_some() || node.description().is_some())
         .then_some(node)
         .into_iter()
         .chain(below)

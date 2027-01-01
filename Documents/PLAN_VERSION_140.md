@@ -11827,9 +11827,10 @@ an ordinary egui repaint request, made only when the picker's size changed.
 
 ### Task 293 subtasks
 
-- **293.1 — Measure, and write the tests.** **Done** (2027-01-01). Thirteen tests in `picker_width_tests.rs`, and one in
-  `select_list.rs` for the allowance. On the old code ten of the thirteen fail. The three that pass there pin what must not change: the full width in a wide window, the palette driven
-  from the keyboard at 140, 200 and 400 pt, and a picker coming to rest at every scale.
+- **293.1 — Measure, and write the tests.** **Done** (2027-01-01). Fourteen tests in `picker_width_tests.rs`, and one in
+  `select_list.rs` for the allowance. On the old code eleven of the fourteen fail. The three that pass there pin what must
+  not change: the full width in a wide window, the palette driven from the keyboard at 140, 200 and 400 pt, and a picker
+  coming to rest at every scale.
 - **293.2 — Follow the window's width.** **Done** (2027-01-01): `set_list_width`, `list_left`, `label_within` and
   `redraw_if_resized` in `select_list.rs`. Undoing the centring, the history list's placing, the one-point allowance or
   the tooltip's own colour fails a test each.
@@ -11848,7 +11849,8 @@ an ordinary egui repaint request, made only when the picker's size changed.
   when the button is read first. freminal does not pass the tree to the system yet; that is Task 89. The review found
   nothing blocking, but the title test still passed with no real close button, and with a hidden title. It now checks
   roles, that the button can be pressed, and that nothing without a name comes first. Two more tests excused any cut
-  shortcut below a fixed 350 pt; they now excuse one only where its row has no room for it.
+  shortcut below a fixed 350 pt; they now excuse one only where its row has no room for it. That alone would have excused
+  a palette narrower than it should be, so a new test checks that every picker uses all the width there is.
 
 ### Task 293 hands-on steps
 
