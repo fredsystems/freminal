@@ -11750,7 +11750,7 @@ scrolled, searched or copied from. That is `294.C3`, fixed by Task 296.
 ## Task 296 — A Held Pane Behaves Like a Held Pane
 
 **In v0.14.0** (2027-01-01), by the maintainer's decision: a wart new in this version is fixed in it. It closes `294.C3`.
-**Not pushed until the smoke check below passes.**
+**Its smoke check, below, passed on 2027-01-01.**
 
 Declining to close a window whose last program has ended keeps the pane (`R294.2`). That pane passed for a live shell: nothing
 said that its program had ended, and it could not be scrolled, searched or copied from. `R294.5` requires it to be what
@@ -11808,6 +11808,8 @@ a second time kept it without a second line, and confirming ended the process.
 **Fuzzing.** Not applicable: no parser, cap or buffer invariant changes, and no sequence can cause the new event.
 
 ### Task 296 smoke check
+
+**Passed, all eight steps** (2027-01-01). The maintainer ran it on the release build from the task's worktree.
 
 Two windows side by side, about a minute. Nothing from Task 294's check needs repeating.
 
