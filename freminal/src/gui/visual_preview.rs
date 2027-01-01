@@ -141,7 +141,7 @@ impl FontPreview {
     ///
     /// A font preview that reaches the font manager must also be the value
     /// in `FreminalGui::config.font`. Every terminal frame re-applies
-    /// `config.font.size` (plus the active pane's zoom delta) to the font
+    /// `config.font.size` (plus the active tab's font zoom) to the font
     /// manager, so a size preview held only in the font manager is undone
     /// on the next frame.
     ///

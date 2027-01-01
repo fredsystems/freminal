@@ -62,6 +62,7 @@ mod command_palette;
 mod consent;
 mod effective_theme;
 mod follow_up_frame;
+mod font_zoom;
 mod frame_damage;
 mod frame_drain;
 mod geometry_interop;

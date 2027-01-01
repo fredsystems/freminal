@@ -1,0 +1,11 @@
+kind = "fixed"
+area = "tabs-and-panes"
+summary = "Font zoom applies to the whole tab, so splitting it or closing a pane no longer resets the font size."
+details = """
+Each pane used to have its own font zoom, but the whole tab was drawn at the focused pane's size. A split, or
+closing the pane you had zoomed in, could put the tab back to the normal size without warning. Moving between
+panes of different zoom resized every pane in the tab, so their programs redrew and the window could stutter,
+even when only the pointer moved.
+
+Each tab now has one font zoom, and moving between its panes resizes nothing. Other tabs keep their own.
+"""

@@ -2039,7 +2039,7 @@ left, and each does nothing the user can see in the state named:**
 | Focus Pane, four directions            | a pane is zoomed, or none lies that way                                                    | the zoomed pane and the published layout                                       |
 | Resize Pane, four directions           | a pane is zoomed (the change shows later), no split has that axis, or it is at its limit   | a read-only query on `PaneTree`                                                |
 | Force Close                            | the prompt shown is not a close prompt, or has not been drawn (see B.119)                  | a query on the consent queue that takes nothing                                |
-| Zoom In, Zoom Out, Zoom Reset          | the font size is at 96 or 4, or is not zoomed                                              | the pane's effective font size                                                 |
+| Zoom In, Zoom Out, Zoom Reset          | the font size is at 96 or 4, or is not zoomed                                              | the active tab's effective font size                                           |
 | Search Next, Search Previous           | there is one match and it is already centred, or its row has gone                          | the pane's search state                                                        |
 | Fold Previous Command, Unfold All      | no fold would be drawn or removed (rows gone, or on the other screen)                      | `compute_fold_ranges`                                                          |
 | Clear Scrollback                       | there is no scrollback and no image                                                        | the snapshot                                                                   |
@@ -2305,6 +2305,24 @@ columns the blocks cover beside it. Every path that writes cells has to keep it 
 **Verification:** measure `consumer_work`'s limits again and merge the two; the margin benchmarks in
 `buffer_row_bench` with a block on each row.
 **Trigger:** the next change to sized text or to scrolling between margins. **Scope:** Small to Medium.
+
+---
+
+### B.148 — A New Tab or a Loaded Layout Starts at the Wrong Size From a Zoomed Tab
+
+**Severity: Low** | **Reference: Task 282, `282.C2`, 2026-12-31. From reading the code, not run**
+
+A tab has its own font zoom and a new one has none. `spawn_tab` (`freminal/src/gui/tab_spawning.rs`) and
+`runtime_layout_spawn_size` (`freminal/src/gui/layout_ops.rs`) still start the new programs at the grid and
+cell size of the tab in view. From a zoomed tab that is too few or too many columns, corrected by a resize on
+the next frames. `spawn_tab` also copies the grid of the focused pane, so a tab opened from a split one starts
+at one pane's size.
+
+**Approach, not ruled:** one function for both, which works the grid out from the window's published central
+area as `runtime_layout_spawn_size` does, with the cell size of the configured font size
+(`FreminalTerminalWidget::cell_size_at`). **Verification:** open a tab, and load a layout, from a zoomed tab and from a
+split one: the first grid is the one the next frame would send, and no resize follows.
+**Trigger:** the next change to how a new tab is sized. **Scope:** Small.
 
 ---
 
