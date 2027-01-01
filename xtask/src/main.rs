@@ -15,6 +15,7 @@
 mod advisories;
 mod changelog;
 mod fuzz;
+mod prune_target;
 mod published_text;
 mod site_data;
 mod terminfo;
@@ -274,6 +275,17 @@ enum Command {
         formats: Vec<LocalPackageFormat>,
     },
 
+    /// Report, or with `--delete` remove, superseded build units in `target/debug`
+    ///
+    /// Runs the builds the CI jobs run and compares the units they name with the ones
+    /// on disk. A unit of a workspace crate is superseded when cargo named a
+    /// different unit of the same kind; everything else is kept. Without
+    /// `--delete` nothing is deleted, but the builds still write to `target/`:
+    /// stable cargo cannot report the live units without building them. Stops
+    /// if a build is running in the worktree or if any of the builds fails.
+    /// Needs `/proc`, so Linux only.
+    PruneTarget(prune_target::PruneTargetArgs),
+
     /// Regenerate the committed terminfo tree and archive from `res/freminal.ti`
     ///
     /// Runs `tic -x` and writes `res/terminfo/{x,f,78,66}/...` and
@@ -518,6 +530,7 @@ impl Command {
             Self::Precommit => precommit(),
             Self::BumpVersion { version } => bump_version(&version),
             Self::PackageLocal { formats } => package_local(&formats),
+            Self::PruneTarget(args) => prune_target::run(&args),
             Self::Terminfo => terminfo::terminfo(),
             Self::UnicodeTables => unicode_tables::unicode_tables(),
             Self::FuzzList => fuzz::fuzz_list(),
@@ -787,26 +800,39 @@ const LINT_PACKAGE_SCOPE: [&str; 1] = ["--workspace"];
 /// (which points at the *outer* `cargo xtask` binary) so the chosen cargo
 /// dispatches its own matching `rustc`.
 fn check_windows() -> Result<()> {
-    const TARGET: &str = "x86_64-pc-windows-gnu";
+    run_cross_cargo(CROSS_CARGO_WINDOWS, windows_clippy_args())?;
+    // The `gl-pixel`-only combination hides items that `--all-features`
+    // keeps alive, on this target as on Linux.
+    run_cross_cargo(
+        CROSS_CARGO_WINDOWS,
+        gl_pixel_only_clippy_args(Some(WINDOWS_TARGET)),
+    )?;
+    // Libraries and binaries only, default features: see
+    // [`lib_only_clippy_args`].
+    run_cross_cargo(
+        CROSS_CARGO_WINDOWS,
+        lib_only_clippy_args(Some(WINDOWS_TARGET)),
+    )
+}
 
+/// The target [`check_windows`] lints for.
+const WINDOWS_TARGET: &str = "x86_64-pc-windows-gnu";
+
+/// The `cargo` arguments of the all-targets, all-features pass of
+/// [`check_windows`].
+fn windows_clippy_args() -> Vec<&'static str> {
     let mut args = vec!["clippy"];
     args.extend(LINT_PACKAGE_SCOPE);
     args.extend([
         "--target",
-        TARGET,
+        WINDOWS_TARGET,
         "--all-targets",
         "--all-features",
         "--",
         "-D",
         "warnings",
     ]);
-    run_cross_cargo(CROSS_CARGO_WINDOWS, args)?;
-    // The `gl-pixel`-only combination hides items that `--all-features`
-    // keeps alive, on this target as on Linux.
-    run_cross_cargo(CROSS_CARGO_WINDOWS, gl_pixel_only_clippy_args(Some(TARGET)))?;
-    // Libraries and binaries only, default features: see
-    // [`lib_only_clippy_args`].
-    run_cross_cargo(CROSS_CARGO_WINDOWS, lib_only_clippy_args(Some(TARGET)))
+    args
 }
 
 /// Run clippy for the `aarch64-apple-darwin` target with warnings denied.
@@ -860,24 +886,7 @@ const CROSS_CARGO_MACOS: &str = "FREMINAL_MACOS_CARGO";
 fn run_cross_cargo(env_var: &str, args: Vec<&str>) -> Result<()> {
     match std::env::var(env_var) {
         Ok(cargo) if !cargo.is_empty() => {
-            // cargo resolves `rustc` via `RUSTC`/PATH, not its own sibling, and
-            // the CI toolchain (without the target std) is also on PATH.
-            // Pin `RUSTC` to the sibling rustc and prepend the toolchain's bin
-            // dir to PATH so cargo uses the cross-capable rustc, not the CI
-            // one. Drop the inherited `CARGO` (the outer `cargo xtask` binary).
-            let bin_dir = std::path::Path::new(&cargo)
-                .parent()
-                .map(std::path::Path::to_path_buf)
-                .ok_or_else(|| color_eyre::eyre::eyre!("{env_var} has no parent dir: {cargo}"))?;
-            let rustc = bin_dir.join("rustc");
-            let path = std::env::var("PATH").unwrap_or_default();
-            let new_path = format!("{}:{path}", bin_dir.display());
-
-            cmd(&cargo, args)
-                .env_remove("CARGO")
-                .env("RUSTC", rustc)
-                .env("PATH", new_path)
-                .run_with_trace()?;
+            cross_cargo_command(env_var, &cargo, args)?.run_with_trace()?;
             Ok(())
         }
         _ => {
@@ -888,6 +897,24 @@ fn run_cross_cargo(env_var: &str, args: Vec<&str>) -> Result<()> {
             run_cargo(args)
         }
     }
+}
+
+/// `cargo` with `args` on the cross-check toolchain whose cargo is at `cargo`,
+/// the value of the environment variable `env_var`.
+fn cross_cargo_command(env_var: &str, cargo: &str, args: Vec<&str>) -> Result<duct::Expression> {
+    // cargo resolves `rustc` via `RUSTC`/PATH, not its own sibling, and
+    // the CI toolchain (without the target std) is also on PATH.
+    // Pin `RUSTC` to the sibling rustc and prepend the toolchain's bin
+    // dir to PATH so cargo uses the cross-capable rustc, not the CI
+    // one. Drop the inherited `CARGO` (the outer `cargo xtask` binary).
+    let bin_dir = std::path::Path::new(cargo)
+        .parent()
+        .ok_or_else(|| color_eyre::eyre::eyre!("{env_var} has no parent dir: {cargo}"))?;
+    let path = std::env::var("PATH").unwrap_or_default();
+    Ok(cmd(cargo, args)
+        .env_remove("CARGO")
+        .env("RUSTC", bin_dir.join("rustc"))
+        .env("PATH", format!("{}:{path}", bin_dir.display())))
 }
 
 /// Run cargo-rdme to check if README.md is up-to-date with the library documentation
