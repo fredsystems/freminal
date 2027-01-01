@@ -123,6 +123,7 @@ in this version is withheld pending the maintainer's approval.
 | 286 | Prune Superseded Build Units         | Medium | Stub          | None                  |
 | 287 | A Commit Hook for the Spelling Gate  | Small  | Complete      | None (from 285)       |
 | 288 | The Markdown Gate CI Does Not Run    | Small  | Complete      | None (from 287)       |
+| 289 | Bounds on Reported Directories       | Small  | In progress   | None (from Task 276)  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -10823,6 +10824,73 @@ machine-enforced.
   is the safe instruction and an awkward one. **Done** (2027-01-01): reconciled. `flake.nix` overrides the markdownlint
   hook to use `.markdownlint-cli2.yaml`, so the hook, `cargo xtask lint-markdown` and CI share one config, and
   `direnv.MD`, which neither read because of its extension, is now `direnv.md`.
+
+---
+
+## Task 289 — A Reported Working Directory Is Bounded and Shared
+
+**In v0.14.0** (2027-01-01). Found while working on Task 276, and older than it. Freminal keeps a working directory in
+every command block, taken from the directory the program last reported. Two faults compounded:
+
+1. **The reported path had no length limit** short of the 1 MiB cap on the whole sequence.
+2. **Every command block owned a copy**, and every snapshot built after a block changed cloned all of them again.
+
+Only the number of blocks was capped (the scrollback limit, 10,000 by default). One long report followed by ordinary
+prompt marks multiplied the path by the number of blocks, until the kernel ended the process and every pane with it.
+The directory did not have to exist and no option had to be on.
+
+Two sequences set the directory: OSC 7 (`file://` and `kitty-shell-cwd://`) and ConEmu's OSC 9;9. OSC 133 carries none;
+its `A` marker only captures the directory reported before it.
+
+### Task 289 measurement
+
+Peak resident memory of a release build: one OSC 7 report, then _n_ OSC 133 `A` marks, with a snapshot every 250 marks
+and a 4 GiB limit on the address space.
+
+| Reported path   | Prompt marks | Before                   | After    |
+| --------------- | ------------ | ------------------------ | -------- |
+| 4,096 bytes     | 1,000        | 17.8 MiB                 | 7.0 MiB  |
+| 4,096 bytes     | 10,000       | 131.7 MiB                | 13.9 MiB |
+| 1,048,000 bytes | 1,000        | 2.69 GiB                 | 9.6 MiB  |
+| 1,048,000 bytes | 2,000        | allocation failed, 4 GiB | 9.6 MiB  |
+| 1,048,000 bytes | 10,000       | allocation failed, 4 GiB | 16.6 MiB |
+
+The first two rows are the sharing alone, since the path is at the cap. The last three are the cap: the path is refused.
+Task 276's own measurement, which reported the fault, retained about 2.5 GiB at 1,000 marks and also reached 4 GiB at
+2,000.
+
+### Task 289 rulings
+
+- **`R289.1`** (orchestrator) The cap is **4,096 bytes**, for every sequence that reports a directory.
+- **`R289.2`** (orchestrator) An over-long path is **ignored, never shortened**. A shortened path names a different
+  directory, which is worse than naming none.
+- **`R289.3`** (task lead) "Ignored" means what it already means for every other refused report: the stored directory is
+  **cleared**, so that freminal falls back to the shell process's real one. Keeping the previous directory would leave a
+  wrong one in place.
+
+### Task 289 subtasks
+
+- **289.1 — Cap the reported path.** **Done** (2027-01-01): `MAX_REPORTED_CWD_BYTES`, applied in `apply_reported_cwd`,
+  the one function that stores a report from either sequence. It counts the decoded path, not its percent-encoded form.
+  Tests cover the limit and one byte over it for all three forms of report.
+- **289.2 — Share one copy.** **Done** (2027-01-01): the handler and `CommandBlock::cwd` hold an `Arc<str>`. A shell
+  reports its directory before every prompt, so a report that repeats the current directory keeps the existing copy.
+  `TerminalSnapshot` is unchanged. The test compares the address of the text in every block of 50 snapshots, and finds
+  one.
+
+**Fuzzing.** `terminal_state` reaches both sequences and the blocks, but no target found this: it needs one path of many
+kilobytes and then many prompt marks, and nothing asserts on retained directory bytes. None was added. The cap and the
+sharing are each pinned by a unit test, and together they bound the total to one capped path per change of directory.
+
+### Task 289 cleanup entries
+
+- **`289.C1` — the shell history path has no length limit of its own.** _Surface:_ the search for the same shape in
+  289.2. _Impact:_ small. OSC 1338 stores one path per pane, up to the 1 MiB sequence cap, and each snapshot copies it;
+  it is not kept per block, so it does not multiply. _Scope:_ the OSC 1338 arm of `handle_osc`. _Approach:_ the same
+  cap. _Verification:_ a boundary test. _Status:_ open, not fixed here; the orchestrator schedules it.
+
+The other program-supplied string in a command block, the marker's `aid`, is one copy per block but already limited to
+128 bytes (`MAX_FTCS_AID_LEN`), so it is bounded.
 
 ---
 
