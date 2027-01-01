@@ -27,7 +27,7 @@ use freminal_terminal_emulator::{
     AnimationControl, AnimationRunMode, InlineImage, ReflowEntry, ReflowGeneration, ReflowRemap,
     UnitText,
     io::{SearchCorpus, SelectionShape, SelectionUnitKind, UnitRequestId},
-    snapshot::{BufferExtent, ImageKey, OutputGeneration, TerminalSnapshot},
+    snapshot::{BufferExtent, ImageKey, OutputGeneration, TerminalSnapshot, WindowRows},
 };
 use freminal_windowing::{RepaintProxy, WindowId};
 use tracing::{debug, warn};
@@ -620,9 +620,10 @@ impl SelectionState {
     /// Select the whole visible window of `snap` (Select All).
     ///
     /// Runs from the first column of the window's first row to the last
-    /// occupied column of its last row. In a young terminal (fewer rows than
-    /// the window is tall) the last cell lies past the last created row; that
-    /// is kept ([`RowResidency::PastEnd`]), not dropped.
+    /// occupied column of its last row, which lies past the screen's edge when
+    /// a column switch has left that row wider. In a young terminal (fewer rows
+    /// than the window is tall) the last cell lies past the last created row;
+    /// that is kept ([`RowResidency::PastEnd`]), not dropped.
     pub fn select_all(&mut self, snap: &TerminalSnapshot) {
         // Mirrors `Buffer::visible_window_start`; fold-support rows above the
         // window are deliberately not part of the visible window.
@@ -631,11 +632,16 @@ impl SelectionState {
             .saturating_sub(snap.term_height)
             .saturating_sub(snap.scroll_offset);
         let last_row = window_start + snap.height.saturating_sub(1);
-        let (_, last_col) = line_boundaries(
+        let (_, shown_end) = line_boundaries(
             &snap.visible_chars,
             &snap.visible_widths,
             snap.height.saturating_sub(1),
         );
+        // The whole of the last row, which may run past the screen's edge.
+        let last_col = match snap.window_rows {
+            WindowRows::Whole => shown_end,
+            WindowRows::MayBeCut { last_row_end } => shown_end.max(last_row_end),
+        };
         self.anchor = Some(LogicalCell::at(
             snap,
             CellCoord {

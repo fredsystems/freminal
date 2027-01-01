@@ -12313,6 +12313,7 @@ mod frameless_pass_tests {
         tx.send(CommandFinishedEvent {
             pane_id: 0,
             block: finished_block(),
+            command_text: None,
         })
         .expect("the channel is open");
         // The last frame saw the window focused.

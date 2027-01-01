@@ -335,6 +335,19 @@ fn remapped_origin(
     Some((new_origin, new_col))
 }
 
+/// The rows a narrowing of the screen takes columns from, by retained index.
+#[derive(Debug, Clone)]
+pub(in crate::buffer) enum NarrowedRows {
+    /// Every row, as a resize narrows them.
+    Every,
+    /// Rows cut at the new edge. A placement with any row among them is judged.
+    Cut(Range<usize>),
+    /// The rows from this one on, whose lines have been wrapped. Only a
+    /// placement that starts on them is judged: one that starts above keeps a
+    /// row of the old width, for a later wrap to carry it from.
+    WrappedFrom(usize),
+}
+
 /// The cells an overwrite takes, as retained row indices and columns: the
 /// columns `first_row_cols` on the first row of `rows` and `other_row_cols` on
 /// every later one.
@@ -1831,13 +1844,18 @@ impl Buffer {
         self.delete_placements_whole(&victims);
     }
 
-    /// Delete the sixel and iTerm2 placements that start at or past column
-    /// `width`, which a narrowing of the screen to `width` columns leaves
-    /// nothing to show, and free the images that leaves with no placement.
+    /// Delete the sixel and iTerm2 placements of `rows` that start at or past
+    /// column `width`, which a narrowing of those rows to `width` columns
+    /// leaves nothing to show, and free the images that leaves with no
+    /// placement. A placement on rows that keep their width is not judged.
     ///
     /// A placement that only partly lies beyond the new width stays and is
     /// clipped when drawn; a kitty placement is never removed by a resize.
-    pub(in crate::buffer) fn delete_placements_clipped_away(&mut self, width: usize) {
+    pub(in crate::buffer) fn delete_placements_clipped_away(
+        &mut self,
+        width: usize,
+        rows: &NarrowedRows,
+    ) {
         if self.placements.cell_owned_len() == 0 {
             return;
         }
@@ -1852,9 +1870,32 @@ impl Buffer {
                         if usize::value_from(origin_col).unwrap_or(usize::MAX) >= width
                 )
             })
+            .filter(|p| self.is_among_narrowed(p, rows))
             .map(|p| p.instance)
             .collect();
         self.delete_placements_whole(&victims);
+    }
+
+    /// Whether a narrowing of `rows` is one of `placement`'s own rows.
+    fn is_among_narrowed(&self, placement: &Placement, rows: &NarrowedRows) -> bool {
+        let (Some(first), Some(last)) = (first_covered_row(placement), last_covered_row(placement))
+        else {
+            return false;
+        };
+        match rows {
+            NarrowedRows::Every => true,
+            NarrowedRows::Cut(cut) => {
+                let cut_first = self.rows.number_of(cut.start);
+                let cut_last = self.rows.number_of(cut.end.saturating_sub(1));
+                first.is_alternate() == cut_first.is_alternate()
+                    && first <= cut_last
+                    && last >= cut_first
+            }
+            NarrowedRows::WrappedFrom(start) => {
+                let start = self.rows.number_of(*start);
+                first.is_alternate() == start.is_alternate() && first >= start
+            }
+        }
     }
 
     /// Delete the placements of `instances` and free the images they leave

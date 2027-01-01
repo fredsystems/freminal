@@ -243,6 +243,21 @@ impl ResolvedUnits {
     }
 }
 
+/// Whether a snapshot window shows its rows whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WindowRows {
+    /// Every row has the screen's width.
+    #[default]
+    Whole,
+    /// A column switch may have left history rows wider than the screen, cut
+    /// at its edge in the window, or narrower than it.
+    MayBeCut {
+        /// The last column the window's bottom row stores, which may lie past
+        /// the screen's edge.
+        last_row_end: usize,
+    },
+}
+
 /// A point-in-time snapshot of the terminal state, ready for the GUI to render.
 ///
 /// All expensive work (flattening rows → `Vec<TChar>` / `Vec<FormatTag>`) is
@@ -776,6 +791,10 @@ pub struct TerminalSnapshot {
     /// whether a line or word it found inside the window reaches past it.
     pub join_below_window: RowJoin,
 
+    /// Whether the window's rows are shown whole. While they may not be, the
+    /// snapshot cannot answer where a row, a word or a line ends.
+    pub window_rows: WindowRows,
+
     /// The answers to the newest [`InputEvent::ResolveSelectionUnit`] of each
     /// [`UnitRequestSlot`], carried by every snapshot until a newer request of
     /// the same slot replaces them. A consumer applies a slot's answer only
@@ -833,6 +852,16 @@ pub struct TerminalSnapshot {
 }
 
 impl TerminalSnapshot {
+    /// The furthest column text can be at in a retained row: the screen's last,
+    /// or any while rows may be wider than the screen.
+    #[must_use]
+    pub const fn last_column_of_a_row(&self) -> usize {
+        match self.window_rows {
+            WindowRows::Whole => self.term_width.saturating_sub(1),
+            WindowRows::MayBeCut { .. } => usize::MAX,
+        }
+    }
+
     /// The extent of the buffer this snapshot was built from.
     #[must_use]
     pub const fn extent(&self) -> BufferExtent {
@@ -983,6 +1012,7 @@ impl TerminalSnapshot {
             visible_line_widths: Arc::new(Vec::new()),
             row_joins: Arc::from([]),
             join_below_window: RowJoin::NewLogicalLine,
+            window_rows: WindowRows::Whole,
             resolved_units: ResolvedUnits::default(),
             output_generation: OutputGeneration::ZERO,
             reflow_latest: ReflowGeneration::ZERO,

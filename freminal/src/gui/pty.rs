@@ -50,11 +50,16 @@ use freminal_windowing::{RepaintProxy, WindowId};
 use super::pane_exit::{ChildInput, HELD_STATUS_WAIT, PaneDeath, PaneExitPolicy, held_exit_bytes};
 use super::pane_spawn_site::PaneSpawnChoice;
 use super::pane_visibility::{PaneVisibility, PaneVisibilityHandle};
+use super::panes::RECENT_COMMANDS_CAP;
 use super::search_reply::{SearchReplySender, search_reply_channel};
 
+mod command_text_budget;
 mod history_wrap;
 use history_wrap::{Expiry, HistoryWrapTimer, OutputQueue};
 mod read_batch;
+
+pub use command_text_budget::CommandText;
+use command_text_budget::{CommandTextBudget, MAX_COMMAND_TEXT_BYTES_IN_FLIGHT};
 use read_batch::{READ_BATCH_TIME_LIMIT, drain_pty_reads, input_waiting_after_batch};
 
 /// Ask the system allocator to release free heap pages back to the OS.
@@ -101,16 +106,40 @@ fn release_freed_heap() {
 /// `pane_id` is the `recording_pane_id` (`PaneId.raw() as u32`) of the
 /// originating pane, which the GUI maps back to its [`super::panes::PaneId`]
 /// to locate the receiving pane.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct CommandFinishedEvent {
     /// The originating pane's `recording_pane_id` (`PaneId.raw() as u32`).
     pub pane_id: u32,
     /// The completed command block produced by the terminal handler.
     pub block: CommandBlock,
+    /// The command's text, when it could be read within the limits (see
+    /// [`TerminalEmulator::command_text`] and `CommandTextBudget`). A newer
+    /// command's text can still take its place while it waits.
+    pub command_text: Option<CommandText>,
+}
+
+/// The text of each of `blocks`, in order, counted against `budget`. Only as
+/// many as the GUI keeps ([`RECENT_COMMANDS_CAP`]) are read, and the newest of
+/// them are the ones that stay.
+fn command_texts(
+    blocks: &[CommandBlock],
+    emulator: &TerminalEmulator,
+    budget: &mut CommandTextBudget,
+) -> Vec<Option<CommandText>> {
+    emulator
+        .command_texts(
+            blocks,
+            RECENT_COMMANDS_CAP,
+            MAX_COMMAND_TEXT_BYTES_IN_FLIGHT,
+        )
+        .into_iter()
+        .map(|text| budget.take(text?))
+        .collect()
 }
 
 /// Wrap each `CommandBlock` in a [`CommandFinishedEvent`] tagged with
-/// `pane_id` and forward it on `tx`.
+/// `pane_id`, with its command text read from `emulator`, and forward it on
+/// `tx`.
 ///
 /// Extracted from the PTY consumer thread's `post_event` closure
 /// so the transport contract — "drained blocks become events tagged with the
@@ -121,13 +150,20 @@ pub struct CommandFinishedEvent {
 /// thread's own shutdown path.
 pub(crate) fn forward_command_events(
     blocks: Vec<CommandBlock>,
+    emulator: &TerminalEmulator,
+    budget: &mut CommandTextBudget,
     pane_id: u32,
     tx: &Sender<CommandFinishedEvent>,
 ) {
-    for block in blocks {
+    let texts = command_texts(&blocks, emulator, budget);
+    for (block, command_text) in blocks.into_iter().zip(texts) {
         send_or_log!(
             tx,
-            CommandFinishedEvent { pane_id, block },
+            CommandFinishedEvent {
+                pane_id,
+                block,
+                command_text
+            },
             "Failed to send command-finished event to GUI"
         );
     }
@@ -1004,6 +1040,8 @@ struct BatchPublisher<'a> {
     dropped_reports: &'a AtomicU64,
     dropped_viewport: &'a AtomicU64,
     recording_pane_id: u32,
+    /// The command text in flight to the GUI.
+    command_text_budget: &'a std::cell::RefCell<CommandTextBudget>,
     command_event_tx: &'a Sender<CommandFinishedEvent>,
     output_wake: &'a PtyOutputWake,
 }
@@ -1048,7 +1086,13 @@ impl BatchPublisher<'_> {
         } else {
             DrainedOutput::Absent
         };
-        forward_command_events(events, self.recording_pane_id, self.command_event_tx);
+        forward_command_events(
+            events,
+            emulator,
+            &mut self.command_text_budget.borrow_mut(),
+            self.recording_pane_id,
+            self.command_event_tx,
+        );
 
         let program_status_generation = emulator.internal.handler.program_status().generation();
         let requested = repaint_after_pump(requested, pump_work);
@@ -2624,7 +2668,9 @@ fn spawn_pty_consumer_thread(
             // discipline, applied per-`InputEvent`-variant.
             let output_wake = PtyOutputWake::new(visibility, Arc::clone(&echo_off));
 
+            let command_text_budget = std::cell::RefCell::new(CommandTextBudget::default());
             let publisher = BatchPublisher {
+                command_text_budget: &command_text_budget,
                 budget: &window_cmd_budget,
                 admitted: &admitted_consents,
                 dropped_reports: &dropped_reports,
@@ -3428,10 +3474,147 @@ mod tests {
         CommandBlock::new_running(RowNumber::ZERO, None, MarkerKey::freminal(aid))
     }
 
+    /// An emulator with no PTY, its replies dropped.
+    fn headless_emulator() -> TerminalEmulator {
+        let (emulator, replies) = TerminalEmulator::new_headless(None);
+        drop(replies);
+        emulator
+    }
+
+    /// The command texts forwarded for the commands `output` finishes on a
+    /// `cols` by `rows` screen.
+    fn forwarded_texts(cols: usize, rows: usize, output: &str) -> Vec<Option<String>> {
+        let mut emulator = headless_emulator();
+        emulator.handle_resize_event(cols, rows, 8, 16);
+        emulator.handle_incoming_data(output.as_bytes());
+        let blocks = emulator.internal.handler.drain_command_events();
+        let (tx, rx) = crossbeam_channel::unbounded::<CommandFinishedEvent>();
+        forward_command_events(blocks, &emulator, &mut CommandTextBudget::default(), 1, &tx);
+        rx.try_iter()
+            .map(|event| event.command_text.and_then(CommandText::into_string))
+            .collect()
+    }
+
+    #[test]
+    fn a_finished_command_is_forwarded_with_its_text() {
+        let output = "\x1b]133;A\x07\x1b]133;B\x07ls -la\r\n\x1b]133;C\x07file\r\n\x1b]133;D;0\x07";
+        assert_eq!(forwarded_texts(40, 6, output), [Some("ls -la".to_owned())]);
+    }
+
+    /// One command ends over and over on the same rows of text, which each
+    /// ending would copy again.
+    #[test]
+    fn one_batch_carries_a_bounded_amount_of_command_text() {
+        let text = "x".repeat(199 * 40);
+        let command =
+            format!("\x1b[H\x1b]133;A\x07\x1b]133;B\x07{text}\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+        let texts = forwarded_texts(200, 50, &command.repeat(100));
+
+        assert_eq!(texts.len(), 100);
+        let carried: usize = texts.iter().flatten().map(String::len).sum();
+        assert!(carried <= MAX_COMMAND_TEXT_BYTES_IN_FLIGHT, "{carried}");
+        assert!(
+            texts.last().is_some_and(Option::is_some),
+            "the newest has its text"
+        );
+        assert!(texts.first().is_some_and(Option::is_none));
+    }
+
+    /// Nothing drains the channel while a window draws no frames.
+    #[test]
+    fn command_text_waiting_for_the_gui_is_bounded_and_flows_again_once_taken() {
+        let mut emulator = headless_emulator();
+        emulator.handle_resize_event(200, 50, 8, 16);
+        let text = "x".repeat(199 * 40);
+        let command =
+            format!("\x1b[H\x1b]133;A\x07\x1b]133;B\x07{text}\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+        let mut budget = CommandTextBudget::default();
+        let (tx, rx) = crossbeam_channel::unbounded::<CommandFinishedEvent>();
+        let mut finish = || {
+            emulator.handle_incoming_data(command.as_bytes());
+            let blocks = emulator.internal.handler.drain_command_events();
+            forward_command_events(blocks, &emulator, &mut budget, 1, &tx);
+        };
+        for _ in 0..100 {
+            finish();
+        }
+
+        let waiting: Vec<CommandFinishedEvent> = rx.try_iter().collect();
+        let held: usize = waiting
+            .iter()
+            .filter_map(|event| event.command_text.as_ref()?.waiting_text())
+            .map(|text| text.len())
+            .sum();
+        assert_eq!(waiting.len(), 100);
+        assert!(held <= MAX_COMMAND_TEXT_BYTES_IN_FLIGHT, "{held}");
+        assert!(
+            held + text.len() > MAX_COMMAND_TEXT_BYTES_IN_FLIGHT,
+            "the budget is used: {held}"
+        );
+
+        // Dropped unread, and taken as the GUI takes it: both make room.
+        drop(waiting);
+        finish();
+        let event = rx.try_recv().expect("the command finished");
+        let taken = event.command_text.and_then(CommandText::into_string);
+        assert_eq!(taken.as_deref(), Some(text.as_str()));
+        assert_eq!(budget.held(), 0);
+    }
+
+    /// A window that draws no frames keeps the newest commands, so theirs are
+    /// the texts worth holding.
+    #[test]
+    fn the_newest_command_text_takes_the_place_of_the_oldest_waiting() {
+        let mut emulator = headless_emulator();
+        emulator.handle_resize_event(200, 50, 8, 16);
+        let text = "x".repeat(199 * 40);
+        let command =
+            format!("\x1b[H\x1b]133;A\x07\x1b]133;B\x07{text}\r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+        let mut budget = CommandTextBudget::default();
+        let (tx, rx) = crossbeam_channel::unbounded::<CommandFinishedEvent>();
+        for _ in 0..100 {
+            emulator.handle_incoming_data(command.as_bytes());
+            let blocks = emulator.internal.handler.drain_command_events();
+            forward_command_events(blocks, &emulator, &mut budget, 1, &tx);
+        }
+
+        let texts: Vec<Option<String>> = rx
+            .try_iter()
+            .map(|event| event.command_text.and_then(CommandText::into_string))
+            .collect();
+
+        assert_eq!(texts.len(), 100);
+        assert!(texts[99].is_some(), "the newest has its text");
+        assert!(texts[0].is_none(), "the oldest made room");
+        let held: usize = texts.iter().flatten().map(String::len).sum();
+        assert!(held <= MAX_COMMAND_TEXT_BYTES_IN_FLIGHT, "{held}");
+    }
+
+    /// Rows of blanks give no text, but reading them costs the same.
+    #[test]
+    fn one_batch_reads_a_bounded_number_of_cells_for_command_text() {
+        let blank = "\x1b[H\x1b]133;A\x07\x1b]133;B\x07\x1b[59B\x1b]133;C\x07\x1b]133;D;0\x07";
+        let first = "\x1b[H\x1b]133;A\x07\x1b]133;B\x07ls\r\n\x1b]133;C\x07\x1b]133;D;0\x07\x1b[2J";
+        let newest = "\x1b[H\x1b]133;A\x07\x1b]133;B\x07make\r\n\x1b]133;C\x07\x1b]133;D;0\x07";
+        let output = format!("{first}{}{newest}", blank.repeat(62));
+
+        let texts = forwarded_texts(1000, 60, &output);
+
+        assert_eq!(texts.len(), 64);
+        assert_eq!(texts[63].as_deref(), Some("make"));
+        assert_eq!(texts[0], None);
+    }
+
     #[test]
     fn forward_command_events_empty_input_sends_nothing() {
         let (tx, rx) = crossbeam_channel::unbounded::<CommandFinishedEvent>();
-        forward_command_events(Vec::new(), 42, &tx);
+        forward_command_events(
+            Vec::new(),
+            &headless_emulator(),
+            &mut CommandTextBudget::default(),
+            42,
+            &tx,
+        );
         assert!(
             rx.try_recv().is_err(),
             "no events should be sent for an empty input"
@@ -3448,7 +3631,13 @@ mod tests {
         ];
         let original_ids: Vec<_> = blocks.iter().map(|b| b.id).collect();
 
-        forward_command_events(blocks, 7, &tx);
+        forward_command_events(
+            blocks,
+            &headless_emulator(),
+            &mut CommandTextBudget::default(),
+            7,
+            &tx,
+        );
 
         // All three events must arrive, in order, tagged with pane_id 7.
         for (i, expected_id) in original_ids.iter().enumerate() {
@@ -3469,7 +3658,13 @@ mod tests {
         // semantics.
         let (tx, rx) = crossbeam_channel::unbounded::<CommandFinishedEvent>();
         drop(rx);
-        forward_command_events(vec![block_with_aid("x")], 1, &tx);
+        forward_command_events(
+            vec![block_with_aid("x")],
+            &headless_emulator(),
+            &mut CommandTextBudget::default(),
+            1,
+            &tx,
+        );
         // No assertion needed: not panicking is the contract.
     }
 
@@ -8314,7 +8509,9 @@ mod tests {
             PaneVisibilityHandle::default(),
             Arc::new(AtomicBool::new(false)),
         );
+        let command_text_budget = std::cell::RefCell::new(CommandTextBudget::default());
         let publisher = BatchPublisher {
+            command_text_budget: &command_text_budget,
             budget: &budget,
             admitted: &admitted,
             dropped_reports: &dropped_reports,

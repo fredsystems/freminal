@@ -2997,8 +2997,61 @@ impl Buffer {
         end_row: RowNumber,
         end_col: usize,
     ) -> String {
+        // Copying only reads: a row in a compressed block is not restored. One
+        // reader serves the whole walk, so each block is decompressed once.
+        let mut reader = RowReader::new(self);
+        self.extract_text_with(
+            &mut reader,
+            (start_row, start_col),
+            (end_row, end_col),
+            usize::MAX,
+            &mut 0,
+        )
+        .unwrap_or_default()
+    }
+
+    /// [`Self::extract_text`] without decompressing anything: `None` if it
+    /// would read a row held in a compressed block, which includes the top row
+    /// of a text sizing block that reaches down into the range. `None` too once
+    /// the rows hold more than `max_bytes` bytes, counted before a row's
+    /// trailing blanks are trimmed. Nothing past the cell that decides either
+    /// is read.
+    ///
+    /// With it, the bytes of text built, which is what the call cost whether or
+    /// not there is a text: at most `max_bytes` and one cell's more.
+    #[must_use]
+    pub fn extract_text_unpacked(
+        &self,
+        start_row: RowNumber,
+        start_col: usize,
+        end_row: RowNumber,
+        end_col: usize,
+        max_bytes: usize,
+    ) -> (Option<String>, usize) {
+        let mut reader = RowReader::refusing_packed(self);
+        let mut built = 0;
+        let text = self.extract_text_with(
+            &mut reader,
+            (start_row, start_col),
+            (end_row, end_col),
+            max_bytes,
+            &mut built,
+        );
+        (text, built)
+    }
+
+    /// The walk behind [`Self::extract_text`] and
+    /// [`Self::extract_text_unpacked`], reading rows through `reader`.
+    fn extract_text_with(
+        &self,
+        reader: &mut RowReader<'_>,
+        (start_row, start_col): (RowNumber, usize),
+        (end_row, end_col): (RowNumber, usize),
+        max_bytes: usize,
+        built: &mut usize,
+    ) -> Option<String> {
         let Some(range) = self.resolve_extract_range(start_row, end_row) else {
-            return String::new();
+            return Some(String::new());
         };
         let (start_row, end_row) = (range.start, range.end);
         let start_col = match range.start_edge {
@@ -3008,9 +3061,6 @@ impl Buffer {
 
         let mut result = String::new();
         let mut copied_blocks = CopiedBlocks::new();
-        // Copying only reads: a row in a compressed block is not restored. One
-        // reader serves the whole walk, so each block is decompressed once.
-        let mut reader = RowReader::new(self);
 
         for row_idx in start_row..=end_row {
             let cells = reader.cells(row_idx);
@@ -3025,23 +3075,29 @@ impl Buffer {
                 cells.len().saturating_sub(1)
             };
 
-            let mut row_text = String::new();
-            self.write_selected_cells(
-                &mut reader,
-                &mut row_text,
+            // One cell can hold kilobytes, so the limit is applied cell by
+            // cell.
+            let selected = SelectedCells {
                 row_idx,
-                &cells,
-                (col_begin, col_end),
-                &mut copied_blocks,
-            );
+                col_begin,
+                col_end,
+                most_bytes: max_bytes.saturating_sub(result.len()),
+            };
+            let mut row_text = String::new();
+            self.write_selected_cells(reader, &mut row_text, &cells, selected, &mut copied_blocks);
+            *built = built.saturating_add(row_text.len());
+            if row_text.len() > selected.most_bytes {
+                return None;
+            }
 
             // Only a hard line end (the end of the range, or a row followed
             // by the start of a new logical line) trims and breaks the line.
             // A row that wraps onto the next is kept whole, padded out to the
             // wrap column where its stored cells stop short.
             if row_idx < end_row && self.row_continues_on_next(row_idx) {
-                let padding = self.wrapped_row_padding(&mut reader, row_idx, &cells, col_begin);
+                let padding = self.wrapped_row_padding(reader, row_idx, &cells, col_begin);
                 row_text.extend(std::iter::repeat_n(' ', padding));
+                *built = built.saturating_add(padding);
                 result.push_str(&row_text);
             } else {
                 result.push_str(row_text.trim_end());
@@ -3049,9 +3105,12 @@ impl Buffer {
                     result.push('\n');
                 }
             }
+            if result.len() > max_bytes || reader.refused_a_row() {
+                return None;
+            }
         }
 
-        result
+        Some(result)
     }
 
     /// Whether the row after `row_idx` is a soft-wrap continuation of it.
@@ -3069,11 +3128,11 @@ impl Buffer {
     /// which soft-wraps onto the next row.
     ///
     /// Text only wraps once the row is full, so a wrapping row fills its wrap
-    /// column ([`Row::wrap_end`]). Stored cells stop short of it when trailing blanks were erased
-    /// (stored rows are sparse); those columns are real blanks of the line and
-    /// are copied as spaces, but only those inside the selection (`col_begin`
-    /// onward; a row that wraps is never the last row of the range, so there
-    /// is no end column to respect).
+    /// column ([`Row::wrap_end`]). Stored cells stop short of it when trailing
+    /// blanks were erased (stored rows are sparse); those columns are real
+    /// blanks of the line and are copied as spaces, but only those inside the
+    /// selection (`col_begin` onward; a row that wraps is never the last row of
+    /// the range, so there is no end column to respect).
     ///
     /// The one other way a wrapping row is short: a wide glyph or a text sizing
     /// block did not fit in the columns left, and moved whole to the next row.
@@ -3144,12 +3203,17 @@ impl Buffer {
             let cells = reader.cells(row_idx);
 
             let mut row_text = String::new();
+            let selected = SelectedCells {
+                row_idx,
+                col_begin: col_min,
+                col_end: col_max,
+                most_bytes: usize::MAX,
+            };
             self.write_selected_cells(
                 &mut reader,
                 &mut row_text,
-                row_idx,
                 &cells,
-                (col_min, col_max),
+                selected,
                 &mut copied_blocks,
             );
 
@@ -3165,7 +3229,8 @@ impl Buffer {
     }
 
     /// Append to `out` the text of the selected columns `(first, last)`
-    /// (inclusive) of row `row_idx`, whose cells are `cells`.
+    /// (inclusive) of a row, whose cells are `cells`, stopping once `out` holds
+    /// more than [`SelectedCells::most_bytes`].
     ///
     /// A cell of a text sizing block copies the block's text, once, where the
     /// selection first reaches the block: at its top-left cell when that cell
@@ -3176,27 +3241,26 @@ impl Buffer {
         &self,
         reader: &mut RowReader<'_>,
         out: &mut String,
-        row_idx: usize,
         cells: &[Cell],
-        (col_begin, col_end): (usize, usize),
+        selected: SelectedCells,
         copied: &mut CopiedBlocks,
     ) {
         use std::fmt::Write as _;
 
+        let SelectedCells {
+            row_idx,
+            col_begin,
+            col_end,
+            most_bytes,
+        } = selected;
+
         // A row that never held a block is copied cell by cell, as ever.
         if self.rows[row_idx].blocks() != RowBlocks::Absent {
-            self.write_selected_cells_with_blocks(
-                reader,
-                out,
-                row_idx,
-                cells,
-                (col_begin, col_end),
-                copied,
-            );
+            self.write_selected_cells_with_blocks(reader, out, cells, selected, copied);
             return;
         }
         for col in col_begin..=col_end {
-            if col >= cells.len() {
+            if col >= cells.len() || out.len() > most_bytes {
                 break;
             }
             let cell = &cells[col];
@@ -3218,14 +3282,23 @@ impl Buffer {
         &self,
         reader: &mut RowReader<'_>,
         out: &mut String,
-        row_idx: usize,
         cells: &[Cell],
-        (col_begin, col_end): (usize, usize),
+        selected: SelectedCells,
         copied: &mut CopiedBlocks,
     ) {
         use std::fmt::Write as _;
 
+        let SelectedCells {
+            row_idx,
+            col_begin,
+            col_end,
+            most_bytes,
+        } = selected;
+
         for col in col_begin..=col_end {
+            if out.len() > most_bytes {
+                break;
+            }
             let Some(cell) = cells.get(col) else {
                 break;
             };
@@ -3304,6 +3377,19 @@ impl Buffer {
             write!(out, "{}", top_left.tchar().display_with(&self.clusters)).unwrap_or_default();
         }
     }
+}
+
+/// The part of one row that a copy takes.
+#[derive(Debug, Clone, Copy)]
+struct SelectedCells {
+    /// Retained index of the row.
+    row_idx: usize,
+    /// First column taken.
+    col_begin: usize,
+    /// Last column taken (inclusive).
+    col_end: usize,
+    /// No cell is read once the row's text is longer than this.
+    most_bytes: usize,
 }
 
 /// The top-left cell of a text sizing block, as `(row index, column)` in the

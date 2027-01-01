@@ -1005,6 +1005,9 @@ impl Buffer {
     /// the scroll (`None`) or no wrapped text comes to it. A row whose own
     /// column is outside the scrolled ones keeps its record: that text stays.
     ///
+    /// A row widened since its wrap stays marked so (see [`Row::wrap_end`]),
+    /// and so does one taking the record of such a row.
+    ///
     /// Reads the record and line width of `dst` and of `source`, the stored
     /// cell count of `source` and the join of the row below it. So it must run
     /// before any cell of the scroll moves, and before the record of `source`
@@ -1026,7 +1029,13 @@ impl Buffer {
         }
         let taken =
             source.and_then(|row| self.wrap_record_taken_from(row, last, (left_col, right_col)));
-        self.rows[dst].set_wrap_record(taken.unwrap_or(WrapRecord::NoCell));
+        let end = self.rows[dst].widened_end().or_else(|| {
+            // The column taken is from the narrower text, whichever row it is
+            // on.
+            taken?;
+            self.rows[source?].widened_end()
+        });
+        self.rows[dst].carry_wrap_record(taken.unwrap_or(WrapRecord::NoCell), end);
     }
 
     /// Blank, whole and with the erase tag, every wide glyph that straddles a
@@ -1222,8 +1231,11 @@ impl Buffer {
             // The rows go for good; a view noted before is not an eviction
             // victim to pin at the oldest row.
             self.history_epoch.advance();
-            // Only screen rows are left, and they have the screen's width.
-            self.history_width = HistoryWidth::Current;
+            // Only screen rows are left, and they have the screen's width. A
+            // line may still be split short on them, which the wrap joins.
+            if !self.holds_split_line(0) {
+                self.history_width = HistoryWidth::Current;
+            }
         }
         self.drop_real_placements();
         self.free_images_without_placements();

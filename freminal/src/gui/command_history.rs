@@ -32,22 +32,13 @@
 //! An entry is known by its text, which is unique because [`merge_entries`]
 //! drops repeated commands.
 //!
-//! ## Live-entry text extraction
+//! ## Live-entry text
 //!
-//! The PTY thread owns the buffer and only publishes a visible-window
-//! snapshot to the GUI.  Live `CommandBlock`s reference buffer-absolute
-//! rows that may have scrolled into scrollback, so the GUI cannot
-//! synchronously read arbitrary command text on demand.
-//!
-//! The chosen approach: at command-finish
-//! time the GUI extracts the command text from the **then-current
-//! snapshot** -- the block just finished, so its rows are still in the
-//! visible window with overwhelming probability -- and caches the
-//! result in `Pane::command_texts`.  Blocks whose text cannot be
-//! extracted (rare race: the command produced enough output to scroll
-//! its own input row out of the visible window before the GUI drained
-//! the event) are simply absent from the palette's live half; seed
-//! entries continue to surface normally.
+//! The PTY thread owns the buffer, so it reads a command's text when the
+//! command finishes and sends it with the event, within the limits of
+//! `TerminalEmulator::command_text`. The GUI caches it in
+//! `Pane::command_texts`. A command whose text could not be read is absent
+//! from the palette's live half; seed entries continue to surface normally.
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -55,14 +46,10 @@ use std::ffi::OsString;
 
 use crossbeam_channel::Sender;
 use egui::{self, Align2, Area, Frame, Order, Pos2, Rect, Ui};
-use freminal_common::buffer_states::cluster_table::ClusterLookup;
 use freminal_common::buffer_states::command_block::{CommandBlock, CommandBlockId, CommandStatus};
-use freminal_common::buffer_states::tchar::TChar;
 use freminal_terminal_emulator::io::InputEvent;
-use freminal_terminal_emulator::snapshot::TerminalSnapshot;
-use tracing::{debug, error, trace, warn};
+use tracing::{debug, error, warn};
 
-use super::command_blocks::BlockRows;
 use super::panes::{Pane, PaneId, PaneInputGate};
 use super::select_list::{
     ListInput, ListItem, ListOutcome, ListWindow, RowKey, RowLimit, show_list_content,
@@ -150,121 +137,6 @@ impl ListItem for PaletteEntry {
     fn key(&self) -> RowKey {
         // Unique among the entries: `merge_entries` keeps one per text.
         RowKey::Named(OsString::from(&self.text))
-    }
-}
-
-// ---------------------------------------------------------------------------
-//  Text extraction from a snapshot
-// ---------------------------------------------------------------------------
-
-/// Extract the command text for a finished `CommandBlock` from a
-/// snapshot's visible window.
-///
-/// Returns `None` when:
-///
-/// - the block has no `command_start_row` (OSC 133 B never fired), or
-/// - the block has no `output_start_row` (OSC 133 C never fired), or
-/// - the row range `[command_start_row, output_start_row)` lies wholly
-///   or partially outside the snapshot's visible window (i.e. the rows
-///   have already scrolled into scrollback by the time this is called).
-///
-/// The returned string is trimmed of leading and trailing ASCII
-/// whitespace.  Multi-row commands are joined with single spaces in
-/// place of internal newlines so the palette displays them compactly.
-#[must_use]
-pub fn extract_command_text(snap: &TerminalSnapshot, block: &CommandBlock) -> Option<String> {
-    // The block stores logical row numbers; resolve them to the snapshot's
-    // buffer-absolute indices (a block whose prompt row was evicted is gone).
-    let block_rows = BlockRows::resolve(block, snap.row_base)?;
-    let cmd_start_buf = block_rows.command_start?;
-    let cmd_end_buf = block_rows.output_start?;
-    if cmd_end_buf < cmd_start_buf {
-        trace!(
-            "extract_command_text: degenerate row range {cmd_start_buf}..{cmd_end_buf} -- skipping"
-        );
-        return None;
-    }
-
-    // Compute the buffer-absolute row of screen row 0.
-    //
-    // visible window covers
-    //   [total_rows - height - scroll_offset, total_rows - scroll_offset)
-    // in buffer-absolute coordinates.  `saturating_sub` keeps things
-    // sensible before any scrollback has accumulated.
-    let visible_top_buf = snap
-        .total_rows
-        .saturating_sub(snap.height)
-        .saturating_sub(snap.scroll_offset);
-    let visible_bottom_buf = visible_top_buf.saturating_add(snap.height);
-
-    // Both endpoints must be inside the visible window.  We need at
-    // least one row of text (cmd_end_buf may equal cmd_start_buf when
-    // the user pressed Enter on an empty line; we still want to skip
-    // those cleanly via the trim below rather than emit an empty entry).
-    if cmd_start_buf < visible_top_buf || cmd_end_buf > visible_bottom_buf {
-        return None;
-    }
-
-    let screen_start = cmd_start_buf - visible_top_buf;
-    let screen_end = cmd_end_buf - visible_top_buf;
-    // A zero-length row range yields no text -- skip rather than emit "".
-    if screen_start == screen_end {
-        return None;
-    }
-
-    let mut out = String::new();
-    for screen_row in screen_start..screen_end {
-        let row_start = *snap.row_offsets.get(screen_row)?;
-        let row_end = snap
-            .row_offsets
-            .get(screen_row + 1)
-            .copied()
-            .unwrap_or(snap.visible_chars.len());
-        if row_end <= row_start || row_end > snap.visible_chars.len() {
-            continue;
-        }
-        // Per-row text first goes into a scratch buffer so we can trim
-        // leading/trailing whitespace before joining.  Without this, a
-        // continuation row indented for visual alignment would carry
-        // its indent into the palette display as extra spaces after
-        // the joiner.
-        let mut row_text = String::new();
-        append_row_text(
-            &snap.visible_chars[row_start..row_end],
-            &snap.clusters,
-            &mut row_text,
-        );
-        let trimmed_row = row_text.trim();
-        if !trimmed_row.is_empty() {
-            if !out.is_empty() {
-                // Collapse internal newlines to a single space so
-                // multi-line commands display compactly in the
-                // palette list.
-                out.push(' ');
-            }
-            out.push_str(trimmed_row);
-        }
-    }
-
-    let trimmed = out.trim().to_owned();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
-
-/// Append the textual content of one snapshot row's `TChar` slice into
-/// `out`.  Stops at the first `NewLine` (which terminates the row in
-/// the flat buffer) and silently skips invalid UTF-8 cells.
-fn append_row_text(row: &[TChar], clusters: &impl ClusterLookup, out: &mut String) {
-    for tc in row {
-        if matches!(tc, TChar::NewLine) {
-            break;
-        }
-        if let Ok(text) = std::str::from_utf8(tc.as_bytes_with(clusters)) {
-            out.push_str(text);
-        }
     }
 }
 
@@ -553,7 +425,6 @@ pub fn log_submit_failure(pane_id: PaneId, len: usize) {
 #[cfg(test)]
 mod tests {
     use freminal_common::buffer_states::ftcs::MarkerKey;
-    use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
     use super::*;
@@ -562,39 +433,6 @@ mod tests {
     use freminal_common::buffer_states::row_number::RowNumber;
 
     // ── Test helpers ────────────────────────────────────────────────
-
-    /// Build a minimal `TerminalSnapshot` whose visible window contains
-    /// the given rows (one row per `&str`).  Buffer rows start at
-    /// `scrollback_rows` (i.e. there are that many rows above the
-    /// visible window).
-    fn make_snapshot(rows: &[&str], scrollback_rows: usize) -> TerminalSnapshot {
-        let mut chars: Vec<TChar> = Vec::new();
-        let mut row_offsets: Vec<usize> = Vec::new();
-        for row in rows {
-            row_offsets.push(chars.len());
-            for b in row.bytes() {
-                chars.push(TChar::Ascii(b));
-            }
-            chars.push(TChar::NewLine);
-        }
-        row_offsets.push(chars.len());
-
-        let height = rows.len();
-        let term_width = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-
-        // Start from `TerminalSnapshot::empty()` so future field
-        // additions on `TerminalSnapshot` do not require touching this
-        // test helper (every field already has a sensible default).
-        let mut snap = TerminalSnapshot::empty();
-        snap.visible_chars = Arc::new(chars);
-        snap.row_offsets = Arc::new(row_offsets);
-        snap.height = height;
-        snap.term_width = term_width;
-        snap.term_height = height;
-        snap.total_rows = scrollback_rows + height;
-        snap.max_scroll_offset = scrollback_rows;
-        snap
-    }
 
     /// A row number for an index-valued test fixture (base 0, so number ==
     /// index).
@@ -622,80 +460,6 @@ mod tests {
             finished_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1)),
             verdict: freminal_common::buffer_states::command_block::FinishVerdict::FromExitCode,
         }
-    }
-
-    // ── extract_command_text ────────────────────────────────────────
-
-    #[test]
-    fn extract_command_text_single_row_returns_trimmed() {
-        // Visible window: 4 rows, no scrollback.  Block's command row
-        // is row 1 (buffer-absolute 1), output starts at row 2.
-        let snap = make_snapshot(&["$ ", "ls -la   ", "file1", "file2"], 0);
-        let block = finished_block(0, Some(1), Some(2), Some(0));
-        assert_eq!(
-            extract_command_text(&snap, &block),
-            Some("ls -la".to_owned())
-        );
-    }
-
-    #[test]
-    fn extract_command_text_multi_row_joins_with_space() {
-        // Two-row command (line-continuation).
-        let snap = make_snapshot(&["$ ", "echo foo \\", "  bar", "foo bar"], 0);
-        let block = finished_block(0, Some(1), Some(3), Some(0));
-        assert_eq!(
-            extract_command_text(&snap, &block),
-            Some("echo foo \\ bar".to_owned())
-        );
-    }
-
-    #[test]
-    fn extract_command_text_returns_none_when_command_start_missing() {
-        let snap = make_snapshot(&["$ ", "ls"], 0);
-        let block = finished_block(0, None, Some(2), Some(0));
-        assert_eq!(extract_command_text(&snap, &block), None);
-    }
-
-    #[test]
-    fn extract_command_text_returns_none_when_output_start_missing() {
-        let snap = make_snapshot(&["$ ", "ls"], 0);
-        let block = finished_block(0, Some(1), None, Some(0));
-        assert_eq!(extract_command_text(&snap, &block), None);
-    }
-
-    #[test]
-    fn extract_command_text_returns_none_when_rows_below_visible_window() {
-        // Scrollback of 10 rows; visible window is buffer rows 10..14.
-        // Block's command row is buffer row 5 (scrolled past).
-        let snap = make_snapshot(&["a", "b", "c", "d"], 10);
-        let block = finished_block(5, Some(5), Some(6), Some(0));
-        assert_eq!(extract_command_text(&snap, &block), None);
-    }
-
-    #[test]
-    fn extract_command_text_handles_visible_window_with_scrollback() {
-        // Scrollback of 10; visible window covers buffer rows 10..14.
-        // Block at buffer rows 11 (command) -> 12 (output).
-        let snap = make_snapshot(&["$ ", "make test", "running…", "ok"], 10);
-        let block = finished_block(10, Some(11), Some(12), Some(0));
-        assert_eq!(
-            extract_command_text(&snap, &block),
-            Some("make test".to_owned())
-        );
-    }
-
-    #[test]
-    fn extract_command_text_returns_none_for_empty_range() {
-        let snap = make_snapshot(&["$ "], 0);
-        let block = finished_block(0, Some(0), Some(0), Some(0));
-        assert_eq!(extract_command_text(&snap, &block), None);
-    }
-
-    #[test]
-    fn extract_command_text_returns_none_for_inverted_range() {
-        let snap = make_snapshot(&["$ ", "x"], 0);
-        let block = finished_block(0, Some(2), Some(1), Some(0));
-        assert_eq!(extract_command_text(&snap, &block), None);
     }
 
     // ── merge_entries ───────────────────────────────────────────────

@@ -19,15 +19,25 @@
 //!   without changing what is stored.
 //!
 //! The rows of a parked primary screen, its screen rows included, keep their
-//! widths while it is parked; the screen rows are fitted when it returns.
+//! widths while it is parked, until the same quiet wrap reaches them there;
+//! screen rows still of another width when it returns are fitted then.
 
 use std::ops::Range;
 
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::cursor::CursorState;
 
-use super::Buffer;
+use super::images::NarrowedRows;
+use super::{Buffer, RowStore};
 use crate::row::{Row, RowJoin, RowOrigin, WrapRecord};
+
+/// Whether [`Buffer::holds_split_line`] holds of `rows`.
+fn has_split_line(rows: &RowStore, start: usize) -> bool {
+    rows.iter()
+        .zip(rows.iter().skip(1))
+        .skip(start)
+        .any(|(row, below)| below.join == RowJoin::ContinueLogicalLine && row.wraps_short())
+}
 
 /// Whether every row of the primary screen has the buffer's width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -47,11 +57,12 @@ impl Buffer {
     }
 
     /// Whether [`Self::wrap_pending_history`] would do anything now: the
-    /// history may have another width and the primary screen is the active
-    /// one. A parked primary screen is left alone until it returns.
+    /// history of the primary screen, active or parked, may have another
+    /// width.
     #[must_use]
     pub fn history_wrap_due(&self) -> bool {
-        self.history_width == HistoryWidth::Mixed && self.kind == BufferType::Primary
+        self.history_width == HistoryWidth::Mixed
+            && (self.kind == BufferType::Primary || self.parked_primary.is_some())
     }
 
     /// Wrap the history to the current width, if a column switch left any row
@@ -66,22 +77,39 @@ impl Buffer {
             return HistoryWrap::NotNeeded;
         }
         let width = self.width;
-        if self.rows.iter().all(|row| row.max_width() == width) && !self.holds_split_line(0) {
+        let rows = match (self.kind, &self.parked_primary) {
+            (BufferType::Alternate, Some(parked)) => &parked.rows,
+            (BufferType::Primary | BufferType::Alternate, _) => &self.rows,
+        };
+        if rows.iter().all(|row| row.max_width() == width) && !has_split_line(rows, 0) {
             self.history_width = HistoryWidth::Current;
             return HistoryWrap::NotNeeded;
         }
-        let _ = self.set_size(width, self.height, 0);
+        match self.kind {
+            BufferType::Primary => {
+                let _ = self.set_size(width, self.height, 0);
+            }
+            // The alternate screen is not resized: only the screen behind it
+            // is wrapped.
+            BufferType::Alternate => {
+                let size = (width, self.height);
+                if let Some(parked) = self.parked_primary.take() {
+                    let margins = self.shared_left_right_margins();
+                    self.resize_parked_primary(parked, size, size, margins);
+                }
+                self.history_width = HistoryWidth::Current;
+                self.debug_assert_invariants();
+                #[cfg(debug_assertions)]
+                self.debug_assert_full_scan();
+            }
+        }
         HistoryWrap::Wrapped
     }
 
     /// Whether a line from row `start` on is split short on a row that was
     /// widened without being wrapped again. Reads no cell.
-    fn holds_split_line(&self, start: usize) -> bool {
-        self.rows
-            .iter()
-            .zip(self.rows.iter().skip(1))
-            .skip(start)
-            .any(|(row, below)| below.join == RowJoin::ContinueLogicalLine && row.wraps_short())
+    pub(in crate::buffer) fn holds_split_line(&self, start: usize) -> bool {
+        has_split_line(&self.rows, start)
     }
 
     /// Give the screen a new width for a program's column switch, reading and
@@ -209,7 +237,7 @@ impl Buffer {
         while self.rows.len() < old_len {
             self.push_row(RowOrigin::HardBreak, RowJoin::NewLogicalLine);
         }
-        self.delete_placements_clipped_away(self.width);
+        self.delete_placements_clipped_away(self.width, &NarrowedRows::WrappedFrom(start));
         let _ = self.enforce_scrollback_limit(0);
 
         self.cursor = live;
@@ -235,6 +263,13 @@ impl Buffer {
         }
         // While the rows still have their cells past the edge.
         self.erase_blocks_cut_at(range.clone(), width);
+        // The first and last rows that lose columns, if any does.
+        let mut wider = range
+            .clone()
+            .filter(|&index| self.rows[index].max_width() > width);
+        let cut = wider
+            .next()
+            .map(|first| first..wider.next_back().unwrap_or(first) + 1);
         let (rows, cache, _) = self.rows.split_mut();
         for (row, entry) in rows[range.clone()].iter_mut().zip(cache[range].iter_mut()) {
             if row.max_width() == width {
@@ -252,7 +287,9 @@ impl Buffer {
             row.mark_dirty();
             *entry = None;
         }
-        self.delete_placements_clipped_away(width);
+        if let Some(cut) = cut {
+            self.delete_placements_clipped_away(width, &NarrowedRows::Cut(cut));
+        }
     }
 }
 

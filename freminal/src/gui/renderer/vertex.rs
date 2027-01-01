@@ -6807,6 +6807,16 @@ mod tests {
         shape: SelectionShape,
         blocks: &[SelectedBlockRow],
     ) -> Vec<[f32; 4]> {
+        selection_quads_in(0, selection, shape, blocks)
+    }
+
+    /// [`selection_quads`] in a pane `term_width_cols` wide, 0 for unset.
+    fn selection_quads_in(
+        term_width_cols: usize,
+        selection: Option<(usize, usize, usize, usize)>,
+        shape: SelectionShape,
+        blocks: &[SelectedBlockRow],
+    ) -> Vec<[f32; 4]> {
         let line = Arc::new(ShapedLine {
             runs: Vec::new(),
             line_width: LineWidth::Normal,
@@ -6829,7 +6839,7 @@ mod tests {
                 selected_blocks: blocks,
                 match_highlights: &[],
                 command_block_hover_rows: None,
-                term_width_cols: 0,
+                term_width_cols,
                 colors: &mocha_colors(),
                 screen_inversion: ScreenInversion::Normal,
             },
@@ -6854,6 +6864,25 @@ mod tests {
             bits(expected),
             "got {got:?}, expected {expected:?}"
         );
+    }
+
+    /// A history row a column switch left wider holds selection ends past the
+    /// screen's edge.
+    #[test]
+    fn a_selection_with_ends_past_the_panes_edge_is_drawn_inside_it() {
+        // From column 2 of the first row to column 90 of the last, ten wide.
+        let got = selection_quads_in(10, Some((2, 0, 90, 2)), SelectionShape::Linear, &[]);
+        assert_eq!(got.last(), Some(&[0.0, 32.0, 80.0, 48.0]));
+        assert!(got.iter().all(|rect| rect[2] <= 80.0), "{got:?}");
+
+        // Starting past the edge, nothing of the first row is drawn.
+        let got = selection_quads_in(
+            10,
+            Some((90, 0, usize::MAX, 0)),
+            SelectionShape::Linear,
+            &[],
+        );
+        assert_same_rects(&got, &[]);
     }
 
     #[test]

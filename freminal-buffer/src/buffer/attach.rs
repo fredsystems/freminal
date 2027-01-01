@@ -695,7 +695,8 @@ impl Buffer {
                 .is_some_and(|below| below.join == RowJoin::ContinueLogicalLine);
         self.rows[row_idx].blank_cell(col);
         if wrapped_at_cell {
-            self.rows[row_idx].set_wrap_record(WrapRecord::Unused(col));
+            let end = self.rows[row_idx].widened_end();
+            self.rows[row_idx].carry_wrap_record(WrapRecord::Unused(col), end);
         }
     }
 

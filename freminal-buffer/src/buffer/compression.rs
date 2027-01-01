@@ -471,6 +471,22 @@ impl BlockCache {
     }
 }
 
+impl Buffer {
+    /// The number of cells the row at retained index `idx` stores, restoring
+    /// nothing to the buffer. A row held in a compressed block costs
+    /// decompressing that block; any other row costs nothing.
+    #[must_use]
+    pub fn stored_row_len(&self, idx: usize) -> usize {
+        self.rows.get(idx).map_or(0, |row| {
+            if row.is_evicted() {
+                RowReader::new(self).cells(idx).len()
+            } else {
+                row.stored_cell_count()
+            }
+        })
+    }
+}
+
 /// A retained row as a reader sees it: the stored cells, borrowed, in whichever
 /// form the row is held in.
 ///
@@ -485,6 +501,17 @@ pub(in crate::buffer) enum RowView<'v> {
     Compact(&'v CompactRow),
 }
 
+/// What a [`RowReader`] does when asked for a row held in a compressed block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PackedRows {
+    /// Decompress its block and read it.
+    Decompress,
+    /// Read it as no cells, and remember having been asked.
+    Refuse,
+    /// [`Self::Refuse`], and at least one such row has been asked for.
+    Refused,
+}
+
 /// Reads the cells of retained rows without mutating the buffer.
 ///
 /// A row that is not in a compressed block is read where it is. A row in one is
@@ -496,6 +523,7 @@ pub(in crate::buffer) enum RowView<'v> {
 /// A row whose block is missing or unreadable reads as no cells.
 pub(in crate::buffer) struct RowReader<'a> {
     buffer: &'a Buffer,
+    packed: PackedRows,
     /// The blocks held, the most recently used first.
     cache: [BlockCache; CACHED_BLOCKS],
     /// How many times a block has been decompressed.
@@ -507,16 +535,40 @@ impl<'a> RowReader<'a> {
     pub(in crate::buffer) const fn new(buffer: &'a Buffer) -> Self {
         Self {
             buffer,
+            packed: PackedRows::Decompress,
             cache: [BlockCache::Empty, BlockCache::Empty],
             #[cfg(test)]
             decodes: 0,
         }
     }
 
+    /// A reader that decompresses nothing: a row held in a compressed block
+    /// reads as no cells, which [`Self::refused_a_row`] then reports.
+    pub(in crate::buffer) const fn refusing_packed(buffer: &'a Buffer) -> Self {
+        let mut reader = Self::new(buffer);
+        reader.packed = PackedRows::Refuse;
+        reader
+    }
+
+    /// Whether a row was asked for that this reader would not decompress.
+    pub(in crate::buffer) fn refused_a_row(&self) -> bool {
+        self.packed == PackedRows::Refused
+    }
+
     /// The block row `row_idx` is held in and its place there, when it is held
     /// in a compressed block that exists. The block is put first in the cache,
     /// and decompressed unless the reader still holds it.
     fn block_offset(&mut self, row_idx: usize) -> Option<usize> {
+        if self.packed != PackedRows::Decompress
+            && self
+                .buffer
+                .rows
+                .get(row_idx)
+                .is_some_and(crate::row::Row::is_evicted)
+        {
+            self.packed = PackedRows::Refused;
+            return None;
+        }
         let block_ref = self.buffer.rows.block_map().get(row_idx).copied()??;
         let slot = self.buffer.blocks.get(&block_ref.block_id())?;
         let id = block_ref.block_id();
@@ -669,6 +721,24 @@ mod tests {
         push_numbered_lines(&mut buf, n);
         let _ = buf.compact_idle_scrollback(usize::MAX);
         buf
+    }
+
+    #[test]
+    fn the_length_of_a_packed_row_is_read_without_restoring_it() {
+        let mut buf = Buffer::new(20, 3).with_scrollback_limit(1000);
+        for _ in 0..600 {
+            buf.insert_text(&[TChar::Ascii(b'a'), TChar::Ascii(b'b')]);
+            buf.handle_cr();
+            buf.handle_lf();
+        }
+        assert_eq!(buf.stored_row_len(0), 2, "live");
+        let _ = buf.compact_idle_scrollback(usize::MAX);
+        let _ = buf.compress_idle_scrollback(usize::MAX);
+        assert!(buf.rows[0].is_evicted(), "setup");
+
+        assert_eq!(buf.stored_row_len(0), 2);
+        assert!(buf.rows[0].is_evicted());
+        assert_eq!(buf.stored_row_len(usize::MAX), 0, "no such row");
     }
 
     #[test]

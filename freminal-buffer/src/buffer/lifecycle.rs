@@ -346,8 +346,10 @@ impl Buffer {
         // the block itself is older (a block opened on the primary and
         // continued under it), so the blocks have no such order. The log
         // finds the first block that can name a row this high, and visits
-        // none before it: a program can leave the alternate screen as often
-        // as it likes, whatever is held.
+        // none before it. Every block from there on is visited, so the cost
+        // of leaving the screen is small only while that first block is
+        // recent: a program that gives a block opened long ago an alternate
+        // row makes the drop visit every block opened since.
         self.command_blocks
             .remap_rows_from(RowNumber::ALTERNATE_BASE, |block| {
                 if block.prompt_start_row.is_alternate() {
@@ -453,8 +455,9 @@ impl Buffer {
         } else {
             start
         };
-        // Blocks naming no row from `start` on are not visited: this runs for
-        // every erase of the screen.
+        // The blocks before the first that names a row from `start` on are
+        // not visited: this runs for every erase of the screen. Every block
+        // after that one is visited, whatever rows it names.
         self.command_blocks.remap_rows_from(start, |b| {
             if in_erased(b.prompt_start_row) {
                 // Block was started on a row that just got blanked.

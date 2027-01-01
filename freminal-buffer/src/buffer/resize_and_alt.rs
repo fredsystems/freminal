@@ -28,6 +28,7 @@ use crate::row::{Row, RowBlocks, RowJoin, RowOrigin, WrapRecord, is_blank_at};
 use super::command_block_log::{BlockRemap, CommandBlockLog};
 use super::cursor::SavedCursorPin;
 use super::history_width::HistoryWidth;
+use super::images::NarrowedRows;
 use super::multicell::{PlacedBlockCell, ScreenLimit, erase_unsound_blocks, placed_block_cells};
 use super::reflow_remap::{OldRowMeta, ReflowRemap};
 use super::{Buffer, HistoryEpoch, ParkedScreen, RowStore, WrapState};
@@ -54,7 +55,7 @@ enum AlternateContents {
 
 /// The left/right margin state both screens share (DECLRMM and DECSLRM).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct LeftRightMargins {
+pub(in crate::buffer) struct LeftRightMargins {
     declrmm: Declrmm,
     left: usize,
     right: usize,
@@ -284,32 +285,12 @@ impl Buffer {
         // after a pane resize would restore a screen at the old dimensions,
         // causing immediate rendering artifacts.
         if let Some(parked) = parked_primary {
-            let (parked, remap) = Self::resize_saved_primary(
+            self.resize_parked_primary(
                 parked,
                 (old_width, old_height),
                 (new_width, new_height),
-                self.scrollback_limit,
                 margins,
-                LentToPrimary {
-                    history: self.history_width,
-                    clusters: &mut self.clusters,
-                },
             );
-            // The primary marks held in `self` belong to the store that was
-            // just reflowed / trimmed; translate them with it (primary marks
-            // were otherwise left pointing at pre-resize rows).
-            let primary_base = parked.rows.base();
-            self.parked_primary = Some(parked);
-            // The remap carries the blank rows the parked store dropped from
-            // its end as well as any reflow, and applies to the marks held
-            // here: a mark on a dropped row goes, a block that started on one
-            // goes, and a finished block's end is clamped to the last row
-            // that survived, as on the live screen. It also tells every other
-            // consumer those rows are gone.
-            if let Some(remap) = remap {
-                self.record_reflow_remap(remap);
-            }
-            self.prune_marks_below(primary_base);
         }
         if let Some(parked) = parked_alternate {
             // The alternate screen never reflows and its marks are dropped
@@ -334,6 +315,44 @@ impl Buffer {
         self.debug_assert_full_scan();
 
         final_offset
+    }
+
+    /// Resize the parked primary screen from `old_size` to `new_size`, and
+    /// translate every row number the buffer holds for it. With the sizes
+    /// equal, this wraps a history a column switch left at another width.
+    pub(in crate::buffer) fn resize_parked_primary(
+        &mut self,
+        parked: ParkedScreen,
+        old_size: (usize, usize),
+        new_size: (usize, usize),
+        margins: LeftRightMargins,
+    ) {
+        let (parked, remap) = Self::resize_saved_primary(
+            parked,
+            old_size,
+            new_size,
+            self.scrollback_limit,
+            margins,
+            LentToPrimary {
+                history: self.history_width,
+                clusters: &mut self.clusters,
+            },
+        );
+        // The primary marks held in `self` belong to the store that was
+        // just reflowed / trimmed; translate them with it (primary marks
+        // were otherwise left pointing at pre-resize rows).
+        let primary_base = parked.rows.base();
+        self.parked_primary = Some(parked);
+        // The remap carries the blank rows the parked store dropped from
+        // its end as well as any reflow, and applies to the marks held
+        // here: a mark on a dropped row goes, a block that started on one
+        // goes, and a finished block's end is clamped to the last row
+        // that survived, as on the live screen. It also tells every other
+        // consumer those rows are gone.
+        if let Some(remap) = remap {
+            self.record_reflow_remap(remap);
+        }
+        self.prune_marks_below(primary_base);
     }
 
     /// Resize the parked alternate screen to `new_width`, keeping the height.
@@ -397,7 +416,7 @@ impl Buffer {
             row.dirty = true;
             *entry = None;
         }
-        self.delete_placements_clipped_away(new_width);
+        self.delete_placements_clipped_away(new_width, &NarrowedRows::Every);
     }
 
     /// Resize the parked primary screen to new dimensions.
@@ -1079,9 +1098,10 @@ impl Buffer {
             if from == 0 {
                 self.record_reflow_remap(remap);
             } else {
-                // Rows above `from` keep their numbers, so nothing that names
-                // only them is visited: this runs on a screen's return, whose
-                // cost must not grow with the history.
+                // Rows above `from` keep their numbers, so what names only
+                // them needs no change: this runs on a screen's return, whose
+                // cost must not grow with the history. A command block opened
+                // before the first one that names a later row is not visited.
                 self.record_splice(remap, old_base);
             }
         }
@@ -1575,7 +1595,7 @@ impl Buffer {
     /// to `max_col`; this keeps freminal's existing preserve-a-valid-partial-
     /// region behaviour for the cases where the result is still in range.
     /// The shared left/right margin state, for resizing a parked screen.
-    const fn shared_left_right_margins(&self) -> LeftRightMargins {
+    pub(in crate::buffer) const fn shared_left_right_margins(&self) -> LeftRightMargins {
         LeftRightMargins {
             declrmm: self.declrmm_enabled,
             left: self.scroll_region_left,

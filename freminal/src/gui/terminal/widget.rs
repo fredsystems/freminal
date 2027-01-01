@@ -34,7 +34,7 @@ use freminal_common::{
 };
 use freminal_terminal_emulator::{
     InlineImage, LineWidth, ReflowGeneration,
-    io::{InputEvent, SearchCorpus, SelectionShape},
+    io::{END_OF_ROW, InputEvent, SearchCorpus, SelectionShape},
     snapshot::{ImageKey, TerminalSnapshot},
 };
 
@@ -1419,16 +1419,13 @@ fn dispatch_context_menu_action(
             deferred_actions.push(freminal_common::keybindings::KeyAction::NewTab);
         }
         ContextMenuAction::CopyCommandOutput { start_row, end_row } => {
-            // Full-width per-row extraction.  `extract_text` clamps per
-            // row to the actual cell count, so passing
-            // `term_width - 1` as `end_col` gives us "to end of row"
-            // without spurious trailing whitespace.
-            let end_col = snap.term_width.saturating_sub(1);
+            // Every row whole: the range ends at the end of its last row, which
+            // may be wider than the screen.
             if let Err(e) = input_tx.send(InputEvent::ExtractSelection {
                 start_row,
                 start_col: 0,
                 end_row,
-                end_col,
+                end_col: END_OF_ROW,
                 reflow: view_state.applied_reflow,
                 shape: SelectionShape::Linear,
             }) {
@@ -13217,6 +13214,69 @@ mod show_frame_tests {
         harness.show_frame(&snap, arrow_up_events());
         assert_eq!(sent_keys(&harness), vec![b"\x1b[A".to_vec()]);
     }
+
+    #[test]
+    fn the_menu_copies_a_wider_history_row_of_command_output_whole() {
+        let (mut emulator, replies) =
+            freminal_terminal_emulator::interface::TerminalEmulator::new_headless(None);
+        drop(replies);
+        emulator.handle_resize_event(132, 6, 8, 16);
+        emulator.handle_incoming_data(
+            format!(
+                "\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07{}\x1b]133;D;0\x07{}",
+                "o".repeat(95),
+                "\r\n".repeat(60)
+            )
+            .as_bytes(),
+        );
+        emulator.handle_incoming_data(b"\x1b[?40h\x1b[?3l");
+        emulator.set_requested_scroll_offset(usize::MAX);
+        let snap = emulator.build_snapshot();
+        let block = snap.command_blocks.iter().next().expect("a block");
+        let (start, end) =
+            super::super::input::block_output_range(block, snap.row_base).expect("output");
+
+        let mut view_state = ViewState::new();
+        view_state.applied_reflow = snap.reflow_latest;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let frame = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            dispatch_context_menu_action(
+                Some(ContextMenuAction::CopyCommandOutput {
+                    start_row: snap.row_number_at(start),
+                    end_row: snap.row_number_at(end),
+                }),
+                ui,
+                &mut view_state,
+                &snap,
+                &tx,
+                &mut Vec::new(),
+                &mut false,
+                PrimarySelectionPolicy {
+                    on_select: freminal_common::selection_policy::PrimaryOnSelect::Disabled,
+                    support: PrimarySupport::Available,
+                },
+            );
+        });
+        frame.drop_without_applying_deltas();
+
+        let copies: Vec<String> = rx
+            .try_iter()
+            .filter_map(|event| match event {
+                InputEvent::ExtractSelection {
+                    start_row,
+                    start_col,
+                    end_row,
+                    end_col,
+                    reflow,
+                    shape,
+                } => Some(emulator.extract_selection_text_since(
+                    reflow, start_row, start_col, end_row, end_col, shape,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copies, ["o".repeat(95)]);
+    }
 }
 
 /// A pane paints its own background wherever the window behind it is another
@@ -13789,3 +13849,57 @@ mod atlas_gpu_texture_tests;
 
 #[cfg(test)]
 mod atlas_shortfall_rebuild_tests;
+
+#[cfg(test)]
+mod pending_history_image_tests {
+    use freminal_terminal_emulator::interface::TerminalEmulator;
+
+    use super::{FoldLayout, build_pane_image_verts};
+    /// Floats per image vertex: position, then texture coordinate.
+    const IMG_VERTEX_FLOATS: usize = 4;
+
+    /// The x of the rightmost vertex drawn, and how many vertices there are,
+    /// for the view at the top of the history.
+    fn rightmost(emulator: &mut TerminalEmulator) -> (f32, usize) {
+        emulator.set_requested_scroll_offset(usize::MAX);
+        let snap = emulator.build_snapshot();
+        let layout = FoldLayout::new(&snap, &std::collections::HashSet::new());
+        let mut verts = Vec::new();
+        let mut draw_order = Vec::new();
+        let _ = build_pane_image_verts(&snap, &layout, (8, 16), &mut verts, &mut draw_order);
+        let max = verts
+            .as_chunks::<IMG_VERTEX_FLOATS>()
+            .0
+            .iter()
+            .map(|vertex| vertex[0])
+            .fold(0.0_f32, f32::max);
+        (max, verts.len() / IMG_VERTEX_FLOATS)
+    }
+
+    #[test]
+    fn images_and_placeholders_on_wider_history_rows_stop_at_the_pane_edge() {
+        // A placement 90 columns wide, and 20 placeholder cells from column 70.
+        let placement = "\x1b_Ga=T,f=24,s=1,v=1,c=90,r=1,q=2,C=1;AAAA\x1b\\".to_owned();
+        let placeholders = format!(
+            "\x1b_Ga=T,f=24,s=1,v=1,c=20,r=1,i=42,U=1,q=2;AAAA\x1b\\\
+             \x1b[71G\x1b[38;5;42m{}\x1b[39m",
+            "\u{10EEEE}".repeat(20)
+        );
+        for (kind, content) in [("placement", placement), ("placeholders", placeholders)] {
+            let (mut emulator, replies) = TerminalEmulator::new_headless(None);
+            drop(replies);
+            emulator.handle_resize_event(100, 6, 8, 16);
+            emulator.handle_incoming_data(b"\x1b[?40h");
+            emulator.handle_incoming_data(content.as_bytes());
+            emulator.handle_incoming_data("\r\n".repeat(10).as_bytes());
+            let (wide, drawn) = rightmost(&mut emulator);
+            assert!(drawn > 0 && wide > 640.0, "{kind} setup: {wide}");
+
+            emulator.handle_incoming_data(b"\x1b[?3l");
+
+            let (narrow, drawn) = rightmost(&mut emulator);
+            assert!(drawn > 0, "{kind}");
+            assert!((narrow - 640.0).abs() < 0.5, "{kind}: {narrow}");
+        }
+    }
+}

@@ -55,6 +55,7 @@ use super::osc99::{
 };
 use super::panes::{self, PaneId};
 use super::program_status_watch::ProgramStatusAttentionRequest;
+use super::pty::CommandText;
 use super::restored_session::RestoredSession;
 use super::tabs::TabManager;
 use super::viewport_effects::{PendingViewportEffects, ViewportEffect, ViewportFacts};
@@ -266,20 +267,14 @@ pub(super) fn drain_command_finished_events(
         if let Ok(panes) = tab.pane_tree.iter_panes_mut() {
             for pane in panes {
                 while let Ok(event) = pane.command_event_rx.try_recv() {
-                    // Extract the command text from the current snapshot
-                    // before the rows scroll out of the visible window.
                     // Used by the Quick Command History Palette to replay
-                    // live entries. Cache entries whose rows have already
-                    // left the visible window will be silently absent —
-                    // the seed half of the palette still works in that
-                    // case.
-                    let snap = pane.arc_swap.load();
-                    let command_text =
-                        crate::gui::command_history::extract_command_text(&snap, &event.block);
+                    // live entries. A command whose text could not be read
+                    // is absent from that half of the palette.
+                    // Taken out of flight here, which makes room for more.
+                    let command_text = event.command_text.and_then(CommandText::into_string);
                     if let Some(text) = &command_text {
                         pane.record_command_text(event.block.id, text.clone());
                     }
-                    drop(snap);
 
                     // Build a command-finished notification request (the
                     // builder applies the enable + threshold gates) before
@@ -1036,6 +1031,7 @@ mod tests {
         if let Err(e) = bg_tx.send(CommandFinishedEvent {
             pane_id: 0,
             block: finished_block(Some(0), 1),
+            command_text: None,
         }) {
             panic!("send to bg pane: {e}");
         }
@@ -1089,6 +1085,7 @@ mod tests {
         if let Err(e) = tx.send(CommandFinishedEvent {
             pane_id: 0,
             block: finished_block(Some(0), 30),
+            command_text: None,
         }) {
             panic!("send finished event: {e}");
         }
@@ -1132,6 +1129,7 @@ mod tests {
         if let Err(e) = tx.send(CommandFinishedEvent {
             pane_id: 0,
             block: finished_block(Some(0), 30),
+            command_text: None,
         }) {
             panic!("send finished event: {e}");
         }
@@ -1191,6 +1189,7 @@ mod tests {
         if let Err(e) = tx.send(CommandFinishedEvent {
             pane_id: 0,
             block: finished_block(Some(0), 1),
+            command_text: None,
         }) {
             panic!("send finished event: {e}");
         }
@@ -1240,6 +1239,7 @@ mod tests {
                 .send(CommandFinishedEvent {
                     pane_id: 0,
                     block: finished_block(Some(0), 1),
+                    command_text: None,
                 })
                 .expect("send");
             command_tx

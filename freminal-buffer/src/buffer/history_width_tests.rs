@@ -667,7 +667,7 @@ fn erasing_the_history_ends_the_pending_state_only_where_none_is_left() {
 }
 
 #[test]
-fn a_parked_primary_is_untouched_until_it_returns() {
+fn a_switch_on_the_alternate_screen_touches_no_parked_row() {
     for width in [9, 40] {
         let mut buf = with_history(20);
         let before = all_rows(&mut buf);
@@ -677,12 +677,72 @@ fn a_parked_primary_is_untouched_until_it_returns() {
         buf.set_column_mode(width);
 
         assert!(buf.take_reflow_remap().is_none());
-        assert!(!buf.history_wrap_due(), "the primary is parked");
-        assert_eq!(buf.wrap_pending_history(), HistoryWrap::NotNeeded);
         full_scan(&buf);
         buf.set_column_mode(20);
         buf.switch_to_primary();
         assert_eq!(all_rows(&mut buf), before, "{width}");
+    }
+}
+
+#[test]
+fn a_pause_wraps_a_parked_primary_and_leaves_the_alternate_screen() {
+    for width in [9, 40] {
+        let mut buf = with_history(20);
+        buf.mark_prompt_row();
+        buf.set_cursor_pos(Some(3), Some(1));
+        buf.save_cursor();
+        let (lines, marked) = logical_lines(&mut buf);
+        buf.switch_to_alternate_cleared();
+        buf.set_column_mode(width);
+        buf.insert_text(&ascii_text("full"));
+        let screen = all_rows(&mut buf);
+        let cursor = buf.cursor_screen_pos();
+        let _ = buf.take_reflow_remap();
+
+        assert!(buf.history_wrap_due());
+        assert_eq!(buf.wrap_pending_history(), HistoryWrap::Wrapped);
+
+        assert_eq!(all_rows(&mut buf), screen, "{width}");
+        assert_eq!(buf.cursor_screen_pos(), cursor, "{width}");
+        assert!(buf.take_reflow_remap().is_some());
+        assert_eq!(buf.history_width(), HistoryWidth::Current);
+        assert!(!buf.history_wrap_due());
+        full_scan(&buf);
+
+        buf.switch_to_primary();
+
+        full_scan(&buf);
+        assert!(widths(&buf).iter().all(|&w| w == width), "{width}");
+        assert_eq!(logical_lines(&mut buf), (lines, marked), "{width}");
+        assert!(buf.take_reflow_remap().is_none(), "nothing left to fit");
+        buf.restore_cursor();
+        full_scan(&buf);
+    }
+}
+
+/// A switch after the quiet wrap fits the returning screen as usual.
+#[test]
+fn a_parked_primary_wrapped_at_a_pause_returns_at_another_width() {
+    let mut buf = with_history(20);
+    let (lines, _) = logical_lines(&mut buf);
+    buf.switch_to_alternate_cleared();
+    buf.set_column_mode(40);
+    assert_eq!(buf.wrap_pending_history(), HistoryWrap::Wrapped);
+    buf.set_column_mode(9);
+    buf.switch_to_primary();
+    full_scan(&buf);
+    assert_eq!(buf.wrap_pending_history(), HistoryWrap::Wrapped);
+    full_scan(&buf);
+    assert_eq!(logical_lines(&mut buf).0, lines);
+}
+
+#[test]
+fn an_alternate_screen_with_no_column_switch_asks_for_no_wrap() {
+    let mut buf = with_history(20);
+    buf.switch_to_alternate_cleared();
+    for i in 0..3 * HEIGHT {
+        line(&mut buf, &format!("paint{i}"));
+        assert!(!buf.history_wrap_due());
     }
 }
 
@@ -1129,6 +1189,55 @@ fn a_packed_history_behaves_as_a_live_one() {
             rows_and_blocks(&mut packed),
             rows_and_blocks(&mut live),
             "case {case}, wrapped"
+        );
+    }
+}
+
+/// The word and line resolvers read stored rows, so a switch does not change
+/// their answers, whether it left the history narrower than the screen or
+/// wider.
+#[test]
+fn word_and_line_answers_are_the_same_after_a_switch_either_way() {
+    for (written, switched, text) in [
+        (80, 132, "a".repeat(100)),
+        (132, 80, format!("{} {}", "a".repeat(90), "b".repeat(60))),
+    ] {
+        let mut buf = Buffer::new(written, HEIGHT);
+        line(&mut buf, &text);
+        for i in 0..=HEIGHT {
+            line(&mut buf, &format!("fill{i}"));
+        }
+        let rows = [buf.rows.number_of(0), buf.rows.number_of(1)];
+        let answers = |buf: &Buffer| {
+            rows.map(|row| {
+                (
+                    buf.resolve_word_around(row, 3),
+                    buf.resolve_line_around(row),
+                )
+            })
+        };
+        let before = answers(&buf);
+        buf.set_column_mode(switched);
+        assert_eq!(answers(&buf), before, "{written} to {switched}");
+        let (word, whole) = &before[0];
+        let word = word.as_ref().unwrap();
+        let whole = whole.as_ref().unwrap();
+        let copy = |start: freminal_common::buffer_states::row_number::RowNumber,
+                    from: usize,
+                    end,
+                    to| buf.extract_text(start, from, end, to);
+        assert_eq!(
+            copy(
+                whole.start.row,
+                whole.start.col,
+                whole.end.row,
+                whole.end.col
+            ),
+            text
+        );
+        assert_eq!(
+            copy(word.start.row, word.start.col, word.end.row, word.end.col),
+            text.split(' ').next().unwrap()
         );
     }
 }

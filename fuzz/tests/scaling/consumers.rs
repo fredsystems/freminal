@@ -44,6 +44,11 @@ const ALTERNATE_MARK_VISIT: &[u8] = b"\x1b[?1049h\x1b]133;A\x07\x1b[?1049l";
 /// whatever is held.
 const ALTERNATE_MARK_VISITS: usize = 64;
 
+/// A command whose rows are the whole screen and blank: its marks at the top
+/// and the bottom, with nothing between them.
+const BLANK_COMMAND: &[u8] =
+    b"\x1b[H\x1b]133;A\x07\x1b]133;B\x07\x1b[23B\x1b]133;C\x07\x1b]133;D;0\x07";
+
 /// What follows each of [`COLUMN_SWITCH_ROUNDS`] column switches each way.
 #[derive(Clone, Copy, Debug)]
 pub enum Then {
@@ -88,6 +93,9 @@ pub enum Reads {
     Input,
     /// The bytes [`Operation::WriteAtTop`] sends, whatever is held.
     Writes,
+    /// The bytes of the commands [`Operation::CommandTexts`] reads, whatever is
+    /// held.
+    Commands,
     /// The bytes [`Operation::SwitchColumns`] sends, whatever is held.
     Switches,
     /// The bytes [`Operation::MarkAlternate`] sends, whatever is held.
@@ -132,12 +140,17 @@ pub enum Operation {
     SwitchThen(Then),
     /// The wrap of a history a column switch left at another width.
     WrapHistory,
+    /// [`Self::WrapHistory`] of a primary screen behind the alternate one.
+    WrapParkedHistory,
     Snapshot,
     SnapshotAtTop,
     Extract(SelectionShape, Extent),
     Word,
     Line,
     Search,
+    /// The texts of one batch of [`BLANK_COMMAND`]s, one for every
+    /// [`SIZE_PER_WRITE`] of `N`.
+    CommandTexts,
     Compact,
     Compress,
     Resize,
@@ -186,6 +199,14 @@ const fn limit(fixed: u64, per_item: u64) -> Limit {
 /// of the unpacked consumer, so those two are held to what packing the same rows
 /// costs, not to what they were measured to run.
 pub const CONSUMERS: &[Consumer] = &[
+    // Commands that yield no text still have their rows read, up to a limit.
+    Consumer {
+        name: "command texts of blank rows",
+        prepared: Prepared::Fed,
+        operation: Operation::CommandTexts,
+        reads: Reads::Commands,
+        limit: limit(400_000, 10),
+    },
     Consumer {
         name: "parse and handle",
         prepared: Prepared::Empty,
@@ -280,6 +301,13 @@ pub const CONSUMERS: &[Consumer] = &[
         operation: Operation::WrapHistory,
         reads: Reads::All,
         limit: limit(500_000, 200),
+    },
+    Consumer {
+        name: "the wrap of a parked primary screen",
+        prepared: Prepared::Fed,
+        operation: Operation::WrapParkedHistory,
+        reads: Reads::All,
+        limit: limit(100_000, 60),
     },
     Consumer {
         name: "build_snapshot",
@@ -409,6 +437,7 @@ pub const CONSUMERS: &[Consumer] = &[
 struct Held {
     input: usize,
     writes: usize,
+    commands: usize,
     switches: usize,
     visits: usize,
     all: usize,
@@ -433,6 +462,7 @@ fn held(shape: &Shape, size: usize, input: usize, buffer: &Buffer) -> Held {
     Held {
         input,
         writes: (size / SIZE_PER_WRITE) * WRITE_AT_TOP.len(),
+        commands: (size / SIZE_PER_WRITE) * BLANK_COMMAND.len(),
         switches: COLUMN_SWITCH_ROUNDS * COLUMN_SWITCHES.len(),
         visits: ALTERNATE_MARK_VISITS * ALTERNATE_MARK_VISIT.len(),
         all: content(buffer, 0) + extra,
@@ -445,6 +475,7 @@ impl Held {
         match (reads, layout) {
             (Reads::Input, _) => self.input,
             (Reads::Writes, _) => self.writes,
+            (Reads::Commands, _) => self.commands,
             (Reads::Switches, _) => self.switches,
             (Reads::Visits, _) => self.visits,
             (Reads::All, _) | (Reads::Line, Layout::OneLine) => self.all,
@@ -518,6 +549,12 @@ fn count(
                 black_box(emulator.wrap_pending_history());
             })
         }
+        Operation::WrapParkedHistory => {
+            emulator.handle_incoming_data(b"\x1b[?40h\x1b[?1049h\x1b[?3h");
+            counter.measure(|| {
+                black_box(emulator.wrap_pending_history());
+            })
+        }
         Operation::SwitchThen(then) => {
             emulator.handle_incoming_data(b"\x1b[?40h");
             counter.measure(|| {
@@ -558,6 +595,16 @@ fn count(
         Operation::Search => counter.measure(|| {
             black_box(emulator.internal.handler.buffer().search_text_corpus());
         }),
+        Operation::CommandTexts => {
+            emulator.handle_incoming_data(b"\x1b[2J");
+            black_box(emulator.internal.handler.drain_command_events());
+            emulator.handle_incoming_data(&BLANK_COMMAND.repeat(size / SIZE_PER_WRITE));
+            let blocks = emulator.internal.handler.drain_command_events();
+            assert_eq!(blocks.len(), size / SIZE_PER_WRITE, "setup");
+            counter.measure(|| {
+                black_box(emulator.command_texts(&blocks, usize::MAX, usize::MAX));
+            })
+        }
         Operation::Compact => counter.measure(|| {
             let buffer = emulator.internal.handler.buffer_mut();
             black_box(buffer.compact_idle_scrollback(usize::MAX));

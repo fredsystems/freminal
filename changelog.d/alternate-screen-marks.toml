@@ -1,3 +1,6 @@
 kind = "fixed"
 area = "shell-integration"
-summary = "Leaving the alternate screen after a shell-integration mark was written there no longer slows down as command history grows."
+summary = "Leaving the alternate screen after a shell-integration mark was written there is faster with a long command history."
+details = """
+It can still take longer as the history grows if the mark belongs to an older command that has not finished.
+"""

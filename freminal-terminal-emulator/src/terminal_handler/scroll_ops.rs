@@ -423,8 +423,8 @@ impl TerminalHandler {
         }
     }
 
-    /// Whether a column switch has left history still to be wrapped, and the
-    /// primary screen is the one showing.
+    /// Whether a column switch has left the primary screen's history still to
+    /// be wrapped, whether that screen is showing or behind the alternate one.
     #[must_use]
     pub fn history_wrap_due(&self) -> bool {
         self.buffer.history_wrap_due()

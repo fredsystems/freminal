@@ -117,9 +117,9 @@ pub enum ReflowFollow {
 struct Translation<'a> {
     /// The missed reflows, oldest first.
     stages: &'a [&'a ReflowRemap],
-    /// The last column of the snapshot's grid. A cell in blank space past a
-    /// line's content maps past the last cell of its new row; it is brought
-    /// back onto the grid.
+    /// The furthest column a retained row can hold text at. A cell in blank
+    /// space past a line's content maps past the last cell of its new row; it
+    /// is brought back to this.
     last_col: usize,
 }
 
@@ -252,7 +252,7 @@ pub fn follow_reflow(
         ReflowSince::Stages(stages) => {
             let translation = Translation {
                 stages: &stages,
-                last_col: snap.term_width.saturating_sub(1),
+                last_col: snap.last_column_of_a_row(),
             };
             translation.apply(view_state);
             if translation.is_splice_only() {

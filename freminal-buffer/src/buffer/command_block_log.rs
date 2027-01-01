@@ -247,9 +247,10 @@ impl CommandBlockLog {
     /// without visiting the ones that cannot: `remap_block` edits a block's
     /// row fields in place and says whether the block stays.
     ///
-    /// A block none of whose fields reaches `floor` is not visited, so
-    /// `remap_block` must leave a row below `floor` as it is (a splice that
-    /// starts at `floor` does). The cost is O(log blocks) to find the first
+    /// The blocks before the first with a field reaching `floor` are not
+    /// visited, and every block from that one on is, so `remap_block` must
+    /// leave a row below `floor` as it is (a splice that starts at `floor`
+    /// does). The cost is O(log blocks) to find the first
     /// block that may be affected plus O(blocks from there on). The generation
     /// advances only if a block was dropped or a row field changed, because a
     /// change makes the snapshot rebuild its copy of every block and this

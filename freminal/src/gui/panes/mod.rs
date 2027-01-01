@@ -480,9 +480,8 @@ impl Pane {
 
     /// Record the extracted command text for a [`CommandBlockId`].
     ///
-    /// Caller is responsible for extracting the text from the snapshot
-    /// (typically via `crate::gui::command_history::extract_command_text`)
-    /// before calling this.  Storing an entry whose `id` is not in
+    /// The text is the one the PTY thread sent with the command's finished
+    /// event.  Storing an entry whose `id` is not in
     /// [`Self::recent_commands`] is harmless but wasteful; the typical
     /// pattern is to call this immediately after [`Self::push_recent_command`].
     pub fn record_command_text(&mut self, id: CommandBlockId, text: String) {
