@@ -10462,13 +10462,17 @@ branch has one commit for each gate, so a failure still names the crate that cau
 
 ### Task 280 rulings
 
-- **`R280.1`** (orchestrator, 2027-01-01) **`x11rb` 0.14 is declined for now**, and its pull request (#814) stays open.
+- **`R280.1`** (orchestrator, 2027-01-01) **`x11rb` 0.14 is declined for now** (#814; `R280.5` stops it being proposed again).
   `winit` 0.30 and `arboard` 3.7 both need 0.13.2, so every Linux build would compile two copies of `x11rb` and
   `x11rb-protocol`, and only `freminal-clipboard` would use the new one. Take it once both of them have moved.
 - **`R280.2`** (orchestrator, 2027-01-01) `tauri-winrt-notification` 0.9.0 is taken. Its duplicate (0.8.1, through
   `notify-rust`) is in the lock files only, because `notify-rust` is built on macOS alone.
-- **`R280.3`** (orchestrator, 2027-01-01) No lane is paused for the `lz4_flex` timing. It is tried once more when the rest
-  is done, and without a clean capture `lz4_flex` is dropped from this round and its pull request (#815) stays open.
+- **`R280.3`** (orchestrator, 2027-01-01) No lane is paused for the `lz4_flex` timing. Replaced by `R280.4`.
+- **`R280.4`** (maintainer, 2027-01-01) **`lz4_flex` leaves the round** and waits by itself (#815, `280.C1`), so that the
+  finished work can merge.
+- **`R280.5`** (maintainer, 2027-01-01) **Every dependency held back because taking it would put two versions in the graph**
+  gets an exact pin, a comment naming the blocker and a test that shows when it has cleared, and an `allowedVersions` rule
+  in `renovate.json`. The pin alone is not enough: Renovate proposes updates to exact pins too.
 
 ### Task 280 subtasks
 
@@ -10483,6 +10487,21 @@ branch has one commit for each gate, so a failure still names the crate that cau
   `check-windows` and nothing else: no notification has been shown with it on Windows.
 - **280.5 — The flake inputs.** `nixpkgs`, `pre-commit-checks` and the three inputs beneath it. **Done** (2027-01-01):
   the package builds, and every hook passes over all files in the new dev shell.
+- **280.6 — Review findings.** The duplicate-version notes in `Cargo.toml` follow the new lock file. **Done** (2027-01-01).
+- **280.7 — Hold-backs (`R280.5`).** Four crates have this shape: `x11rb`, `harfrust`, `glow` and `smithay-client-toolkit`.
+  The list, with each blocker, is in Task 299's stub (`PLAN_VERSION_150.md`), written in the same commit. **Done**
+  (2027-01-01).
+
+### Task 280 cleanup entries
+
+- **`280.C1` — `lz4_flex` 1.0.1 (#815).** **The timing is the only thing outstanding.** The benchmark needs a quiet machine: in two
+  interleaved passes the unchanged 0.14.2 binary differed from itself by up to 374%, which is unusable rather than noisy.
+  Everything else is done. 0.14.2 and 1.0.1 decode each other's output on 36,690 inputs, 200,000 corrupt blocks cause no
+  panic, and freminal keeps compressed blocks in memory only. For one 256-row block, 1.0.1 runs 15% to 19% fewer
+  instructions to compress and 1.5% to 9% fewer to decompress, and its output is the same size or up to 23% smaller. Those
+  counts rule out a gross regression and do not replace a timing.
+  **Scheduled:** its own pull request, #815, when the machine is quiet: run `bench_compressed_block_round_trip` on both
+  versions in turn, then the fuzz replay, because the fuzz targets reach this code.
 
 ---
 

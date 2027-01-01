@@ -15,9 +15,9 @@ Depends on v0.8.0. **Ships non-scriptable**: the event hook API (Task 84) lands 
 (v0.20.0), so SSH v1 has no scripting hooks; hook integration is retrofitted when Task 84
 lands.
 
-**Two smaller tasks were added on 2027-01-01** (Tasks 290 and 291), neither of them remote
-work: bundling the example shaders with a picker, and making the Settings window useful where
-the config file cannot be written. They are here because they are small, ready to describe, and
+**Three smaller tasks were added on 2027-01-01** (Tasks 290, 291 and 299), none of them remote
+work: bundling the example shaders with a picker, making the Settings window useful where
+the config file cannot be written, and tracking held-back dependencies. They are here because they are small, ready to describe, and
 gate nothing — not because they belong to the codename. If v0.15.0 is split or reordered they
 travel freely; **the codename no longer describes the whole version**, and renaming it is a
 one-line edit while the version is still a stub.
@@ -31,6 +31,7 @@ one-line edit while the version is still a stub.
 | 86  | SSH Integration + Remote Mux | Very Large | Stub   | v0.8.0     |
 | 290 | Bundled Shaders and Picker   | Medium     | Stub   | None       |
 | 291 | Session-Scoped Settings      | Medium     | Stub   | None       |
+| 299 | Track Held-Back Dependencies | Medium     | Stub   | Task 280   |
 
 Task 86 absorbs `FUTURE_PLANS.md` items B.1 (Remote Mux) and B.7 (SSH Integration).
 
@@ -215,6 +216,63 @@ be a setting that a read-only config cannot change.
 - Whether Home Manager attribute output is in scope, or TOML only.
 - Whether the mode should also be reachable deliberately, for testing the Settings window without
   a read-only config — which today needs a separate instance.
+
+---
+
+## Task 299 — Track Held-Back Dependencies
+
+Notice when a dependency that freminal holds back can move, and say so, without anyone having to
+remember to look.
+
+### What is missing today
+
+A held dependency has an exact pin and a comment in the workspace `Cargo.toml`, and an
+`allowedVersions` rule in `renovate.json`. Both answer _why is this pinned_. Neither answers _can it
+move yet_, and nothing notices when the blocker clears. The Renovate rule makes that worse as well
+as better: it stops the pull request being proposed again, and with it the only reminder.
+
+### The model
+
+The maintainer's `nixos` repository already does this for upstream fixes, and this task adapts it:
+
+- a manifest, `.github/tracked-upstream-fixes.json`, with an id, a summary, the repository, a check
+  type, a minimum version, tracking links, the workaround and the action that reverts it;
+- a script that checks every entry;
+- a scheduled workflow that opens an issue when a blocker clears;
+- `FIXME(<id>)` comments that tie code to entries. **Here that tie is the `Cargo.toml` comment and the
+  `renovate.json` rule.**
+
+### Task 299 rulings
+
+- **`R299.1`** (maintainer, 2027-01-01) **The primary check is a declared requirement**: _crate X declares
+  Y at or above Z_, read from the registry. That is the condition that clears these pins, a machine can
+  read it with no heuristics, and the answer is yes or no rather than a link to go and read. Other check
+  types are not ruled out.
+
+### The manifest starts with these entries
+
+From Task 280. Each was checked on 2027-01-01 by raising the pin: all four put two versions in the graph.
+
+| Held crate               | Pin       | Blocked by           | Clears when the blocker declares |
+| ------------------------ | --------- | -------------------- | -------------------------------- |
+| `glow`                   | `=0.17.0` | `egui_glow`          | `glow` 0.18                      |
+| `harfrust`               | `=0.15.0` | `epaint`             | `harfrust` 0.16                  |
+| `smithay-client-toolkit` | `=0.19.2` | `winit`              | 0.20 or later                    |
+| `x11rb`                  | `=0.13.2` | `winit`, `arboard`   | `x11rb` 0.14, in **both**        |
+
+### The three places must not drift
+
+**The pin, the Renovate rule and the manifest entry must not be able to disagree.** Whatever this task
+builds has to make that checkable: a pin with no entry, an entry with no pin, or a rule whose limit does
+not match should fail a check rather than wait for someone to notice.
+
+### Open questions for Task 299
+
+- Whether `unicode-segmentation` belongs in the manifest. It is pinned and has a Renovate rule, but what
+  it waits for is kitty's text-sizing specification, which no crate's requirements will show.
+- Whether a pre-release counts. `winit` 0.31 is in beta, and a beta that declares a newer version does not
+  clear anything for freminal.
+- Where the check runs, and who owns the issue it opens.
 
 ---
 

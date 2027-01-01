@@ -80,13 +80,23 @@ getrandom = "0.4.4"
 # bump would split glow into two versions in egui's own graph). We hand
 # `Arc<glow::Context>` straight to `egui_glow::Painter`, so a mismatch here is
 # not merely a duplicate dependency -- it is a type error across two copies of
-# the crate. Bump only once `egui_glow`'s own declared glow requirement moves.
-# `renovate.json` constrains glow to `<0.18` so the egui group stops proposing
-# an update that cannot resolve.
-glow = "0.17.0"
+# the crate.
+# Blocked by: `egui_glow`, which must declare glow 0.18.
+# Cleared when: with this raised, `cargo tree --workspace --target all -i glow`
+# prints one tree. While blocked it fails as ambiguous and names both versions.
+# `renovate.json` holds glow to `<0.18`, because an exact pin alone does not
+# stop Renovate proposing the update. Lift the pin and that rule together.
+glow = "=0.17.0"
 glutin = "0.32.3"
 glutin-winit = "0.5.0"
-harfrust = "0.15.0"
+# Held at 0.15: `epaint` 0.38.1 declares `harfrust = "0.15.0"`, and harfrust 0.16
+# needs read-fonts 0.47 where epaint uses 0.46. Taking it would compile a second
+# harfrust, and our shaping would stop sharing one with egui's text layout.
+# Blocked by: `epaint`, which must declare harfrust 0.16.
+# Cleared when: with this raised, `cargo tree --workspace --target all -i harfrust`
+# prints one tree. While blocked it fails as ambiguous and names both versions.
+# `renovate.json` holds harfrust to `<0.16`; lift the pin and that rule together.
+harfrust = "=0.15.0"
 # Direct dependency for the shaping run cache's `HashTable` (entries that carry
 # their own hash, so a one-entry bucket costs no allocation). 0.17 is the
 # version already in the graph (it resolves `foldhash` 0.2 above), so this adds
@@ -130,7 +140,14 @@ sha2 = "0.11.3"
 shared_library = "0.1.9"
 shell-words = "1.1.1"
 signal-hook = "0.4.7"
-# Exact version winit 0.30 resolves (see the Wayland comment further down).
+# Held at the version winit resolves, so that one copy is compiled (see the
+# Wayland comment further down).
+# Blocked by: `winit`, whose 0.30.13 declares sctk 0.19.2 and which must declare
+# 0.20 or later; its `sctk-adwaita` moves with it.
+# Cleared when: with this raised,
+# `cargo tree --workspace --target all -i smithay-client-toolkit` prints one
+# tree. While blocked it fails as ambiguous and names both versions.
+# `renovate.json` holds it to `<0.20`; lift the pin and that rule together.
 smithay-client-toolkit = { version = "=0.19.2", default-features = false }
 smol = "2.0.2"
 # Constant-time comparison of passwords: the kitty clipboard session allow-list's
@@ -191,11 +208,17 @@ windows-sys = { version = "0.101.0", default-features = false }
 # off (see its entry above); re-enabling its defaults reintroduces ttf-parser.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-csd-adwaita-notitle", "wayland-dlopen", "x11"] }
 winreg = "0.56.0"
-# The X11 clipboard backend's protocol library. The version winit and arboard
-# already pull in, so the graph holds one copy. Only
-# `RustConnection` is used (the pure-Rust connection); the `allow-unsafe-code`
-# feature, and with it the libxcb connection, stays off.
-x11rb = "0.13.2"
+# The X11 clipboard backend's protocol library. Only `RustConnection` is used
+# (the pure-Rust connection); the `allow-unsafe-code` feature, and with it the
+# libxcb connection, stays off.
+# Held at 0.13: winit 0.30.13 declares `x11rb = "0.13.0"` and arboard 3.7.0
+# declares `x11rb = "0.13"`, so 0.14 here would compile a second x11rb and a
+# second x11rb-protocol into every Linux build, used by `freminal-clipboard` alone.
+# Blocked by: `winit` and `arboard`, which must both declare x11rb 0.14.
+# Cleared when: with this raised, `cargo tree --workspace --target all -i x11rb`
+# prints one tree. While blocked it fails as ambiguous and names both versions.
+# `renovate.json` holds x11rb to `<0.14`; lift the pin and that rule together.
+x11rb = "=0.13.2"
 # Direct dependency for the Linux/BSD notification service: one D-Bus
 # connection carries every Linux/BSD notification (OSC 99, OSC 9 / 777,
 # OSC 133 D and the Settings "Test Notification" button). It owns
