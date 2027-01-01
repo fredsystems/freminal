@@ -5227,18 +5227,39 @@ mod tests {
 
     #[test]
     fn a_shortcut_from_a_config_file_picks_a_link() {
-        let config = loaded(r#"enter_hints_mode = "Ctrl+Shift+J""#);
-        for program in PROGRAMS {
-            // The loader adds the binding and leaves the default one.
-            for shortcut in ['j', 'e'] {
-                for second in [Second::Plain, Second::Shifted] {
-                    let context = format!("{program:?}, {shortcut}, {second:?}");
-                    let mut live = showing_a_link(&config, program);
-                    type_chord(&mut live, shortcut);
-                    assert_eq!(type_tag(&mut live, second), second.picks(), "{context}");
-                    assert_the_programs_got_only_what_is_typed_now(&mut live, &context);
+        // One shortcut, and a list that keeps the default.
+        for (setting, shortcuts) in [
+            (r#"enter_hints_mode = "Ctrl+Shift+J""#, &['j'][..]),
+            (
+                r#"enter_hints_mode = ["Ctrl+Shift+E", "Ctrl+Shift+J"]"#,
+                &['j', 'e'],
+            ),
+        ] {
+            let config = loaded(setting);
+            for program in PROGRAMS {
+                for &shortcut in shortcuts {
+                    for second in [Second::Plain, Second::Shifted] {
+                        let context = format!("{setting}, {program:?}, {shortcut}, {second:?}");
+                        let mut live = showing_a_link(&config, program);
+                        type_chord(&mut live, shortcut);
+                        assert_eq!(type_tag(&mut live, second), second.picks(), "{context}");
+                        assert_the_programs_got_only_what_is_typed_now(&mut live, &context);
+                    }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_default_shortcut_reaches_the_programs_once_another_replaces_it() {
+        let config = loaded(r#"enter_hints_mode = "Ctrl+Shift+J""#);
+        for program in PROGRAMS {
+            let mut live = showing_a_link(&config, program);
+            assert_eq!(per_pane(&live), [], "setup: {program:?}");
+            type_chord(&mut live, 'e');
+            assert_eq!(per_pane(&live).len(), 2, "{program:?}");
+            let picked = type_tag(&mut live, Second::Plain);
+            assert_eq!(picked, Picked::default(), "{program:?}");
         }
     }
 
