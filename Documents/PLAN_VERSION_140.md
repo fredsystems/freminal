@@ -11587,7 +11587,10 @@ exact, but could not replace this fix: no shell can report its own `exec` or its
     `FollowUpFrame::request_for_held_close` and `end_settings_session`.
   - S2: the window closed as soon as the draft matched the saved config, even for a moment. Now `R294.3`.
   - S3 to S6: this section's count, its reason for the welcome window, its claim about the breaks, and a comment's wrapping.
-- **294.4 — The maintainer's smoke check.** Open. It gates the push.
+- **294.4 — Third review, of 294.3.** **Done** (2027-01-01). Nothing blocking or should-fix; four nits, all fixed: the question
+  is worded to stay true after Apply, closing a hidden Settings window wakes its owner, the session's end releases the owner
+  itself so that no caller can do it too early, and the welcome-window line above the smoke steps.
+- **294.5 — The maintainer's smoke check.** Open. It gates the push.
 
 **How it was proved.** Ten deliberate breaks each fail at least one test: an ended pane counted again, the early return
 restored, declining that keeps nothing, an ended program left in the prompt, a settled question kept, a clean draft taken
@@ -11611,7 +11614,7 @@ Use the release build of this branch and the repository's own file, in which the
 ```
 
 The line that matters is `enabled = true` under `[close_guard]`, which is also the default. No step needs another value. A
-welcome window may open first if this build has not run before; dismiss it. Start freminal again for each step,
+welcome window opens first if you have never dismissed it; dismiss it. Start freminal again for each step,
 from another terminal, so that you can see whether the process ends: the other terminal's prompt comes back.
 
 **Must close:**
