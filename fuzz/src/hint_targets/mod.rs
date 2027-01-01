@@ -9,10 +9,10 @@
 //!
 //! **What the work counter does not see.** It counts the code built from
 //! source, and not the precompiled standard library's bulk byte operations.
-//! So it misses the comparing of long link addresses that a program sends again
-//! for every cell, which is the costliest thing a screen can make
-//! `find_hints` and `presences` do. The bounds here say nothing about that
-//! cost. What holds it is the limit on address bytes, tested in
+//! So it misses the comparing of long link addresses held as separate copies,
+//! which is the costliest thing a screen can make `find_hints` and `presences`
+//! do. The bounds here say nothing about that cost. What holds it is the limit
+//! on address bytes, tested in
 //! `freminal-terminal-emulator/src/hints/tests.rs` by:
 //!
 //! - `equal_copies_of_an_address_are_read_up_to_the_limit`
@@ -21,9 +21,12 @@
 //! - `a_target_is_shown_up_to_the_address_limit`
 //! - `the_targets_of_one_call_share_the_address_limit`
 //!
-//! No input of this target reaches that limit either: every separate copy of
-//! an address has to be sent, so passing it takes more bytes of input than the
-//! limit itself, far over [`input::EXPANDED_CAP`].
+//! No input of this target is known to reach that limit. Each pair of copies
+//! is read once, so passing it takes many copies, every one sent in full
+//! within [`input::EXPANDED_CAP`], and placed so that they meet in very many
+//! different pairs of neighbouring cells. The oracles do not depend on that:
+//! [`oracles`] counts the pairs on each screen, and excuses the answers only
+//! where the limit can have been met.
 
 pub mod input;
 pub mod limits;

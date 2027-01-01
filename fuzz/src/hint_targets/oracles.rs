@@ -4,6 +4,7 @@
 //! No violation says what a cell or an address holds: that is the program's
 //! output.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::ops::Range;
@@ -11,9 +12,11 @@ use std::sync::Arc;
 
 use freminal_buffer::hint_detect::HintKind;
 use freminal_buffer::row::RowJoin;
+use freminal_buffer::url_detect::{MAX_ROW_SCAN_BYTES, MAX_WRAPPED_LINE_SCAN_BYTES};
 use freminal_common::buffer_states::url::Url;
 use freminal_terminal_emulator::hints::{
-    HintContent, HintPresence, HintTarget, HintTargetKind, MAX_HINT_ADDRESS_BYTES, MAX_HINT_TARGETS,
+    HintCells, HintContent, HintPresence, HintSearch, HintTarget, HintTargetKind, HintTargets,
+    MAX_HINT_ADDRESS_BYTES, MAX_HINT_SCAN_BYTES, MAX_HINT_TARGETS,
 };
 
 use crate::hint_targets::screen::{Cell, Row, Screen};
@@ -52,6 +55,13 @@ pub enum Violation {
     ShownButNot { target: usize },
     /// `Gone` of a target that is there unchanged.
     GoneButThere { target: usize },
+    /// A run of linked text that no target covers, from its first cell of text
+    /// to its last. `row` is a window row.
+    LinkMissed { row: usize, column: usize },
+    /// A number or a dotted quad between blanks that no target is on.
+    WordMissed { row: usize, column: usize },
+    /// `Complete` although something was left out.
+    SaidComplete,
 }
 
 impl fmt::Display for Violation {
@@ -424,20 +434,51 @@ pub fn check_found(screen: &Screen<'_>, targets: &[HintTarget]) -> Result<Vec<Or
     Ok(origins)
 }
 
-/// Whether one call for `targets` could have read more of equal addresses than
-/// the limit: every cell of every link, each a copy of its own.
-fn address_limit_reachable(targets: &[HintTarget]) -> bool {
-    let most: usize = targets
-        .iter()
-        .map(|target| {
-            let HintContent::Address(url) = &target.content else {
-                return 0;
-            };
-            let columns: usize = target.cells.iter().map(|c| c.columns.len()).sum();
-            columns.saturating_mul(url.url.len() + url.id.as_ref().map_or(0, String::len))
-        })
-        .fold(0, usize::saturating_add);
-    most > MAX_HINT_ADDRESS_BYTES
+/// The pairs of copies of equal addresses that one call has to compare, and
+/// what reading each pair once comes to.
+#[derive(Default)]
+struct Copies {
+    pairs: BTreeSet<(usize, usize)>,
+    read: usize,
+}
+
+impl Copies {
+    /// Count the comparing of `a` with `b`, if they are copies of one address.
+    fn compare(&mut self, a: &Arc<Url>, b: &Arc<Url>) {
+        if Arc::ptr_eq(a, b) || a != b {
+            return;
+        }
+        let (a_at, b_at) = (Arc::as_ptr(a).addr(), Arc::as_ptr(b).addr());
+        if self.pairs.insert((a_at.min(b_at), a_at.max(b_at))) {
+            let bytes = a.url.len() + a.id.as_ref().map_or(0, String::len);
+            self.read = self.read.saturating_add(bytes);
+        }
+    }
+
+    const fn can_pass_the_limit(&self) -> bool {
+        self.read > MAX_HINT_ADDRESS_BYTES
+    }
+}
+
+/// Whether one call for `targets` on `screen` could have read more of equal
+/// addresses than the limit: each copy under the cells of a target, compared
+/// once with the one it holds.
+fn address_limit_reachable(screen: &Screen<'_>, targets: &[HintTarget]) -> bool {
+    let mut copies = Copies::default();
+    for (index, target) in targets.iter().enumerate() {
+        let HintContent::Address(url) = &target.content else {
+            continue;
+        };
+        let Ok(rows) = cells_of(screen, target, index) else {
+            continue;
+        };
+        for cell in rows.iter().flat_map(|(_, cells)| cells) {
+            if let Some(link) = cell.link {
+                copies.compare(url, link);
+            }
+        }
+    }
+    copies.can_pass_the_limit()
 }
 
 /// Check the answers of `presences` for `targets` on `screen`.
@@ -463,7 +504,7 @@ pub fn check_presences(
             answered: answers.len(),
         });
     }
-    let limited = address_limit_reachable(targets);
+    let limited = address_limit_reachable(screen, targets);
     for (index, ((target, origin), &answer)) in targets.iter().zip(origins).zip(answers).enumerate()
     {
         let now = cells_of(screen, target, index).ok().filter(|rows| {
@@ -492,6 +533,227 @@ pub fn check_presences(
             }
             HintPresence::Shown | HintPresence::Gone => {}
         }
+    }
+    Ok(())
+}
+
+/// The lines of the window, the lowest first: the first row of each, and its
+/// bytes, or `None` when the limit on a row or a line keeps it from being
+/// searched.
+fn lines_from_the_bottom(screen: &Screen<'_>) -> Vec<(usize, Option<usize>)> {
+    let mut lines = Vec::new();
+    let mut bytes = 0_usize;
+    let mut too_long = false;
+    for (at, row) in screen.rows.iter().enumerate().rev() {
+        let of_row: usize = row.cells.iter().map(|cell| cell.text.len()).sum();
+        too_long |= of_row > MAX_ROW_SCAN_BYTES;
+        bytes = bytes.saturating_add(of_row);
+        if at == 0 || row.join != RowJoin::ContinueLogicalLine {
+            let within = !too_long && bytes <= MAX_WRAPPED_LINE_SCAN_BYTES;
+            lines.push((at, within.then_some(bytes)));
+            bytes = 0;
+            too_long = false;
+        }
+    }
+    lines
+}
+
+/// Something that has to be found: where it starts and ends, each as a window
+/// row and a column.
+struct Expected {
+    start: (usize, usize),
+    end: (usize, usize),
+}
+
+impl Expected {
+    /// Of the cells `first` to `last` of `line`.
+    fn of(line: &LogicalLine<'_>, first: usize, last: usize) -> Option<Self> {
+        let (_, start_row, start) = line.cells.get(first)?;
+        let (_, end_row, end) = line.cells.get(last)?;
+        Some(Self {
+            start: (*start_row, start.column),
+            end: (*end_row, end.end()),
+        })
+    }
+}
+
+/// The links of `line` that a target has to cover: each run of neighbouring
+/// cells with one link, from its first cell of text to its last, unless it is
+/// its own address and may be cut off.
+fn expected_links(line: &LogicalLine<'_>) -> Vec<Expected> {
+    let mut expected = Vec::new();
+    let mut at = 0;
+    while let Some((bytes, _, cell)) = line.cells.get(at) {
+        let Some(url) = cell.link else {
+            at += 1;
+            continue;
+        };
+        let run = line.link_around(at, url);
+        let first = at;
+        while line
+            .cells
+            .get(at)
+            .is_some_and(|(cell, _, _)| cell.start >= bytes.start && cell.end <= run.end)
+        {
+            at += 1;
+        }
+        if line.text.get(run.clone()) == Some(url.url.as_bytes()) && !line.is_whole(&run) {
+            continue;
+        }
+        let covered = line.cells.get(first..at).unwrap_or_default();
+        let has_text = |(_, _, cell): &(Range<usize>, usize, Cell<'_>)| !is_blank(Some(cell));
+        if let (Some(from), Some(to)) = (
+            covered.iter().position(has_text),
+            covered.iter().rposition(has_text),
+        ) {
+            expected.extend(Expected::of(line, first + from, first + to));
+        }
+    }
+    expected
+}
+
+/// Whether a word that stands alone can only be one thing, and is one.
+fn is_plain_target(word: &[u8]) -> bool {
+    let number = (4..=64).contains(&word.len()) && word.iter().all(u8::is_ascii_digit);
+    number || std::str::from_utf8(word).is_ok_and(|word| word.parse::<Ipv4Addr>().is_ok())
+}
+
+/// The numbers and dotted quads of `line` that stand between blanks, whole, on
+/// cells without a link: those a target has to be on, and whether one of them
+/// shares a cell with an earlier one, which leaves it out.
+///
+/// A word that shares its first cell with other text before it, as a text
+/// sizing block can hold, is not asked for: an earlier match may have the cell.
+fn expected_words<'l>(line: &'l LogicalLine<'_>) -> (Vec<(Expected, &'l [u8])>, bool) {
+    let mut expected = Vec::new();
+    let mut dropped = false;
+    // The cell after the last one of the words asked for.
+    let mut claimed = 0;
+    let mut start = 0;
+    for word in line.text.split(|&byte| byte == b' ') {
+        let bytes = start..start + word.len();
+        start = bytes.end + 1;
+        if !is_plain_target(word) || !line.is_whole(&bytes) {
+            continue;
+        }
+        let first = line
+            .cells
+            .partition_point(|(cell, _, _)| cell.end <= bytes.start);
+        let end = line
+            .cells
+            .partition_point(|(cell, _, _)| cell.start < bytes.end);
+        let covered = line.cells.get(first..end).unwrap_or_default();
+        if covered.iter().any(|(_, _, cell)| cell.link.is_some()) {
+            continue;
+        }
+        if first < claimed {
+            dropped = true;
+            continue;
+        }
+        let clean = covered.first().is_some_and(|(cell, _, _)| {
+            line.text
+                .get(cell.start..bytes.start)
+                .is_some_and(|before| before.iter().all(|&byte| byte == b' '))
+        });
+        if clean && let Some(at) = Expected::of(line, first, end.saturating_sub(1)) {
+            claimed = end;
+            expected.push((at, word));
+        }
+    }
+    (expected, dropped)
+}
+
+/// Check that nothing is missing from `found`, as far as this reading can tell,
+/// and that it does not say `Complete` when something was left out. The targets
+/// of `found` have passed [`check_found`].
+///
+/// Asked for are the links, and the numbers and dotted quads that stand alone,
+/// on the lines within the limits on a row, a line and the window; of more
+/// targets than the limit, those from the first one found on. Nothing is asked
+/// when the limit on address bytes can have been met. Other detected targets
+/// are not asked for, and nothing says here that `Incomplete` needs a reason.
+///
+/// # Errors
+///
+/// The first [`Violation`].
+pub fn check_complete(screen: &Screen<'_>, found: &HintTargets) -> Result<(), Violation> {
+    let place = |held: Option<&HintCells>, column: fn(&HintCells) -> usize| {
+        held.and_then(|held| Some((screen.row_of(held.row)?, column(held))))
+    };
+    let spans: Vec<_> = found
+        .targets
+        .iter()
+        .map(|target| {
+            (
+                place(target.cells.first(), |held| held.columns.start),
+                place(target.cells.last(), |held| held.columns.end),
+                target,
+            )
+        })
+        .collect();
+    let target_at = |expected: &Expected| {
+        let at = spans
+            .binary_search_by_key(&Some(expected.start), |(start, _, _)| *start)
+            .ok()?;
+        spans
+            .get(at)
+            .filter(|(_, end, _)| *end == Some(expected.end))
+            .map(|(_, _, target)| *target)
+    };
+    // Targets above the first one kept are dropped at the limit.
+    let kept_from = (found.targets.len() == MAX_HINT_TARGETS)
+        .then(|| spans.first().and_then(|(start, _, _)| *start))
+        .flatten();
+
+    let mut left_out = false;
+    let mut budget = MAX_HINT_SCAN_BYTES;
+    let mut copies = Copies::default();
+    let mut missed = None;
+    for (first_row, size) in lines_from_the_bottom(screen) {
+        let Some(size) = size else {
+            left_out = true;
+            continue;
+        };
+        let Some(rest) = budget.checked_sub(size) else {
+            left_out = true;
+            break;
+        };
+        budget = rest;
+        let line = LogicalLine::of(screen, first_row);
+        for pair in line.cells.windows(2) {
+            if let [(_, _, a), (_, _, b)] = pair
+                && let (Some(a), Some(b)) = (a.link, b.link)
+            {
+                copies.compare(a, b);
+            }
+        }
+        for link in expected_links(&line) {
+            if kept_from.is_some_and(|from| link.start < from) {
+                left_out = true;
+            } else if target_at(&link).is_none_or(|t| t.kind != HintTargetKind::Link) {
+                let (row, column) = link.start;
+                missed.get_or_insert(Violation::LinkMissed { row, column });
+            }
+        }
+        let (words, dropped) = expected_words(&line);
+        left_out |= dropped;
+        for (word, text) in words {
+            if kept_from.is_some_and(|from| word.start < from) {
+                left_out = true;
+            } else if target_at(&word).is_none_or(|t| t.shown.as_bytes() != text) {
+                let (row, column) = word.start;
+                missed.get_or_insert(Violation::WordMissed { row, column });
+            }
+        }
+    }
+    if copies.can_pass_the_limit() {
+        return Ok(());
+    }
+    if let Some(missed) = missed {
+        return Err(missed);
+    }
+    if left_out && found.search == HintSearch::Complete {
+        return Err(Violation::SaidComplete);
     }
     Ok(())
 }

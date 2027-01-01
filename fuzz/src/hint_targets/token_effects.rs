@@ -3,7 +3,7 @@
 //! are only held to send what it sends.
 
 use freminal_buffer::hint_detect::HintKind;
-use freminal_terminal_emulator::hints::{HintTargetKind, HintTargets, find_hints};
+use freminal_terminal_emulator::hints::{HintContent, HintTargetKind, HintTargets, find_hints};
 
 use crate::consumer_work::input as shared;
 use crate::hint_targets::input::{
@@ -150,6 +150,30 @@ fn the_choices_past_the_samples_put_two_targets_in_one_block() {
         let found = found(&[[Token::Sized.byte(), 0, choice]]);
         assert_eq!(found.targets.len(), 1, "{choice}");
         assert_eq!(found.targets[0].shown, SAMPLES[pair]);
+    }
+}
+
+#[test]
+fn links_with_an_id_differ_in_the_id_or_in_the_address() {
+    for (arg, ids, addresses) in [
+        (0, ["a", "b"], ["a", "a"]),
+        (1, ["b", "a"], ["a", "a"]),
+        (2, ["a", "a"], ["a", "b"]),
+        (3, ["a", "a"], ["b", "a"]),
+    ] {
+        let found = found(&[[Token::IdLinks.byte(), 0, arg]]);
+        let links: Vec<(String, String)> = found
+            .targets
+            .iter()
+            .map(|target| {
+                let HintContent::Address(url) = &target.content else {
+                    panic!("{arg}: a link");
+                };
+                (url.id.clone().unwrap_or_default(), url.url.clone())
+            })
+            .collect();
+        let wanted = [0, 1].map(|at| (ids[at].to_owned(), format!("http://a.b/{}", addresses[at])));
+        assert_eq!(links, wanted, "{arg}");
     }
 }
 

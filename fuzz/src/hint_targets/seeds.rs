@@ -84,6 +84,17 @@ const STORIES: &[(&str, &[&str])] = &[
             "Complete: Number 1111 | Shown",
         ],
     ),
+    (
+        "block-lost-what-followed-the-target",
+        &[
+            "Incomplete: Ipv4 10.0.0.1",
+            "Complete: Ipv4 10.0.0.1 | Gone",
+        ],
+    ),
+    (
+        "block-now-starts-before-the-target",
+        &["Complete: Number 1234", "Complete:  | Gone"],
+    ),
     ("cut-off-at-the-bottom", &["Complete: Number 5678"]),
     ("cut-off-at-the-top", &["Complete: Number 5678"]),
     (
@@ -109,6 +120,11 @@ const STORIES: &[(&str, &[&str])] = &[
             "Complete: Ipv6 fe80::1, Ipv6 fe80::1%eth0, Ipv6 2001:db8::8a2e:370:7334, Ipv6 ::ffff:10.1.2.3",
         ],
     ),
+    ("line-over-the-limit", &["Incomplete: Number 2222"]),
+    (
+        "link-and-number-on-one-line",
+        &["Complete: Link docs, Number 1234"],
+    ),
     (
         "link-over-its-own-address",
         &["Complete: Link http://a.b/ppppppppppppppppppppA on 4 rows"],
@@ -119,9 +135,17 @@ const STORIES: &[(&str, &[&str])] = &[
     ),
     ("link-padded-with-blanks", &["Complete: Link see docs"]),
     ("link-sent-for-every-cell", &["Complete: Link xxxxxxxx"]),
+    ("linked-address-cut-at-the-top", &["Complete: "]),
+    (
+        "long-url-stays-shown",
+        &[
+            "Complete: Link <4108 bytes> on 52 rows",
+            "Complete: Link <4108 bytes> on 52 rows | Shown",
+        ],
+    ),
     (
         "more-targets-than-the-limit",
-        &["Incomplete: Number 1234 x4096"],
+        &["Incomplete: Number 1234 x4095, Number 2222"],
     ),
     (
         "neighbouring-links",
@@ -148,6 +172,20 @@ const STORIES: &[(&str, &[&str])] = &[
     ),
     ("row-over-the-limit", &["Incomplete: Number 1234"]),
     (
+        "same-address-under-other-ids",
+        &[
+            "Complete: Link x, Link y",
+            "Complete: Link x, Link y | Gone x2",
+        ],
+    ),
+    (
+        "same-id-over-other-addresses",
+        &[
+            "Complete: Link x, Link y",
+            "Complete: Link x, Link y | Gone x2",
+        ],
+    ),
+    (
         "same-text-under-another-link",
         &["Complete: Link docs", "Complete: Link docs | Gone"],
     ),
@@ -160,10 +198,7 @@ const STORIES: &[(&str, &[&str])] = &[
     ),
     ("two-targets-in-one-block", &["Incomplete: Ipv4 10.0.0.1"]),
     ("url", &["Complete: Link https://a.b/x, Link file:///tmp/a"]),
-    (
-        "window-over-the-scan-limit",
-        &["Incomplete: Number 1234 x9"],
-    ),
+    ("window-over-the-scan-limit", &["Incomplete: Number 2222"]),
     (
         "wrapped-target",
         &["Complete: Hash 3f786850e387550fdab836ed7e6dc881de23001b on 5 rows"],

@@ -18,23 +18,33 @@
 //!   other text is kept although cut off, so nothing is asked of it;
 //! - every target is `Shown` on the snapshot it came from. Later, `Shown` is
 //!   never said of other text or another link, and `Gone` is never said of a
-//!   target that is still there, unless the limit on address bytes can have
-//!   been met;
+//!   target that is still there, unless the separate copies of its address
+//!   under its cells can pass the limit on address bytes;
+//! - on the lines within the limits on a row, a line and the window, each run
+//!   of linked text has a target, and so has each number of 4 to 64 digits and
+//!   each dotted quad that stands between blanks on cells without a link;
+//! - `Complete` is not said when a line was over a limit, or when one of those
+//!   links and words was left out;
 //! - the counted work of each call is at most a fixed amount plus a multiple of
 //!   what it reads.
 //!
-//! **Not covered.** The work counter does not see inside the precompiled
-//! standard library, so it misses the comparing of long link addresses that are
-//! sent again for every cell, the costliest thing these calls do. This target
-//! does not bound that cost. It is held by the limit on address bytes, which no
-//! input here reaches, and tested in
-//! `freminal-terminal-emulator/src/hints/tests.rs` by:
+//! **Not covered.**
 //!
-//! - `equal_copies_of_an_address_are_read_up_to_the_limit`
-//! - `one_comparison_over_the_address_limit_ends_the_search`
-//! - `the_address_limit_covers_all_lines_of_a_call`
-//! - `a_target_is_shown_up_to_the_address_limit`
-//! - `the_targets_of_one_call_share_the_address_limit`
+//! - Whether anything else is found: hashes, IPv6 addresses, detected URLs,
+//!   and numbers or dotted quads that touch other text.
+//! - `Incomplete` said with no reason for it.
+//! - Anything missing on a screen whose copies of one address can pass the
+//!   limit on address bytes.
+//! - The cost of comparing long link addresses held as separate copies. The
+//!   work counter does not see inside the precompiled standard library. That
+//!   cost is held by the limit on address bytes, which no input here is known
+//!   to reach, and tested in
+//!   `freminal-terminal-emulator/src/hints/tests.rs` by:
+//!   - `equal_copies_of_an_address_are_read_up_to_the_limit`
+//!   - `one_comparison_over_the_address_limit_ends_the_search`
+//!   - `the_address_limit_covers_all_lines_of_a_call`
+//!   - `a_target_is_shown_up_to_the_address_limit`
+//!   - `the_targets_of_one_call_share_the_address_limit`
 //!
 //! Hermetic: no files are read or written beyond the work counter's own.
 

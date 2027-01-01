@@ -1,11 +1,12 @@
 //! Each oracle passes what `find_hints` and `presences` answer, and fires on an
 //! answer tampered with by hand.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use freminal_buffer::row::RowJoin;
 use freminal_common::buffer_states::url::Url;
-use freminal_terminal_emulator::hints::{HintCells, HintTargets, find_hints, presences};
+use freminal_terminal_emulator::hints::{HintSearch, HintTargets, find_hints, presences};
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 
@@ -396,22 +397,87 @@ fn either_answer_passes_when_only_the_rest_of_a_block_changed() {
     }
 }
 
+/// `cells` cells of one link, each under a copy of its own of a long address.
+fn resent(cells: usize) -> String {
+    let address = format!("http://a.b/{}", "p".repeat(8_000));
+    let mut out = String::new();
+    for cell in 0..cells {
+        let colour = 31 + cell % 2;
+        write!(out, "\x1b[{colour}m\x1b]8;;{address}\x1b\\x").unwrap();
+    }
+    out.push_str("\x1b]8;;\x1b\\");
+    out
+}
+
 #[test]
-fn gone_passes_once_the_address_limit_can_have_been_met() {
-    let first = snapshot(40, &link("http://a.b/", "docs"));
-    let mut targets = find_hints(&first).targets;
-    let origins = check_found(&Screen::read(&first), &targets).unwrap();
+fn gone_passes_only_when_the_copies_on_the_screen_can_pass_the_limit() {
+    let address = format!("http://a.b/{}", "p".repeat(8_000));
+    let first = snapshot(2_000, &link(&address, &"x".repeat(1_100)));
+    let targets = find_hints(&first).targets;
     let screen = Screen::read(&first);
-    assert!(check_presences(&screen, &targets, &origins, &[Gone]).is_err());
-    // Enough copies of an address over enough columns. The columns are not
-    // cells of the row, so the target is not there and Gone is right anyway;
-    // the limit is judged on its own.
-    targets[0].cells = vec![HintCells {
-        row: targets[0].cells[0].row,
-        columns: 0..MAX_HINT_ADDRESS_BYTES,
-    }];
-    assert!(address_limit_reachable(&targets));
-    assert!(!address_limit_reachable(&find_hints(&first).targets));
+    let origins = check_found(&screen, &targets).unwrap();
+    // One copy, however long the address and however many the cells.
+    assert!(!address_limit_reachable(&screen, &targets));
+    assert_eq!(
+        check_presences(&screen, &targets, &origins, &[Gone]),
+        Err(Violation::GoneButThere { target: 0 })
+    );
+    // A copy for every cell, over the limit.
+    let later = snapshot(2_000, &resent(1_100));
+    let screen = Screen::read(&later);
+    assert!(address_limit_reachable(&screen, &targets));
+    assert_eq!(
+        check_presences(&screen, &targets, &origins, &[Gone]),
+        Ok(())
+    );
+}
+
+/// The answer for what is found in `output` once `tamper` has changed it.
+fn complete(output: &str, tamper: impl FnOnce(&mut HintTargets)) -> Result<(), Violation> {
+    let snap = snapshot(40, output);
+    let mut found = find_hints(&snap);
+    tamper(&mut found);
+    check_complete(&Screen::read(&snap), &found)
+}
+
+#[test]
+fn what_is_found_is_complete() {
+    for output in [
+        "1234 10.0.0.1 x",
+        "docs 1234",
+        &link("http://a.b/", "  docs  "),
+        "\x1b]66;w=7;1111 2222\x1b\\",
+        "ab\x1b]66;w=7;x 1234\x1b\\",
+        "999999999999999999999999999999999999999999999999999999999999999999 x",
+    ] {
+        assert_eq!(complete(output, |_| {}), Ok(()), "{output:?}");
+    }
+}
+
+#[test]
+fn a_link_or_a_word_that_is_missing_is_a_violation() {
+    let output = format!("1234 {} 10.0.0.1", link("http://a.b/", "docs"));
+    for (gone, violation) in [
+        (0, Violation::WordMissed { row: 0, column: 0 }),
+        (1, Violation::LinkMissed { row: 0, column: 5 }),
+        (2, Violation::WordMissed { row: 0, column: 10 }),
+    ] {
+        let answer = complete(&output, |found| {
+            found.targets.remove(gone);
+        });
+        assert_eq!(answer, Err(violation), "{gone}");
+    }
+}
+
+#[test]
+fn complete_of_something_left_out_is_a_violation() {
+    let said = |found: &mut HintTargets| found.search = HintSearch::Complete;
+    // A match that shares its cell with an earlier one.
+    let shared = "\x1b]66;w=7;1111 2222\x1b\\";
+    assert_eq!(complete(shared, said), Err(Violation::SaidComplete));
+    // A row of more bytes than are searched.
+    let long = format!("1111 a{}\x1b[200b", "\u{301}".repeat(127));
+    assert_eq!(complete(&long, said), Err(Violation::SaidComplete));
 }
 
 #[test]

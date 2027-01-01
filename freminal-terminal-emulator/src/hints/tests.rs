@@ -925,6 +925,81 @@ fn only_the_targets_that_can_be_kept_are_built() {
     assert_eq!(found.search, Incomplete);
 }
 
+// ── Plain URLs while output arrives ─────────────────────────────────────
+
+/// A plain URL of `length` characters, different for each `tag`.
+fn plain_url(length: usize, tag: usize) -> String {
+    let start = format!("https://e.example/{tag}/");
+    format!("{start}{}", "a".repeat(length - start.len()))
+}
+
+/// The answers for the targets of `before` once `more` has arrived.
+fn after_output(width: usize, height: usize, before: &str, more: &str) -> Vec<HintPresence> {
+    let mut emu = emulator(width, height, before);
+    let found = find_hints(&emu.build_snapshot());
+    assert!(!found.targets.is_empty(), "setup: something to follow");
+    emu.handle_incoming_data(more.as_bytes());
+    still_shown(&found, &emu.build_snapshot())
+}
+
+#[test]
+fn a_long_plain_url_stays_shown_while_output_arrives() {
+    // Its length squared is past the limit on address bytes, so comparing the
+    // new copy once for each cell would lose it.
+    const LENGTH: usize = 3_019;
+    const { assert!(LENGTH * LENGTH > MAX_HINT_ADDRESS_BYTES) };
+    let url = plain_url(LENGTH, 0);
+    for (width, height) in [(4_000, 4), (80, 50)] {
+        // Output on the URL's own line, and on another row.
+        for more in [" z", "\r\nz"] {
+            assert_eq!(
+                after_output(width, height, &url, more),
+                [Shown],
+                "{width} columns, {more:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nine_plain_urls_stay_shown_while_output_arrives_on_another_row() {
+    let urls: Vec<String> = (0..9).map(|tag| plain_url(1_019, tag)).collect();
+    // Wrapped, so that their lines are searched again with each output.
+    let there = after_output(80, 150, &urls.join("\r\n"), "\r\nz");
+    assert_eq!(there, [Shown; 9]);
+}
+
+#[test]
+fn three_plain_urls_of_two_thousand_characters_stay_shown() {
+    let urls: Vec<String> = (0..3).map(|tag| plain_url(2_019, tag)).collect();
+    let there = after_output(80, 100, &urls.join("\r\n"), "\r\nz");
+    assert_eq!(there, [Shown; 3]);
+}
+
+#[test]
+fn two_copies_of_an_address_that_take_turns_are_read_once() {
+    // The same link sent twice, the second time over every other cell.
+    let id = "i".repeat(100);
+    let address = format!("http://e/{}", "a".repeat(COPY - id.len() - 9));
+    let open = format!("\x1b]8;id={id};{address}\x1b\\");
+    let mut output = format!(
+        "\x1b[31m{open}{}\x1b]8;;\x1b\\\x1b[32m{open}",
+        "x".repeat(1_900)
+    );
+    for column in (1..1_900).step_by(2) {
+        write!(output, "\x1b[1;{}Hx", column + 1).unwrap();
+    }
+    let snap = screen(2_000, 3, &output);
+    let (found, work) = measured(|| find_hints(&snap));
+    assert_eq!(work.address_bytes_read, COPY);
+    assert_eq!(found.targets.len(), 1);
+    assert_eq!(found.search, Complete);
+    let (there, work) = measured(|| still_shown(&found, &snap));
+    // The copy the target holds against the other one.
+    assert_eq!(work.address_bytes_read, COPY);
+    assert_eq!(there, [Shown]);
+}
+
 // ── Following a target ──────────────────────────────────────────────────
 
 #[test]

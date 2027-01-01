@@ -32,6 +32,7 @@ use super::frame_drain::{
     drain_command_finished_events, drain_frame_window_commands,
     drain_window_commands_without_frame, process_dead_panes,
 };
+use super::frame_wake::{FrameRequest, frame_wake};
 use super::geometry_interop;
 use super::hidden_sizing;
 use super::hover_focus::{
@@ -39,7 +40,7 @@ use super::hover_focus::{
     record_active_pane_at_frame_end, shown_pane, title_bar_press,
 };
 use super::layout_ops::{PendingLayoutWindow, SourcedLayout};
-use super::link_open::{FrameRequest, LinkRoute, frame_wake};
+use super::link_open::LinkRoute;
 use super::menu_bar_visibility::MenuBarVisibility;
 use super::osc99::WindowMinimized;
 use super::pane_grid;

@@ -9,7 +9,7 @@ use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use crate::hint_targets::input::{Action, Plan, decode};
 use crate::hint_targets::limits::{Call, Over, check};
 use crate::hint_targets::oracles::{
-    Origin, Violation, check_found, check_presences, presence_items,
+    Origin, Violation, check_complete, check_found, check_presences, presence_items,
 };
 use crate::hint_targets::screen::Screen;
 use crate::work::Counting;
@@ -120,6 +120,7 @@ impl Session {
             check(Call::Find, work, screen.items()).map_err(Fault::Bound)?;
         }
         let origins = check_found(&screen, &found.targets).map_err(Fault::Found)?;
+        check_complete(&screen, &found).map_err(Fault::Found)?;
         self.follow(snapshot, &screen, &found.targets, &origins, Fault::Found)?;
         match held {
             Some(held) => self.follow(

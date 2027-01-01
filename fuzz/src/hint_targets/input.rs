@@ -6,7 +6,7 @@
 //! `repeat_count(count)`, a power of two. The first 95 tokens are the printable
 //! ASCII characters. The tokens shared with `consumer_work` send what they send
 //! there ([`crate::consumer_work::input`]); the others send whole targets of
-//! each kind, thick cells and links over their own address.
+//! each kind, thick cells, links over their own address and links with an id.
 //!
 //! Three tokens end a step: draw, scroll the view and resize. The bytes after
 //! the last of them make a final step. An input never has more than
@@ -105,6 +105,7 @@ tokens!(
     Draw,
     Scroll,
     Resize,
+    IdLinks,
 );
 
 /// What a [`Token`] does.
@@ -151,6 +152,7 @@ impl Token {
             Self::Sized => Effect::Units(sized),
             Self::Thick => Effect::Units(thick),
             Self::LinkedAddress => Effect::Units(linked_address),
+            Self::IdLinks => Effect::Units(id_links),
             Self::Draw => Effect::Ends(Action::Draw),
             Self::Scroll => Effect::Ends(Action::Scroll {
                 rows_back: if arg & 1 == 0 { count } else { 0 },
@@ -208,6 +210,23 @@ fn thick(arg: u8) -> Vec<u8> {
 fn linked_address(arg: u8) -> Vec<u8> {
     let url = shared::link_url(arg, 0);
     format!("\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\ ").into_bytes()
+}
+
+/// Two linked cells side by side whose links differ in one thing only: the id,
+/// for one address, or the address, for one id. The low bit of `arg` swaps
+/// which comes first, the next one picks the thing that differs.
+fn id_links(arg: u8) -> Vec<u8> {
+    let mut links = if arg & 2 == 0 {
+        [("a", "http://a.b/a"), ("b", "http://a.b/a")]
+    } else {
+        [("a", "http://a.b/a"), ("a", "http://a.b/b")]
+    };
+    if arg & 1 != 0 {
+        links.reverse();
+    }
+    let [(first, one), (second, other)] = links;
+    format!("\x1b]8;id={first};{one}\x1b\\x\x1b]8;id={second};{other}\x1b\\y\x1b]8;;\x1b\\")
+        .into_bytes()
 }
 
 /// What a step does after feeding its bytes.

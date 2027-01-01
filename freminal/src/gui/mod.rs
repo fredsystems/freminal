@@ -64,6 +64,7 @@ mod effective_theme;
 mod follow_up_frame;
 mod frame_damage;
 mod frame_drain;
+mod frame_wake;
 mod geometry_interop;
 mod group_editor;
 mod hidden_resize;

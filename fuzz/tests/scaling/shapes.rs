@@ -68,6 +68,11 @@ fn linked(link_bytes: usize, n: usize) -> Vec<u8> {
     format!("\x1b]8;;{url}\x1b\\{}\x1b]8;;\x1b\\\x1b[0m", styled(n)).into_bytes()
 }
 
+/// `text` as one link.
+fn one_link(text: &str) -> Vec<u8> {
+    format!("\x1b]8;;http://a.b/\x1b\\{text}\x1b]8;;\x1b\\").into_bytes()
+}
+
 /// `n` OSC 133 command blocks, each a prompt, a command and a line of output.
 fn command_blocks(n: usize) -> Vec<u8> {
     "\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\ls\r\n\x1b]133;C\x1b\\out\r\n\x1b]133;D;0\x1b\\"
@@ -212,6 +217,22 @@ pub const SHAPES: &[Shape] = &[
         base: 16_000,
         layout: Layout::OneLine,
         bytes: |n| cycle("abcdef", n).into_bytes(),
+        link_bytes: no_link,
+    },
+    // The blanks at the ends of a link are no part of its target, which is
+    // found by walking them.
+    Shape {
+        name: "one link over blanks and then text (N blanks)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| one_link(&format!("{}x", " ".repeat(n))),
+        link_bytes: no_link,
+    },
+    Shape {
+        name: "one link over text and then blanks (N blanks)",
+        base: 16_000,
+        layout: Layout::OneLine,
+        bytes: |n| one_link(&format!("x{}", " ".repeat(n))),
         link_bytes: no_link,
     },
     Shape {

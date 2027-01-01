@@ -33,12 +33,9 @@
 //! [`OPENER_FAILURE_WINDOW`].
 
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use tracing::{debug, error, warn};
-
-use freminal_windowing::{RepaintProxy, WindowId};
 
 use super::panes::PaneId;
 
@@ -202,30 +199,6 @@ fn is_worth_reporting(failure: LinkFailure, after: Duration) -> bool {
     match failure {
         LinkFailure::Refused(_) => true,
         LinkFailure::Opener => after <= OPENER_FAILURE_WINDOW,
-    }
-}
-
-/// Asking a window for a frame, from any thread.
-pub trait FrameRequest: Send + Sync + 'static {
-    /// Ask for a frame of `window`.
-    fn request_frame(&self, window: WindowId);
-}
-
-impl FrameRequest for RepaintProxy {
-    fn request_frame(&self, window: WindowId) {
-        self.request_repaint(window);
-    }
-}
-
-/// A wake that asks the window `handle` names for a frame. A window that has
-/// not had its first frame has no handle yet, and needs no wake.
-pub fn frame_wake<F: FrameRequest>(
-    handle: Arc<OnceLock<(F, WindowId)>>,
-) -> impl FnOnce() + Send + 'static {
-    move || {
-        if let Some((frames, window)) = handle.get() {
-            frames.request_frame(*window);
-        }
     }
 }
 

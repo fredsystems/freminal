@@ -5064,7 +5064,8 @@ mod tests {
 
     // ── Hints mode, from key presses to what is copied or opened ────
 
-    use crate::gui::link_open::{FrameRequest, LinkFailure, LinkReport};
+    use crate::gui::frame_wake::FrameRequest;
+    use crate::gui::link_open::{LinkFailure, LinkReport};
     use crate::gui::panes::copy_request::CopyNotice;
     use crate::gui::terminal::input::ResetRefusal;
     use crate::gui::terminal::middle_click::MiddleClickPasteRequest;
@@ -5581,8 +5582,8 @@ mod tests {
         let frames = AskedFrames::default();
         let handle = Arc::new(std::sync::OnceLock::new());
         assert!(handle.set((frames.clone(), window_id())).is_ok(), "setup");
-        let pane = live.panes[1].0;
-        let request = |live: &Live, open_address| {
+        let (pane, other) = (live.panes[1].0, live.panes[0].0);
+        let request = |live: &Live, pane, open_address| {
             let mut outcome = PaneShowOutcome {
                 left_clicked: false,
                 middle_click_paste: MiddleClickPasteRequest::NotRequested,
@@ -5601,7 +5602,7 @@ mod tests {
             );
         };
 
-        request(&live, Some(ADDRESS.to_owned()));
+        request(&live, pane, Some(ADDRESS.to_owned()));
         assert_eq!(frames.taken(), [], "nothing has failed");
         let report = reports.borrow_mut().pop().expect("setup: asked to open");
         std::thread::spawn(move || report(LinkFailure::Opener))
@@ -5611,7 +5612,7 @@ mod tests {
         assert!(live.gui.toasts.borrow().is_empty(), "not said yet");
 
         // The frame that was asked for, in which the other pane may be first.
-        request(&live, None);
+        request(&live, other, None);
         let toasts = live.gui.toasts.borrow();
         assert_eq!(toasts.last_kind(), Some(ToastKind::Error));
         assert_eq!(

@@ -482,7 +482,7 @@ pub fn load_for_program(program: &Path, get_env: &dyn Fn(&str) -> Option<String>
 pub fn repaint_wake(
     handle: Arc<OnceLock<(RepaintProxy, WindowId)>>,
 ) -> impl FnOnce() + Send + 'static {
-    super::link_open::frame_wake(handle)
+    super::frame_wake::frame_wake(handle)
 }
 
 /// Spawn a background thread that loads the shell history and publishes the
