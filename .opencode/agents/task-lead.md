@@ -182,6 +182,12 @@ waived, or left as an informal "known issue":
 - A cleanup entry is scheduled to a concrete place: a later subtask of this task, a named
   other task, or a later version (when that genuinely makes sense; say why). Unscheduled
   entries are not allowed.
+- **Where it is scheduled is decided by `freminal-version-cadence`, not by convenience.** That
+  skill is the authority: a defect in work this task changed is in scope; a defect this task
+  merely *found* is patch material and is scheduled, not fixed here. Fixing a pre-existing
+  defect inside the current task is an exception that the orchestrator rules on, not the
+  default. "Nothing is dropped or waived" is unchanged -- it is a rule about giving every
+  finding a home, never a licence to widen the task.
 - Cleanup entries assigned to this task are executed before the task's final report, like
   any other subtask (implementer, review, verify, commit).
 - Before your final report, run a `reviewer` sub-agent over the whole branch diff against the
