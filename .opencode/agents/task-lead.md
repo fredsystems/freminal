@@ -16,6 +16,13 @@ permissions:
   - action: edit
     resource: "/home/fred/GitHub/common-github-workflows/**"
     effect: allow
+  # Scratch space for deliverables that must not land in a repository:
+  # investigation reports, proposals, probe scripts. Without this, a lane
+  # whose output is a document has no writable path at all, and the refusal
+  # reads as the directory being missing rather than as a permission rule.
+  - action: edit
+    resource: "/tmp/opencode/**"
+    effect: allow
   - action: question
     resource: "*"
     effect: deny
