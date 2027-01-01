@@ -107,11 +107,51 @@ pub enum PasteAction {
     /// A paste shortcut: take the key (egui-winit never sees it), read the
     /// clipboard and deliver the text to `PasteTarget`.
     Paste(PasteTarget),
-    /// A lone Ctrl + V with the terminal focused. The key is the application's
-    /// (vim's visual-block mode, readline's quoted-insert), so it is forwarded
-    /// to egui-winit as an ordinary key with egui-winit's clipboard shortcuts
-    /// off for that one event; nothing is pasted.
+    /// A paste shortcut of egui-winit's that is not a paste here: a lone
+    /// Ctrl + V, or Cmd + Shift + V on macOS, with the terminal focused, or a
+    /// terminal paste the application claims (see [`claim_terminal_paste`]).
+    /// The key is forwarded to egui-winit as an ordinary key with egui-winit's
+    /// clipboard shortcuts off for that one event; nothing is pasted.
     ForwardAsKey,
+}
+
+/// What the application wants done with a press that would paste into the
+/// terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasteKeyUse {
+    /// Nothing: paste.
+    #[default]
+    Paste,
+    /// It has a use for the key itself, which is handed on as a key press.
+    Key,
+}
+
+/// Offer the application a press that would paste into the terminal, and hand
+/// it on as a key if the application claims it.
+///
+/// `key_use` is asked only about such a press, and never about the keyboard's
+/// Paste key, which no binding can name. A text field's paste is not offered.
+pub fn claim_terminal_paste(
+    action: PasteAction,
+    logical: &Key,
+    physical: PhysicalKey,
+    mods: egui::Modifiers,
+    key_use: impl FnOnce(egui::Key, egui::Modifiers) -> PasteKeyUse,
+) -> PasteAction {
+    if action != PasteAction::Paste(PasteTarget::Terminal) {
+        return action;
+    }
+    let key = if is_v_key(logical, physical) {
+        egui::Key::V
+    } else if is_insert_key(logical, physical) {
+        egui::Key::Insert
+    } else {
+        return action;
+    };
+    match key_use(key, mods) {
+        PasteKeyUse::Paste => action,
+        PasteKeyUse::Key => PasteAction::ForwardAsKey,
+    }
 }
 
 /// Whether `logical` / `physical` identify the V key.
@@ -167,7 +207,9 @@ const fn insert_pastes(platform: ShortcutPlatform, mods: egui::Modifiers) -> boo
 ///
 /// - The keyboard's Paste key pastes whatever modifiers are held.
 /// - Cmd + V pastes on macOS, with any other modifiers held (Cmd + Alt + V
-///   skips the paste guard).
+///   skips the paste guard). The exception is Shift with the terminal focused:
+///   that press is left to the key bindings (see
+///   [`PasteAction::ForwardAsKey`]).
 /// - Ctrl + V off macOS pastes into a focused text field. With the terminal
 ///   focused it is not taken (see [`PasteAction::ForwardAsKey`]). Ctrl + V with
 ///   Shift or Alt also held is never a paste shortcut here: it reaches
@@ -178,6 +220,9 @@ const fn insert_pastes(platform: ShortcutPlatform, mods: egui::Modifiers) -> boo
 ///   Elsewhere it reaches the application as a key. On Windows any extra
 ///   modifier but Ctrl still pastes (see [`insert_pastes`]); elsewhere Shift
 ///   must be alone.
+///
+/// [`claim_terminal_paste`] then lets the application take any other terminal
+/// paste it has a binding for.
 ///
 /// Copy and Cut shortcuts are never classified here, so egui-winit keeps
 /// producing `Event::Copy` and `Event::Cut` for them.
@@ -201,7 +246,10 @@ pub fn paste_action(
     }
     if is_v_key(logical, physical) {
         return match platform {
-            ShortcutPlatform::Mac if mods.mac_cmd => PasteAction::Paste(by_focus),
+            ShortcutPlatform::Mac if mods.mac_cmd => match focus {
+                FocusedWidget::Other if mods.shift => PasteAction::ForwardAsKey,
+                FocusedWidget::Other | FocusedWidget::TextField => PasteAction::Paste(by_focus),
+            },
             ShortcutPlatform::Windows | ShortcutPlatform::Other if ctrl_only(mods) => match focus {
                 FocusedWidget::TextField => PasteAction::Paste(PasteTarget::TextField),
                 FocusedWidget::Other => PasteAction::ForwardAsKey,
@@ -584,6 +632,107 @@ mod tests {
 
     // ── shortcut classification ──────────────────────────────────────────
 
+    /// What a press comes to once the application has been asked, and what
+    /// it was asked.
+    fn claimed(
+        platform: ShortcutPlatform,
+        focus: FocusedWidget,
+        logical: &Key,
+        physical: KeyCode,
+        mods: egui::Modifiers,
+        answer: PasteKeyUse,
+    ) -> (PasteAction, Option<egui::Key>) {
+        let mut asked = None;
+        let action = claim_terminal_paste(
+            press(platform, focus, logical, physical, mods),
+            logical,
+            code(physical),
+            mods,
+            |key, held| {
+                assert_eq!(held, mods);
+                asked = Some(key);
+                answer
+            },
+        );
+        (action, asked)
+    }
+
+    #[test]
+    fn the_application_can_claim_a_terminal_paste_on_every_platform() {
+        let paste = PasteAction::Paste(PasteTarget::Terminal);
+        let insert = Key::Named(NamedKey::Insert);
+        // A non-Latin layout: the key is V by position.
+        let cyrillic = ch("м");
+        let cases = [
+            (
+                ShortcutPlatform::Mac,
+                ch("v"),
+                KeyCode::KeyV,
+                cmd(),
+                egui::Key::V,
+            ),
+            (
+                ShortcutPlatform::Mac,
+                cyrillic,
+                KeyCode::KeyV,
+                cmd(),
+                egui::Key::V,
+            ),
+            (
+                ShortcutPlatform::Windows,
+                insert,
+                KeyCode::Insert,
+                shift(),
+                egui::Key::Insert,
+            ),
+        ];
+        for (platform, logical, physical, mods, key) in cases {
+            let ask = |answer| {
+                claimed(
+                    platform,
+                    FocusedWidget::Other,
+                    &logical,
+                    physical,
+                    mods,
+                    answer,
+                )
+            };
+            assert_eq!(ask(PasteKeyUse::Paste), (paste, Some(key)), "{platform:?}");
+            assert_eq!(
+                ask(PasteKeyUse::Key),
+                (PasteAction::ForwardAsKey, Some(key)),
+                "{platform:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_application_is_asked_about_nothing_else() {
+        let paste_key = Key::Named(NamedKey::Paste);
+        let insert = Key::Named(NamedKey::Insert);
+        for platform in ALL {
+            for focus in [FocusedWidget::Other, FocusedWidget::TextField] {
+                for (logical, physical) in [
+                    (ch("v"), KeyCode::KeyV),
+                    (insert.clone(), KeyCode::Insert),
+                    (paste_key.clone(), KeyCode::KeyP),
+                ] {
+                    for mods in [egui::Modifiers::NONE, ctrl(), cmd(), shift()] {
+                        let unclaimed = press(platform, focus, &logical, physical, mods);
+                        let offered = unclaimed == PasteAction::Paste(PasteTarget::Terminal)
+                            && logical != paste_key;
+                        let (action, asked) =
+                            claimed(platform, focus, &logical, physical, mods, PasteKeyUse::Key);
+                        assert_eq!(asked.is_some(), offered, "{platform:?} {focus:?} {mods:?}");
+                        if !offered {
+                            assert_eq!(action, unclaimed, "{platform:?} {focus:?} {mods:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn ch(c: &str) -> Key {
         Key::Character(SmolStr::new(c))
     }
@@ -732,32 +881,28 @@ mod tests {
     }
 
     #[test]
-    fn cmd_v_pastes_on_macos_by_focus_with_any_extra_modifiers() {
+    fn cmd_v_pastes_on_macos_and_with_shift_is_a_key_in_the_terminal() {
         let with_alt = egui::Modifiers { alt: true, ..cmd() };
         let with_shift = egui::Modifiers {
             shift: true,
             ..cmd()
         };
-        for mods in [cmd(), with_alt, with_shift] {
+        let with_both = egui::Modifiers {
+            alt: true,
+            ..with_shift
+        };
+        let mac = |focus, mods| press(ShortcutPlatform::Mac, focus, &ch("v"), KeyCode::KeyV, mods);
+        for (mods, in_terminal) in [
+            (cmd(), PasteAction::Paste(PasteTarget::Terminal)),
+            (with_alt, PasteAction::Paste(PasteTarget::Terminal)),
+            (with_shift, PasteAction::ForwardAsKey),
+            (with_both, PasteAction::ForwardAsKey),
+        ] {
+            assert_eq!(mac(FocusedWidget::Other, mods), in_terminal, "{mods:?}");
             assert_eq!(
-                press(
-                    ShortcutPlatform::Mac,
-                    FocusedWidget::Other,
-                    &ch("v"),
-                    KeyCode::KeyV,
-                    mods
-                ),
-                PasteAction::Paste(PasteTarget::Terminal)
-            );
-            assert_eq!(
-                press(
-                    ShortcutPlatform::Mac,
-                    FocusedWidget::TextField,
-                    &ch("v"),
-                    KeyCode::KeyV,
-                    mods
-                ),
-                PasteAction::Paste(PasteTarget::TextField)
+                mac(FocusedWidget::TextField, mods),
+                PasteAction::Paste(PasteTarget::TextField),
+                "{mods:?}"
             );
         }
     }

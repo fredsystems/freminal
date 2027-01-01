@@ -1910,8 +1910,8 @@ impl PasteGuardMode {
     /// The mode a paste event implies by itself, for a paste that was not
     /// requested through the binding map (which records its own mode): the
     /// windowing layer injects one for a shortcut it takes whole (the Paste key,
-    /// macOS Cmd+V, Shift+Insert on Windows). Read from the modifiers held in
-    /// the frame.
+    /// or macOS Cmd+V or Windows Shift+Insert with nothing bound to it). Read
+    /// from the modifiers held in the frame.
     ///
     /// Only Cmd+Alt+V (macOS) bypasses: `mac_cmd` is never set elsewhere, so
     /// Alt held with the Paste key on another platform is still guarded.

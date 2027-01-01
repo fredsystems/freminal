@@ -31,7 +31,7 @@ use crate::monitor_placement::{
 use crate::monitor_size::RefreshCause;
 use crate::paste::{
     MiddleClickRead, PasteAction, PasteTarget, PasteWindow, PendingPastes, ShortcutPlatform,
-    middle_click_read, paste_action,
+    claim_terminal_paste, middle_click_read, paste_action,
 };
 use crate::repaint_schedule::{
     FrameFollowUp, MIN_REPAINT_INTERVAL, RepaintSchedule, clamp_repaint_delay,
@@ -1423,11 +1423,13 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
         // as an `Event::Paste` for the window the key was pressed in.
         //
         // The Paste key, macOS Cmd + V and Shift + Insert (Windows, or any
-        // platform with a text field focused) are taken whole. A lone Ctrl + V
-        // in the terminal is a key the application may want (vim's
-        // visual-block mode, readline's quoted-insert), so it is forwarded as
-        // a key with egui-winit's clipboard shortcuts off for that one event
-        // and nothing is pasted; in a text field it is a paste like the rest.
+        // platform with a text field focused) are taken whole, unless the
+        // application claims a terminal paste for a binding of its own. Such a
+        // press, like a lone Ctrl + V (vim's visual-block mode, readline's
+        // quoted-insert) or macOS Cmd + Shift + V in the terminal, is
+        // forwarded as a key with egui-winit's clipboard shortcuts off for
+        // that one event and nothing is pasted; in a text field all of these
+        // are pastes.
         if let winit::event::WindowEvent::KeyboardInput {
             event:
                 winit::event::KeyEvent {
@@ -1444,14 +1446,18 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 .windows
                 .get(&winit_id)
                 .map_or(PasteAction::Ignore, |state| {
-                    paste_action(
+                    let mods = state.egui.modifiers();
+                    let action = paste_action(
                         ShortcutPlatform::HOST,
                         state.egui.focused_widget(),
                         logical_key,
                         physical_key,
-                        state.egui.modifiers(),
+                        mods,
                         key_state,
-                    )
+                    );
+                    claim_terminal_paste(action, logical_key, physical_key, mods, |key, held| {
+                        self.app.paste_key_use(WindowId(winit_id), key, held)
+                    })
                 });
             // egui-winit ignores a press winit synthesised at a focus change,
             // so it produces no key for a paste to accompany, and a text
