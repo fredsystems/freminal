@@ -5,6 +5,11 @@
 
 //! The build units of `target/debug/build/<crate>/<hash>/`: what each one is,
 //! which are superseded, and the only function that deletes one.
+//!
+//! Those directories are the whole scope. Every other path under `target/`,
+//! whether another part of cargo's output or something a person put there, is
+//! never read or deleted. Nothing has to be listed as protected: a path is out
+//! of scope unless it has exactly the form of a first-party unit.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -12,14 +17,10 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use color_eyre::{
-    eyre::{bail, ensure, Context},
+    eyre::{ensure, Context},
     Result,
 };
 use serde_json::Value;
-
-/// A directory of `target/` that holds unpublished security material. Nothing
-/// under a directory of this name is ever deleted.
-const PRIVATE_DIR: &str = "t276-private";
 
 /// Where the units live, relative to `target/`.
 const UNITS_DIR: [&str; 2] = ["debug", "build"];
@@ -372,9 +373,6 @@ pub(super) fn delete(target: &Path, id: &UnitId) -> Result<()> {
 
 fn ensure_deletable(target: &Path, dir: &Path) -> Result<()> {
     let refuse = format!("refusing to delete {}", dir.display());
-    if dir.iter().any(|part| part == PRIVATE_DIR) {
-        bail!("{refuse}: {PRIVATE_DIR} holds private material");
-    }
     let parts: Option<Vec<&str>> = dir
         .strip_prefix(target)
         .wrap_err_with(|| refuse.clone())?
@@ -612,13 +610,13 @@ mod tests {
     }
 
     #[test]
-    fn third_party_units_and_private_paths_are_not_scanned() {
+    fn only_first_party_units_are_scanned() {
         let tree = Tree::new();
         tree.unit("serde", LIVE, "lib-serde", &["s.rlib"]);
         tree.unit("freminalish", LIVE, "lib-f", &["f.rlib"]);
-        tree.unit(PRIVATE_DIR, LIVE, "lib-f", &["f.rlib"]);
-        let private = tree.target.join(PRIVATE_DIR).join("debug/build/freminal");
-        fs::create_dir_all(private.join(LIVE)).unwrap();
+        // A build directory inside a directory of someone's own.
+        let nested = tree.target.join("notes/debug/build/freminal");
+        fs::create_dir_all(nested.join(LIVE)).unwrap();
         assert!(scan(&tree.target).unwrap().is_empty());
     }
 
@@ -646,20 +644,15 @@ mod tests {
             "debug/build/serde/aaaaaaaaaaaaaaaa",
             "release/build/xtask/aaaaaaaaaaaaaaaa",
             "debug/build/../aaaaaaaaaaaaaaaa",
-            "t276-private/debug/build/xtask/aaaaaaaaaaaaaaaa",
-            "t276-private/xtask/aaaaaaaaaaaaaaaa",
+            "notes",
+            "notes/debug/build/xtask/aaaaaaaaaaaaaaaa",
+            "debug/notes/xtask/aaaaaaaaaaaaaaaa",
         ] {
             assert!(
                 ensure_deletable(target, &target.join(relative)).is_err(),
                 "{relative}"
             );
         }
-        // A target directory inside the private one is refused as well.
-        let private = target.join(PRIVATE_DIR);
-        let unit = private.join("debug/build/xtask").join(LIVE);
-        fs::create_dir_all(&unit).unwrap();
-        let error = ensure_deletable(&private, &unit).unwrap_err().to_string();
-        assert!(error.contains("private material"), "{error}");
         assert!(ensure_deletable(target, Path::new("/etc")).is_err());
     }
 

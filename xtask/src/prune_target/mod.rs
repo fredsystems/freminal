@@ -297,12 +297,12 @@ mod tests {
     fn only_the_worktrees_own_target_is_accepted() {
         let dir = freminal_common::test_temp::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        fs::create_dir_all(root.join("target/t276-private")).unwrap();
+        fs::create_dir_all(root.join("target/notes")).unwrap();
         assert_eq!(
             checked_target(&root, &root.join("target")).unwrap(),
             root.join("target")
         );
-        for other in ["target/t276-private", "", "missing"] {
+        for other in ["target/notes", "", "missing"] {
             assert!(checked_target(&root, &root.join(other)).is_err(), "{other}");
         }
     }
@@ -353,6 +353,28 @@ mod tests {
         finish(&target, &named, Mode::Delete).unwrap();
         assert!(live.join("out/xtask").exists());
         assert!(!old.exists());
+    }
+
+    #[test]
+    fn a_directory_that_is_not_cargos_survives_a_delete() {
+        let (_dir, target, [_, old], named) = two_generations();
+        let unit = "debug/build/xtask/bbbbbbbbbbbbbbbb";
+        let kept = [
+            target.join("notes/plan.txt"),
+            // Shaped like the unit that is deleted, but not where cargo puts it.
+            target.join("notes").join(unit).join("out/xtask"),
+            target.join("debug/build/notes/plan.txt"),
+            target.join("debug/build/xtask/notes/plan.txt"),
+        ];
+        for file in &kept {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "keep").unwrap();
+        }
+        finish(&target, &named, Mode::Delete).unwrap();
+        assert!(!old.exists(), "the superseded unit is deleted");
+        for file in &kept {
+            assert_eq!(fs::read_to_string(file).unwrap(), "keep");
+        }
     }
 
     #[test]

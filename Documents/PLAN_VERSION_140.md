@@ -10745,6 +10745,14 @@ knowing.
 - **`R286.5`** (orchestrator, 2027-01-01) Live is defined by the eight measured commands, a plain `freminal` build, and the
   GL, X11, Wayland and Windows builds where their toolchain is present, with a printed note where it is not. The set is
   printed on every run.
+- **`R286.6`** (orchestrator, 2027-01-01; not about subtask 286.6) "Same kind" in `R286.4` means more than the same crate
+  and record name. That simpler form was tried and was not enough: clippy leaves a record under the same name as the real
+  binary, and cargo names clippy's, so three live binaries looked superseded. What the unit holds and how it was
+  configured are compared too, and binaries are also matched by hard link. Do not simplify this back.
+- **`R286.7`** (orchestrator, 2027-01-01) Paths follow the same principle as units: only
+  `target/debug/build/<first-party crate>/<hash>/` is in scope, and every other path under `target/` is left alone
+  without being listed. This replaced a check for one directory by name, which protected nothing once that directory
+  was gone.
 
 ### Task 286 findings
 
@@ -10776,12 +10784,13 @@ knowing.
 - **286.3 — Reporting, with sizes, is the default.** **Done.** It runs the same builds CI runs and deletes nothing. It is
   how a reviewer checks the liveness computation without losing a day to rebuilds. The eight commands took 4 min 51 s on
   an empty `target/` and about 2 s on one just built, so on a tree in use it is nearly free.
-- **286.4 — Never touch a declared-private path.** **Done.** `target/t276-private/` holds unpublished security material,
-  and `cargo clean` there is forbidden. The one function that deletes refuses any path containing that directory, and
-  any that is not exactly a first-party unit of the worktree's own `target/`.
+- **286.4 — Never touch anything that is not a build unit.** **Done.** The scan reads only
+  `target/debug/build/<first-party crate>/<hash>/`, and the one function that deletes checks again that the path has
+  exactly that form and is reached through no link (`R286.7`). A private directory, a scratch tree or someone's notes
+  under `target/` is safe without being named.
 - **286.5 — Verification.** **Done.** Deleting was exercised on a copy of the source outside every worktree, with two full
   generations made by a version change. It removed 687 units (59.6 GB) and kept the 698 live ones; nothing outside
-  `debug/build` changed, a planted `t276-private` unit survived, and a run during a live `cargo clippy` was refused.
+  `debug/build` changed, a planted directory that is not cargo's survived, and a run during a live `cargo clippy` was refused.
   Running the whole command set afterwards compiled **no** crate. Nine of the 687 came from a plain
   `cargo clippy --workspace`, a command outside the set: the rebuild cost described above. After a prune,
   `cargo build -p xtask` must also compile **nothing**. This section first expected exactly one crate; that one would
