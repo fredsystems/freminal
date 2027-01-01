@@ -10817,6 +10817,17 @@ machine-enforced.
   defensible only if a reader can tell which one applies where. `agents.md` currently tells them to satisfy both, which
   is the safe instruction and an awkward one.
 
+### Task 288 cleanup entries
+
+- **`288.C1` — `lint-markdown` reads markdown inside `.git`.** _Found:_ verifying Task 276's `276.0` branch, on the first run
+  after 288.1 made `cargo xtask lint-markdown` a CI step. _Impact:_ 319 failures, **all of them in untracked notes under
+  `.git/`**, while every tracked file passed — 88 files, 0 issues. The glob excludes `target`, `.direnv` and `node_modules`
+  but not `.git`, and markdownlint-cli2 is given globs rather than file names, so it never asks git what is tracked.
+  CI never sees it, because a fresh clone has no markdown under `.git/`; a local `cargo xtask ci` does, which is worse —
+  the gate fails for one developer and not for the machine, which is how a check gets ignored. _Fix:_ add `!.git` and
+  `!**/.git`, with the reason stated in the doc comment. _Verify:_ the same run that failed now reports 88 files, 0 issues.
+  **Fixed** in its own pull request, not in Task 276's.
+
 ---
 
 ## Settings tab consolidation — ideas, not a plan

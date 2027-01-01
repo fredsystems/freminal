@@ -997,8 +997,14 @@ fn fix_format() -> Result<()> {
 /// Lint markdown files using [markdownlint-cli2](https://github.com/DavidAnson/markdownlint-cli2)
 ///
 /// The globs exclude build output (`target`), the direnv cache (`.direnv`,
-/// which holds full copies of the flake inputs) and vendored `node_modules`;
-/// none of it is first-party markdown.
+/// which holds full copies of the flake inputs), vendored `node_modules` and
+/// the git directory itself; none of it is first-party markdown.
+///
+/// `.git` is excluded because `**/*.md` matches inside it and nothing else
+/// filters it out: markdownlint-cli2 is given globs rather than file names, so
+/// it never consults git about what is tracked. A checkout holding notes there
+/// therefore failed this check while every tracked file passed, and only
+/// locally — a fresh clone has no markdown under `.git`, so CI never saw it.
 fn lint_markdown() -> Result<()> {
     cmd!(
         "markdownlint-cli2",
@@ -1007,6 +1013,8 @@ fn lint_markdown() -> Result<()> {
         "!**/target",
         "!.direnv",
         "!**/.direnv",
+        "!.git",
+        "!**/.git",
         "!**/node_modules"
     )
     .run_with_trace()?;
