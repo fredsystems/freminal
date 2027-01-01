@@ -3159,8 +3159,8 @@ window, and while a window is made wider the right end of a centred picker is bl
 in `PLAN_VERSION_140.md` say why, and how each could be fixed.
 
 **No window has a least size.** `window_attributes` in `freminal-windowing/src/event_loop.rs` sets none, for terminal
-windows or for Settings. Nothing keeps a window out of the range where a picker cannot fit: in a window 40 pt wide the
-palette is 52 pt wide (measured). A window that narrow holds no usable terminal either, so no surface gets a compact layout
+windows or for Settings. So freminal keeps no window out of the range where a picker cannot fit: in a window 40 pt wide
+the palette is 52 pt wide in the Modern profile (measured; in Retro it fits). A window that narrow holds no usable terminal either, so no surface gets a compact layout
 for it (`R293.5`).
 
 **Where:** `window_attributes`; the `set_min_width` calls in `welcome.rs`, `search.rs` and `settings.rs`; and

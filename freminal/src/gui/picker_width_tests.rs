@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use egui::accesskit::{NodeId, Role, TreeUpdate};
+use egui::accesskit::{Action, Node, NodeId, Role, TreeUpdate};
 use egui::{Key, Pos2, Rect, vec2};
 use freminal_common::gui_theme::StyleProfile;
 use freminal_common::keybindings::KeyAction;
@@ -221,9 +221,6 @@ const fn readable_from(picker: Picker) -> f32 {
     }
 }
 
-/// The narrowest window in which the palette's shortcuts are whole too.
-const SHORTCUTS_FROM: f32 = 350.0;
-
 #[test]
 fn a_picker_can_be_read_without_scrolling_down_to_a_narrow_window() {
     for picker in Picker::ALL {
@@ -243,10 +240,11 @@ fn a_picker_can_be_read_without_scrolling_down_to_a_narrow_window() {
                         "{picker:?} {profile:?} at {width} has no {expected:?}"
                     );
                 }
-                for text in texts {
-                    let may_be_cut = picker == Picker::Palette && width < SHORTCUTS_FROM;
+                for text in &texts {
                     assert!(
-                        text.in_full_view() || may_be_cut && is_shortcut(&live, &text.text),
+                        text.in_full_view()
+                            || picker == Picker::Palette
+                                && is_shortcut_without_room(&live, &texts, text),
                         "{picker:?} {profile:?} at {width} cuts {text:?}"
                     );
                 }
@@ -255,18 +253,36 @@ fn a_picker_can_be_read_without_scrolling_down_to_a_narrow_window() {
     }
 }
 
-fn is_shortcut(live: &Live, text: &str) -> bool {
-    KeyAction::ALL
+/// Whether `text` is a shortcut in a palette whose row has no room for the whole
+/// of it beside its label. How long shortcuts are depends on the platform.
+fn is_shortcut_without_room(live: &Live, texts: &[&PaintedText], text: &PaintedText) -> bool {
+    let is_shortcut = KeyAction::ALL
         .iter()
         .filter_map(|action| live.gui.binding_map.combo_for(*action))
-        .any(|combo| combo.display_platform() == text)
+        .any(|combo| combo.display_platform() == text.text);
+    let label = texts.iter().find(|label| {
+        label.rect.y_range().contains(text.rect.center().y) && label.rect.right() < text.rect.left()
+    });
+    let Some(label) = label.filter(|_| is_shortcut) else {
+        return false;
+    };
+    let style = live.ctx.global_style();
+    let font = egui::TextStyle::Body.resolve(&style);
+    let whole = live
+        .ctx
+        .fonts_mut(|fonts| fonts.layout_no_wrap(text.text.clone(), font, egui::Color32::WHITE));
+    // The row ends as far from the right edge as its label is from the left.
+    let window = Picker::Palette.rect(live);
+    let row_end = window.right() - (label.rect.left() - window.left());
+    let needed = label.rect.right() + style.spacing.item_spacing.x + whole.size().x;
+    needed > row_end - 1.0
 }
 
 /// Every row, by walking the list from top to bottom.
 #[test]
 fn every_palette_row_can_be_read_in_a_narrow_window() {
     for profile in PROFILES {
-        for width in [readable_from(Picker::Palette), SHORTCUTS_FROM] {
+        for width in [readable_from(Picker::Palette), 350.0] {
             // With one pane the keys skip a run of greyed rows longer than the
             // list is tall.
             let mut live = dressed(Live::split(), profile, width);
@@ -276,13 +292,14 @@ fn every_palette_row_can_be_read_in_a_narrow_window() {
             for _ in KeyAction::ALL {
                 live.frame(tap(Key::ArrowDown));
                 let shown = live.settle();
-                for text in texts_of(Picker::Palette, &live, &shown) {
+                let texts = texts_of(Picker::Palette, &live, &shown);
+                for text in &texts {
                     // The rows at the top and bottom of the list may be half
                     // out of it.
                     let whole = !text.elided
                         && text.clip.x_range().expand(0.5).contains(text.rect.left())
                         && text.clip.x_range().expand(0.5).contains(text.rect.right());
-                    let may_be_cut = width < SHORTCUTS_FROM && is_shortcut(&live, &text.text);
+                    let may_be_cut = is_shortcut_without_room(&live, &texts, text);
                     assert!(whole || may_be_cut, "{profile:?} at {width} cuts {text:?}");
                     labels.insert(text.text.clone());
                 }
@@ -418,7 +435,7 @@ fn an_open_picker_comes_to_rest_at_every_scale() {
     }
 }
 
-/// A palette in the widest window that cuts `shortcut` short, and where the
+/// A palette in the widest window under 400 points that cuts `shortcut` short, and where the
 /// shortcut is. How wide that is depends on the platform's way to write it.
 fn palette_cutting(profile: StyleProfile, shortcut: &str) -> (Live, Rect) {
     let mut live = opened(Picker::Palette, profile, 400.0);
@@ -456,10 +473,17 @@ fn a_cut_shortcut_says_all_of_itself_under_the_pointer() {
         let whole = shown
             .painted
             .iter()
-            .find(|text| text.text == shortcut && !text.elided)
+            .find(|text| {
+                // Just beside what the pointer is on, as a tooltip is.
+                text.text == shortcut
+                    && text.in_full_view()
+                    && text.rect.expand(40.0).intersects(cut)
+            })
             .unwrap_or_else(|| panic!("{profile:?}: no tooltip"));
-        let selected = live.ctx.global_style().visuals.selection.stroke.color;
-        assert_ne!(whole.color, selected, "{profile:?}");
+        let visuals = &live.ctx.global_style().visuals;
+        for unreadable in [visuals.selection.stroke.color, visuals.window_fill] {
+            assert_ne!(whole.color, unreadable, "{profile:?}");
+        }
     }
 }
 
@@ -479,17 +503,30 @@ fn the_history_list_of_a_split_stays_inside_a_window_while_it_is_resized() {
     }
 }
 
-/// The names of the nodes under `node`, in the order assistive technology
-/// reads them. The runs of glyphs inside a label are not names of their own.
-fn read_out(tree: &TreeUpdate, node: NodeId) -> Vec<String> {
+/// What assistive technology reads out: each node under `node` that has a name
+/// or can be acted on, in order.
+///
+/// The runs of glyphs inside a label are not read on their own, and a hidden
+/// node is not read at all, nor is anything in it.
+fn read_out(tree: &TreeUpdate, node: NodeId) -> Vec<&Node> {
     let found = tree.nodes.iter().find(|(id, _)| *id == node);
     let (_, node) = found.expect("the node is in the tree");
-    let name = (node.role() != Role::TextRun)
-        .then(|| node.label().or_else(|| node.value()))
-        .flatten()
-        .map(str::to_owned);
+    if node.is_hidden() || node.role() == Role::TextRun {
+        return Vec::new();
+    }
+    let acts = [Action::Click, Action::Focus]
+        .iter()
+        .any(|action| node.supports_action(*action));
     let below = node.children().iter().flat_map(|id| read_out(tree, *id));
-    name.into_iter().chain(below).collect()
+    (acts || name_of(node).is_some())
+        .then_some(node)
+        .into_iter()
+        .chain(below)
+        .collect()
+}
+
+fn name_of(node: &Node) -> Option<&str> {
+    node.label().or_else(|| node.value())
 }
 
 #[test]
@@ -504,8 +541,18 @@ fn the_history_lists_title_comes_before_its_close_button() {
             let tree = shown.accessibility.as_ref().expect("a tree");
             let list = PaneSurface::CommandHistory.area_id(live.focused());
             let read = read_out(tree, list.accesskit_id());
-            let heading: Vec<&str> = read.iter().map(String::as_str).take(2).collect();
-            assert_eq!(heading, ["Command history", "X"], "{profile:?}: {read:?}");
+            let heading: Vec<_> = read
+                .iter()
+                .take(2)
+                .map(|node| (node.role(), name_of(node)))
+                .collect();
+            let expected = [
+                (Role::Label, Some("Command history")),
+                (Role::Button, Some("X")),
+            ];
+            assert_eq!(heading, expected, "{profile:?} at {width}");
+            let close = read[1];
+            assert!(close.supports_action(Action::Click) && !close.is_disabled());
 
             let place = |label: &str| {
                 let text = shown.painted.iter().find(|text| text.text == label);

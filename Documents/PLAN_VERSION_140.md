@@ -11779,7 +11779,8 @@ the figures are Modern / Retro.
   A longer name ends in "…" sooner.
 - **No picker was already correct.** All five had the fault.
 - **Below 140 pt,** the tests also pin 100 pt: every picker is inside the window there and nothing is sliced. Below
-  about 60 pt a picker is wider than the window again: at 40 pt the palette is 52 pt wide.
+  about 60 pt a picker can be wider than the window again: at 40 pt the palette is 52 pt wide in Modern, though 40 in
+  Retro.
 
 ### Task 293 findings
 
@@ -11815,8 +11816,9 @@ the figures are Modern / Retro.
   editor also use.
 - **`R293.4`** (orchestrator) A test that needs a cut shortcut **searches for a width that cuts it**. One width was fixed
   for "Ctrl+Shift+T"; on macOS the same shortcut is "⌘⇧T", which fitted, so the test failed there.
-- **`R293.5`** (orchestrator) **No compact layout, and no test below 100 pt.** The maintainer accepted in `262.C7` that
-  content disappears at extreme widths. The fix for that range is a least window size, in `FUTURE_PLANS.md` B.154.
+- **`R293.5`** (orchestrator) **No compact layout, and no test below 100 pt.** This extends `262.C7` to the product: there
+  the maintainer accepted that content is lost at extreme widths, but in the chrome gallery example. The fix for that
+  range is a least window size, in `FUTURE_PLANS.md` B.154.
 - **`R293.6`** (orchestrator) A test that speaks of assistive technology **reads the accessibility tree**. The one for the
   history list's title compared only what was painted, and would have passed with the title missing from the tree.
 
@@ -11843,7 +11845,10 @@ an ordinary egui repaint request, made only when the picker's size changed.
 - **293.4 — Two tests that did not measure what they claimed.** **Done** (2027-01-01), per `R293.4` and `R293.6`. With the
   macOS shortcuts forced on, the old tooltip test failed as it did on macOS, no other picker test did, and the new one
   passes and still catches an unreadable tooltip. The title test fails when the title is painted but not in the tree, and
-  when the button is read first. freminal does not pass the tree to the system yet; that is Task 89.
+  when the button is read first. freminal does not pass the tree to the system yet; that is Task 89. The review found
+  nothing blocking, but the title test still passed with no real close button, and with a hidden title. It now checks
+  roles, that the button can be pressed, and that nothing without a name comes first. Two more tests excused any cut
+  shortcut below a fixed 350 pt; they now excuse one only where its row has no room for it.
 
 ### Task 293 hands-on steps
 
