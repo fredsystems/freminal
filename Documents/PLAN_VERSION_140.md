@@ -6116,6 +6116,19 @@ painter. The gap is older than 262.2.
   deleted silently. The function's own documentation says all of this.
 - **Status: fixed in this task (`R262.10`).**
 
+**`262.C10` — emphasised text is invisible on dark themes.** Found by Task 294 (its `294.C1`), in a screenshot
+of the close prompt; ruled into this task and into v0.14.0 by `R294.3`. It is on `main`.
+
+- **Impact:** every label drawn with `.strong()`. In the close prompts that is the question itself. In the
+  unsaved-Settings prompt it is the whole question, so the user sees a title and buttons and nothing asked. The
+  same call draws the heading of the protocol, paste and broadcast prompts, and names and group titles in
+  Settings.
+- **Cause:** egui draws strong text in the active widget's text colour. `build_visuals` (`chrome_style.rs`)
+  sets that to `OnAccent`, which is made for the accent fill and is dark on a dark theme's surface.
+- **Approach:** one way to draw emphasised chrome text, in the chrome text colour, used by every such label.
+- **Verified by:** a contrast test over every theme, and a headless look at each prompt.
+- **Status: open.** In v0.14.0.
+
 **Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
 does the menus and tabs of the terminal windows. In Modern only the sample and the window's few
