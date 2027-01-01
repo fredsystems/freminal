@@ -9750,6 +9750,9 @@ and on the new:
 
 - **The resizes and rebuilds stop, counted; the time saved is unmeasured.** `hidden_sizing_bench` cannot show it: it times the
   sizing pass and never touches the font manager or an atlas.
+- **The sizing pass itself costs the same**, which is all that benchmark says. Best of 15 interleaved passes, old then new, at a
+  load of 24 to 51: `steady/1x1` 3.72 and 3.86 ns (+3.6%), `steady/16x4` 1.290 and 1.258 µs (-2.5%). Single passes of one build
+  differed by three times or more, so these are indicative only.
 - The counts before are from a move with the directional keys. Hovering and clicking changed the font size on the old code
   too. The test covers both routes.
 
@@ -9779,8 +9782,9 @@ and on the new:
 3. **282.3 — Documents.** **Done.** This section, the roadmap, the changelog, and the two documents that described the old
    model: the hidden-sizing decisions in `DESIGN_DECISIONS.md` and the zoom row in `FUTURE_PLANS.md`. A third, the comment in
    `visual_preview.rs`, was corrected in 282.2 with the code, so the two never disagreed.
-4. **282.4 — Final gate.** The full suite, the Windows check, the benchmark before and after, and a review of the whole
-   branch.
+4. **282.4 — Final gate.** **Done.** The full suite, clippy, `cargo machete`, the documentation build and the Windows check pass.
+   The review of the whole branch found nothing blocking. It corrected this section's history and scope, had the split test
+   call the real split and not a copy of it, and asked for the test of a display scale change. It also found `282.C2`.
 
 ### Task 282 tests
 
