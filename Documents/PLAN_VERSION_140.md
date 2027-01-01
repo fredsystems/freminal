@@ -8653,7 +8653,8 @@ the queue drains, the existing exit tests unchanged, and a test that a held pane
 
 ## Task 276 — Copying From and Resizing Compressed Scrollback
 
-**In v0.14.0 (`R276.1`, maintainer, 2026-12-31).** From 269.3 (`R269.4`). Not a security advisory (`R269.5`).
+**In v0.14.0 (`R276.1`, maintainer, 2026-12-31).** From 269.3 (`R269.4`). The slow copy is not a security
+advisory (`R269.5`). Two faults found on the way are: `GHSA-fmj8-8hwq-32r9` (276.0) and `GHSA-p9g4-j987-jq97` (276.8).
 Decomposed 2026-12-31 against `95970e45`. Branch `task-276/scrollback-consumers`.
 
 **The faults.** Scrollback is compressed in blocks of up to 256 rows once a terminal is idle.
@@ -8699,8 +8700,16 @@ lockfile at the workspace's versions (269.C10), and the measured build time repl
   lockfile through freminal's crates, which Renovate does not follow. Listing them again under
   `[workspace.dependencies]` in `fuzz/Cargo.toml` should make it do so, at the price of a second list of 69 crates to
   keep in step. Not tried.
-- **Its monthly lockfile maintenance should update both**, since by the same source it runs for each manifest. It
-  merges itself when green, and has not run since the fuzz crate was added. The next one is due on 2027-01-01 from 00:00 UTC; what it does to the two lockfiles is to be read from it.
+- **Its monthly lockfile maintenance updates both**: measured on its pull request #816 (2027-01-01), which changes
+  `Cargo.lock` (364 lines), `flake.lock` (6) and `fuzz/Cargo.lock` (336). So the check alone is enough, and the 69
+  crates are not listed again in `fuzz/Cargo.toml`.
+- **Its pull requests for a single crate do not, so expect the check to fail on some of them.** That is the check
+  working: the update would leave the fuzz targets testing another version than freminal ships. Run the command the
+  failure prints, on that pull request. Of the ten crates with one open on 2027-01-01 (within #802 to #815), seven are in
+  both lockfiles and not named in `fuzz/Cargo.toml`, so they can trip it: `lz4_flex`, `x11rb`,
+  `tauri-winrt-notification`, `zbus`, `thiserror`, `downcast-rs` and `clipboard-win`. `flate2` is named there, so
+  Renovate should update both; `signal-hook` and `serde_json` are not in the fuzz crate's lockfile. Read from the
+  lockfiles, not from those runs. An update to an incompatible version does not trip it, by the rule above.
 - **Reading B.146's scan:** neither fault goes near `raised_block_marks`, so nothing about it changes.
 
 ### Task 276 rulings
@@ -8710,13 +8719,33 @@ lockfile at the workspace's versions (269.C10), and the measured build time repl
   Renovate can be made to keep both lockfiles itself, which is looked into first. **What it costs:** a pull request of
   Renovate's that merges itself when green, as the monthly lockfile maintenance does, stops doing so when it leaves the
   lockfiles apart. It then waits for a person to run the printed command. That is the check working, not broken.
-- **`R276.3` (orchestrator, 2026-12-31) — the breakdown is approved.** 276.3 to 276.5 go first; 276.1 and 276.2 share
+- **`R276.3` (orchestrator, 2026-12-31) — the breakdown is approved.** 276.3 to 276.5 go first; 276.0 to 276.2 share
   code and are designed together.
+- **`R276.4` (orchestrator, 2026-12-31) — 276.8 is approved**: a column switch leaves the history alone, and it is
+  wrapped again at most once for each quiet period. Every reader of the history gets a test with the wrap still due, or a
+  proof that it cannot meet that state.
 
 ### Task 276 subtasks
 
-Order: 276.3, then 276.4 and 276.5; then 276.1 and 276.2 (both edit `compression.rs`). One implementer at
-a time, on one branch. 276.6 waits for a nightly run and 276.7 is last.
+Order: 276.3, then 276.4 and 276.5; then 276.0, 276.1 and 276.2, then 276.8. One implementer at a
+time, on one branch. 276.6 waits for a nightly run with 276.5 in it, and 276.7 is last.
+
+#### 276.0 — Restore the row above once
+
+**Fault (`GHSA-fmj8-8hwq-32r9`, 0.13.1 to 0.13.4).** Every printed chunk asks for the cell before the cursor, to attach a
+combining mark (`previous_cell_for_attach`, `attach.rs`). At the left edge of the top row, when that row continues a
+wrapped line, the cell is on the last scrollback row. Once that row was compressed, each question unpacked its whole
+block and threw it away again. 64 KiB of output took 5 to 15 s.
+
+What: the lookup takes `&mut self` and restores the row, as the write that may follow already did, so the next one reads
+it in place. The tests for a tall text sizing block across a row boundary (`multicell/mod.rs`) restore the neighbouring
+row once for all the blocks they meet.
+
+Deliverable: the fix; the scaling check for printing at the top left, shown failing on the old code; tests that the
+outcome over live, compacted and compressed rows is the same; a `security` changelog fragment.
+
+**Done (2026-12-31).** 1 MiB over a compressed row takes about as long as over a live one (31 ms; 111 s before, on a busy
+machine). Committed after the advisory was published.
 
 #### 276.1 — Copy each compressed block once
 
@@ -8851,6 +8880,12 @@ Prohibitions: the pull and push steps keep the only token for the corpus; the tr
 
 What: replace the old build figure in `fuzz-nightly.yml` with that run's, from `fuzz-report`, and compare the 50 minute
 allowance and `consumer_work`'s loading time with it. A run that starts late is scaled down: the log says by how much.
+
+#### 276.8 — A column switch leaves the history alone
+
+**Fault (`GHSA-p9g4-j987-jq97`, 0.3.0 to 0.13.4 measured).** Each switch between 80 and 132 columns (`CSI ? 3 h`,
+`CSI ? 3 l`) wraps the whole history again. 4 KiB of them over 10,000 rows took 34 s on `main`. Found by the review of
+276.0. In progress under `R276.4`.
 
 #### 276.7 — Close-out
 

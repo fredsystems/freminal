@@ -6995,7 +6995,7 @@ mod tests {
 
     /// Whether the shortcut accepts a printable-ASCII chunk at the handler's
     /// current cursor.
-    fn takes_no_ascii(handler: &TerminalHandler) -> bool {
+    fn takes_no_ascii(handler: &mut TerminalHandler) -> bool {
         TerminalHandler::cell_takes_no_ascii(handler.buffer.previous_cell_for_attach())
     }
 
@@ -7133,7 +7133,7 @@ mod tests {
                     assert_eq!(text_state(&fast), text_state(&general), "setup differs");
 
                     let eligible =
-                        is_printable_ascii_run(chunk.as_bytes()) && takes_no_ascii(&fast);
+                        is_printable_ascii_run(chunk.as_bytes()) && takes_no_ascii(&mut fast);
                     if eligible {
                         shortcut_taken += 1;
                     }
@@ -7162,7 +7162,7 @@ mod tests {
     fn ascii_after_a_prepend_cell_is_not_taken_by_the_shortcut() {
         let mut handler = TerminalHandler::new(10, 3);
         handler.handle_data("\u{0D4E}".as_bytes());
-        assert!(!takes_no_ascii(&handler));
+        assert!(!takes_no_ascii(&mut handler));
         handler.handle_data(b"a");
         let cells = handler.buffer().rows()[0].cells();
         assert_eq!(cells[0].into_utf8(handler.buffer().clusters()), "\u{0D4E}a");
@@ -7174,15 +7174,15 @@ mod tests {
     #[test]
     fn shortcut_previous_cell_classes() {
         let mut handler = TerminalHandler::new(10, 3);
-        assert!(takes_no_ascii(&handler), "no previous cell");
+        assert!(takes_no_ascii(&mut handler), "no previous cell");
         handler.handle_data(b"a");
-        assert!(takes_no_ascii(&handler), "ASCII cell");
+        assert!(takes_no_ascii(&mut handler), "ASCII cell");
         handler.handle_data(b" ");
-        assert!(takes_no_ascii(&handler), "space");
+        assert!(takes_no_ascii(&mut handler), "space");
         handler.handle_data("\u{00E9}".as_bytes());
-        assert!(!takes_no_ascii(&handler), "non-ASCII cell");
+        assert!(!takes_no_ascii(&mut handler), "non-ASCII cell");
         handler.handle_data("\u{4E2D}".as_bytes());
-        assert!(!takes_no_ascii(&handler), "wide cell");
+        assert!(!takes_no_ascii(&mut handler), "wide cell");
     }
 
     /// A chunk longer than the retained scratch size still inserts every

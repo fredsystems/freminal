@@ -19,11 +19,20 @@ const SCROLLBACK: usize = 100_000;
 /// The width a resize goes to.
 const RESIZED_COLUMNS: usize = 120;
 
+/// Cursor home, then one character: a chunk that lands where the top screen row
+/// may continue the last scrollback row.
+const WRITE_AT_TOP: &[u8] = b"\x1b[HA";
+
+/// The `N` there is one write for.
+const SIZE_PER_WRITE: usize = 8;
+
 /// Which state a consumer reads, and so what its work is measured against.
 #[derive(Clone, Copy, Debug)]
 pub enum Reads {
     /// The bytes it is given.
     Input,
+    /// The bytes [`Operation::WriteAtTop`] sends, whatever is held.
+    Writes,
     /// Everything held.
     All,
     /// The window's rows, and nothing of a line that runs past them.
@@ -53,6 +62,9 @@ pub enum Prepared {
 #[derive(Clone, Copy, Debug)]
 pub enum Operation {
     Parse,
+    /// Writes to the first column of the screen, one for every
+    /// [`SIZE_PER_WRITE`] of `N`, each a chunk of its own.
+    WriteAtTop,
     Snapshot,
     SnapshotAtTop,
     Extract(SelectionShape, Extent),
@@ -109,6 +121,14 @@ pub const CONSUMERS: &[Consumer] = &[
         operation: Operation::Parse,
         reads: Reads::Input,
         limit: limit(200_000, 150),
+    },
+    // A lookup for every printed chunk must not unpack a block each time.
+    Consumer {
+        name: "writes where packed scrollback wraps onto the screen",
+        prepared: Prepared::Packed,
+        operation: Operation::WriteAtTop,
+        reads: Reads::Writes,
+        limit: limit(1_000_000, 400),
     },
     Consumer {
         name: "build_snapshot",
@@ -223,6 +243,7 @@ pub const CONSUMERS: &[Consumer] = &[
 #[derive(Clone, Copy, Debug)]
 struct Held {
     input: usize,
+    writes: usize,
     all: usize,
     window: usize,
 }
@@ -244,6 +265,7 @@ fn held(shape: &Shape, size: usize, input: usize, buffer: &Buffer) -> Held {
     let extra = rows + (shape.link_bytes)(size);
     Held {
         input,
+        writes: (size / SIZE_PER_WRITE) * WRITE_AT_TOP.len(),
         all: content(buffer, 0) + extra,
         window: content(buffer, rows.saturating_sub(ROWS)) + extra,
     }
@@ -253,6 +275,7 @@ impl Held {
     const fn read_by(self, reads: Reads, layout: Layout) -> usize {
         match (reads, layout) {
             (Reads::Input, _) => self.input,
+            (Reads::Writes, _) => self.writes,
             (Reads::All, _) | (Reads::Line, Layout::OneLine) => self.all,
             (Reads::Window, _) | (Reads::Line, Layout::ManyLines) => self.window,
         }
@@ -296,6 +319,7 @@ fn draw_then_write(emulator: &mut TerminalEmulator) {
 fn count(
     counter: &mut WorkCounter,
     operation: Operation,
+    size: usize,
     input: &[u8],
     emulator: &mut TerminalEmulator,
 ) -> u64 {
@@ -304,6 +328,10 @@ fn count(
     let middle = row_number(rows / 2);
     let measured = match operation {
         Operation::Parse => counter.measure(|| emulator.handle_incoming_data(input)),
+        Operation::WriteAtTop => {
+            let writes = WRITE_AT_TOP.repeat(size / SIZE_PER_WRITE);
+            counter.measure(|| emulator.handle_incoming_data(&writes))
+        }
         Operation::Snapshot => counter.measure(|| {
             black_box(emulator.build_snapshot());
         }),
@@ -373,7 +401,7 @@ pub fn sample(
             }
         }
     }
-    let work = count(counter, consumer.operation, &input, &mut emulator);
+    let work = count(counter, consumer.operation, size, &input, &mut emulator);
     let Ok(items) = u64::try_from(held.read_by(consumer.reads, shape.layout)) else {
         panic!("the items held do not fit a count");
     };
