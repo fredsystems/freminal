@@ -14,6 +14,7 @@ use freminal_common::themes::SharedTheme;
 use freminal_terminal_emulator::io::InputEvent;
 use freminal_windowing::{PointerButtonAction, RepaintProxy, WindowId};
 
+use super::chrome_paint::size_readout::size_readout;
 use super::effective_theme::EffectiveTheme;
 use super::ligature_shaping::LigatureShaping;
 use super::pane_ligatures::LigatureToggle;
@@ -120,8 +121,8 @@ pub(super) fn resize_overlay_alpha(
 ///
 /// **Returns `true` for `elapsed >= linger`, NOT `false`.** This is the
 /// non-obvious part: the overlay is only ever cleared by a rendered frame
-/// reaching the `clear_resize_overlay` call in `app_impl.rs`'s
-/// resize-overlay block — nothing else clears it. If this
+/// reaching the `clear_resize_overlay` call in
+/// [`show_resize_overlay`] — nothing else clears it. If this
 /// predicate went `false` again past `linger` (before that clearing frame
 /// had actually run), a caller using it to gate "may I suppress waking this
 /// window" would stop scheduling frames while the overlay was still
@@ -172,6 +173,44 @@ pub(super) fn resize_overlay_repaint_delay(
     } else {
         std::time::Duration::from_millis(16)
     }
+}
+
+/// Draw the resize overlay in the middle of `area` as it is at `now`, or clear
+/// it once its linger window has passed.
+///
+/// It is a passive "cols × rows" readout drawn on the plain painter: no input,
+/// so no `ui_overlay_open` registration is needed.
+///
+/// Returns how soon it needs another frame, so that it keeps animating and
+/// times out without further input; `None` when no overlay is left. The caller
+/// must fold that into the frame's shortest repaint delay rather than call
+/// `ctx.request_repaint_after()`: a direct call would be invisible to
+/// `effective_repaint_delay`'s suppressed-pointer substitution and would be
+/// silently downgraded to the fallback interval while the mouse is moving over
+/// terminal content.
+///
+/// The delay is only what is needed (see [`resize_overlay_repaint_delay`]): an
+/// unconditional 16ms would keep the window at 60fps regardless of what the
+/// pointer-motion suppression allowed.
+pub(super) fn show_resize_overlay(
+    ui: &egui::Ui,
+    published: &mut PublishedFrameState,
+    area: egui::Rect,
+    now: std::time::Instant,
+) -> Option<std::time::Duration> {
+    let overlay = published.resize_overlay()?;
+    let elapsed = now.saturating_duration_since(overlay.last_update);
+    if elapsed >= RESIZE_OVERLAY_LINGER {
+        published.clear_resize_overlay();
+        return None;
+    }
+    let alpha = resize_overlay_alpha(elapsed, RESIZE_OVERLAY_LINGER, RESIZE_OVERLAY_FADE);
+    size_readout(ui, area, overlay.size, alpha);
+    Some(resize_overlay_repaint_delay(
+        elapsed,
+        RESIZE_OVERLAY_LINGER,
+        RESIZE_OVERLAY_FADE,
+    ))
 }
 
 /// Whether an observed char-grid size change is a GENUINE OS-window resize,
@@ -1812,10 +1851,70 @@ mod frame_profiling_tests {
 #[cfg(test)]
 mod resize_overlay_tests {
     use super::{
-        RESIZE_OVERLAY_FADE, RESIZE_OVERLAY_LINGER, resize_is_genuine, resize_overlay_alpha,
-        resize_overlay_is_animating, resize_overlay_repaint_delay,
+        PublishedFrameState, RESIZE_OVERLAY_FADE, RESIZE_OVERLAY_LINGER, ResizeOverlayState,
+        resize_is_genuine, resize_overlay_alpha, resize_overlay_is_animating,
+        resize_overlay_repaint_delay, show_resize_overlay,
     };
     use std::time::Duration;
+
+    /// What a window shows `elapsed` after it was resized to 120 by 40: the
+    /// text, the strongest alpha of anything drawn, the wake it asks for, and
+    /// whether the overlay is still held.
+    fn shown_after(elapsed: Duration) -> (Option<String>, u8, Option<Duration>, bool) {
+        let start = std::time::Instant::now();
+        let mut published = PublishedFrameState::new();
+        published.start_resize_overlay(ResizeOverlayState {
+            size: (120, 40),
+            last_update: start,
+        });
+        let ctx = egui::Context::default();
+        let mut wake = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+            wake = show_resize_overlay(ui, &mut published, area, start + elapsed);
+        });
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        let text = shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        });
+        let strongest = ctx
+            .tessellate(shapes, 1.0)
+            .into_iter()
+            .filter_map(|primitive| match primitive.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => {
+                    mesh.vertices.iter().map(|vertex| vertex.color.a()).max()
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        (text, strongest, wake, published.resize_overlay().is_some())
+    }
+
+    /// The window's own use of the readout, over the overlay's whole life: it
+    /// shows the size, fades it, asks for the frames that takes, and clears it.
+    #[test]
+    fn a_resized_window_shows_its_size_then_fades_and_clears_it() {
+        let text = || Some("120 × 40".to_owned());
+        let fade_start = RESIZE_OVERLAY_LINGER.saturating_sub(RESIZE_OVERLAY_FADE);
+        let animating = Some(Duration::from_millis(16));
+
+        assert_eq!(
+            shown_after(Duration::ZERO),
+            (text(), 255, Some(fade_start), true)
+        );
+
+        let (shown, strongest, wake, held) = shown_after(fade_start + RESIZE_OVERLAY_FADE / 2);
+        assert_eq!((shown, wake, held), (text(), animating, true));
+        assert!(
+            (100..=155).contains(&strongest),
+            "half way through the fade: {strongest}"
+        );
+
+        assert_eq!(shown_after(RESIZE_OVERLAY_LINGER), (None, 0, None, false));
+    }
 
     #[test]
     fn alpha_is_full_at_zero_elapsed() {

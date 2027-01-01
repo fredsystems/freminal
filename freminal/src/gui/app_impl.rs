@@ -25,7 +25,6 @@ use super::chrome_paint::pane_border::{
     KeyboardAudience, PaneBorderInk, below_title_bar, broadcast_label,
 };
 use super::chrome_paint::pane_title_bar::{PaneStanding, title_bar};
-use super::chrome_paint::size_readout::size_readout;
 use super::effective_theme::EffectiveTheme;
 use super::follow_up_frame::FollowUpFrame;
 use super::frame_damage;
@@ -4639,57 +4638,13 @@ impl FreminalGui {
                 }
             }
 
-            // Resize overlay HUD: a passive, window-centered
-            // "cols × rows" readout, drawn on the plain painter like the
-            // broadcast label above — no input, no `ui_overlay_open`
-            // registration needed.
-            let resize_overlay_state = win.published.resize_overlay();
-            if let Some(overlay) = resize_overlay_state {
-                let elapsed = now.saturating_duration_since(overlay.last_update);
-                if elapsed >= super::window::RESIZE_OVERLAY_LINGER {
-                    win.published.clear_resize_overlay();
-                } else {
-                    let alpha = super::window::resize_overlay_alpha(
-                        elapsed,
-                        super::window::RESIZE_OVERLAY_LINGER,
-                        super::window::RESIZE_OVERLAY_FADE,
-                    );
-                    size_readout(ui, available_rect, overlay.size, alpha);
-                    // Keep animating/timing-out even without further input.
-                    // Fold into `shortest_repaint_delay`
-                    // (same closure, in scope here) instead of calling
-                    // `ctx.request_repaint_after()` directly — a direct call
-                    // would be invisible to `effective_repaint_delay`'s
-                    // suppressed-pointer substitution and would be silently
-                    // downgraded to the fallback interval while the mouse is
-                    // moving over terminal content. Only the delivery
-                    // mechanism changes; the overlay's own timing/alpha is
-                    // untouched.
-                    //
-                    // Request only the delay actually
-                    // needed rather than an unconditional 16ms every frame
-                    // the HUD is alive — a wake timed to land exactly at
-                    // fade-start while still opaque, then 16ms once
-                    // genuinely animating. This MUST stay consistent with
-                    // `resize_overlay_is_animating` (the suppression
-                    // predicate `pointer_motion_needs_repaint` uses): if the
-                    // two disagree, the HUD either janks (suppression
-                    // engages while this still requested a fast wake) or
-                    // never sleeps (this keeps requesting 16ms while
-                    // suppression was already judged safe). Without this
-                    // step, the suppression would be worthless: the
-                    // unconditional 16ms request folded into
-                    // `shortest_repaint_delay` every frame would still
-                    // schedule the window at 60fps regardless of what the
-                    // suppression predicate allowed.
-                    let hud_delay = super::window::resize_overlay_repaint_delay(
-                        elapsed,
-                        super::window::RESIZE_OVERLAY_LINGER,
-                        super::window::RESIZE_OVERLAY_FADE,
-                    );
-                    shortest_repaint_delay =
-                        Some(shortest_repaint_delay.map_or(hud_delay, |prev| prev.min(hud_delay)));
-                }
+            // Resize overlay HUD. Its wake is folded into
+            // `shortest_repaint_delay` like every other one.
+            if let Some(hud_delay) =
+                super::window::show_resize_overlay(ui, &mut win.published, available_rect, now)
+            {
+                shortest_repaint_delay =
+                    Some(shortest_repaint_delay.map_or(hud_delay, |prev| prev.min(hud_delay)));
             }
 
             // ── Terminal band: capture the end of the shape range ──

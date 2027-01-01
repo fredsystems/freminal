@@ -3082,6 +3082,25 @@ ignored, never shortened. **Verification:** a test at the limit and one byte ove
 
 ---
 
+### B.152 — A Steady or Hidden Cursor Is Still Presented as if It Blinked
+
+**Severity: Low** | **Reference: Task 262, `262.C8`, 2027-01-01. Measured**
+
+In the focused pane, `effective_cursor_blink_phase` lets the blink phase run whatever the cursor's style, and also when
+the cursor is hidden. Each flip, twice a second, counts as a change of the cursor, so its cell is reported as damage.
+
+**It does not wake an idle window.** The scheduler decides separately and correctly (`cursor_blink_wants_repaint`). In 10
+simulated seconds of an idle window, a blinking cursor drew 20 frames; a steady one, and a hidden one of either style,
+drew 1. The cost falls only on frames drawn for another reason: of 100 such frames in 10 seconds, about 20 presented one
+cell where they would have presented nothing.
+
+**Approach, not ruled:** hold the phase for a cursor that does not blink or is not shown, by the same test the scheduler
+uses, so that the two cannot disagree. **Verification:** a focused pane with a steady cursor, and one with a hidden one,
+present nothing across a blink boundary; a blinking one still does. **Trigger:** the next change to cursor damage.
+**Scope:** Small.
+
+---
+
 ## Category C — Remaining Master Plan Tasks
 
 These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are

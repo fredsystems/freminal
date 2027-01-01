@@ -5779,6 +5779,9 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **`R262.9` (orchestrator, 2027-01-01) — `262.C5` is fixed here**, with leave to change `app_impl.rs` for
   that alone: damage when the prompt appears, goes or moves, classified first and not presented in full
   without a reason. `262.C6` is not fixed here; it goes to `FUTURE_PLANS.md` C.4.
+- **`R262.10` (orchestrator, 2027-01-01) — the readout's block leaves `app_impl.rs` so that it can be
+  tested** (`262.C9`). This replaces `R262.9`'s limit for that purpose alone. It is a move with no change of
+  behaviour, and the test must fail both with the readout's call deleted and with its opacity fixed.
 
 ### Task 262 breakdown (2026-12-31)
 
@@ -5924,8 +5927,8 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 - **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
-  `262.C3`, `262.C5` and `262.C7` (done). **Still open: `262.C4`**, planned before 262.2 and not done
-  then, `262.C8`, which needs a home, and `262.C9`. B.101 stays open for its `pty.rs` part.
+  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). **Still open: `262.C4`**, planned before 262.2 and not
+  done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -6041,11 +6044,12 @@ check of 262.2, in the `chrome_gallery` example. It is as old as the gallery; no
 `effective_cursor_blink_phase` holds the phase still for an unfocused cursor only, so a steady or hidden
 cursor in the focused pane reports its cell as changed twice a second.
 
-- **Impact:** one cell presented for nothing, on a frame that was being drawn anyway. Whether it also wakes
-  an idle window was not checked. Older than this task.
-- **Fix:** hold the phase for a cursor that does not blink or is not shown, whatever the focus.
-- **Verified by:** an idle focused pane with a steady cursor presents nothing across a blink boundary.
-- **Scheduled:** a home is chosen at 262.8. It is not part of the restyle.
+- **Impact, measured: it does not wake an idle window.** The scheduler asks whether the cursor really blinks
+  (`cursor_blink_wants_repaint`); only the damage side does not. In 10 simulated seconds of an idle window
+  that sleeps until something asks for a frame, a blinking cursor drew 20 frames and a steady or hidden one
+  drew 1, the first. In a window drawing 100 frames in that time anyway, about 20 of them presented the
+  cursor's cell where they would have presented nothing. Older than this task.
+- **Scheduled:** `FUTURE_PLANS.md` B.152, low severity.
 
 **`262.C9` — no test covers the window's own use of the readout.** Found by the branch review. With the call
 in `app_impl.rs` removed, or its opacity fixed at 1, every test still passes: the fade tests call the
@@ -6054,7 +6058,14 @@ painter. The gap is older than 262.2.
 - **Impact:** a wiring mistake there would go unnoticed. Hand checks 3 and 4 cover it for now.
 - **Fix:** move the block that turns the readout's state and age into drawing, clearing and a wake into a
   function that takes the `Ui`, and test it opaque, fading and expired. No change of behaviour.
-- **Scheduled:** this task, before 262.8. It needs leave to change `app_impl.rs`, which `R262.9` does not give.
+- **Done:** the block is `show_resize_overlay` in `window.rs`, beside the overlay's timing functions. It
+  returns the wake it needs, and `app_impl.rs` folds that in as before.
+- **Verified by:** a test over the overlay's whole life: opaque, half faded, cleared, and the wake at each.
+  With the readout's call deleted it fails (`left: (None, 0, ..)`); with the opacity fixed at 1 it fails
+  (`half way through the fade: 255`).
+- **What it does not cover:** nothing runs the real `update()`, which needs a GL context. Deleting the one
+  call left there passes every test, but fails clippy, which then finds the function unused.
+- **Status: fixed in this task (`R262.10`).**
 
 **Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
 terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
