@@ -27,7 +27,7 @@ use crate::{
 };
 
 use crate::buffer::{
-    Buffer,
+    Buffer, HistoryWidth,
     compression::release_block_rows,
     images::{IndexDirection, TouchedCells},
 };
@@ -631,6 +631,7 @@ impl Buffer {
             // The rows entering the window are written to, so none may stay
             // compressed.
             self.ensure_decompressed(window_start - restored..window_start);
+            self.fit_rows_entering_screen(window_start - restored..window_start);
             self.splice_below_region(restored, None);
         }
         if wanted > restored {
@@ -1221,6 +1222,8 @@ impl Buffer {
             // The rows go for good; a view noted before is not an eviction
             // victim to pin at the oldest row.
             self.history_epoch.advance();
+            // Only screen rows are left, and they have the screen's width.
+            self.history_width = HistoryWidth::Current;
         }
         self.drop_real_placements();
         self.free_images_without_placements();

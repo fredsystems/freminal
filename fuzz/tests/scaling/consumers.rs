@@ -23,6 +23,53 @@ const RESIZED_COLUMNS: usize = 120;
 /// may continue the last scrollback row.
 const WRITE_AT_TOP: &[u8] = b"\x1b[HA";
 
+/// A program's column switches, on the primary screen and around a visit to the
+/// alternate one, so that the primary screen returns wider and narrower. A line
+/// longer than 80 columns is on that screen each time it returns narrower, so
+/// that the return wraps it and renumbers rows.
+const COLUMN_SWITCHES: &[u8] = b"\x1b[?3h\x1b[?3l\x1b[?3h\
+pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\
+pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\
+\x1b[?1049h\x1b[?3l\x1b[?1049l\x1b[?1049h\x1b[?3h\x1b[?1049l\x1b[?1049h\x1b[?3l\x1b[?1049l";
+
+/// How many times [`Operation::SwitchColumns`] sends [`COLUMN_SWITCHES`],
+/// whatever is held.
+const COLUMN_SWITCH_ROUNDS: usize = 16;
+
+/// What follows each of [`COLUMN_SWITCH_ROUNDS`] column switches each way.
+#[derive(Clone, Copy, Debug)]
+pub enum Then {
+    /// Bytes the program sends.
+    Send(&'static [u8]),
+    Snapshot,
+    Search,
+    Copy,
+}
+
+impl Then {
+    fn run(self, emulator: &mut TerminalEmulator) {
+        match self {
+            Self::Send(bytes) => emulator.handle_incoming_data(bytes),
+            Self::Snapshot => {
+                black_box(emulator.build_snapshot());
+            }
+            Self::Search => {
+                black_box(emulator.internal.handler.buffer().search_text_corpus());
+            }
+            Self::Copy => {
+                let rows = emulator.internal.handler.buffer().rows().len();
+                black_box(emulator.extract_selection_text(
+                    row_number(0),
+                    0,
+                    row_number(rows.saturating_sub(1)),
+                    COLUMNS - 1,
+                    SelectionShape::Linear,
+                ));
+            }
+        }
+    }
+}
+
 /// The `N` there is one write for.
 const SIZE_PER_WRITE: usize = 8;
 
@@ -33,6 +80,8 @@ pub enum Reads {
     Input,
     /// The bytes [`Operation::WriteAtTop`] sends, whatever is held.
     Writes,
+    /// The bytes [`Operation::SwitchColumns`] sends, whatever is held.
+    Switches,
     /// Everything held.
     All,
     /// The window's rows, and nothing of a line that runs past them.
@@ -65,6 +114,12 @@ pub enum Operation {
     /// Writes to the first column of the screen, one for every
     /// [`SIZE_PER_WRITE`] of `N`, each a chunk of its own.
     WriteAtTop,
+    /// A fixed number of column switches.
+    SwitchColumns,
+    /// A fixed number of column switches, each followed by something.
+    SwitchThen(Then),
+    /// The wrap of a history a column switch left at another width.
+    WrapHistory,
     Snapshot,
     SnapshotAtTop,
     Extract(SelectionShape, Extent),
@@ -133,6 +188,77 @@ pub const CONSUMERS: &[Consumer] = &[
         operation: Operation::WriteAtTop,
         reads: Reads::Writes,
         limit: limit(1_000_000, 400),
+    },
+    // A column switch costs what the screen costs, not what the history does.
+    Consumer {
+        name: "column switches over scrollback",
+        prepared: Prepared::Fed,
+        operation: Operation::SwitchColumns,
+        reads: Reads::Switches,
+        limit: limit(2_000_000, 1_000),
+    },
+    Consumer {
+        name: "column switches over packed scrollback",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchColumns,
+        reads: Reads::Switches,
+        limit: limit(2_000_000, 1_000),
+    },
+    Consumer {
+        name: "column switches with unscrolling",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Send(b"\x1b[+T")),
+        reads: Reads::Switches,
+        limit: limit(4_000_000, 2_000),
+    },
+    Consumer {
+        name: "column switches with printing at the top",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Send(b"\x1b[Hz")),
+        reads: Reads::Switches,
+        limit: limit(2_000_000, 1_000),
+    },
+    Consumer {
+        name: "column switches with XTSAVE and XTRESTORE",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Send(b"\x1b[?3s\x1b[?3l\x1b[?3r")),
+        reads: Reads::Switches,
+        limit: limit(3_000_000, 1_500),
+    },
+    Consumer {
+        name: "column switches with snapshots",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Snapshot),
+        reads: Reads::Switches,
+        limit: limit(8_000_000, 4_000),
+    },
+    Consumer {
+        name: "column switches with searches",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Search),
+        reads: Reads::All,
+        limit: limit(2_000_000, 4_000),
+    },
+    Consumer {
+        name: "column switches with copies",
+        prepared: Prepared::Packed,
+        operation: Operation::SwitchThen(Then::Copy),
+        reads: Reads::All,
+        limit: limit(2_000_000, 4_000),
+    },
+    Consumer {
+        name: "the wrap after a column switch",
+        prepared: Prepared::Fed,
+        operation: Operation::WrapHistory,
+        reads: Reads::All,
+        limit: limit(100_000, 60),
+    },
+    Consumer {
+        name: "the wrap of packed scrollback",
+        prepared: Prepared::Packed,
+        operation: Operation::WrapHistory,
+        reads: Reads::All,
+        limit: limit(500_000, 200),
     },
     Consumer {
         name: "build_snapshot",
@@ -262,6 +388,7 @@ pub const CONSUMERS: &[Consumer] = &[
 struct Held {
     input: usize,
     writes: usize,
+    switches: usize,
     all: usize,
     window: usize,
 }
@@ -284,6 +411,7 @@ fn held(shape: &Shape, size: usize, input: usize, buffer: &Buffer) -> Held {
     Held {
         input,
         writes: (size / SIZE_PER_WRITE) * WRITE_AT_TOP.len(),
+        switches: COLUMN_SWITCH_ROUNDS * COLUMN_SWITCHES.len(),
         all: content(buffer, 0) + extra,
         window: content(buffer, rows.saturating_sub(ROWS)) + extra,
     }
@@ -294,6 +422,7 @@ impl Held {
         match (reads, layout) {
             (Reads::Input, _) => self.input,
             (Reads::Writes, _) => self.writes,
+            (Reads::Switches, _) => self.switches,
             (Reads::All, _) | (Reads::Line, Layout::OneLine) => self.all,
             (Reads::Window, _) | (Reads::Line, Layout::ManyLines) => self.window,
         }
@@ -349,6 +478,28 @@ fn count(
         Operation::WriteAtTop => {
             let writes = WRITE_AT_TOP.repeat(size / SIZE_PER_WRITE);
             counter.measure(|| emulator.handle_incoming_data(&writes))
+        }
+        Operation::SwitchColumns => {
+            emulator.handle_incoming_data(b"\x1b[?40h");
+            let switches = COLUMN_SWITCHES.repeat(COLUMN_SWITCH_ROUNDS);
+            counter.measure(|| emulator.handle_incoming_data(&switches))
+        }
+        Operation::WrapHistory => {
+            emulator.handle_incoming_data(b"\x1b[?40h\x1b[?3h");
+            counter.measure(|| {
+                black_box(emulator.wrap_pending_history());
+            })
+        }
+        Operation::SwitchThen(then) => {
+            emulator.handle_incoming_data(b"\x1b[?40h");
+            counter.measure(|| {
+                for _ in 0..COLUMN_SWITCH_ROUNDS {
+                    for switch in [b"\x1b[?3h", b"\x1b[?3l"] {
+                        emulator.handle_incoming_data(switch);
+                        then.run(emulator);
+                    }
+                }
+            })
         }
         Operation::Snapshot => counter.measure(|| {
             black_box(emulator.build_snapshot());

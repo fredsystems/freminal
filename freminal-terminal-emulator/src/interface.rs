@@ -165,7 +165,7 @@ use crate::terminal_handler::{
     ConsentReceipt, InputHold, PacedProgress, PromptRestore, PtyResizeSend, PumpTrigger,
 };
 use crossbeam_channel::{Receiver, unbounded};
-use freminal_buffer::buffer::{CommandBlocksGeneration, HistoryEpoch, MappedCell};
+use freminal_buffer::buffer::{CommandBlocksGeneration, HistoryEpoch, HistoryWrap, MappedCell};
 use freminal_buffer::image_store::InlineImage;
 use freminal_buffer::placement_store::{PlaceholderRun, PlacementsGeneration, ResolvedPlacement};
 use freminal_buffer::row::RowJoin;
@@ -1100,6 +1100,24 @@ impl TerminalEmulator {
         }
 
         Ok(())
+    }
+
+    /// Wrap the history a program's column switch left at another width.
+    ///
+    /// The caller decides when: only once the terminal is quiet, because this
+    /// costs what the history costs, and a program can switch columns as often
+    /// as it likes. A scrolled-back view stays on the row at its top, as on a
+    /// resize.
+    pub fn wrap_pending_history(&mut self) -> HistoryWrap {
+        let view_top = self.note_scrolled_view_top();
+        let wrapped = self.internal.handler.wrap_pending_history();
+        if wrapped == HistoryWrap::Wrapped {
+            self.internal.handler.advance_output_generation();
+            if let Some(top) = view_top {
+                self.requested_scroll_offset = self.scroll_offset_below(top);
+            }
+        }
+        wrapped
     }
 
     /// Handle a resize event delivered via the `InputEvent` channel.
@@ -2667,8 +2685,16 @@ mod tests {
         emu.set_requested_scroll_offset(offset);
         let label: String = top_of_view(&mut emu).chars().take(4).collect();
 
-        // Allow DECCOLM, then switch to 132 columns: the wrapped lines rejoin.
+        // Allow DECCOLM, then switch to 132 columns: the history keeps its
+        // width until it is wrapped.
         emu.handle_incoming_data(b"\x1b[?40h\x1b[?3h");
+        assert!(emu.requested_scroll_offset > 0, "view stays scrolled back");
+        let switched = top_of_view(&mut emu);
+        assert!(switched.starts_with(&label), "got {switched:?}");
+        assert_eq!(switched.len(), 20, "the line is still split");
+
+        // The wrap rejoins the lines and the view follows the text.
+        assert_eq!(emu.wrap_pending_history(), HistoryWrap::Wrapped);
 
         assert!(emu.requested_scroll_offset > 0, "view stays scrolled back");
         let after = top_of_view(&mut emu);
@@ -2676,7 +2702,7 @@ mod tests {
             after.starts_with(&label),
             "view follows the text: wanted {label:?}, got {after:?}"
         );
-        assert!(after.ends_with("aaaa"), "the line has rejoined: {after:?}");
+        assert!(after.len() > 20, "the line has rejoined: {after:?}");
     }
 
     /// Every row of the view `emu`'s next snapshot shows, trailing blanks

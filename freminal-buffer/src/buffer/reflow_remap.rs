@@ -64,9 +64,20 @@ pub(in crate::buffer) struct OldRowMeta {
     pub cells: usize,
 }
 
+/// What a reflow did to the rows numbered before its first one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowsAbove {
+    /// There are none: a row numbered there was evicted.
+    Evicted,
+    /// They were not part of the reflow and keep their numbers and cells.
+    Unmoved,
+}
+
 /// One reflow's row translation. See the module docs.
 #[derive(Debug, Clone)]
 struct ReflowStage {
+    /// What the rows numbered before `old_base` became.
+    above: RowsAbove,
     /// Number of the first pre-reflow row.
     old_base: RowNumber,
     /// Number of the first post-reflow row.
@@ -88,6 +99,13 @@ impl ReflowStage {
         // `rows_after` is `None` across namespaces.
         row.rows_after(self.old_base)
             .filter(|&index| index < self.old_rows.len())
+    }
+
+    /// Whether `row`, of this stage's namespace, is one it left where it was.
+    fn leaves(&self, row: RowNumber) -> bool {
+        self.above == RowsAbove::Unmoved
+            && row.is_alternate() == self.old_base.is_alternate()
+            && row < self.old_base
     }
 
     /// Translate a flat offset within logical line `line` to the post-reflow
@@ -132,6 +150,9 @@ impl ReflowStage {
     /// The post-reflow `(row, column)` of the cell at column `x` of the old
     /// row numbered `row`.
     fn map_cell(&self, row: RowNumber, x: usize) -> Option<(RowNumber, usize)> {
+        if self.leaves(row) {
+            return Some((row, x));
+        }
         let meta = self.old_rows.get(self.old_index(row)?)?;
         let (new_idx, new_x) = self.offset_to_new_cell(meta.line, meta.flat_start + x)?;
         Some((self.new_base.saturating_add(new_idx), new_x))
@@ -142,6 +163,9 @@ impl ReflowStage {
     ///
     /// `row` must be in the namespace this stage renumbers.
     fn follow_cell(&self, row: RowNumber, x: usize) -> MappedCell {
+        if self.leaves(row) {
+            return MappedCell::At(row, x);
+        }
         // `None` here means the row was evicted before the reflow.
         let Some(index) = row.rows_after(self.old_base) else {
             return MappedCell::Gone;
@@ -159,12 +183,18 @@ impl ReflowStage {
     }
 
     fn map_start(&self, row: RowNumber) -> Option<RowNumber> {
+        if self.leaves(row) {
+            return Some(row);
+        }
         let meta = self.old_rows.get(self.old_index(row)?)?;
         let new_idx = self.offset_to_new_row(meta.line, meta.flat_start)?;
         Some(self.new_base.saturating_add(new_idx))
     }
 
     fn map_end(&self, row: RowNumber) -> Option<RowNumber> {
+        if self.leaves(row) {
+            return Some(row);
+        }
         let meta = self.old_rows.get(self.old_index(row)?)?;
         let last_cell = meta.flat_start + meta.cells.saturating_sub(1);
         let new_idx = self.offset_to_new_row(meta.line, last_cell)?;
@@ -416,6 +446,14 @@ impl RemapStage {
     /// anything, so it covers its namespace from the first number on.
     const fn old_base(&self) -> RowNumber {
         match self {
+            // Rows left above the first one re-wrapped are covered too.
+            Self::Reflow(stage) if matches!(stage.above, RowsAbove::Unmoved) => {
+                if stage.old_base.is_alternate() {
+                    RowNumber::ALTERNATE_BASE
+                } else {
+                    RowNumber::ZERO
+                }
+            }
             Self::Reflow(stage) => stage.old_base,
             Self::Cut(stage) => stage.base,
             Self::Splice(stage) => {
@@ -492,6 +530,7 @@ impl ReflowRemap {
     ) -> Self {
         Self {
             stages: vec![RemapStage::Reflow(ReflowStage {
+                above: RowsAbove::Evicted,
                 old_base,
                 new_base,
                 old_rows,
@@ -499,6 +538,22 @@ impl ReflowRemap {
                 new_row_cells,
             })],
         }
+    }
+
+    /// A reflow of only the rows from number `first` on: the rows before it
+    /// keep their numbers and cells, and the re-wrapped rows are numbered from
+    /// `first`.
+    pub(in crate::buffer) fn suffix(
+        first: RowNumber,
+        old_rows: Vec<OldRowMeta>,
+        line_new_starts: Vec<usize>,
+        new_row_cells: Vec<usize>,
+    ) -> Self {
+        let mut remap = Self::single(first, first, old_rows, line_new_starts, new_row_cells);
+        if let Some(RemapStage::Reflow(stage)) = remap.stages.first_mut() {
+            stage.above = RowsAbove::Unmoved;
+        }
+        remap
     }
 
     /// A remap of blank rows dropped from the bottom of the store that starts

@@ -429,20 +429,14 @@ impl Buffer {
         })
     }
 
-    /// The column a text write wraps at on the row at retained index `idx`:
-    /// the row's own width, halved on a double-width or double-height row.
+    /// The column a text write wraps at on the row at retained index `idx`
+    /// ([`Row::wrap_end`]).
     ///
     /// The same width the text extraction pads a wrapping row to
     /// (`wrapped_row_padding`), so a word stops where a copy would insert
     /// blanks.
     fn wrap_width(&self, idx: usize) -> usize {
-        self.rows.get(idx).map_or(0, |row| {
-            if row.line_width.is_double_width() {
-                (row.width() / 2).max(1)
-            } else {
-                row.width()
-            }
-        })
+        self.rows.get(idx).map_or(0, Row::wrap_end)
     }
 
     /// Whether the row at retained index `idx` exists and continues the row

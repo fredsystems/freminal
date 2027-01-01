@@ -6,8 +6,8 @@ syntax = "CSI ? 3 h"
 status = "done"
 summary = "Switches the screen between 80 and 132 columns."
 description = """
-Only takes effect while `?40` (allow column-mode switching) is also set; otherwise the request
-is ignored, as xterm does.
+freminal allows switching by default. While a program has reset `?40` (allow column-mode
+switching), the request is ignored.
 
 A switch clears the screen and homes the cursor. It also puts the top, bottom, left and right
 margins back to the screen edges, turns left and right margin mode (`?69`) off, and makes every
@@ -18,6 +18,12 @@ Restoring `?3` with `XTRESTORE` is not a switch: it clears the screen and homes 
 only when the saved width differs from the current one does it resize, which resets every margin and
 turns origin mode off. Left and right margin mode is not touched. Line sizes are kept only when the
 width stays the same; a width change rebuilds the rows and loses them.
+
+Neither form wraps the scrollback history again straight away. The history is wrapped to the new
+width once output pauses, or at the next window resize. While output keeps coming without a
+pause, the history stays as it was. Until it is wrapped, a scrolled-back view is cut at
+the edge of the screen; search and copying still include the whole text. Scrolling history back
+onto the screen with `CSI + T` before then cuts the rows to the screen's width.
 """
 internal_notes = """
 Column switching is active only when `AllowColumnModeSwitch` (`?40`) is enabled.
@@ -25,7 +31,10 @@ Column switching is active only when `AllowColumnModeSwitch` (`?40`) is enabled.
 `Buffer::set_column_mode` follows xterm's `set_column_mode` (`charproc.c`): `xterm_ResetDouble`,
 `resetMargins` (top/bottom and left/right) and `CursorSet(0, 0)`. The line sizes and the right
 margin are reset after the resize, so they apply to the new width. A resize that changes the width
-rebuilds the rows, so the line-size reset only matters when the width stays the same.
+blanks the screen at the new width, so the line-size reset only matters when the width stays the
+same. The switch reads and writes no history row (`Buffer::switch_columns`), except that it ends
+the last row's wrap and erases a sized text block reaching onto the screen, so that its cost does
+not grow with the history. `Buffer::wrap_pending_history` wraps the history later.
 
 Differences from xterm's code, both following the VT510 manual: DECLRMM is turned off ("DECCOLM
 resets vertical split screen mode (DECLRMM) to unavailable"; xterm's `set_column_mode` leaves
@@ -35,8 +44,8 @@ changes, as in xterm, where only `ScreenResize` clears `ORIGIN`.
 
 `XTRESTORE` of `?3` is xterm's `restoremodes` (`srm_DECCOLM`), implemented by
 `TerminalHandler::restore_column_mode` and `Buffer::restore_column_mode`, not a replay of the
-DECCOLM arm. It needs `?40`; the width change does the PTY resize, reflow record and multi-cursor
-refit the DECCOLM arm does, and `pre_deccolm_width` is kept as the arm keeps it (a restored 132
+DECCOLM arm. It needs `?40`; the width change does the PTY resize and multi-cursor refit the
+DECCOLM arm does, and `pre_deccolm_width` is kept as the arm keeps it (a restored 132
 records the current width if none is recorded, a restored 80 takes it).
 """
 

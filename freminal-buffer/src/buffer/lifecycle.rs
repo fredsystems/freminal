@@ -6,6 +6,7 @@
 //! Buffer construction, reset, prompt-row tracking, and internal invariant
 //! checking for [`Buffer`].
 
+use super::command_block_log::BlockRemap;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -32,7 +33,9 @@ use crate::{
 use super::command_block_log::CommandBlockLog;
 #[cfg(debug_assertions)]
 use crate::buffer::ParkedScreen;
-use crate::buffer::{Buffer, CommandBlocksGeneration, HistoryEpoch, RowStore, WrapState};
+use crate::buffer::{
+    Buffer, CommandBlocksGeneration, HistoryEpoch, HistoryWidth, RowStore, WrapState,
+};
 #[cfg(debug_assertions)]
 use conv2::ValueFrom;
 
@@ -76,6 +79,7 @@ impl Buffer {
             parked_alternate: None,
             next_alt_base: RowNumber::ALTERNATE_BASE,
             history_epoch: HistoryEpoch::default(),
+            history_width: HistoryWidth::Current,
             pending_reflow_remap: None,
             saved_cursor: None,
             lnm_enabled: Lnm::LineFeed,
@@ -159,6 +163,7 @@ impl Buffer {
         self.rows = RowStore::from_rows_at(primary_next, [Row::new(self.width)]);
         // Every row of the old history is gone, not evicted.
         self.history_epoch.advance();
+        self.history_width = HistoryWidth::Current;
         // The row cache above was just replaced wholesale
         // with fresh, unrelated content — a stale `merge_cache` (even one
         // whose `fp` coincidentally still matches, e.g. an unchanged
@@ -282,20 +287,29 @@ impl Buffer {
     pub(in crate::buffer) fn prune_marks_from(&mut self, next: RowNumber) {
         let gone = |row: RowNumber| row.is_alternate() == next.is_alternate() && row >= next;
 
-        self.prompt_rows.retain(|&row| !gone(row));
+        // Marks are ascending and only the ones that can name a popped row are
+        // visited: a screen returning from being parked pops padding, whose
+        // cost must not grow with the history.
+        let first = self.prompt_rows.partition_point(|&row| row < next);
+        let past = first
+            + self.prompt_rows[first..]
+                .iter()
+                .take_while(|&&row| gone(row))
+                .count();
+        self.prompt_rows.drain(first..past);
 
         // There is always a row below `next` (padding is only popped down to
         // the cursor row), but `base` is a safe floor regardless.
         let last_surviving = next.offset(-1).max(self.rows.base());
-        self.command_blocks.retain_mut(|block| {
+        self.command_blocks.remap_rows_from(next, |block| {
             if gone(block.prompt_start_row) {
-                return false;
+                return BlockRemap::Drop;
             }
             let clamp = |row: RowNumber| if gone(row) { last_surviving } else { row };
             block.command_start_row = block.command_start_row.map(clamp);
             block.output_start_row = block.output_start_row.map(clamp);
             block.end_row = block.end_row.map(clamp);
-            true
+            BlockRemap::Keep
         });
     }
 
@@ -448,7 +462,10 @@ impl Buffer {
         let end = self.rows.number_of(visible_end);
         let in_erased = |row: RowNumber| row >= start && row < end;
 
-        self.prompt_rows.retain(|r| !in_erased(*r));
+        // The marks are sorted, so only those in the erased range are visited.
+        let first = self.prompt_rows.partition_point(|&row| row < start);
+        let past = self.prompt_rows.partition_point(|&row| row < end);
+        self.prompt_rows.drain(first..past);
 
         // The last row above the erased range; the oldest row itself when the
         // range starts there (there is nothing above it to clamp to).
@@ -457,10 +474,12 @@ impl Buffer {
         } else {
             start
         };
-        self.command_blocks.retain_mut(|b| {
+        // Blocks naming no row from `start` on are not visited: this runs for
+        // every erase of the screen.
+        self.command_blocks.remap_rows_from(start, |b| {
             if in_erased(b.prompt_start_row) {
                 // Block was started on a row that just got blanked.
-                return false;
+                return BlockRemap::Drop;
             }
             // Block survives (prompt is in scrollback).  Clamp later fields
             // that pointed into the erased range so the block's row span
@@ -470,7 +489,7 @@ impl Buffer {
             b.command_start_row = b.command_start_row.map(clamp);
             b.output_start_row = b.output_start_row.map(clamp);
             b.end_row = b.end_row.map(clamp);
-            true
+            BlockRemap::Keep
         });
     }
 
@@ -838,12 +857,16 @@ impl Buffer {
             );
 
             // A parked screen is resized with the active one, so its rows are
-            // always the active width, and each screen numbers its rows in
+            // the active width (a parked primary's need not be after a column
+            // switch), and each screen numbers its rows in
             // its own namespace (a parked row in the other one could alias a
             // row of the active screen). Row numbers saturate inside the
             // namespace of the store's base, so the two ends stand for all.
             for index in [0, parked.rows.len().saturating_sub(1)] {
-                if let Some(row) = parked.rows.get(index) {
+                if let Some(row) = parked.rows.get(index)
+                    && (screen == BufferType::Alternate
+                        || self.history_width == HistoryWidth::Current)
+                {
                     debug_assert_eq!(
                         row.max_width(),
                         self.width,
@@ -868,13 +891,17 @@ impl Buffer {
                 );
             }
             // As for the active cursor: inside the width, or on column 0 of a
-            // zero-width buffer.
-            debug_assert!(
-                parked.reflow_anchor.pos.x < self.width.max(1),
-                "parked {name} reflow_anchor.x {} >= width {}",
-                parked.reflow_anchor.pos.x,
-                self.width
-            );
+            // zero-width buffer. A parked primary screen whose rows a column
+            // switch left at their widths keeps the column it had, which the
+            // wrap of its screen needs.
+            if screen == BufferType::Alternate || self.history_width == HistoryWidth::Current {
+                debug_assert!(
+                    parked.reflow_anchor.pos.x < self.width.max(1),
+                    "parked {name} reflow_anchor.x {} >= width {}",
+                    parked.reflow_anchor.pos.x,
+                    self.width
+                );
+            }
 
             Self::debug_assert_block_tally(&format!("parked {name}"), &parked.rows, &parked.blocks);
         }
@@ -1012,6 +1039,19 @@ impl Buffer {
     pub(in crate::buffer) fn debug_assert_full_scan(&self) {
         self.debug_assert_block_walk();
         self.debug_assert_parked_rows_walk();
+        // Whatever the history holds, the screen has the buffer's width.
+        for (index, row) in self
+            .rows
+            .iter()
+            .enumerate()
+            .skip(self.visible_window_start(0))
+        {
+            debug_assert_eq!(
+                row.max_width(),
+                self.width,
+                "screen row {index} width != buffer width"
+            );
+        }
     }
 
     /// Every compressed block's `live_rows` equals the number of block-map
@@ -1038,6 +1078,9 @@ impl Buffer {
         for (name, screen, parked) in self.parked_screens() {
             let Some(parked) = parked else { continue };
             for (index, row) in parked.rows.iter().enumerate() {
+                if screen == BufferType::Primary && self.history_width == HistoryWidth::Mixed {
+                    break;
+                }
                 debug_assert_eq!(
                     row.max_width(),
                     self.width,

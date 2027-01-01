@@ -27,6 +27,7 @@ use freminal_buffer::buffer::{Buffer, MappedCell, WrapState};
 
 use super::TerminalHandler;
 use crate::reflow_log::{ReflowGeneration, ReflowSince};
+use freminal_buffer::buffer::HistoryWrap;
 
 /// Which DEC private mode drives an alternate-screen transition.
 ///
@@ -420,6 +421,25 @@ impl TerminalHandler {
         {
             self.send_in_band_resize();
         }
+    }
+
+    /// Whether a column switch has left history still to be wrapped, and the
+    /// primary screen is the one showing.
+    #[must_use]
+    pub fn history_wrap_due(&self) -> bool {
+        self.buffer.history_wrap_due()
+    }
+
+    /// Wrap the history a column switch left at another width (see
+    /// [`freminal_buffer::buffer::Buffer::wrap_pending_history`]), carrying
+    /// everything that holds a row number as a resize does.
+    pub(crate) fn wrap_pending_history(&mut self) -> HistoryWrap {
+        let wrapped = self.buffer.wrap_pending_history();
+        if wrapped == HistoryWrap::Wrapped {
+            self.refit_multi_cursor();
+            self.record_reflow_remap();
+        }
+        wrapped
     }
 
     /// Send an in-band resize notification to the PTY.

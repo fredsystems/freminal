@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+#[cfg(debug_assertions)]
 use conv2::ValueFrom;
 use freminal_common::buffer_states::{
     cell_width::{CellWidth, WidthSource},

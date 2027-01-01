@@ -38,6 +38,7 @@ pub use cursor::WrapState;
 pub(in crate::buffer) use flatten::MergeCache;
 pub use flatten::{ArcFlattenResult, AutoUrlRange, RowCacheEntry, RowUrlScan};
 pub use history_epoch::HistoryEpoch;
+pub use history_width::{HistoryWidth, HistoryWrap};
 pub use images::{ImagePlacementMode, PlaceImageRequest, PlaceImageResult, PlacementCursor};
 pub use multicell::MulticellBlock;
 use multicell::WrapRule;
@@ -84,6 +85,9 @@ mod erase_wrap_tests;
 mod eviction;
 mod flatten;
 mod history_epoch;
+mod history_width;
+#[cfg(test)]
+mod history_width_tests;
 #[cfg(test)]
 mod image_alt_screen_tests;
 #[cfg(test)]
@@ -523,6 +527,10 @@ pub struct Buffer {
     /// scrollback is erased, on a full reset and on every change of active
     /// screen; see [`HistoryEpoch`]. Never reset.
     pub(in crate::buffer) history_epoch: HistoryEpoch,
+
+    /// Whether the primary screen's rows may have another width than the
+    /// buffer, parked or not. See [`history_width`].
+    pub(in crate::buffer) history_width: HistoryWidth,
 
     /// Row translation produced by reflows, and by drops of blank rows from
     /// the bottom of the primary screen, since the last

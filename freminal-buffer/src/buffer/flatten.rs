@@ -36,6 +36,9 @@
 //! (e.g. an OSC 8 hyperlink), auto-detected URLs are suppressed within that
 //! range — OSC 8 always wins.
 
+mod edge_cut;
+
+use edge_cut::{CutWindow, cut_window};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -1161,6 +1164,14 @@ pub type ArcFlattenResult = (
     Arc<Vec<u8>>,
 );
 
+/// How a window of rows is to be read.
+#[derive(Debug, Clone, Copy)]
+struct WindowRead {
+    detection: UrlDetection,
+    /// The screen's width, which a history row can be wider than.
+    width: usize,
+}
+
 impl Buffer {
     /// Convert the currently visible rows into a flat `(Vec<TChar>, Vec<FormatTag>)` pair
     /// Convert visible rows (with the given `scroll_offset`) into flat
@@ -1292,6 +1303,7 @@ impl Buffer {
             placements: self.placement_basis(visible_start, visible_end),
         };
 
+        let width = self.width;
         let (rows, cache, _) = self.rows.split_mut();
         let rows_slice = &mut rows[visible_start..visible_end];
         let cache_slice = &mut cache[visible_start..visible_end];
@@ -1302,7 +1314,7 @@ impl Buffer {
             rows_slice,
             cache_slice,
             &self.clusters,
-            detection,
+            WindowRead { detection, width },
             window,
             merge_cache,
             epoch_counter,
@@ -1542,6 +1554,7 @@ impl Buffer {
             for (col, cell) in row.characters().iter().enumerate() {
                 if let Some(geometry) = cell.multicell()
                     && geometry.dx() == 0
+                    && col + geometry.columns() <= self.width
                 {
                     spans.push(RowMulticell::of(0, col, geometry, *cell.tchar()).on_row(number));
                 }
@@ -1749,7 +1762,7 @@ impl Buffer {
         rows: &mut [Row],
         cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
-        detection: UrlDetection,
+        WindowRead { detection, width }: WindowRead,
         window: MergeWindow,
         merge_cache: &mut Option<MergeCache>,
         epoch_counter: &mut u64,
@@ -1777,6 +1790,11 @@ impl Buffer {
             (None, None) => None,
         };
 
+        // What the merge reads: the rows' own entries, or copies cut at the
+        // screen's edge when a row is wider than the screen. URL detection has
+        // run on the whole rows.
+        let cut = cut_window(rows, cache, &refined_auto_urls, width);
+
         // A change to the placements dirties no row, yet it changes the
         // per-row render basis, so the previous merge is not reusable verbatim.
         let placements_unchanged = window.placements.unchanged_since(merge_cache.as_ref());
@@ -1798,7 +1816,7 @@ impl Buffer {
                 rows,
                 cache,
                 clusters,
-                detection,
+                WindowRead { detection, width },
                 cached.as_slices(),
                 "no-op incremental merge",
             );
@@ -1835,9 +1853,13 @@ impl Buffer {
             let (mut chars, mut widths, mut tags, mut row_offsets) =
                 Self::build_reused_prefix(cached, boundary);
 
+            let (merged_from, urls) = match &cut {
+                Some(CutWindow { cache, refined }) => (cache.as_slice(), refined.as_slice()),
+                None => (&*cache, refined_auto_urls.as_slice()),
+            };
             Self::merge_rows_range(
-                cache,
-                &refined_auto_urls,
+                merged_from,
+                urls,
                 boundary,
                 &mut chars,
                 &mut widths,
@@ -1858,7 +1880,7 @@ impl Buffer {
                 rows,
                 cache,
                 clusters,
-                detection,
+                WindowRead { detection, width },
                 (&chars, &tags, &row_offsets, &url_tag_indices, &widths),
                 "incremental fast-path merge",
             );
@@ -1868,7 +1890,7 @@ impl Buffer {
             // carry forward unconditionally.
             return Self::store_merge(
                 merge_cache,
-                cache,
+                cut.as_ref().map_or(&*cache, |cut| cut.cache.as_slice()),
                 window,
                 (chars, tags, row_offsets, url_tag_indices, widths),
                 boundary,
@@ -1899,7 +1921,12 @@ impl Buffer {
             refined_auto_urls
         };
 
-        let merged = Self::merge_row_caches_full(cache, &full_refined_auto_urls);
+        let cut = cut_window(rows, cache, &full_refined_auto_urls, width);
+        let (cache, urls) = match &cut {
+            Some(CutWindow { cache, refined }) => (cache.as_slice(), refined.as_slice()),
+            None => (&*cache, full_refined_auto_urls.as_slice()),
+        };
+        let merged = Self::merge_row_caches_full(cache, urls);
 
         // No prefix was reused, so no row's epoch carries forward for free —
         // every one is decided by the content comparison.
@@ -2046,13 +2073,18 @@ impl Buffer {
         rows: &mut [Row],
         cache: &mut [RowCacheSlot],
         clusters: &ClusterTable,
-        detection: UrlDetection,
+        read: WindowRead,
         actual: MergedSlices<'_>,
         context: &str,
     ) {
+        let WindowRead { detection, width } = read;
         let (oracle_refined, _) =
             Self::refresh_row_cache_and_refine_wrapped_urls(rows, cache, clusters, detection, None);
-        let oracle = Self::merge_row_caches_full(cache, &oracle_refined);
+        let cut = cut_window(rows, cache, &oracle_refined, width);
+        let oracle = cut.as_ref().map_or_else(
+            || Self::merge_row_caches_full(cache, &oracle_refined),
+            |cut| Self::merge_row_caches_full(&cut.cache, &cut.refined),
+        );
         assert_eq!(
             actual,
             (
@@ -2072,7 +2104,7 @@ impl Buffer {
         _rows: &mut [Row],
         _cache: &mut [RowCacheSlot],
         _clusters: &ClusterTable,
-        _detection: UrlDetection,
+        _read: WindowRead,
         _actual: MergedSlices<'_>,
         _context: &str,
     ) {
@@ -3037,8 +3069,7 @@ impl Buffer {
     /// which soft-wraps onto the next row.
     ///
     /// Text only wraps once the row is full, so a wrapping row fills its wrap
-    /// column: the row's own width, halved on a double-width or double-height
-    /// row. Stored cells stop short of it when trailing blanks were erased
+    /// column ([`Row::wrap_end`]). Stored cells stop short of it when trailing blanks were erased
     /// (stored rows are sparse); those columns are real blanks of the line and
     /// are copied as spaces, but only those inside the selection (`col_begin`
     /// onward; a row that wraps is never the last row of the range, so there
@@ -3060,11 +3091,7 @@ impl Buffer {
         let Some(row) = self.rows.get(row_idx) else {
             return 0;
         };
-        let wrap_width = if row.line_width.is_double_width() {
-            (row.width() / 2).max(1)
-        } else {
-            row.width()
-        };
+        let wrap_width = row.wrap_end();
         let stored = cells.len();
         if stored >= wrap_width {
             return 0;

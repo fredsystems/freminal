@@ -1936,7 +1936,7 @@ impl TerminalHandler {
     /// resize's own stages; that entry is not splice-only, so the log never
     /// folds it. A remap too large for one entry invalidates the log (see
     /// [`ReflowLog::push`]).
-    fn record_reflow_remap(&mut self) {
+    pub(super) fn record_reflow_remap(&mut self) {
         if let Some(remap) = self.buffer.take_reflow_remap() {
             self.remap_prompt_click(&remap);
             Arc::make_mut(&mut self.reflow_log).push(remap);

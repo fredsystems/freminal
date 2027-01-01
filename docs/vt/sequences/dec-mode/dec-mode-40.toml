@@ -4,6 +4,10 @@ name = "Allow 80/132 Column Mode Switching"
 syntax = "CSI ? 40 h"
 status = "done"
 summary = "Allows DECCOLM (`?3`) to switch the screen between 80 and 132 columns."
+description = """
+freminal has this mode set by default, so a program does not need to set it before switching.
+While it is reset, `?3` is ignored.
+"""
 internal_notes = """
 Gates DECCOLM behavior. Stored as `AllowColumnModeSwitch`.
 """

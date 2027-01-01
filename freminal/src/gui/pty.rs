@@ -31,6 +31,7 @@ use freminal_common::config::ShellIntegrationConfig;
 use freminal_common::pty_write::FreminalTerminalSize;
 use freminal_common::send_or_log;
 use freminal_common::term_name::TermName;
+use freminal_terminal_emulator::HistoryWrap;
 use freminal_terminal_emulator::interface::{TerminalEmulator, ViewMove};
 use freminal_terminal_emulator::io::{
     ChildExitStatus, GuiReply, InputEvent, KittyClipboardReadOutcome, KittyClipboardStatus,
@@ -51,6 +52,8 @@ use super::pane_spawn_site::PaneSpawnChoice;
 use super::pane_visibility::{PaneVisibility, PaneVisibilityHandle};
 use super::search_reply::{SearchReplySender, search_reply_channel};
 
+mod history_wrap;
+use history_wrap::{Expiry, HistoryWrapTimer, OutputQueue};
 mod read_batch;
 use read_batch::{READ_BATCH_TIME_LIMIT, drain_pty_reads, input_waiting_after_batch};
 
@@ -2378,7 +2381,7 @@ pub fn spawn_pty_tab(
         Arc::clone(&echo_off),
         window_cmd_budget.clone(),
         visibility.clone(),
-        READ_BATCH_TIME_LIMIT,
+        ConsumerTiming::PRODUCTION,
     );
 
     Ok(TabChannels {
@@ -2439,6 +2442,54 @@ fn record_and_apply_output(
     emulator.handle_incoming_data(data);
 }
 
+/// Idle-driven scrollback compaction and compression:
+/// the only place `compact_idle_scrollback` and
+/// `compress_idle_scrollback` are ever called from. Fires ~100ms
+/// after the last PTY read or GUI input event, compacts a bounded
+/// budget of not-yet-compacted scrollback rows, then — once
+/// compaction reports nothing left to do this tick — compresses a
+/// bounded budget of now-cold compact rows into LZ4 blocks.
+/// Re-arms itself while either has work remaining and disarms
+/// (via `never()`) once the terminal is fully caught up on both,
+/// so a quiescent pane is not woken forever.
+///
+/// The interval serves double duty: it is both the idle-detection
+/// delay (time since last activity before the first slice runs) and
+/// the inter-slice delay (gap between successive bounded slices
+/// while a backlog drains). At 1024 compaction rows / 100ms that is
+/// ~10k rows/sec, so a freshly-dumped very large scrollback (e.g.
+/// 100k lines) fully compacts-then-compresses in ~25s of background
+/// idle time (see the compaction-then-compression sequencing in the
+/// idle arm below) — correct and never blocking; a middle ground
+/// between the original 512-row (~40s) trickle and an aggressive
+/// 4096-row budget (~2.5s but a much larger per-tick burst).
+///
+/// TODO: compaction pacing could be made DYNAMIC
+/// (larger budget / shorter interval while a large backlog exists,
+/// decaying to a gentle cadence once caught up). That is the right
+/// way to get fast catch-up without a large fixed per-tick burst on
+/// modest hardware; the current fixed budgets are the
+/// deliberately-simple stopgap.
+const IDLE_COMPACTION_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The time limits the PTY consumer thread is given.
+#[derive(Debug, Clone, Copy)]
+struct ConsumerTiming {
+    /// How long one batch of PTY reads may run before it is published (see
+    /// [`drain_pty_reads`]).
+    batch_time_limit: std::time::Duration,
+    /// How long the output must pause before a history a column switch left is
+    /// wrapped.
+    history_wrap_quiet: std::time::Duration,
+}
+
+impl ConsumerTiming {
+    const PRODUCTION: Self = Self {
+        batch_time_limit: READ_BATCH_TIME_LIMIT,
+        history_wrap_quiet: IDLE_COMPACTION_INTERVAL,
+    };
+}
+
 /// Spawn the PTY consumer thread that owns a `TerminalEmulator`.
 ///
 /// This thread:
@@ -2451,9 +2502,6 @@ fn record_and_apply_output(
 /// that closes on exit it also exits when the PTY read channel closes (shell
 /// exited) or the child-exit signal fires; a held pane instead shows how the
 /// child ended and keeps serving input until the input channel closes.
-///
-/// `batch_time_limit` is how long one batch of PTY reads may run before it is
-/// published (see [`drain_pty_reads`]).
 // Inherently large: the PTY consumer thread event loop. Each section handles a different
 // signal (PTY read, GUI input, child exit) and must remain together for clarity.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -2476,42 +2524,12 @@ fn spawn_pty_consumer_thread(
     echo_off: Arc<AtomicBool>,
     window_cmd_budget: WindowCommandBudget,
     visibility: PaneVisibilityHandle,
-    batch_time_limit: std::time::Duration,
+    timing: ConsumerTiming,
 ) {
     let thread_name = format!("freminal-pty-consumer-{recording_pane_id}");
     if let Err(e) = std::thread::Builder::new()
         .name(thread_name)
         .spawn(move || {
-            // Idle-driven scrollback compaction and compression:
-            // the only place `compact_idle_scrollback` and
-            // `compress_idle_scrollback` are ever called from. Fires ~100ms
-            // after the last PTY read or GUI input event, compacts a bounded
-            // budget of not-yet-compacted scrollback rows, then — once
-            // compaction reports nothing left to do this tick — compresses a
-            // bounded budget of now-cold compact rows into LZ4 blocks.
-            // Re-arms itself while either has work remaining and disarms
-            // (via `never()`) once the terminal is fully caught up on both,
-            // so a quiescent pane is not woken forever.
-            //
-            // The interval serves double duty: it is both the idle-detection
-            // delay (time since last activity before the first slice runs) and
-            // the inter-slice delay (gap between successive bounded slices
-            // while a backlog drains). At 1024 compaction rows / 100ms that is
-            // ~10k rows/sec, so a freshly-dumped very large scrollback (e.g.
-            // 100k lines) fully compacts-then-compresses in ~25s of background
-            // idle time (see the compaction-then-compression sequencing in the
-            // idle arm below) — correct and never blocking; a middle ground
-            // between the original 512-row (~40s) trickle and an aggressive
-            // 4096-row budget (~2.5s but a much larger per-tick burst).
-            //
-            // TODO: compaction pacing could be made DYNAMIC
-            // (larger budget / shorter interval while a large backlog exists,
-            // decaying to a gentle cadence once caught up). That is the right
-            // way to get fast catch-up without a large fixed per-tick burst on
-            // modest hardware; the current fixed budgets are the
-            // deliberately-simple stopgap.
-            const IDLE_COMPACTION_INTERVAL: std::time::Duration =
-                std::time::Duration::from_millis(100);
             // Compaction is an in-place RLE Live->Compact conversion. Measured
             // via `bench_idle_compaction_tick`
             // (`freminal-buffer/benches/buffer_row_bench.rs`, which runs at this
@@ -2901,6 +2919,10 @@ fn spawn_pty_consumer_thread(
             // trivial re-arm that did nothing.
             let mut work_since_trim = false;
 
+            // The quiet-period timer for a history a column switch left at
+            // another width.
+            let mut history_wrap = HistoryWrapTimer::new(timing.history_wrap_quiet);
+
             // Whether the idle tick is armed after an event; see
             // `IdleTickArming`.
             let mut arming = IdleTickArming::new(&emulator);
@@ -2945,7 +2967,7 @@ fn spawn_pty_consumer_thread(
                                 drain_pty_reads(
                                     read,
                                     &pty_read_rx,
-                                    batch_time_limit,
+                                    timing.batch_time_limit,
                                     || batch_started.elapsed(),
                                     |read: PtyRead| {
                                         record_and_apply_output(
@@ -3000,6 +3022,7 @@ fn spawn_pty_consumer_thread(
                                             IDLE_COMPACTION_INTERVAL,
                                         );
                                         paced_deadline = paced_deadline_for(&emulator);
+                                        history_wrap.after_output(&emulator);
                                         continue;
                                     }
                                 }
@@ -3056,6 +3079,7 @@ fn spawn_pty_consumer_thread(
                                         IDLE_COMPACTION_INTERVAL,
                                     );
                                     paced_deadline = paced_deadline_for(&emulator);
+                                    history_wrap.after_output(&emulator);
                                     continue;
                                 }
                             }
@@ -3080,9 +3104,43 @@ fn spawn_pty_consumer_thread(
                                 },
                             );
                             paced_deadline = rearm.paced;
+                            // A retry that published may have acted on held
+                            // output; taking it as output only delays the wrap.
                             if let Some(idle) = rearm.idle {
                                 idle_deadline = idle;
+                                history_wrap.after_output(&emulator);
+                            } else {
+                                history_wrap.after_other(&emulator);
                             }
+                            continue;
+                        }
+                        recv(history_wrap.deadline()) -> _ => {
+                            let queue = if pty_read_rx.is_empty() {
+                                OutputQueue::Empty
+                            } else {
+                                OutputQueue::Waiting
+                            };
+                            if Expiry::with(queue) == Expiry::Wrap
+                                && emulator.wrap_pending_history() == HistoryWrap::Wrapped
+                            {
+                                post_event(
+                                    &mut emulator,
+                                    &window_cmd_tx,
+                                    &arc_swap,
+                                    &repaint_handle,
+                                    RepaintRequest::Requested,
+                                );
+                                // The re-wrapped rows are live and want
+                                // compacting again.
+                                let backlog = arming.force_pending(&emulator);
+                                idle_deadline = idle_deadline_for(
+                                    &emulator,
+                                    backlog,
+                                    IDLE_COMPACTION_INTERVAL,
+                                );
+                                paced_deadline = paced_deadline_for(&emulator);
+                            }
+                            history_wrap.after_output(&emulator);
                             continue;
                         }
                         recv(idle_deadline) -> _ => {
@@ -3238,6 +3296,13 @@ fn spawn_pty_consumer_thread(
                             idle_deadline =
                                 idle_deadline_for(&emulator, backlog, IDLE_COMPACTION_INTERVAL);
                             paced_deadline = paced_deadline_for(&emulator);
+                            // An expired image request applies the output held
+                            // behind it.
+                            if image_consent_due {
+                                history_wrap.after_output(&emulator);
+                            } else {
+                                history_wrap.after_other(&emulator);
+                            }
                             continue;
                         }
                     }
@@ -3296,6 +3361,10 @@ fn spawn_pty_consumer_thread(
                             );
                             (idle_deadline, paced_deadline) =
                                 rearm_after_publish(&mut arming, touch, &emulator, IDLE_COMPACTION_INTERVAL);
+                            // The publish pumps, which can apply output held
+                            // behind a file-transfer packet, and that output
+                            // can switch columns.
+                            history_wrap.after_other(&emulator);
                             continue;
                         }
                         InputOutcome::Repaint => {
@@ -3321,6 +3390,10 @@ fn spawn_pty_consumer_thread(
                 // knowable now.
                 (idle_deadline, paced_deadline) =
                     rearm_after_publish(&mut arming, touch, &emulator, IDLE_COMPACTION_INTERVAL);
+                match cause {
+                    PublishCause::PtyRead => history_wrap.after_output(&emulator),
+                    PublishCause::Input => history_wrap.after_other(&emulator),
+                }
             }
         })
     {
@@ -4572,7 +4645,7 @@ mod tests {
             echo_off,
             WindowCommandBudget::default(),
             PaneVisibilityHandle::default(),
-            READ_BATCH_TIME_LIMIT,
+            ConsumerTiming::PRODUCTION,
         );
 
         // The emulator owns every sender of `write_rx`, so the channel
@@ -4697,7 +4770,10 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             WindowCommandBudget::default(),
             PaneVisibilityHandle::default(),
-            batch_time_limit,
+            ConsumerTiming {
+                batch_time_limit,
+                ..ConsumerTiming::PRODUCTION
+            },
         );
 
         let mut writes = Vec::new();
@@ -4932,6 +5008,16 @@ mod tests {
         exit_policy: PaneExitPolicy,
         recording_swap: RecordingSwap,
     ) -> ExitHarness {
+        exit_harness_with(exit_policy, recording_swap, IDLE_COMPACTION_INTERVAL)
+    }
+
+    /// As [`exit_harness_recording_to`], with the history wrap's quiet
+    /// interval.
+    fn exit_harness_with(
+        exit_policy: PaneExitPolicy,
+        recording_swap: RecordingSwap,
+        history_wrap_quiet: std::time::Duration,
+    ) -> ExitHarness {
         let (terminal, write_rx) = TerminalEmulator::new_headless(None);
         let (pty_read_tx, pty_read_rx) = freminal_terminal_emulator::io::pty_read_channel();
         let (input_tx, input_rx) = unbounded::<InputEvent>();
@@ -4964,7 +5050,10 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             WindowCommandBudget::default(),
             visibility.clone(),
-            READ_BATCH_TIME_LIMIT,
+            ConsumerTiming {
+                history_wrap_quiet,
+                ..ConsumerTiming::PRODUCTION
+            },
         );
 
         ExitHarness {
@@ -5644,6 +5733,111 @@ mod tests {
         wait_for_snapshot(h, |snap| {
             snap.term_width == 40 && snap.reflow_latest > ReflowGeneration::ZERO
         })
+    }
+
+    /// A consumer-thread pane with history, 80 columns wide and published.
+    fn pane_with_history() -> ExitHarness {
+        feed_history(exit_harness(PaneExitPolicy::Close))
+    }
+
+    fn feed_history(h: ExitHarness) -> ExitHarness {
+        // The resize and the history arrive on different channels, and a
+        // resize handled after the history would be one more generation.
+        h.input_tx.send(resize(80)).unwrap();
+        wait_for_input_handled(&h);
+        h.pty_read_tx
+            .send(pty_read(&format!("{}\r\n", "x".repeat(60)).repeat(100)))
+            .unwrap();
+        h.pty_read_tx.send(pty_read("Z")).unwrap();
+        wait_for_snapshot(&h, |snap| visible_text(snap).ends_with('Z'));
+        h
+    }
+
+    /// Wait until every input event sent so far has been handled: a key sent
+    /// after them has reached the child.
+    fn wait_for_input_handled(h: &ExitHarness) {
+        h.input_tx.send(InputEvent::Key(b"sync".to_vec())).unwrap();
+        while !matches!(
+            h.write_rx
+                .recv_timeout(EXIT_WAIT)
+                .expect("the key reaches the child"),
+            PtyWrite::Write(bytes) if bytes == b"sync"
+        ) {}
+    }
+
+    /// Each wrap of the history is one generation of the reflow log, and a
+    /// column switch adds none, so the generations count the wraps.
+    fn wraps_so_far(h: &ExitHarness) -> u64 {
+        let latest = h.arc_swap.load().reflow_latest;
+        let mut generation = ReflowGeneration::ZERO;
+        let mut count = 0;
+        while generation < latest {
+            generation = generation.next();
+            count += 1;
+        }
+        count
+    }
+
+    /// The switches are one chunk, so there is no gap among them for the quiet
+    /// period to end in, however the threads are scheduled. When the period
+    /// ends is tested on its own, with given instants.
+    #[test]
+    fn a_pause_after_column_switches_wraps_the_history_once() {
+        let h = pane_with_history();
+        let before = wraps_so_far(&h);
+        let wrapped_before = h.arc_swap.load().reflow_latest;
+
+        // `?40h` allows the column switches.
+        h.pty_read_tx
+            .send(pty_read(&format!(
+                "\x1b[?40h{}",
+                "\x1b[?3h\x1b[?3l\x1b[?3h".repeat(50)
+            )))
+            .unwrap();
+
+        wait_for_snapshot(&h, |snap| snap.reflow_latest > wrapped_before);
+        assert_eq!(wraps_so_far(&h), before + 1);
+    }
+
+    /// Send column switches and then `holding`, which holds drawing back until
+    /// a deadline of its own, and check that the deadline does not wrap the
+    /// history. The history wrap's own quiet interval is far longer than the
+    /// test, so any wrap is another arm's doing.
+    fn assert_the_end_of_a_hold_does_not_wrap(holding: &str) {
+        let h = feed_history(exit_harness_with(
+            PaneExitPolicy::Close,
+            freminal_terminal_emulator::recording::empty_recording_swap(),
+            std::time::Duration::from_secs(3600),
+        ));
+        let before = wraps_so_far(&h);
+        let chunk = format!("\x1b[?40h\x1b[?3h{holding}");
+        let (mut alone, _replies) = TerminalEmulator::new_headless(None);
+        alone.handle_incoming_data(chunk.as_bytes());
+        assert!(alone.build_snapshot().skip_draw, "setup: drawing is held");
+
+        h.pty_read_tx.send(pty_read(&chunk)).unwrap();
+        // The first snapshot of the chunk is held; drawing resumes at the
+        // deadline.
+        wait_for_snapshot(&h, |snap| snap.term_width == 132 && !snap.skip_draw);
+        // Whatever the deadline's arm did after publishing is done once a
+        // later key has reached the child.
+        wait_for_input_handled(&h);
+
+        assert_eq!(wraps_so_far(&h), before);
+    }
+
+    #[test]
+    fn a_synchronized_update_timeout_does_not_wrap_the_history() {
+        assert_the_end_of_a_hold_does_not_wrap("\x1b[?2026h");
+    }
+
+    #[test]
+    fn a_graphics_hold_limit_does_not_wrap_the_history() {
+        // A chunked transfer that replaces a stored image and never finishes.
+        assert_the_end_of_a_hold_does_not_wrap(
+            "\x1b_Ga=T,f=24,s=1,v=1,i=1,q=2;AAAA\x1b\\\
+             \x1b_Ga=T,f=24,s=2,v=2,i=1,q=2,m=1;AAAA\x1b\\",
+        );
     }
 
     /// A selection-unit request travels the whole PTY-side path: the event goes
@@ -7068,7 +7262,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             budget.clone(),
             PaneVisibilityHandle::default(),
-            READ_BATCH_TIME_LIMIT,
+            ConsumerTiming::PRODUCTION,
         );
 
         // DA1 is answered on the PTY thread itself, after everything above in
@@ -7812,7 +8006,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             WindowCommandBudget::default(),
             PaneVisibilityHandle::default(),
-            READ_BATCH_TIME_LIMIT,
+            ConsumerTiming::PRODUCTION,
         );
 
         // The read channel stays open, so the only way out is the input path.

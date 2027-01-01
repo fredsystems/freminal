@@ -8885,7 +8885,29 @@ allowance and `consumer_work`'s loading time with it. A run that starts late is 
 
 **Fault (`GHSA-p9g4-j987-jq97`, 0.3.0 to 0.13.4 measured).** Each switch between 80 and 132 columns (`CSI ? 3 h`,
 `CSI ? 3 l`) wraps the whole history again. 4 KiB of them over 10,000 rows took 34 s on `main`. Found by the review of
-276.0. In progress under `R276.4`.
+276.0.
+
+**Design (`R276.4`).** A switch gives the screen the new width and leaves the history as it is, at whatever widths its
+rows have (`buffer/history_width.rs`). The history is wrapped once, when no output was handled for 100 ms, through the same
+path as a resize; a resize does it at once. Nothing that reads the history may cause the wrap, or a program could pair a
+switch with such a read and pay nothing for the work.
+
+- Rows brought back onto the screen are fitted to it. A wider one is cut there, as in xterm, and loses that text; it
+  takes a switch and `CSI + T` with no pause between them.
+- A scrolled-back view is cut at the pane's edge when it is drawn. What is stored, searched and copied stays whole.
+- A primary screen that returns wider keeps its rows, and the wrap joins them later. One that returns narrower has its
+  screen lines wrapped, and no history row.
+- A widened row marks that its recorded wrap column is where it wrapped. The mark takes a bit, so the largest column a row
+  can record is 16,382 instead of 32,765. A row wider than that loses only the attach across its wrap.
+
+**What is left of the cost.** One wrap for each pause: 34 ms for 10,000 coloured rows and 309 ms for 100,000 (single
+runs). A program that switches, waits 100 ms and repeats can keep a pane with 100,000 rows busy about three quarters of
+the time. Output that never pauses puts the wrap off for as long as it lasts.
+
+**Done (2026-12-31).** Two review passes. The first found two faults of switches on the alternate screen (a sized block
+not erased in packed rows; a debug assertion on a parked cursor) and a route whose cost grew with the command blocks,
+which the scaling check had not covered. All are fixed, each with a test that failed first, and a random test of packed
+against live history finds both faults when their fixes are taken out.
 
 #### 276.7 — Close-out
 
@@ -8909,6 +8931,24 @@ verification.
   - **Fix:** less work for each test, by splitting its cases or sharing what it builds. Not a longer limit, not a retry.
   - **Verification:** the same cases are covered, and each test's processor time is measured, not its time on the clock.
   - **Scheduled:** Task 262, which has the measurements and works in the GUI.
+
+- **276.C2 — Leaving the alternate screen can visit every command block.**
+  - **Found:** 2026-12-31, by 276.8's implementer. Older than this task.
+  - **Cause:** once a shell-integration mark (OSC 133) was written on the alternate screen, leaving it goes through every
+    command block (`drop_alternate_marks`).
+  - **Impact:** 24 bytes, repeated, cost 47 µs at 10,000 blocks, the most the default scrollback limit allows, and 766 µs
+    at 100,000. That is about 0.13 s and 2.1 s for 64 KiB (worked out). Keys still get through between batches.
+  - **Fix:** remember the first block changed since the alternate screen was entered, and go through the blocks from there.
+  - **Verification:** a scaling check over many command blocks, failing first; the marks and blocks left are the same.
+  - **Scheduled:** v0.14.0, in this task, before 276.7.
+- **276.C3 — `CSI 3 J` can leave the lower rows of a sized text block on the screen.**
+  - **Found:** 2026-12-31, by the recheck of 276.8. Older than this task.
+  - **Cause:** the block's upper rows are in the history and go; its lower rows stay, without the rows they belong to.
+  - **Impact:** at most six rows of stale text until they are written over or the screen is cleared. No panic, no growth.
+  - **Fix:** erase a block that crosses from the history onto the screen whole, as ED 2 and a column switch do. What kitty
+    does in this case is checked first.
+  - **Verification:** a test over live and packed history; the fuzz target's rule for partial blocks gets narrower.
+  - **Scheduled:** v0.14.0, in this task, before 276.7.
 
 **Fuzzing decision.** The two scaling checks cover both faults, and `fuzz-replay` runs them on every pull request.
 

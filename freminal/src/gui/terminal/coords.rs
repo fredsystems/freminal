@@ -595,6 +595,50 @@ mod url_at_cell_tests {
         chars
     }
 
+    /// URL hover and the context menu over history rows a column switch has
+    /// left wider than the pane: both read the snapshot, which is cut at the
+    /// pane's edge, and row numbers, which the switch leaves alone.
+    #[test]
+    fn a_pending_history_row_answers_for_the_pane_columns_only() {
+        use freminal_terminal_emulator::interface::TerminalEmulator;
+
+        let (mut emulator, replies) = TerminalEmulator::new_headless(None);
+        drop(replies);
+        emulator.handle_resize_event(100, 4, 8, 16);
+        // A command whose output is a link 95 columns long, then enough lines
+        // to put it in the history.
+        emulator.handle_incoming_data(
+            format!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07c\r\n\x1b]133;C\x07\
+                 \x1b]8;;http://example.com/t\x07{}\x1b]8;;\x07\r\n\x1b]133;D;0\x07",
+                "l".repeat(95)
+            )
+            .as_bytes(),
+        );
+        emulator.handle_incoming_data(&b"after\r\n".repeat(8));
+        emulator.handle_incoming_data(b"\x1b[?3l");
+        assert!(emulator.internal.handler.history_wrap_due(), "setup");
+        emulator.set_requested_scroll_offset(usize::MAX);
+        let snap = emulator.build_snapshot();
+
+        let url = |row, col| {
+            url_at_cell(
+                row,
+                col,
+                &snap.visible_chars,
+                &snap.visible_widths,
+                &snap.visible_tags,
+                visible_window_start(&snap),
+                &snap.row_offsets,
+            )
+        };
+        assert_eq!(url(1, 79).as_deref(), Some("http://example.com/t"));
+        assert_eq!(url(1, 80), None, "past the pane");
+        assert_eq!(url(2, 0), None, "the next row");
+        let block = crate::gui::terminal::input::find_block_containing_row(&snap, 1);
+        assert!(block.is_some(), "the block's rows are where they were");
+    }
+
     #[test]
     fn url_lookup_follows_stored_widths() {
         // 'x' is narrow but stored as two columns, so column 2 is 'y' (the

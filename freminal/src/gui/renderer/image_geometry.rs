@@ -981,6 +981,20 @@ mod tests {
         assert_one_quad(&verts, [624.0, 0.0, 640.0, 32.0], [0.0, 0.0, 0.25, 1.0]);
     }
 
+    /// A scrolled-back view of rows wider than the pane lists placements and
+    /// runs past the pane's edge.
+    #[test]
+    fn nothing_past_the_grid_edge_is_drawn() {
+        let wide = placement(1, (0, 78), (90, 2));
+        let (verts, _) = build(&[wide], &[], &images(&[image(1, 8, 16)]));
+        assert_eq!(quad_at(&verts, 0).0, [624.0, 0.0, 640.0, 32.0]);
+
+        let past = placement(1, (0, 85), (4, 2));
+        let past_run = run(1, (1, 90), 3, (0, 0), (3, 1));
+        let (verts, draw_order) = build(&[past], &[past_run], &images(&[image(1, 24, 16)]));
+        assert!(verts.is_empty() && draw_order.is_empty(), "{verts:?}");
+    }
+
     #[test]
     fn a_one_axis_size_with_an_image_of_no_size_falls_back_to_the_cells() {
         let mut rows = placement(1, (0, 0), (2, 1));
