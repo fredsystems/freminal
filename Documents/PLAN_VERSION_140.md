@@ -119,6 +119,7 @@ in this version is withheld pending the maintainer's approval.
 | 281 | A Shortcut Replaces the Default      | Small  | In progress   | None (was B.147)      |
 | 282 | Font Zoom Belongs to the Tab         | Small  | In progress   | None                  |
 | 284 | Search Bar Border Left Behind        | Small  | In progress   | None; before 262      |
+| 285 | Patched Versions on Advisories       | Medium | In progress   | None                  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -9924,6 +9925,114 @@ Nothing blocking. Every finding was fixed in 284.5:
 **Not seen on a screen.** The pixel harnesses pass but do not draw the search bar, and nobody has yet looked at the fix in a real
 window. The steps: fill the scrollback, search for `\w` with Regex on, then change the query so that the counter gets wider and narrower.
 The border must be whole each time, without scrolling.
+
+---
+
+## Task 285 — A Release Sets the Patched Version on the Advisories It Fixes
+
+Status: **In progress** (2026-12-31). Nothing set `patched_versions` on a published advisory when its
+fix shipped: no workflow and no skill mentioned it, and five advisories in a row were left without
+one. The changelog already carries the data (`advisories` on an entry, folded into
+`changelog/vX.Y.Z.toml`), so that file stays the only list of what a version fixes. This task makes
+that input reliable, checks it against GitHub, and has Deploy write the result back.
+
+### Task 285 findings
+
+- **The default `GITHUB_TOKEN` cannot write advisories.** The update endpoint needs the "Repository
+  security advisories" permission (write), and a workflow's `permissions:` block has no key for it.
+  `security-events` covers code scanning alerts only. This is from GitHub's documentation; it has not
+  been tried in a run.
+- **Reading needs no permission.** GitHub documents the list endpoint as usable without
+  authentication when only public resources are requested, and an unauthenticated request returned all
+  19 published advisories. Only 285.4 waits for a credential.
+- **`patched_versions` is inside the `vulnerabilities` array**, and a PATCH replaces the array. A
+  request holding only the changed field would drop the package, the range and the functions.
+- **All five unpatched advisories have a closed range** (each ends in `<= 0.13.4`).
+- **An advisory can be missed without a `security` entry.** `GHSA-93vx-v3f5-73cq` is patched in 0.13.4,
+  but the entry for it is `kind = "fixed"` and named no advisory. The guard cannot see that; only a
+  comparison with GitHub's list can (285.2).
+- **`cargo xtask changelog check` is not the "Changelog fragment" job.** That job runs
+  `changelog require-fragment`. `check` runs in `ci.yml`'s "Run the other checks in devShell" step,
+  and first in `cargo xtask precommit`. The guard goes into `check`.
+
+### Task 285 rulings
+
+- **R285.1 — CI may write `patched_versions` to published advisories** (maintainer). Nothing else: not
+  the range, the text, the severity or the state.
+- **R285.2 — An open-ended range fails the step, naming the advisory.** Narrowing a range is a claim
+  about which versions are vulnerable, which is the maintainer's to make.
+- **R285.3 — A `security` entry names an advisory or says why there is none**, in
+  `no_advisory = "<reason>"`. The reason says which kind of case it is: a RustSec advisory in a
+  dependency is not one of freminal's own advisories and never gets such an id.
+- **R285.4 — A version file lists the published advisories it does not fix**, in
+  `unfixed_advisories`, each with a reason. An id that is also in an entry's `advisories`, or that
+  GitHub already shows a patched version for, is an error.
+- **R285.5 — The credential is the maintainer's choice** (pending). Recommended: a GitHub App
+  installed on this repository only, holding only "Repository security advisories: write", with its key
+  in an environment only `v*` tags can use. A personal token can expire unnoticed between releases.
+  285.3 reads whatever token `gh` is given, so the choice does not change its code.
+
+### Task 285 subtasks
+
+- **285.1a — The `no_advisory` field and the released data.** Scope: `xtask/src/changelog/schema.rs`,
+  `xtask/src/changelog/release.rs`, `changelog/v0.13.0.toml`, `changelog/v0.13.2.toml`,
+  `changelog/v0.13.3.toml`, `changelog/v0.13.4.toml`,
+  `changelog.d/notifications-dbus-unknown-header.toml`, `changelog.d/zbus-advisory.toml`,
+  `CHANGELOG.md` (by `changelog render` only).
+  - `Entry` gains `pub no_advisory: Option<String>` after `advisories`, `#[serde(default)]`.
+  - `entry_problems` reports: `no_advisory` together with a non-empty `advisories`; `no_advisory` on an
+    entry whose kind is not `Security`; a blank `no_advisory`; and the published-text rules on it, as
+    for `details`.
+  - `push_entry` writes it after `advisories`, and its doc comment lists it.
+  - It is not rendered and not exported to `site-data`: it is a note for the check, not for users.
+  - Data: the seven `security` entries without an advisory get a reason (texts below). The symlink
+    entry in `v0.13.4.toml` gets `advisories = ["GHSA-93vx-v3f5-73cq"]`; its kind stays as published.
+  - Verification: `cargo nextest run -p xtask`, clippy, `cargo xtask changelog check`,
+    `cargo xtask site-data --out target/site-data`.
+- **285.1b — The guard.** Scope: `schema.rs` and, where a fixture or test needs it,
+  `xtask/src/changelog/fixtures/` and the changelog tests. `entry_problems` reports a `Security` entry
+  with neither field, and the message names both ways to fix it. Committed only once the branch has
+  #799, which names the advisory in `changelog.d/url-detection-freeze.toml`; until then `check` fails
+  on exactly that file.
+- **285.2 — `cargo xtask advisories check`, read-only.** A new `xtask/src/advisories/` module.
+  `ReleasedVersion` gains `unfixed_advisories`, a list of `{ id, reason }`; `changelog check` validates
+  it offline (id pattern, a real reason, no duplicate, no id that an entry of the same file fixes).
+  The online command reads the published advisories through `gh` and fails, naming each id, when:
+  - a published advisory is named by no version file and not listed as unfixed in the newest one;
+  - an id this version names is not published, does not have exactly one vulnerability with the package
+    `freminal`, has a different patched version already, or has a range that is open-ended or contains
+    this version;
+  - an id an earlier version names still has no patched version;
+  - an id listed as unfixed has a patched version.
+
+  It applies when the workspace version equals the newest version file's, which is a release being
+  prepared. On a beta it says that it checked nothing and why. It runs in a job `ci-success` needs.
+- **285.3 — `cargo xtask advisories apply <VERSION>`.** Runs every rule of 285.2 over every id before
+  the first write. Then, per id: skip when the patched version is already this one; otherwise send the
+  whole `vulnerabilities` array as it was read, with that one field changed, read the advisory back and
+  compare every other field except `updated_at`. Any difference fails and names the field.
+- **285.4 — The Deploy job** (waits for R285.5). Its own job after `release`, without
+  `continue-on-error`, so it can be re-run alone once a credential is fixed.
+- **285.5 — Tests against a stub `gh`:** same value, different value, missing id, unpublished, 403, 422,
+  a failure between two writes and the re-run after it, and a response that drops a credit or a CWE.
+  The plan records what the stub cannot prove: that the real token is accepted, that GitHub keeps the
+  other fields, and what it does on a repeated write.
+- **285.6 — The skills:** `freminal-release` (the step, and what a failure means) and
+  `freminal-changelog` (`no_advisory`, `unfixed_advisories`).
+
+Order: 285.1a, 285.2, 285.3 with 285.5, 285.6; 285.1b as soon as #799 is in the branch; 285.4 last.
+
+The reasons 285.1a writes:
+
+| Entry                                       | `no_advisory`                                                                                                                 |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| v0.13.0, malformed color sequences          | `Fixed in freminal's own code; no advisory was published for it.`                                                             |
+| v0.13.2, OSC 52 write past the cap          | `Tightens the existing clipboard limit in freminal's own code; no advisory was published for it.`                             |
+| v0.13.3, config file readable by you        | `Hardens file permissions in freminal's own code; no advisory was published for it.`                                          |
+| v0.13.3, named pipe under a graphics name   | `Fixed in freminal's own code, behind a setting that is off by default; no advisory was published for it.`                    |
+| v0.13.3, content in debug and trace logs    | `Changes what freminal's own debug and trace logs record; no advisory was published for it.`                                  |
+| `notifications-dbus-unknown-header.toml`    | `The flaw is in the zbus dependency and has its own advisory, RUSTSEC-2026-0724; freminal has none for it.`                   |
+| `zbus-advisory.toml`                        | `The flaw is in the zbus dependency and has its own advisory, RUSTSEC-2026-0740; freminal has none for it.`                   |
 
 ---
 

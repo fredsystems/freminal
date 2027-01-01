@@ -29,7 +29,7 @@ and plan document maintenance rules.
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–279, 281, 282, 284                                                        | In progress |
+| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–279, 281, 282, 284, 285                                                   | In progress |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86                                                                                            | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
@@ -401,6 +401,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 281 | A Shortcut Replaces the Default             | `PLAN_VERSION_140.md` (Task 281)              | In progress | None (was B.147)              |
 | 282 | Font Zoom Belongs to the Tab                | `PLAN_VERSION_140.md` (Task 282)              | In progress | None (found in validation)    |
 | 284 | Search Bar Border Left Behind               | `PLAN_VERSION_140.md` (Task 284)              | In progress | None; before the rest of 262  |
+| 285 | Patched Versions on Advisories              | `PLAN_VERSION_140.md` (Task 285)              | In progress | None                          |
 
 ---
 
@@ -1162,6 +1163,7 @@ Update this section as tasks complete:
 | 262  | 2026-12-31 |            | 262.1 (Settings chrome font, R261.9, R79.4) ahead of the rest, which waits on rulings; Q262.1, C1         |
 | 282  | 2026-12-31 |            | one zoom per tab; a focus change resizes nothing, a split keeps the zoom; R282.1, C1 (262.C2), C2 (B.148) |
 | 284  | 2026-12-31 |            | two faults: top and left edges never damaged; a resize misplaced; R284.1-R284.4                           |
+| 285  | 2026-12-31 |            | a release sets `patched_versions` on the advisories it fixes; R285.1-R285.5; 285.4 waits on a credential  |
 
 ---
 
