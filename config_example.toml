@@ -912,6 +912,9 @@ limit = 10000
 # the key, and a shell that does not know it may print a few characters, such as
 # "9;6u", on the command line.
 #
+# The exception: Cmd+V and Cmd+Alt+V on macOS, and Shift+Insert on Windows,
+# paste unless a shortcut uses them, even with paste = "none".
+#
 # Available actions (with their defaults):
 #
 #   Tab management:
@@ -950,6 +953,7 @@ limit = 10000
 #     (0x16, or CSI 118;5u under the kitty keyboard protocol flags), where vim's
 #     visual-block mode and readline's quoted-insert use it. The keyboard's
 #     Paste key and, on macOS, Cmd+V also paste (Cmd+Alt+V skips the guard).
+#     A shortcut you set on Cmd+V comes first.
 #
 #   Search:
 #     open_search     = "Ctrl+Shift+F"

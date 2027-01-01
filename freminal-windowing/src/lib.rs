@@ -676,9 +676,12 @@ pub trait App {
     /// record that claims both its `Event::Key` and an `Event::Paste` the
     /// windowing layer appended after it; the application may treat that paste
     /// as a by-product of the key. There is none for a key the windowing layer
-    /// intercepts whole before egui-winit: the keyboard's Paste key and
-    /// macOS Cmd + V (the Wayland-safe paste work-around), and the keys routed
-    /// to [`App::on_raw_key_event`]. Later passes of the same
+    /// intercepts whole before egui-winit: the keyboard's Paste key, macOS
+    /// Cmd + V and Shift + Insert when they paste (the Wayland-safe paste
+    /// work-around), and the keys routed to [`App::on_raw_key_event`]. A press
+    /// handed on as a key instead (one claimed through
+    /// [`App::paste_key_use`], or macOS Cmd + Shift + V in the terminal) is
+    /// forwarded and has a record. Later passes of the same
     /// frame receive no records, matching their empty event list. Records
     /// whose events were taken without an update are dropped.
     ///

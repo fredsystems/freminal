@@ -1700,7 +1700,7 @@ in
             copy = [ "Ctrl+Shift+C" "Ctrl+Insert" ];
             paste = "Ctrl+Shift+V";
             new_tab = "Ctrl+Shift+T";
-            zoom_in = "Ctrl+Plus";
+            zoom_in = [ "Ctrl+Equals" "Ctrl+Plus" ];
           }
         '';
         description = ''

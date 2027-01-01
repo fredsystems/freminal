@@ -2032,9 +2032,14 @@ impl freminal_windowing::App for FreminalGui {
 
     fn on_key_record(&mut self, window_id: WindowId, record: freminal_windowing::KeyRecord) {
         // Queue only: the record is resolved against the frame's egui events
-        // at the top of `update()` (see `KeyIdentityTable::resolve_pass`). A
-        // window with no `PerWindowState` (the settings window, or one being
-        // torn down) has no terminal input to describe.
+        // at the top of `update()` (see `KeyIdentityTable::resolve_pass`), or
+        // by the Settings window's shortcut recorder. A window with no
+        // `PerWindowState` (one being torn down) has no terminal input to
+        // describe.
+        if self.settings_window_id == Some(window_id) {
+            self.settings_modal.note_key_record(record);
+            return;
+        }
         let Some(win) = self.windows.get_mut(&window_id) else {
             trace!(?window_id, "key record for unknown window; dropping");
             return;
@@ -7529,10 +7534,33 @@ mod key_record_hook_tests {
     }
 
     #[test]
+    fn the_settings_window_keeps_records_only_while_recording() {
+        let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
+        let settings = WindowId::for_test(99);
+        gui.settings_window_id = Some(settings);
+
+        gui.on_key_record(settings, record());
+        assert_eq!(gui.settings_modal.waiting_key_records(), 0);
+
+        gui.settings_modal
+            .start_recording(freminal_common::keybindings::KeyAction::NewTab);
+        gui.on_key_record(settings, record());
+        assert_eq!(gui.settings_modal.waiting_key_records(), 1);
+        assert_eq!(
+            gui.windows[&WindowId::for_test(1)]
+                .pending_key_records
+                .len(),
+            0
+        );
+
+        gui.on_key_record(WindowId::for_test(1), record());
+        assert_eq!(gui.settings_modal.waiting_key_records(), 1);
+    }
+
+    #[test]
     fn record_for_a_window_without_terminal_state_is_ignored() {
         let (mut gui, _panes) = gui_with_windows(&Config::default(), &[1]);
-        // The settings window, and any window being torn down, has no
-        // `PerWindowState`.
+        // A window being torn down has no `PerWindowState`.
         gui.on_key_record(WindowId::for_test(99), record());
 
         assert_eq!(gui.windows.len(), 1);

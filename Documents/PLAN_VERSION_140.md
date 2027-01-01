@@ -9358,6 +9358,11 @@ In order, one branch, no parallel work.
   Cmd+Shift+V, which breaks `R281.1`, and another action set to one of these keys never runs. _Fix:_ ask the application first; a key that is a
   shortcut, or is being recorded in Settings, is passed on as a key. _Verify:_ tests of the decision for each platform. **Fixed** in
   this task. Cmd+Alt+V has no binding of its own, so it still pastes. Not yet pressed on a real macOS or Windows machine.
+- **`281.C5` — the branch review's findings.** _Found:_ in the final review; none was blocking. _Fixed_ in this task: recording over a shortcut that
+  hid one of `zoom_in`'s two defaults unbound `zoom_in`; on Windows, Settings offered Ctrl+C for Ctrl+Insert and could not record Shift+Delete, so
+  the recorder now reads the key record; the keyboard's own Copy and Cut keys no longer run a Ctrl+C or Ctrl+X shortcut; the documents name the paste
+  keys that still paste with nothing bound; the Nix example keeps both of `zoom_in`'s defaults; the confirm dialog names what a recording replaces;
+  one comment and one test model follow the code. _Checked by breaking it:_ the first three fail 2, 2 and 2 tests.
 
 ---
 

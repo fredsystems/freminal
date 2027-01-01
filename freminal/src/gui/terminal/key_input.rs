@@ -83,7 +83,7 @@ use super::alt_text::HostPlatform;
 use super::held_keys::{HandedOnPress, HeldKeys, KeyAdmission};
 use super::input::{egui_key_to_binding_key, egui_mods_to_binding_mods, payload_bytes};
 use super::key_event_builder::{build_key_event, build_key_event_from_egui, build_pure_text_event};
-use super::key_identity::KeyIdentityTable;
+use super::key_identity::{KeyIdentity, KeyIdentityTable};
 use super::keyboard_handoff::{HandedOn, KeyReading};
 
 /// What the keyboard path did with one event.
@@ -359,45 +359,13 @@ impl KeyInput<'_> {
                 egui_key_to_binding_key(*key)?,
                 egui_mods_to_binding_mods(*modifiers),
             ),
-            Event::Copy => self.clipboard_combo(BindingKey::C, record),
-            Event::Cut => self.clipboard_combo(BindingKey::X, record),
+            Event::Copy => clipboard_combo(BindingKey::C, record, self.frame_modifiers)?,
+            Event::Cut => clipboard_combo(BindingKey::X, record, self.frame_modifiers)?,
             _ => return None,
         };
         let action = self.binding_map.lookup(&combo)?;
         tracing::debug!("binding map: {combo:?} -> {action:?}");
         Some(action)
-    }
-
-    /// The combo behind a copy or cut event, which names no key. egui-winit
-    /// makes one of Ctrl+`letter`, and on Windows also of Ctrl+Insert (copy)
-    /// and Shift+Delete (cut) with anything else held, so the record says
-    /// which was pressed.
-    const fn clipboard_combo(&self, letter: BindingKey, record: Option<&KeyRecord>) -> KeyCombo {
-        if let Some(record) = record {
-            let key = match record.logical_key {
-                Key::Named(NamedKey::Insert) => Some(BindingKey::Insert),
-                Key::Named(NamedKey::Delete) => Some(BindingKey::Delete),
-                _ => None,
-            };
-            if let Some(key) = key {
-                return KeyCombo::new(
-                    key,
-                    BindingModifiers {
-                        ctrl: record.sides.control.is_held(),
-                        shift: record.sides.shift.is_held(),
-                        alt: record.sides.alt.is_held(),
-                    },
-                );
-            }
-        }
-        KeyCombo::new(
-            letter,
-            BindingModifiers {
-                ctrl: true,
-                shift: self.frame_modifiers.shift,
-                alt: false,
-            },
-        )
     }
 
     /// Encode `key_event` under the pane's modes and send the bytes.
@@ -647,6 +615,57 @@ pub fn broadcast_targets(tab: &Tab) -> Vec<(PaneId, BroadcastTarget)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The combo behind a copy or cut event, which names no key. egui-winit makes
+/// one of Ctrl+`letter`, and on Windows also of Ctrl+Insert (copy) and
+/// Shift+Delete (cut) with anything else held, so the record says which was
+/// pressed.
+///
+/// `None` for the keyboard's own Copy and Cut keys: no shortcut names them.
+const fn clipboard_combo(
+    letter: BindingKey,
+    record: Option<&KeyRecord>,
+    held: Modifiers,
+) -> Option<KeyCombo> {
+    if let Some(record) = record {
+        let key = match record.logical_key {
+            Key::Named(NamedKey::Copy | NamedKey::Cut) => return None,
+            Key::Named(NamedKey::Insert) => Some(BindingKey::Insert),
+            Key::Named(NamedKey::Delete) => Some(BindingKey::Delete),
+            _ => None,
+        };
+        if let Some(key) = key {
+            return Some(KeyCombo::new(
+                key,
+                BindingModifiers {
+                    ctrl: record.sides.control.is_held(),
+                    shift: record.sides.shift.is_held(),
+                    alt: record.sides.alt.is_held(),
+                },
+            ));
+        }
+    }
+    Some(KeyCombo::new(
+        letter,
+        BindingModifiers {
+            ctrl: true,
+            shift: held.shift,
+            alt: false,
+        },
+    ))
+}
+
+impl KeyIdentity {
+    /// The shortcut behind the copy or cut event this key made, by the rule
+    /// the terminal looks it up with.
+    pub(in crate::gui) const fn clipboard_combo(
+        &self,
+        letter: BindingKey,
+        held: Modifiers,
+    ) -> Option<KeyCombo> {
+        clipboard_combo(letter, Some(self.record()), held)
+    }
 }
 
 /// Emit the keyboard-input recording event for `encoded`, named after what the
@@ -1370,6 +1389,32 @@ mod tests {
         );
         assert_eq!(outcomes, vec![KeyOutcome::Bound(KeyAction::NewTab)]);
         assert_eq!(sent, Vec::<Vec<u8>>::new());
+    }
+
+    /// No shortcut names the keyboard's Copy and Cut keys, so they run none,
+    /// and they send what they send with nothing bound.
+    #[test]
+    fn the_copy_and_cut_keys_run_no_ctrl_c_or_ctrl_x_shortcut() {
+        let map = configured("[keybindings]\nnew_tab = \"Ctrl+C\"\nclose_tab = \"Ctrl+X\"\n");
+        for (clipboard, key) in [
+            (ClipboardEvent::Copy, NamedKey::Copy),
+            (ClipboardEvent::Cut, NamedKey::Cut),
+        ] {
+            let press = |map: BindingMap| {
+                clipboard_press(
+                    clipboard,
+                    WinitKey::Named(key),
+                    SideModifiers::default(),
+                    map,
+                )
+            };
+            let bound = press(map.clone());
+            assert!(
+                !bound.0.iter().any(|o| matches!(o, KeyOutcome::Bound(_))),
+                "{key:?} {bound:?}"
+            );
+            assert_eq!(bound, press(BindingMap::empty()), "{key:?}");
+        }
     }
 
     #[test]

@@ -2437,8 +2437,9 @@ impl KeybindingsConfig {
     ///
     /// Each of [`Self::holders`] is written with what it has left, so that it
     /// cannot take the combo back. An unlisted holder has left only those of
-    /// its defaults that no listed action asks for: writing one that another
-    /// action asks for would contend for it.
+    /// its defaults that no other listed action asks for: writing one that
+    /// another action asks for would contend for it. What `action` itself
+    /// asks for is about to be replaced, so it holds nothing back.
     pub fn assign(&mut self, action: KeyAction, combo: KeyCombo) {
         let defaults = BindingMap::default();
         for holder in self.holders(action, combo) {
@@ -2447,7 +2448,9 @@ impl KeybindingsConfig {
                 || {
                     let mut left = defaults.all_combos_for(holder);
                     left.retain(|default| {
-                        !listed.values().any(|(_, asked)| asked.contains(default))
+                        !listed
+                            .values()
+                            .any(|(other, asked)| *other != action && asked.contains(default))
                     });
                     left
                 },
@@ -5170,6 +5173,91 @@ copy = "Ctrl+Shift+C"
 
     fn several(combos: &[&str]) -> ShortcutSetting {
         ShortcutSetting::Several(combos.iter().map(|c| (*c).to_string()).collect())
+    }
+
+    #[test]
+    fn what_the_recorded_action_had_does_not_count_against_a_holder() {
+        let mut cfg =
+            Config::from_toml_str("[keybindings]\ncopy = \"Ctrl+Equals\"\n").expect("loads");
+        let plus: KeyCombo = "Ctrl+Plus".parse().expect("combo");
+        cfg.keybindings.assign(KeyAction::Copy, plus);
+        assert_eq!(
+            cfg.keybindings.overrides.get("zoom_in"),
+            Some(&ShortcutSetting::One("Ctrl+Equals".to_owned()))
+        );
+        let map = cfg.build_binding_map().expect("binding map");
+        assert_eq!(map.all_combos_for(KeyAction::Copy), vec![plus]);
+        assert_eq!(map.all_combos_for(KeyAction::ZoomIn).len(), 1);
+    }
+
+    /// Assigning changes nothing but the recorded action's entry and who else
+    /// has the recorded combo.
+    #[test]
+    fn assigning_leaves_every_other_combo_where_replacing_the_entry_would() {
+        const CONFIGS: [&str; 6] = [
+            "",
+            "copy = \"Ctrl+Equals\"",
+            "Copy = \"Ctrl+Plus\"\nnew_tab = [\"Ctrl+Equals\", \"Ctrl+Alt+F12\"]",
+            "zoom_in = \"Ctrl+Alt+F12\"\npaste = \"Ctrl+Plus\"",
+            "close_tab = [\"Ctrl+Alt+F12\", \"Ctrl+Shift+T\"]\npaste = \"Ctrl+Alt+F12\"",
+            "new_tab = \"none\"\ncopy = [\"Ctrl+Shift+T\", \"Ctrl+Equals\"]",
+        ];
+        const ACTIONS: [KeyAction; 5] = [
+            KeyAction::Copy,
+            KeyAction::Paste,
+            KeyAction::NewTab,
+            KeyAction::CloseTab,
+            KeyAction::ZoomIn,
+        ];
+        let combos: Vec<KeyCombo> = [
+            "Ctrl+Equals",
+            "Ctrl+Plus",
+            "Ctrl+Shift+C",
+            "Ctrl+Shift+T",
+            "Ctrl+Alt+F12",
+        ]
+        .iter()
+        .map(|combo| combo.parse().expect("combo"))
+        .collect();
+        let defaults = BindingMap::default();
+        let universe: Vec<KeyCombo> = KeyAction::ALL
+            .iter()
+            .flat_map(|action| defaults.all_combos_for(*action))
+            .chain(combos.iter().copied())
+            .collect();
+
+        for entries in CONFIGS {
+            let text = format!("[keybindings]\n{entries}\n");
+            let start = Config::from_toml_str(&text).expect("loads");
+            for action in ACTIONS {
+                for &combo in &combos {
+                    let mut assigned = start.clone();
+                    assigned.keybindings.assign(action, combo);
+
+                    let mut replaced = start.clone();
+                    let others = listed_overrides(&start.keybindings.overrides).expect("parses");
+                    for (other, mut asked) in others.into_values() {
+                        if other != action && asked.contains(&combo) {
+                            asked.retain(|kept| *kept != combo);
+                            replaced.keybindings.set(other, &asked);
+                        }
+                    }
+                    replaced.keybindings.set(action, &[combo]);
+
+                    let assigned = assigned.build_binding_map().expect("binding map");
+                    let replaced = replaced.build_binding_map().expect("binding map");
+                    let case = format!("{entries:?}: {combo} to {}", action.name());
+                    assert_eq!(assigned.lookup(&combo), Some(action), "{case}");
+                    for other in universe.iter().filter(|other| **other != combo) {
+                        assert_eq!(
+                            assigned.lookup(other),
+                            replaced.lookup(other),
+                            "{case}: {other}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -632,7 +632,8 @@ fn is_printable_char(c: char) -> bool {
 enum PasteShortcut {
     /// Not a paste shortcut.
     None,
-    /// The Paste key, or macOS Cmd+V: injected whole, with no key record.
+    /// The Paste key, or macOS Cmd+V without Shift: injected whole, with no
+    /// key record.
     PasteOnly,
 }
 
@@ -651,10 +652,11 @@ fn paste_shortcut(logical: &WinitKey, physical: PhysicalKey, mods: Modifiers) ->
     };
     if !is_v {
         PasteShortcut::None
-    } else if mods.mac_cmd {
+    } else if mods.mac_cmd && !mods.shift {
         PasteShortcut::PasteOnly
     } else {
-        // A lone Ctrl+V is not taken: the terminal gets it as a key.
+        // A lone Ctrl+V and macOS Cmd+Shift+V are not taken: the terminal
+        // gets them as keys.
         PasteShortcut::None
     }
 }

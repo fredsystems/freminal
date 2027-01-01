@@ -11,6 +11,7 @@ use super::icons::ChromeIcon;
 use super::osc99::Osc99Filter;
 use super::settings_presets::{PresetsAccess, PresetsEditor};
 use super::settings_theme::{self, ThemeAccess, ThemePointing};
+use super::terminal::key_identity::KeyIdentityTable;
 use super::theme_editor::{ThemeDraft, ThemeEditor};
 use super::visual_preview::{PreviewTrigger, VisualPreview};
 use egui::{self, ComboBox, DragValue, FontFamily, Panel, Slider, Ui};
@@ -29,6 +30,7 @@ pub use freminal_common::config_reference::SettingsTab;
 use freminal_common::keybindings::{BindingKey, BindingMap, KeyAction, KeyCombo};
 use freminal_common::term_name::{TermPlatform, validate_term_name};
 use freminal_common::themes::SharedTheme;
+use freminal_windowing::{KeyRecord, SideModifiers};
 use std::path::PathBuf;
 
 /// The result of showing the settings modal for one frame.
@@ -302,6 +304,11 @@ pub struct SettingsModal {
     /// State for the press-to-record keybinding editor.
     key_recording: KeyRecordingState,
 
+    /// The key records of the frame about to be drawn, kept only while a
+    /// shortcut is being recorded. A copy or cut event names no key, so the
+    /// recorder reads it from these.
+    pending_key_records: Vec<KeyRecord>,
+
     /// Snapshot of discovered layout files for the Startup tab.
     ///
     /// Updated by the caller before opening or each frame via
@@ -430,6 +437,7 @@ impl SettingsModal {
             committed_preview: VisualPreview::from_config(&Config::default()),
             monospace_families: Vec::new(),
             key_recording: KeyRecordingState::Idle,
+            pending_key_records: Vec::new(),
             discovered_layouts: Vec::new(),
             pending_delete_layout: None,
             baseline_toml: String::new(),
@@ -570,6 +578,19 @@ impl SettingsModal {
     #[must_use]
     pub const fn is_recording_shortcut(&self) -> bool {
         matches!(self.key_recording, KeyRecordingState::Recording { .. })
+    }
+
+    /// Keep `record` for the recorder, if a shortcut is being recorded.
+    pub(super) fn note_key_record(&mut self, record: KeyRecord) {
+        if self.is_recording_shortcut() {
+            self.pending_key_records.push(record);
+        }
+    }
+
+    /// How many key records are waiting for the recorder.
+    #[cfg(test)]
+    pub(super) const fn waiting_key_records(&self) -> usize {
+        self.pending_key_records.len()
     }
 
     /// Start recording a shortcut for `action`, as its row's button does.
@@ -779,6 +800,9 @@ impl SettingsModal {
         self.theme_editor
             .update_status(&self.draft.custom_themes, &mut self.status_message);
         self.update_notice_status();
+        // Records belong to this frame's events. The Keybindings tab takes
+        // them; on any other tab they are dropped here.
+        self.pending_key_records.clear();
 
         if self.active_tab != SettingsTab::Theme {
             self.theme_pointing.leave(ctx.input(|input| input.time));
@@ -3079,7 +3103,7 @@ impl SettingsModal {
         ui.colored_label(
             ui.visuals().weak_text_color(),
             "Click a binding to change it.  Press the new key combination \
-             when prompted.",
+             when prompted.  It replaces every shortcut the action has.",
         );
         ui.add_space(8.0);
 
@@ -3176,7 +3200,12 @@ impl SettingsModal {
             });
 
         // Scan this frame's events for a key press.
-        let captured = ui.input(|input| Self::scan_key_events(&input.raw.events, input.modifiers));
+        let records = std::mem::take(&mut self.pending_key_records);
+        let captured = ui.input(|input| {
+            let keys =
+                KeyIdentityTable::build(&input.raw.events, SideModifiers::default(), records);
+            Self::scan_key_events(&input.raw.events, &keys, input.modifiers)
+        });
 
         match captured {
             Some(KeyCapture::Cancelled) => {
@@ -3203,25 +3232,29 @@ impl SettingsModal {
     /// Returns `Some(KeyCapture::Cancelled)` for Escape,
     /// `Some(KeyCapture::Combo(..))` for a valid binding, or `None` if no
     /// relevant key was pressed this frame.
-    fn scan_key_events(events: &[egui::Event], held: egui::Modifiers) -> Option<KeyCapture> {
+    fn scan_key_events(
+        events: &[egui::Event],
+        keys: &KeyIdentityTable,
+        held: egui::Modifiers,
+    ) -> Option<KeyCapture> {
         use crate::gui::terminal::input::{egui_key_to_binding_key, egui_mods_to_binding_mods};
 
-        for event in events {
-            // egui-winit gives Ctrl+C and Ctrl+X as these, not as key events.
-            // Windows Ctrl+Insert arrives as a copy too and cannot be told
-            // apart here; the confirm dialog shows what was taken.
+        for (index, event) in events.iter().enumerate() {
+            // egui-winit gives Ctrl+C and Ctrl+X, and on Windows Ctrl+Insert
+            // and Shift+Delete, as these and not as key events.
             let clipboard_key = match event {
                 egui::Event::Copy => Some(BindingKey::C),
                 egui::Event::Cut => Some(BindingKey::X),
                 _ => None,
             };
-            if let Some(key) = clipboard_key
-                && held.command_only()
+            // With no record of the key there is nothing to tell which it
+            // was, so nothing is recorded.
+            if let Some(letter) = clipboard_key
+                && let Some(combo) = keys
+                    .identity_at(index)
+                    .and_then(|key| key.clipboard_combo(letter, held))
             {
-                return Some(KeyCapture::Combo(KeyCombo::new(
-                    key,
-                    egui_mods_to_binding_mods(held),
-                )));
+                return Some(KeyCapture::Combo(combo));
             }
             if let egui::Event::Key {
                 key,
@@ -3303,6 +3336,22 @@ impl SettingsModal {
         combo: KeyCombo,
         conflicts: &[KeyAction],
     ) {
+        let bound = self
+            .draft
+            .build_binding_map()
+            .unwrap_or_default()
+            .all_combos_for(action);
+        // With a single shortcut, the heading already says what happens.
+        let lost: Vec<String> = if bound.len() > 1 {
+            bound
+                .iter()
+                .filter(|kept| **kept != combo)
+                .map(ToString::to_string)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         egui::Area::new(ui.scope_id().with("key_confirm_overlay"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -3313,6 +3362,21 @@ impl SettingsModal {
                         ui.add_space(12.0);
                         ui.heading(format!("Assign {} to {}?", combo, action.display_label()));
                         ui.add_space(8.0);
+
+                        if !lost.is_empty() {
+                            let line = format!(
+                                "{} will no longer use {}.",
+                                action.display_label(),
+                                lost.join(", ")
+                            );
+                            // A long list wraps; the dialog does not grow
+                            // with it.
+                            ui.scope(|ui| {
+                                ui.set_max_width(400.0);
+                                ui.add(egui::Label::new(line).wrap());
+                            });
+                            ui.add_space(8.0);
+                        }
 
                         if !conflicts.is_empty() {
                             let warn = ui.visuals().warn_fg_color;
@@ -3929,6 +3993,11 @@ mod tests {
     use super::*;
     use freminal_common::config::ThemeMode;
     use freminal_common::shortcut_setting::ShortcutSetting;
+    use freminal_windowing::{
+        ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRepeat, KeyTransition,
+        ModifierSide,
+    };
+    use winit::keyboard::{Key, KeyCode, KeyLocation, NamedKey, PhysicalKey};
 
     /// The raw text of the string literal that starts right after its opening
     /// quote in `after_quote`, and what follows its closing quote.
@@ -5559,9 +5628,23 @@ mod tests {
         event: egui::Event,
         held: egui::Modifiers,
     ) -> Vec<String> {
+        record_with_records_through_the_tab(modal, action, event, held, Vec::new())
+    }
+
+    /// [`record_event_through_the_tab`] with the key records of its frame.
+    fn record_with_records_through_the_tab(
+        modal: &mut SettingsModal,
+        action: KeyAction,
+        event: egui::Event,
+        held: egui::Modifiers,
+        records: Vec<KeyRecord>,
+    ) -> Vec<String> {
         let ctx = egui::Context::default();
         modal.key_recording = KeyRecordingState::Recording { action };
         keybindings_frame(&ctx, modal, Vec::new());
+        for record in records {
+            modal.note_key_record(record);
+        }
         keybindings_frame_holding(&ctx, modal, held, vec![event]);
         // The dialog's first frame only measures it.
         keybindings_frame(&ctx, modal, Vec::new());
@@ -5605,31 +5688,181 @@ mod tests {
         assert_eq!(drawn_shortcut(&mut modal, KeyAction::NewTab), "unbound");
     }
 
-    #[test]
-    fn ctrl_c_and_ctrl_x_can_be_recorded() {
-        let ctrl = egui::Modifiers {
-            ctrl: true,
-            command: true,
+    fn held(ctrl: ModifierSide, shift: ModifierSide) -> SideModifiers {
+        SideModifiers {
+            control: ctrl,
+            shift,
+            ..SideModifiers::default()
+        }
+    }
+
+    /// The record of the press of `key` with `sides` held that made the
+    /// clipboard event of a recording frame, which follows the modifiers'.
+    fn clipboard_record(key: Key, clipboard: ClipboardEvent, sides: SideModifiers) -> KeyRecord {
+        KeyRecord {
+            physical_key: PhysicalKey::Code(KeyCode::KeyC),
+            location: KeyLocation::Standard,
+            logical_key: key.clone(),
+            key_without_modifiers: key,
+            text: None,
+            text_with_all_modifiers: None,
+            transition: KeyTransition::Press,
+            repeat: KeyRepeat::First,
+            origin: KeyOrigin::Physical,
+            sides,
+            emitted: EmittedEvents {
+                clipboard: Some((clipboard, EventIndex::new(1))),
+                ..EmittedEvents::default()
+            },
+            queued_at: EventIndex::new(1),
+        }
+    }
+
+    fn egui_held(sides: SideModifiers) -> egui::Modifiers {
+        egui::Modifiers {
+            ctrl: sides.control.is_held(),
+            command: sides.control.is_held(),
+            shift: sides.shift.is_held(),
             ..egui::Modifiers::NONE
-        };
-        for (event, combo) in [(egui::Event::Copy, "Ctrl+C"), (egui::Event::Cut, "Ctrl+X")] {
+        }
+    }
+
+    #[test]
+    fn a_copy_or_cut_event_records_the_key_that_made_it() {
+        use ClipboardEvent::{Copy, Cut};
+        use ModifierSide::{Left, None as Up};
+
+        let letter = |c: &str| Key::Character(c.into());
+        let insert = Key::Named(NamedKey::Insert);
+        let delete = Key::Named(NamedKey::Delete);
+        for (key, clipboard, sides, combo) in [
+            (letter("c"), Copy, held(Left, Up), "Ctrl+C"),
+            (letter("x"), Cut, held(Left, Up), "Ctrl+X"),
+            (insert, Copy, held(Left, Up), "Ctrl+Insert"),
+            (delete.clone(), Cut, held(Up, Left), "Shift+Delete"),
+            (delete, Cut, held(Left, Left), "Ctrl+Shift+Delete"),
+        ] {
+            let event = match clipboard {
+                Copy => egui::Event::Copy,
+                _ => egui::Event::Cut,
+            };
             let mut modal = modal_with_keybindings(&[]);
-            record_event_through_the_tab(&mut modal, KeyAction::NewTab, event, ctrl);
+            record_with_records_through_the_tab(
+                &mut modal,
+                KeyAction::NewTab,
+                event,
+                egui_held(sides),
+                vec![clipboard_record(key, clipboard, sides)],
+            );
             assert_eq!(drawn_shortcut(&mut modal, KeyAction::NewTab), combo);
         }
     }
 
-    /// A copy made some other way, as a Copy key would, is not Ctrl+C.
+    /// With no record, or from the keyboard's own Copy key, there is no
+    /// combination to offer.
     #[test]
-    fn a_copy_event_without_ctrl_alone_records_nothing() {
-        let held = egui::Modifiers {
-            ctrl: true,
-            command: true,
-            shift: true,
-            ..egui::Modifiers::NONE
+    fn a_copy_event_with_no_key_to_name_records_nothing() {
+        let sides = held(ModifierSide::Left, ModifierSide::None);
+        let copy_key = clipboard_record(Key::Named(NamedKey::Copy), ClipboardEvent::Copy, sides);
+        for records in [Vec::new(), vec![copy_key]] {
+            let mut modal = modal_with_keybindings(&[]);
+            modal.start_recording(KeyAction::NewTab);
+            let ctx = egui::Context::default();
+            for record in records {
+                modal.note_key_record(record);
+            }
+            keybindings_frame_holding(&ctx, &mut modal, egui_held(sides), vec![egui::Event::Copy]);
+            assert!(matches!(
+                modal.key_recording,
+                KeyRecordingState::Recording { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn a_frame_on_another_tab_drops_the_key_records() {
+        let mut modal = modal_with_keybindings(&[]);
+        modal.open(&Config::default(), Vec::new());
+        modal.start_recording(KeyAction::NewTab);
+        modal.note_key_record(clipboard_record(
+            Key::Named(NamedKey::Insert),
+            ClipboardEvent::Copy,
+            SideModifiers::default(),
+        ));
+        assert_eq!(modal.waiting_key_records(), 1);
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            modal.show_standalone(ui.ctx());
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(modal.waiting_key_records(), 0);
+    }
+
+    #[test]
+    fn the_confirm_dialog_names_the_shortcuts_the_action_will_lose() {
+        let mut modal = modal_with_keybindings(&[]);
+        let texts = record_through_the_tab(&mut modal, KeyAction::ZoomIn, egui::Key::F12, CTRL_ALT);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Zoom In will no longer use Ctrl+Plus, Ctrl+Equals."),
+            "{texts:?}"
+        );
+
+        // With one shortcut there is nothing to add to the heading.
+        let mut modal = modal_with_keybindings(&[]);
+        let texts = record_through_the_tab(&mut modal, KeyAction::NewTab, egui::Key::F12, CTRL_ALT);
+        assert!(
+            !texts.iter().any(|text| text.contains("will no longer use")),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn the_confirm_dialog_with_a_long_list_stays_on_screen() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let mut modal = modal_with_keybindings(&[]);
+        modal.draft.keybindings.overrides.insert(
+            "copy".to_string(),
+            shortcut_list(&[
+                "Ctrl+Shift+Alt+Backspace",
+                "Ctrl+Shift+Alt+PageDown",
+                "Ctrl+Shift+Alt+PageUp",
+                "Ctrl+Shift+Alt+Insert",
+            ]),
+        );
+        modal.key_recording = KeyRecordingState::Confirming {
+            action: KeyAction::Copy,
+            combo: "Ctrl+Alt+F12".parse().expect("combo"),
+            conflicts: Vec::new(),
         };
-        for held in [egui::Modifiers::NONE, held] {
-            assert!(SettingsModal::scan_key_events(&[egui::Event::Copy], held).is_none());
+        let ctx = egui::Context::default();
+        let mut shown = Vec::new();
+        // The dialog's first frame only measures it.
+        for _ in 0..3 {
+            let raw_input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw_input, |ui| modal.show_keybindings_tab(ui));
+            shown = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(text) => {
+                        Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+        }
+        for start in ["Assign ", "Copy will no longer use ", "Accept", "Cancel"] {
+            let (text, rect) = shown
+                .iter()
+                .find(|(text, _)| text.starts_with(start))
+                .unwrap_or_else(|| panic!("{start:?} is drawn: {shown:?}"));
+            assert!(screen.contains_rect(*rect), "{text:?} at {rect:?}");
         }
     }
 

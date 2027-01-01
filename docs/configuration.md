@@ -186,6 +186,9 @@ A combination that no action has goes to the program in the terminal. If you mov
 that does not know it may print a few characters, such as `9;6u`, on the command line. Delete them and
 carry on.
 
+The exception: Cmd+V and Cmd+Alt+V on macOS, and Shift+Insert on Windows, paste unless a shortcut
+uses them, even with `paste = "none"`.
+
 ## Find and run an action by name
 
 The command palette is a searchable list of the things freminal can do, each with its shortcut if
