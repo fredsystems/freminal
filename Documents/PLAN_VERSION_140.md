@@ -6041,6 +6041,10 @@ check of 262.2, in the `chrome_gallery` example. It is as old as the gallery; no
   test checked where the columns were, not what could be seen in them, so the maintainer found it.
 - **Second fix (`R262.11`):** the controls take the 275 points their widgets need; the preview follows the
   window; tabs and chips start a new line when the next one may not fit; the scroll bars always show.
+- **Why 150 points are kept free, and plain wrapping is not enough:** egui only learns a tab's or chip's width
+  after drawing it, so a plain wrapped row squeezed the `Group` chip into what was left of the line instead of
+  moving it to the next one. The row therefore ends itself when less than 150 points are left, which is room
+  for the widest tab or chip the gallery draws. Do not replace this with plain wrapping.
 - **Measured, the width from which a sample is whole without scrolling sideways:**
 
 | Sample                      | Style  | Original layout | First fix | Second fix |
