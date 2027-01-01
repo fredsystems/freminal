@@ -248,14 +248,18 @@ jobs:
 
           echo "The clippy hook was skipped: rust_needed=false and no .rs file changed."
 
-      # `cargo xtask lint-typos`: the hooks run codespell, not typos, so this is
-      # the only place typos (and `typos.toml`) is checked in CI.
+      # `cargo xtask lint-typos`: the typos hook above makes the same check. This
+      # keeps the gate in CI whatever happens to the hook.
+      #
+      # `cargo xtask lint-markdown`: likewise the same check, with the same
+      # `.markdownlint-cli2.yaml`, as the markdownlint hook above.
       - name: Run the other checks in devShell
         run: |
           nix develop --impure .#ci --command bash -e -c '
             set -euxo pipefail
             cargo xtask changelog check
             cargo xtask lint-typos
+            cargo xtask lint-markdown
             cargo xtask vt check
             cargo xtask test-decoder
             cargo-machete

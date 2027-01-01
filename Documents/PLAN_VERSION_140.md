@@ -121,8 +121,8 @@ in this version is withheld pending the maintainer's approval.
 | 284 | Search Bar Border Left Behind        | Small  | Complete      | None; before 262      |
 | 285 | Patched Versions on Advisories       | Medium | Complete      | None                  |
 | 286 | Prune Superseded Build Units         | Medium | Stub          | None                  |
-| 287 | A Commit Hook for the Spelling Gate  | Small  | Stub          | None (from 285)       |
-| 288 | The Markdown Gate CI Does Not Run    | Small  | Stub          | None (from 287)       |
+| 287 | A Commit Hook for the Spelling Gate  | Small  | Complete      | None (from 285)       |
+| 288 | The Markdown Gate CI Does Not Run    | Small  | Complete      | None (from 287)       |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -10781,9 +10781,13 @@ mandatory verification suite in `agents.md`, with the tokenizer asymmetry writte
 
 ### Task 287 subtasks
 
-- **287.1 — Add the hook.** `typos` 1.53.0 is already in the dev shell, so no new flake input is needed.
+- **287.1 — Add the hook.** `typos` 1.53.0 is already in the dev shell, so no new flake input is needed. **Done**
+  (2027-01-01): the hook runs bare `typos` over the whole tree and takes no file names, because the hooks' global
+  `extraExcludes` hides 47 files that CI's run lists, and a path named explicitly ignores `typos.toml`.
 - **287.2 — Verification.** A commit carrying a misspelling inside a `snake_case` identifier must be rejected by the
-  hook, not merely by CI. Task 285's own failure is the obvious case to pin.
+  hook, not merely by CI. Task 285's own failure is the obvious case to pin. **Done** (2027-01-01): a commit attempt
+  adding that test name is rejected by `typos` and passed by `codespell`; so is one that touches only `assets/`, which
+  `extraExcludes` hides from hooks that take file names.
 
 ---
 
@@ -10812,10 +10816,13 @@ machine-enforced.
 
 - **288.1 — CI runs `cargo xtask lint-markdown`.** The config `agents.md` names becomes the config that gates. Expect it
   to find existing violations; fixing those is part of the subtask, since a gate that has to be landed broken is not
-  landed.
+  landed. **Done** (2027-01-01): `build-and-check`'s devShell step runs it. It found no violations in 87 files, and it
+  rejects a misaligned table row and inline HTML that the shared config passes.
 - **288.2 — Reconcile the two configs, or record why they differ.** Two markdown configs with different rule sets is
   defensible only if a reader can tell which one applies where. `agents.md` currently tells them to satisfy both, which
-  is the safe instruction and an awkward one.
+  is the safe instruction and an awkward one. **Done** (2027-01-01): reconciled. `flake.nix` overrides the markdownlint
+  hook to use `.markdownlint-cli2.yaml`, so the hook, `cargo xtask lint-markdown` and CI share one config, and
+  `direnv.MD`, which neither read because of its extension, is now `direnv.md`.
 
 ---
 

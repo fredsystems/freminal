@@ -152,7 +152,7 @@ is generated. The page changes only if it named the option.
 
 1. `cargo xtask site-data --out target/site-data` -- every page is accepted; the copy is in
    `target/site-data/site-data/docs/`.
-2. `cargo xtask lint-markdown` and the pre-commit markdownlint (`markdown-lint-discipline`).
+2. `cargo xtask lint-markdown`, which the pre-commit hook also checks (`markdown-lint-discipline`).
 3. Re-read the page for internal references and for every fact against its source.
 
 ## When to stop and ask
