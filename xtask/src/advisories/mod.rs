@@ -24,7 +24,7 @@ use color_eyre::{
     eyre::{bail, eyre, Context},
     Result,
 };
-use semver::{BuildMetadata, Prerelease, Version};
+use semver::{Prerelease, Version};
 
 use self::api::{AdvisoryApi, GhApi};
 use crate::{
@@ -47,11 +47,11 @@ pub enum AdvisoriesAction {
 
     /// Set the patched version on the advisories a release fixes
     ///
-    /// VERSION is the newest file in `changelog/` and the workspace version
-    /// without its pre-release part. For each published advisory that file
-    /// names, sets the `patched_versions` of its freminal vulnerability to
-    /// VERSION with `gh`, then reads it back and fails if anything else
-    /// changed. Nothing is written when one of those advisories has a problem.
+    /// VERSION is both the newest file in `changelog/` and the workspace
+    /// version, and its GitHub release must be published. For each published
+    /// advisory that file names, sets the `patched_versions` of its freminal
+    /// vulnerability to VERSION with `gh`, then reads it back and fails if
+    /// anything else changed. Nothing is written when one of those advisories has a problem.
     /// Other problems `check` would report fail the command after the writes.
     Apply {
         /// The released version, `0.14.0` or `v0.14.0`
@@ -89,7 +89,6 @@ enum Standing {
 fn standing(workspace: &Version, newest: &Version) -> Standing {
     let mut core = workspace.clone();
     core.pre = Prerelease::EMPTY;
-    core.build = BuildMetadata::EMPTY;
     match core.cmp_precedence(newest) {
         Ordering::Equal => Standing::AtNewestRelease,
         Ordering::Greater => Standing::Ahead,
@@ -132,6 +131,12 @@ fn read_tree(root: &Path) -> Result<Tree> {
         }
     }
     let newest = newest.ok_or_else(|| eyre!("changelog/ holds no version file"))?;
+    if !newest.pre.is_empty() {
+        bail!(
+            "the newest version file, changelog/v{newest}.toml, has a pre-release version; \
+             a release has none"
+        );
+    }
     let text = workspace_version(root)?;
     let workspace = Version::parse(&text)
         .wrap_err_with(|| format!("the workspace version {text:?} is not valid SemVer"))?;
@@ -205,7 +210,7 @@ mod tests {
 
     use serde_json::{json, Value};
 
-    use super::*;
+    use super::{api::Release, *};
 
     /// The two methods a check never calls.
     macro_rules! read_only {
@@ -216,6 +221,10 @@ mod tests {
 
             fn set_vulnerabilities(&self, id: &str, _: &[Value]) -> Result<()> {
                 panic!("a check writes nothing: {id}");
+            }
+
+            fn release_is_published(&self, tag: &str) -> Result<Release> {
+                panic!("a check reads no release: {tag}");
             }
         };
     }
@@ -312,6 +321,21 @@ mod tests {
             assert_eq!(version, Version::new(0, 14, 0));
             assert_eq!(advisories, 1);
             assert_eq!(problems.len(), 1, "{problems:?}");
+        }
+    }
+
+    #[test]
+    fn a_pre_release_version_file_is_an_error_for_check_and_apply() {
+        for workspace in ["1.0.0", "1.0.0-rc.1", "2.0.0"] {
+            let dir = repository(workspace, &["0.9.0", "1.0.0-rc.1"]);
+            for error in [
+                check(dir.path(), &Untouchable).unwrap_err(),
+                apply::apply(dir.path(), &Untouchable, "1.0.0-rc.1").unwrap_err(),
+            ] {
+                let error = error.to_string();
+                assert!(error.contains("changelog/v1.0.0-rc.1.toml"), "{error}");
+                assert!(error.contains("pre-release version"), "{error}");
+            }
         }
     }
 

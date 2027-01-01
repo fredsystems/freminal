@@ -10,6 +10,11 @@
 //! whole `vulnerabilities` array, the array is sent back as it was read with
 //! that one field set, and the advisory is read again to prove that nothing
 //! else moved.
+//!
+//! An edit someone else makes between the read and the write is not detected as
+//! one: an edit to `vulnerabilities` is overwritten, and an edit to another
+//! field is reported as a change made by the write. The API has no conditional
+//! write to prevent it with.
 
 use std::{collections::BTreeSet, fmt, path::Path};
 
@@ -20,10 +25,17 @@ use color_eyre::{
 use semver::Version;
 use serde_json::{Map, Value};
 
-use super::{api::AdvisoryApi, read_tree, rules, standing, Standing, Tree};
+use super::{
+    api::{AdvisoryApi, Release},
+    read_tree, rules, Tree,
+};
 
 /// The one field that changes with every write.
 const TIMESTAMP: &str = "updated_at";
+
+/// The fields of an advisory that name people or private places, left out of
+/// anything printed because the log is public.
+const PRIVATE_FIELDS: [&str; 3] = ["collaborating_users", "collaborating_teams", "private_fork"];
 
 /// Which advisories a run wrote, and which already had the version.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -38,6 +50,16 @@ impl Summary {
     pub fn log(&self) {
         tracing::info!("advisories: {self}");
     }
+
+    /// What was written and what already had the version.
+    fn lists(&self) -> String {
+        format!(
+            "patched version {}: written to: {}; already set on: {}",
+            self.version,
+            listed(&self.written),
+            listed(&self.skipped)
+        )
+    }
 }
 
 impl fmt::Display for Summary {
@@ -49,13 +71,7 @@ impl fmt::Display for Summary {
                 self.version
             );
         }
-        write!(
-            f,
-            "patched version {} written to: {}; already set on: {}",
-            self.version,
-            listed(&self.written),
-            listed(&self.skipped)
-        )
+        f.write_str(&self.lists())
     }
 }
 
@@ -86,6 +102,8 @@ pub fn apply(root: &Path, api: &dyn AdvisoryApi, requested: &str) -> Result<Summ
             all.join("\n")
         );
     }
+
+    require_release(api, &version)?;
 
     let text = version.to_string();
     let ids: Vec<String> = tree
@@ -135,13 +153,29 @@ fn released_tree(root: &Path, requested: &str) -> Result<(Tree, Version)> {
             tree.newest
         );
     }
-    if standing(&tree.workspace, &tree.newest) != Standing::AtNewestRelease {
+    if tree.workspace != version {
         bail!(
-            "the workspace is at {}, which is not release {version}",
+            "the workspace is at {}, which is not release {version}; \
+             apply runs on the tree of the release itself",
             tree.workspace
         );
     }
     Ok((tree, version))
+}
+
+/// Fail unless the release of `version` is out: a version that is not cannot be
+/// named as the patched one.
+fn require_release(api: &dyn AdvisoryApi, version: &Version) -> Result<()> {
+    let tag = format!("v{version}");
+    let why = match api.release_is_published(&tag) {
+        Ok(Release::Published) => return Ok(()),
+        Ok(Release::Draft) => format!("the release {tag} is still a draft"),
+        Ok(Release::OtherTag(other)) => {
+            format!("asking for the release {tag} returned the one of {other}")
+        }
+        Err(error) => format!("the release {tag} is not known to be published: {error:#}"),
+    };
+    bail!("advisories: nothing was written: {why}")
 }
 
 /// What happened to one advisory.
@@ -157,6 +191,8 @@ enum Failure {
     Refused(Vec<String>),
     /// It could not be read; nothing was sent for it.
     Unread(color_eyre::Report),
+    /// A write was accepted, and reading back shows the advisory unchanged.
+    NotVisible,
     /// A write was sent and its result is not known.
     Unverified {
         error: color_eyre::Report,
@@ -169,7 +205,7 @@ enum Failure {
 impl Failure {
     /// The message for a run that stopped at `id`.
     fn report(self, id: &str, summary: &Summary, not_reached: &[String]) -> color_eyre::Report {
-        let progress = format!("{summary}; not reached: {}", listed(not_reached));
+        let progress = format!("{}; not reached: {}", summary.lists(), listed(not_reached));
         match self {
             Self::Refused(problems) => eyre!(
                 "advisories: stopped at {id}, which was not written:\n{}\n{progress}",
@@ -179,17 +215,26 @@ impl Failure {
                 "advisories: stopped at {id}: {error:#}\n{progress}\n\
                  A re-run continues from {id}."
             ),
+            Self::NotVisible => eyre!(
+                "advisories: stopped at {id}: the write was accepted but does not show when \
+                 the advisory is read back\n{progress}\n\
+                 Nothing is known to be damaged. A re-run reads {id} again and writes if the \
+                 patched version is still missing."
+            ),
             Self::Unverified { error, before } => eyre!(
-                "advisories: stopped at {id}: {error:#}\n{progress}\n\
+                "advisories: stopped at {id}, after sending a write to it: {error:#}\n\
+                 {progress}\n\
                  A re-run continues from {id}. If GitHub did apply this write, the re-run \
                  skips {id} without comparing it, so compare it by hand with what it was \
-                 before:\n{before:#}"
+                 before:\n{}",
+                public_copy(&before)
             ),
             Self::Damaged { fields, before } => eyre!(
                 "advisories: writing {id} also changed: {}\n{progress}\n\
                  A re-run will skip {id} and will not find this, so restore the field(s) by \
-                 hand. The advisory before the write:\n{before:#}",
-                fields.join(", ")
+                 hand. The advisory before the write:\n{}",
+                fields.join(", "),
+                public_copy(&before)
             ),
         }
     }
@@ -217,11 +262,33 @@ fn apply_one(api: &dyn AdvisoryApi, id: &str, version: &Version) -> Result<Done,
         Ok(after) => after,
         Err(error) => return Err(Failure::Unverified { error, before }),
     };
+    if differences(&before, &after).is_empty() {
+        return Err(Failure::NotVisible);
+    }
     let fields = differences(&after_write, &after);
     if fields.is_empty() {
         Ok(Done::Written)
     } else {
         Err(Failure::Damaged { fields, before })
+    }
+}
+
+/// `advisory` as it may be printed in a public log.
+fn public_copy(advisory: &Value) -> String {
+    let mut shown = advisory.clone();
+    let left_out: Vec<&str> = shown.as_object_mut().map_or_else(Vec::new, |fields| {
+        PRIVATE_FIELDS
+            .into_iter()
+            .filter(|field| fields.remove(*field).is_some())
+            .collect()
+    });
+    if left_out.is_empty() {
+        format!("{shown:#}")
+    } else {
+        format!(
+            "{shown:#}\nLeft out because the log is public: {}",
+            left_out.join(", ")
+        )
     }
 }
 
@@ -295,9 +362,16 @@ mod tests {
     #[derive(Clone, Debug, Eq, PartialEq)]
     enum Call {
         List,
+        Release(String),
         Read(String),
         Write(String, Value),
     }
+
+    /// What asking for a release returns.
+    type Answer = fn() -> Result<Release>;
+
+    /// A way to make a run fail.
+    type Breakage = fn(&mut Fake);
 
     /// A change a write makes beyond what was sent.
     type SideEffect = fn(&mut Value);
@@ -310,6 +384,10 @@ mod tests {
         /// What reading one advisory returns, and what a write changes.
         stored: RefCell<BTreeMap<String, Value>>,
         calls: RefCell<Vec<Call>>,
+        /// What asking for the release returns; published when `None`.
+        release: Option<Answer>,
+        /// Reading this id fails.
+        refuse_read: Option<&'static str>,
         /// The write to this id is refused.
         refuse_write: Option<&'static str>,
         /// Reading this id fails once it has been written.
@@ -342,7 +420,7 @@ mod tests {
                 .iter()
                 .filter_map(|call| match call {
                     Call::Write(id, _) => Some(id.clone()),
-                    Call::List | Call::Read(_) => None,
+                    Call::List | Call::Release(_) | Call::Read(_) => None,
                 })
                 .collect()
         }
@@ -354,8 +432,17 @@ mod tests {
             Ok(self.list.clone())
         }
 
+        fn release_is_published(&self, tag: &str) -> Result<Release> {
+            self.calls.borrow_mut().push(Call::Release(tag.to_owned()));
+            self.release
+                .map_or_else(|| Ok(Release::Published), |answer| answer())
+        }
+
         fn advisory(&self, id: &str) -> Result<Value> {
             self.calls.borrow_mut().push(Call::Read(id.to_owned()));
+            if self.refuse_read == Some(id) {
+                bail!("failed to read advisory {id}: HTTP 500");
+            }
             if self.lose_read_back == Some(id) && self.writes().iter().any(|written| written == id)
             {
                 bail!("failed to read advisory {id}: HTTP 502");
@@ -449,6 +536,7 @@ mod tests {
             *api.calls.borrow(),
             [
                 Call::List,
+                Call::Release("v0.14.0".to_owned()),
                 Call::Read(ONE.to_owned()),
                 Call::Write(ONE.to_owned(), sent),
                 Call::Read(ONE.to_owned()),
@@ -583,7 +671,155 @@ mod tests {
                     "\"patched_versions\": null",
                 ],
             );
+            assert!(!error.contains("Left out"), "{error}");
             assert_eq!(api.writes(), [ONE], "{field}");
+        }
+    }
+
+    #[test]
+    fn a_release_that_is_not_out_stops_the_run_before_any_advisory_is_read() {
+        let answers: [(Answer, &str); 3] = [
+            (|| Ok(Release::Draft), "still a draft"),
+            (
+                || Ok(Release::OtherTag("v0.13.4".to_owned())),
+                "returned the one of v0.13.4",
+            ),
+            (|| bail!("HTTP 404"), "HTTP 404"),
+        ];
+        for (answer, expected) in answers {
+            // With an id to write, one already set and none at all.
+            for (ids, advisories) in [
+                (&[ONE][..], vec![advisory(ONE)]),
+                (
+                    &[ONE][..],
+                    vec![advisory_with(ONE, RANGE, &json!("0.14.0"))],
+                ),
+                (&[][..], vec![]),
+            ] {
+                let mut api = Fake::new(&advisories);
+                api.release = Some(answer);
+                let error = failure(&repository(ids), &api);
+                assert_contains(&error, &["nothing was written", "v0.14.0", expected]);
+                assert_eq!(
+                    *api.calls.borrow(),
+                    [Call::List, Call::Release("v0.14.0".to_owned())]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_that_fails_before_a_write_writes_nothing_for_that_id() {
+        let mut api = Fake::new(&[advisory(ONE), advisory(TWO), advisory(THREE)]);
+        api.refuse_read = Some(TWO);
+        let error = failure(&repository(&[ONE, TWO, THREE]), &api);
+        assert_contains(
+            &error,
+            &[
+                &format!("stopped at {TWO}"),
+                "HTTP 500",
+                &format!("written to: {ONE}; already set on: none; not reached: {THREE}"),
+                &format!("A re-run continues from {TWO}"),
+            ],
+        );
+        assert_eq!(api.writes(), [ONE]);
+    }
+
+    #[test]
+    fn a_failure_at_the_first_id_still_lists_what_was_done() {
+        let lists = format!("written to: none; already set on: none; not reached: {TWO}");
+        let refused: Breakage = |api| {
+            api.stored
+                .borrow_mut()
+                .insert(ONE.to_owned(), advisory_with(ONE, ">= 0.1.1", &Value::Null));
+        };
+        let cases: [(Breakage, &str, usize); 5] = [
+            (refused, "open-ended", 0),
+            (|api| api.refuse_read = Some(ONE), "HTTP 500", 0),
+            (
+                |api| api.refuse_write = Some(ONE),
+                "after sending a write",
+                1,
+            ),
+            (
+                |api| api.side_effect = Some(forget_the_version),
+                "does not show",
+                1,
+            ),
+            (
+                |api| api.side_effect = Some(|a| a["credits"] = json!([])),
+                "also changed",
+                1,
+            ),
+        ];
+        for (break_it, expected, writes) in cases {
+            let mut api = Fake::new(&[advisory(ONE), advisory(TWO)]);
+            break_it(&mut api);
+            let error = failure(&repository(&[ONE, TWO]), &api);
+            assert_contains(&error, &[ONE, expected, &lists]);
+            assert!(!error.contains("nothing was written"), "{error}");
+            assert!(!error.contains("names no advisory"), "{error}");
+            assert_eq!(api.writes().len(), writes, "{expected}");
+        }
+    }
+
+    /// A write that GitHub accepts and that a read does not show.
+    fn forget_the_version(advisory: &mut Value) {
+        advisory["vulnerabilities"][0]["patched_versions"] = Value::Null;
+    }
+
+    #[test]
+    fn a_write_that_does_not_show_is_not_called_damage_and_a_re_run_writes_it() {
+        let dir = repository(&[ONE]);
+        let mut api = Fake::new(&[advisory(ONE)]);
+        api.side_effect = Some(forget_the_version);
+        let error = failure(&dir, &api);
+        assert_contains(
+            &error,
+            &[
+                "accepted but does not show",
+                "Nothing is known to be damaged",
+                "writes if the patched version is still missing",
+            ],
+        );
+        for wrong in ["also changed", "will skip", "\"credits\""] {
+            assert!(!error.contains(wrong), "{wrong}: {error}");
+        }
+
+        api.side_effect = None;
+        assert_eq!(run(&dir, &api).unwrap().written, [ONE]);
+    }
+
+    #[test]
+    fn what_is_printed_of_an_advisory_leaves_out_who_collaborates() {
+        let mut private = advisory(ONE);
+        private["collaborating_users"] = json!([{ "login": "secret-user" }]);
+        private["collaborating_teams"] = json!([{ "slug": "secret-team" }]);
+        private["private_fork"] = json!({ "full_name": "secret-fork" });
+        let effects: [SideEffect; 2] = [
+            |advisory| advisory["credits"] = json!([]),
+            |advisory| advisory["private_fork"] = json!({ "full_name": "secret-other" }),
+        ];
+        let damaged = effects.map(|effect| {
+            let mut api = Fake::new(std::slice::from_ref(&private));
+            api.side_effect = Some(effect);
+            failure(&repository(&[ONE]), &api)
+        });
+        let mut api = Fake::new(std::slice::from_ref(&private));
+        api.lose_read_back = Some(ONE);
+        let unverified = failure(&repository(&[ONE]), &api);
+
+        assert_contains(&damaged[1], &["also changed: private_fork\n"]);
+        for error in damaged.iter().chain([&unverified]) {
+            assert_contains(
+                error,
+                &[
+                    "CWE-407",
+                    "Left out because the log is public: \
+                     collaborating_users, collaborating_teams, private_fork",
+                ],
+            );
+            assert!(!error.contains("secret-"), "{error}");
         }
     }
 
@@ -628,7 +864,7 @@ mod tests {
             let error = apply(dir.path(), &api, requested).unwrap_err().to_string();
             assert_contains(&error, &[expected]);
         }
-        for workspace in ["0.15.0-beta.1", "0.13.4"] {
+        for workspace in ["0.15.0-beta.1", "0.14.0-beta.1", "0.14.0+build", "0.13.4"] {
             let dir = repository_at(workspace, &[ONE]);
             assert_contains(&failure(&dir, &api), &["is not release 0.14.0"]);
         }
@@ -653,6 +889,9 @@ case "$*" in
   printf ','
   cat "$dir/GHSA-3333-3333-3333.json"
   printf ']]'
+  ;;
+*releases/tags/*)
+  printf '{"draft":false,"tag_name":"%s"}' "${2##*/}"
   ;;
 *PATCH*)
   id="${4##*/}"
@@ -706,7 +945,8 @@ esac
         let second = apply(dir.path(), &api, "0.14.0").unwrap();
         assert_eq!(second.skipped, [ONE, TWO]);
         let calls = fs::read_to_string(&log).unwrap();
-        assert_eq!(calls.lines().count(), 3, "{calls}");
+        assert_eq!(calls.lines().count(), 4, "{calls}");
+        assert_contains(&calls, &["releases/tags/v0.14.0"]);
         assert!(!calls.contains("PATCH"), "{calls}");
     }
 }

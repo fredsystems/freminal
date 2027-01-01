@@ -98,6 +98,10 @@ rejects it.
   which is not one of ours: name it in the sentence. It is not rendered or
   exported.
 
+A version file has one more key a fragment does not: `unfixed_advisories`, the
+published advisories that version does not fix, each with a reason. It is
+written while cutting a release (`freminal-release`), never in a fragment.
+
 **Writing the summary.** One sentence, present tense, declarative, ending in a
 full stop, at most 160 characters. Describe what the user sees or can now do,
 not what the code does internally. Do not start with "Added", "Fixed",

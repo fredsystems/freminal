@@ -25,6 +25,20 @@ const ADVISORIES_ENDPOINT: &str = "repos/fredsystems/freminal/security-advisorie
 const PUBLISHED_ENDPOINT: &str =
     "repos/fredsystems/freminal/security-advisories?per_page=100&state=published";
 
+/// The releases by tag; one release is at this path followed by `/` and its tag.
+const RELEASE_ENDPOINT: &str = "repos/fredsystems/freminal/releases/tags";
+
+/// What GitHub holds under a release tag.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Release {
+    /// A release of that tag that is not a draft.
+    Published,
+    /// A draft, which is not out.
+    Draft,
+    /// A release of another tag.
+    OtherTag(String),
+}
+
 /// Where the advisories come from.
 pub trait AdvisoryApi {
     /// Every published advisory, each as the object the API returned.
@@ -48,6 +62,14 @@ pub trait AdvisoryApi {
     ///
     /// Returns an error, naming `id`, when the write is not accepted.
     fn set_vulnerabilities(&self, id: &str, vulnerabilities: &[Value]) -> Result<()>;
+
+    /// Whether the release `tag` is out.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, naming `tag`, when there is no such release or it
+    /// cannot be read.
+    fn release_is_published(&self, tag: &str) -> Result<Release>;
 }
 
 /// [`AdvisoryApi`] through `gh api`.
@@ -148,6 +170,34 @@ impl AdvisoryApi for GhApi {
         };
         write().map_err(|error| eyre!("failed to update advisory {id}: {error:#}"))
     }
+
+    fn release_is_published(&self, tag: &str) -> Result<Release> {
+        let read = || -> Result<Release> {
+            let path = format!("{RELEASE_ENDPOINT}/{tag}");
+            let printed = self.gh(&["api", &path], Vec::new())?;
+            let release: Value =
+                serde_json::from_slice(&printed).wrap_err("`gh api` did not print JSON")?;
+            release_state(&release, tag)
+        };
+        read().map_err(|error| eyre!("failed to read release {tag}: {error:#}"))
+    }
+}
+
+/// What `release`, as the API returned it for `tag`, says.
+fn release_state(release: &Value, tag: &str) -> Result<Release> {
+    let (Some(draft), Some(found)) = (
+        release.get("draft").and_then(Value::as_bool),
+        release.get("tag_name").and_then(Value::as_str),
+    ) else {
+        bail!("`gh api` did not print a release with `draft` and `tag_name`");
+    };
+    Ok(if found != tag {
+        Release::OtherTag(found.to_owned())
+    } else if draft {
+        Release::Draft
+    } else {
+        Release::Published
+    })
 }
 
 /// The objects of an array of pages, each an array of objects.
@@ -270,6 +320,45 @@ mod tests {
                     let error = error.to_string();
                     assert!(error.contains(ID) && error.contains(said), "{error}");
                 }
+            }
+        }
+
+        #[test]
+        fn a_release_is_published_only_when_it_is_that_tags_and_no_draft() {
+            let answer = |json: &str| stub(&format!("{RECORD}\necho '{json}'"));
+            let (dir, api) = answer("{\"draft\":false,\"tag_name\":\"v1.0.0\"}");
+            assert_eq!(
+                api.release_is_published("v1.0.0").unwrap(),
+                Release::Published
+            );
+            assert_eq!(
+                fs::read_to_string(dir.path().join("args")).unwrap(),
+                format!("api\n{RELEASE_ENDPOINT}/v1.0.0\n")
+            );
+            let (_dir, api) = answer("{\"draft\":true,\"tag_name\":\"v1.0.0\"}");
+            assert_eq!(api.release_is_published("v1.0.0").unwrap(), Release::Draft);
+            let (_dir, api) = answer("{\"draft\":false,\"tag_name\":\"v0.9.0\"}");
+            assert_eq!(
+                api.release_is_published("v1.0.0").unwrap(),
+                Release::OtherTag("v0.9.0".to_owned())
+            );
+        }
+
+        #[test]
+        fn a_release_that_cannot_be_read_is_an_error_naming_the_tag() {
+            for (body, said) in [
+                (
+                    "echo 'gh: Not Found (HTTP 404)' >&2\nexit 1",
+                    "gh: Not Found (HTTP 404)",
+                ),
+                ("echo 'not json'", "JSON"),
+                ("echo '[]'", "`draft` and `tag_name`"),
+                ("echo '{\"tag_name\":\"v1.0.0\"}'", "`draft` and `tag_name`"),
+                ("echo '{\"draft\":false}'", "`draft` and `tag_name`"),
+            ] {
+                let (_dir, api) = stub(body);
+                let error = api.release_is_published("v1.0.0").unwrap_err().to_string();
+                assert!(error.contains("v1.0.0") && error.contains(said), "{error}");
             }
         }
 

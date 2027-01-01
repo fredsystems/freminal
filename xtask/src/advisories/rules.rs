@@ -90,6 +90,57 @@ pub fn our_vulnerability(advisory: &Value) -> Result<usize, usize> {
     }
 }
 
+/// What the version files say about advisories.
+#[derive(Debug, Default)]
+struct Named<'a> {
+    /// The ids the version being released names in an entry.
+    now: BTreeSet<&'a str>,
+    /// The ids earlier versions name in an entry, each with those versions.
+    before: BTreeMap<&'a str, Vec<&'a str>>,
+    /// The ids the version being released lists as unfixed.
+    unfixed: BTreeSet<&'a str>,
+}
+
+fn named<'a>(files: &'a [ReleasedVersion], newest: &Version) -> Named<'a> {
+    let mut named = Named::default();
+    let newest = newest.to_string();
+    for file in files {
+        let ids = file
+            .entry
+            .iter()
+            .flat_map(|entry| entry.advisories.iter().map(String::as_str));
+        if file.version == newest {
+            named.now.extend(ids);
+            named.unfixed.extend(
+                file.unfixed_advisories
+                    .iter()
+                    .map(|advisory| advisory.id.as_str()),
+            );
+        } else {
+            for id in ids {
+                let versions = named.before.entry(id).or_default();
+                if !versions.contains(&file.version.as_str()) {
+                    versions.push(&file.version);
+                }
+            }
+        }
+    }
+    named
+}
+
+/// The freminal vulnerability of the advisory `id`, or the problem when there
+/// is not exactly one.
+fn ours<'a>(id: &str, advisory: &'a Value) -> Result<&'a Value, String> {
+    our_vulnerability(advisory)
+        .map(|index| &vulnerabilities(advisory)[index])
+        .map_err(|found| {
+            format!(
+                "{id} must have exactly one vulnerability for the package `{PACKAGE}`, \
+                 found {found}"
+            )
+        })
+}
+
 /// Every problem between `files` and the `published` advisories, each naming
 /// its advisory. `newest` is the version being released: the file in `files`
 /// with that version is the one it names, and every other file is an earlier
@@ -109,41 +160,34 @@ pub fn problems(files: &[ReleasedVersion], published: &[Value], newest: &Version
         }
     }
 
-    let mut named_now = BTreeSet::new();
-    let mut named_before = BTreeSet::new();
-    let mut unfixed = BTreeSet::new();
-    let newest_text = newest.to_string();
-    for file in files {
-        let is_newest = file.version == newest_text;
-        let named = if is_newest {
-            &mut named_now
-        } else {
-            &mut named_before
-        };
-        named.extend(
-            file.entry
-                .iter()
-                .flat_map(|entry| entry.advisories.iter().map(String::as_str)),
-        );
-        if is_newest {
-            unfixed.extend(
-                file.unfixed_advisories
-                    .iter()
-                    .map(|advisory| advisory.id.as_str()),
-            );
-        }
-    }
+    let named = named(files, newest);
 
     for id in by_id.keys() {
-        if !named_now.contains(id) && !named_before.contains(id) && !unfixed.contains(id) {
+        if !named.now.contains(id) && !named.before.contains_key(id) && !named.unfixed.contains(id)
+        {
             problems.push(format!(
                 "{id} is published, but no version file names it in `advisories` and \
-                 v{newest} does not list it in `unfixed_advisories`"
+                 v{newest} does not list it in `unfixed_advisories`: in \
+                 changelog/v{newest}.toml, name it in the `advisories` of the entry that \
+                 fixes it, or list it in `unfixed_advisories`; an id in a `changelog.d/` \
+                 fragment does not count until it is in a version file"
             ));
         }
     }
 
-    for id in &named_now {
+    for id in &named.now {
+        if let Some(earlier) = named.before.get(id) {
+            let earlier: Vec<String> = earlier
+                .iter()
+                .map(|version| format!("changelog/v{version}.toml"))
+                .collect();
+            blocking.push(format!(
+                "{id} is named by changelog/v{newest}.toml and also by {}; \
+                 an advisory is fixed by one release",
+                earlier.join(", ")
+            ));
+            continue;
+        }
         match by_id.get(id) {
             Some(advisory) => blocking.extend(fixed_now_problems(id, advisory, newest)),
             None => blocking.push(format!(
@@ -152,43 +196,26 @@ pub fn problems(files: &[ReleasedVersion], published: &[Value], newest: &Version
         }
     }
 
-    for id in named_before.difference(&named_now) {
+    for (id, named_by) in &named.before {
+        if named.now.contains(id) {
+            continue;
+        }
         match by_id.get(id) {
-            Some(advisory) => {
-                let found = vulnerabilities(advisory);
-                if found.is_empty()
-                    || found
-                        .iter()
-                        .any(|vulnerability| !matches!(patched(vulnerability), Patched::Set(_)))
-                {
-                    problems.push(format!(
-                        "{id} is named by an earlier version but still has no patched version"
-                    ));
-                }
-            }
+            Some(advisory) => problems.extend(earlier_problem(id, advisory, named_by)),
             None => problems.push(format!(
                 "{id} is named by an earlier version but is not a published advisory"
             )),
         }
     }
 
-    for id in &unfixed {
-        let found_in = if named_now.contains(id) {
+    for id in &named.unfixed {
+        let found_in = if named.now.contains(id) {
             &mut blocking
         } else {
             &mut problems
         };
         match by_id.get(id) {
-            Some(advisory) => {
-                if vulnerabilities(advisory)
-                    .iter()
-                    .any(|vulnerability| patched(vulnerability) != Patched::Empty)
-                {
-                    found_in.push(format!(
-                        "{id} is listed as unfixed by v{newest} but has a patched version"
-                    ));
-                }
-            }
+            Some(advisory) => found_in.extend(unfixed_problem(id, advisory, newest)),
             None => found_in.push(format!(
                 "{id} is listed as unfixed by v{newest} but is not a published advisory"
             )),
@@ -201,17 +228,49 @@ pub fn problems(files: &[ReleasedVersion], published: &[Value], newest: &Version
     }
 }
 
+/// The problem of an advisory that the earlier versions `named_by` say they
+/// fix. Its patched version may be a pre-release of one of them, but not later
+/// than the first.
+fn earlier_problem(id: &str, advisory: &Value, named_by: &[&str]) -> Option<String> {
+    let vulnerability = match ours(id, advisory) {
+        Ok(vulnerability) => vulnerability,
+        Err(problem) => return Some(problem),
+    };
+    let Patched::Set(text) = patched(vulnerability) else {
+        return Some(format!(
+            "{id} is named by an earlier version but still has no patched version"
+        ));
+    };
+    let Ok(patched_in) = Version::parse(text) else {
+        return Some(format!(
+            "{id} has the patched version {text:?}, which is not a SemVer version"
+        ));
+    };
+    // A file whose version does not parse is refused before the rules run.
+    let first = named_by
+        .iter()
+        .filter_map(|version| Version::parse(version).ok())
+        .min_by(Version::cmp_precedence)?;
+    patched_in.cmp_precedence(&first).is_gt().then(|| {
+        format!("{id} has the patched version {text}, later than v{first}, which names it")
+    })
+}
+
+/// The problem of an advisory that `newest` says it does not fix.
+fn unfixed_problem(id: &str, advisory: &Value, newest: &Version) -> Option<String> {
+    match ours(id, advisory) {
+        Ok(vulnerability) => (patched(vulnerability) != Patched::Empty)
+            .then(|| format!("{id} is listed as unfixed by v{newest} but has a patched version")),
+        Err(problem) => Some(problem),
+    }
+}
+
 /// The problems of an advisory that `version` says it fixes.
 #[must_use]
 pub fn fixed_now_problems(id: &str, advisory: &Value, version: &Version) -> Vec<String> {
-    let vulnerability = match our_vulnerability(advisory) {
-        Ok(index) => &vulnerabilities(advisory)[index],
-        Err(found) => {
-            return vec![format!(
-                "{id} must have exactly one vulnerability for the package `{PACKAGE}`, \
-                 found {found}"
-            )];
-        }
+    let vulnerability = match ours(id, advisory) {
+        Ok(vulnerability) => vulnerability,
+        Err(problem) => return vec![problem],
     };
 
     let mut problems = Vec::new();
@@ -334,6 +393,14 @@ mod tests {
             ONE,
             "no version file names it",
         );
+        for advice in [
+            "changelog/v0.14.0.toml",
+            "name it in the `advisories` of the entry that fixes it",
+            "list it in `unfixed_advisories`",
+            "`changelog.d/` fragment does not count",
+        ] {
+            assert_one(&check(&[file("0.14.0", &[], &[])], &open), ONE, advice);
+        }
         assert_none(&check(&[file("0.14.0", &[ONE], &[])], &open));
         assert_none(&check(&[file("0.14.0", &[], &[ONE])], &open));
         let fixed = [advisory(ONE, RANGE, &json!("0.13.4"))];
@@ -437,30 +504,91 @@ mod tests {
                 "still has no patched version",
             );
         }
-        assert_one(
-            &check(&files, &[advisory_with(ONE, &[])]),
-            ONE,
-            "still has no patched version",
-        );
         assert_one(&check(&files, &[]), ONE, "not a published advisory");
     }
 
     #[test]
-    fn an_advisory_named_again_by_the_release_is_judged_as_this_releases() {
+    fn an_earlier_patched_version_is_semver_and_no_later_than_the_file() {
+        let files = [file("0.14.0", &[], &[]), file("0.13.0", &[ONE], &[])];
+        let patched_as = |patched: &str| check(&files, &[advisory(ONE, RANGE, &json!(patched))]);
+        for right in ["0.13.0", "0.13.0-beta.2", "0.12.9", "0.13.0+build"] {
+            assert_none(&patched_as(right));
+        }
+        for unreadable in ["soon", "v0.13.0", ">= 0.13.0", "0.13"] {
+            assert_one(&patched_as(unreadable), ONE, "not a SemVer version");
+        }
+        for later in ["0.13.1", "0.14.0", "0.13.1-beta.1"] {
+            assert_one(&patched_as(later), ONE, "later than v0.13.0");
+        }
+        // Named by two earlier files, the first release is the limit.
+        let twice = [
+            file("0.14.0", &[], &[]),
+            file("0.13.4", &[ONE], &[]),
+            file("0.13.0", &[ONE], &[]),
+        ];
+        assert_one(
+            &check(&twice, &[advisory(ONE, RANGE, &json!("0.13.4"))]),
+            ONE,
+            "later than v0.13.0",
+        );
+    }
+
+    #[test]
+    fn earlier_and_unfixed_advisories_are_judged_by_the_freminal_vulnerability() {
+        let earlier = [file("0.14.0", &[], &[]), file("0.13.4", &[ONE], &[])];
+        let unfixed = [file("0.14.0", &[], &[ONE])];
+        let ours = |patched: Value| vulnerability(PACKAGE, &json!(RANGE), &patched);
+        let other = |patched: Value| vulnerability("zbus", &json!(">= 1.0.0"), &patched);
+
+        for (files, ours_value, other_value) in [
+            (&earlier[..], json!("0.13.4"), Value::Null),
+            (&earlier[..], json!("0.13.4"), json!("soon")),
+            (&unfixed[..], Value::Null, json!("9.0.0")),
+        ] {
+            let published = [advisory_with(ONE, &[other(other_value), ours(ours_value)])];
+            assert_none(&check(files, &published));
+        }
+        for files in [&earlier[..], &unfixed[..]] {
+            for vulnerabilities in [
+                vec![],
+                vec![other(json!("0.13.4"))],
+                vec![ours(Value::Null), ours(Value::Null)],
+            ] {
+                assert_one(
+                    &check(files, &[advisory_with(ONE, &vulnerabilities)]),
+                    ONE,
+                    "exactly one vulnerability",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_id_named_again_by_the_release_blocks_it() {
         let files = [file("0.14.0", &[ONE], &[]), file("0.13.4", &[ONE], &[])];
-        assert_none(&check(&files, &[advisory(ONE, RANGE, &Value::Null)]));
-        assert_one(&check(&files, &[]), ONE, "named by v0.14.0");
+        for published in [
+            vec![advisory(ONE, RANGE, &Value::Null)],
+            vec![advisory(ONE, RANGE, &json!("0.13.4"))],
+            vec![],
+        ] {
+            let found = problems(&files, &published, &Version::new(0, 14, 0));
+            assert_one(&found.blocking, ONE, "changelog/v0.14.0.toml");
+            assert_one(&found.blocking, ONE, "changelog/v0.13.4.toml");
+            assert_none(&found.other);
+        }
     }
 
     #[test]
     fn an_unfixed_advisory_must_be_published_and_unpatched() {
         let files = [file("0.14.0", &[], &[ONE])];
         assert_none(&check(&files, &[advisory(ONE, ">= 0.1.1", &Value::Null)]));
-        assert_one(
-            &check(&files, &[advisory(ONE, RANGE, &json!("0.13.4"))]),
-            ONE,
-            "has a patched version",
-        );
+        for patched in [json!("0.13.4"), json!(7)] {
+            assert_one(
+                &check(&files, &[advisory(ONE, RANGE, &patched)]),
+                ONE,
+                "has a patched version",
+            );
+        }
         assert_one(&check(&files, &[]), ONE, "not a published advisory");
     }
 

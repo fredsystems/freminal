@@ -123,11 +123,22 @@ integration-branch version, its own plan documents).
    ]
    ```
 
-   Then run `cargo xtask advisories check` (it only reads, through `gh`).
-   CI runs it on the release PR and fails until every published advisory
-   is in one of the two places. Check each claim against the code: the
-   command catches a contradiction, not a fixed advisory listed as unfixed
-   in good faith.
+   `cargo xtask advisories check` (run in step 5, after the bump; it only
+   reads, through `gh`) fails until every published advisory is in one of
+   the two places, and CI runs it on the release PR. Check each claim
+   against the code: the command catches a contradiction, not a fixed
+   advisory listed as unfixed in good faith.
+
+   **An advisory that is still a draft**, such as a private report under
+   coordinated disclosure, cannot be named: the check refuses an id that is
+   not published, and naming it would reveal it. Ask the maintainer which
+   of these applies:
+   - It is published just before the release PR opens. Name it as above, and
+     Deploy patches it.
+   - It is published only after the release. Leave it out of the version
+     file and the PR. The maintainer sets its patched version by hand when
+     publishing it, then its id goes into the released version file in a
+     small PR. If that is forgotten, the next release's check fails on it.
 3. **Dependency refresh**, if the version needs one (for example so
    `cargo deny check` passes against newly-published advisories).
 4. **Bump the version:** `cargo xtask bump-version X.Y.Z`, then
@@ -135,8 +146,11 @@ integration-branch version, its own plan documents).
    why this is manual).
 5. **Full verification**, from inside the branch's dev shell:
    `cargo xtask test`, `cargo clippy --all-targets --all-features -- -D
-   warnings`, `cargo machete`, `cargo xtask changelog check`, and
-   `cargo deny check`. Before opening the PR, also run
+   warnings`, `cargo machete`, `cargo xtask changelog check`,
+   `cargo xtask advisories check`, and `cargo deny check`. The advisories
+   check must say how many advisories it checked. "Nothing checked" means
+   the workspace version is not the release's: step 4 was missed.
+   Never run `cargo xtask advisories apply` by hand; Deploy does. Before opening the PR, also run
    `cargo xtask check-windows` per `freminal-windows-crosscheck`, and
    the "Fuzzing gate" above against the previous release tag.
 6. **Open the PR** on `release/vX.Y.Z`. It carries the changelog fold,
@@ -167,6 +181,12 @@ integration-branch version, its own plan documents).
      `[[entry]]` table (same keys, placed with its kind), and delete the
      fragment. `changelog release` cannot do this: it refuses a version
      file that already exists.
+   - **Advisories published after the release PR.** From the merge of the
+     release PR until the next beta bump, every pull request fails on a
+     published advisory that no version file accounts for. An id in a
+     `changelog.d/` fragment does not count. Before the tag, move the
+     entry into the version file as above, or list the advisory as
+     unfixed. After the tag, merge the next beta bump first.
    - **The date.** If the expected publication date has slipped since
      step 1, correct `date` in the version file.
    Then `cargo xtask changelog render` and `cargo xtask changelog check`.
@@ -227,11 +247,14 @@ integration-branch version, its own plan documents).
     credential is wrong, not the release. The GitHub App must be exactly
     what `Documents/PLAN_VERSION_140.md` ("what the GitHub App must be")
     says. The maintainer fixes it; then re-run only the failed job.
-  - *An advisory has a different patched version, an open-ended range or a
-    range that includes this release.* Nothing was written. The maintainer
+  - *An advisory has a different patched version, an open-ended range, a
+    range that includes this release, or is not published.* That advisory
+    was not written; the message lists any that were. The maintainer
     corrects the advisory on GitHub, then re-run the job. Never widen the
     job to change a range: which versions are vulnerable is a person's
     claim.
+  - *A write is accepted but does not show.* Nothing is known to be
+    damaged. Re-run the job; it checks again and writes if it has to.
   - *A field changed that should not have.* **Do not re-run first.** A
     re-run sees the right patched version, skips that advisory and ends
     green over the damage. The log holds the advisory as it was before the

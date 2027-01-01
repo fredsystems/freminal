@@ -10047,7 +10047,9 @@ created by the maintainer; until then nothing here exists.
   it is behind, that is an error. It runs as a step of `ci.yml`'s `build-and-check` job, which
   `ci-success` needs.
 - **285.3 — `cargo xtask advisories apply <VERSION>`.** Done (2026-12-31), against fakes and a stub
-  `gh`; never run against GitHub. Runs every rule of 285.2 before the first
+  `gh`; never run against GitHub. VERSION must be exactly the workspace version, and its GitHub release
+  must be published: GitHub documents that read as needing no permission, so the App needs no
+  "Contents". Runs every rule of 285.2 before the first
   write. A problem with an id this version names stops everything, with nothing written. Any other
   problem (an advisory published since the release was prepared, say) does not hold back the patched
   versions, because the tagged tree can no longer be changed to answer it: the writes are made and the
@@ -10069,7 +10071,7 @@ created by the maintainer; until then nothing here exists.
   missing id, closed since the list was read, 403, 404, 422, a write refused between two others and the
   re-run after it, a lost read-back, a response that drops a credit, a CWE or a field, and a whole run
   through `gh`'s command line twice, the second writing nothing. What the stub cannot prove:
-  - that the real token is accepted;
+  - that the real token is accepted, for the writes and for reading the release;
   - that GitHub takes the `vulnerabilities` array exactly as it returns it (an unknown key or a null
     could be refused with 422, which writes nothing);
   - that GitHub leaves every other field alone. If it recomputes one, `apply` reports damage and stops
@@ -10092,6 +10094,45 @@ The reasons 285.1a writes:
 | v0.13.3, content in debug and trace logs    | `Changes what freminal's own debug and trace logs record; no advisory was published for it.`                                  |
 | `notifications-dbus-unknown-header.toml`    | `The flaw is in the zbus dependency and has its own advisory, RUSTSEC-2026-0724; freminal has none for it.`                   |
 | `zbus-advisory.toml`                        | `The flaw is in the zbus dependency and has its own advisory, RUSTSEC-2026-0740; freminal has none for it.`                   |
+
+### Task 285 branch review
+
+One reviewer over the whole branch. No path was found that changes a second field, or that ends green
+after a failed write.
+
+| Finding                                                                | Disposition                                                                |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| R1 `apply` could name a version that is not out                        | Fixed: exact workspace version, and the GitHub release must exist          |
+| R2 a failure at the first id said nothing was written                  | Fixed                                                                      |
+| R3 a write that does not show yet was reported as damage               | Fixed: its own failure, and a re-run is right                              |
+| R4 another package's vulnerability blocked a release                   | Fixed: only the freminal one is judged                                     |
+| R5 no path for an advisory that is still a draft                       | Fixed: written down in `freminal-release`                                  |
+| R6 the check does nothing on a patch release before its bump           | Fixed: the skill runs it after the bump. Deploy already refused such a tag |
+| R7 unrelated PRs fail between the release merge and the beta bump      | Kept, with the way out in the message and the skill                        |
+| R8 an advisory listed as unfixed whose range says this version is safe | Q285.1, open                                                               |
+| R9 a failed first read had no test                                     | Fixed                                                                      |
+| R10 the Actions token has never read the list                          | 285.C1                                                                     |
+| R11 one id named by two version files                                  | Fixed: a blocking problem naming both                                      |
+| R12 any text passed as an earlier patched version                      | Fixed: it must be a version, and no later than the file naming it          |
+| R13 a pre-release version file                                         | Fixed: a clear error                                                       |
+| R14 an edit made between the read and the write                        | Documented in the code; GitHub offers no conditional write                 |
+| R15 the advisory from before goes to a public log                      | Fixed: the fields an anonymous reader may not see are left out             |
+| R16 a build cache in the job that holds the token                      | Fixed: removed                                                             |
+| R17–R20 comment, skill coverage, skill wording, a line with no effect  | Fixed                                                                      |
+
+- **Q285.1 — May `check` refuse an advisory listed as unfixed whose range ends before this version?** Such
+  an advisory tells users of the new release that they are not affected. It would apply to 0.14.0:
+  `GHSA-p9g4-j987-jq97` ends at `<= 0.13.4`, so the maintainer would have to extend its range before the
+  release. Recommended: yes. The command reports it and never changes the range (R285.2).
+
+### Task 285 cleanup entries
+
+- **285.C1 — The Actions token has never read the advisory list.** Found by the branch review (R10).
+  Impact: if GitHub refused it, the 0.14.0 release PR would be blocked until CI is changed. GitHub
+  documents the request as needing no permission, and it works unauthenticated, so this is unlikely.
+  Approach: if the step fails with 403 or 404, read without a token. Verification: the step in the
+  0.14.0 release PR says how many advisories it checked. Scheduled: the 0.14.0 release PR, where the
+  step first makes a request.
 
 ---
 

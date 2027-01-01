@@ -278,13 +278,14 @@ jobs:
   # Set the patched version on the security advisories this release fixes. It
   # runs after the release because a version that is not out cannot be named as
   # the patched one. The default GITHUB_TOKEN has no permission for advisories,
-  # so a token from an App that holds only that permission is used; the token
-  # action has no input for that permission, so the token gets everything the
-  # App holds and the App must hold nothing else. The App's private key lives in the `security-advisories`
-  # environment, which only `v*` tags may use. Unlike the website notification,
-  # a failure here must turn the run red, since otherwise the published
-  # advisories never say where the fix is. Re-running only this job is safe
-  # unless it reported that a field changed.
+  # so a token from an App is used. The token action has no input for that
+  # permission, so the token gets everything the App holds, and the App must
+  # hold nothing else. Its private key belongs in the `security-advisories`
+  # environment, which must be limited to `v*` tags: GitHub creates a missing
+  # environment without any limit. Unlike the website notification, a failure
+  # here must turn the run red, since otherwise the published advisories never
+  # say where the fix is. Re-running only this job is safe unless it reported
+  # that a field changed.
   patch-advisories:
     name: Patch the security advisories
     runs-on: ubuntu-latest
@@ -307,9 +308,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
+      # No build cache: a restored one would be run beside the token.
       # Built before the token exists, so that no build script runs while it
       # does.
       - name: Build xtask
