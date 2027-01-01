@@ -1177,6 +1177,7 @@ Update this section as tasks complete:
 | 287  | 2027-01-01 | 2027-01-01 | a typos commit hook beside codespell; the whole tree, no filenames; PR #823                               |
 | 288  | 2027-01-01 | 2027-01-01 | CI runs the repository markdown config, and so does the hook; MD060 back; PR #823                         |
 | 289  | 2027-01-01 | 2027-01-01 | a reported directory is refused over 4096 bytes and shared; 2.69 GiB -> 9.6 MiB; PR #827                  |
+| 294  | 2027-01-01 |            | a refused close left no way to answer it; the Settings route too; smoke check passed; R294.1-R294.7       |
 | 276  | 2026-12-31 | 2027-01-01 | every reader of the history copes with several widths; 8 faults a fresh reviewer found; PR #826           |
 | 292  | 2027-01-01 | 2027-01-01 | a repeated toast refreshes the one showing; three pre-existing click and wake faults; PR #831             |
 | 286  | 2026-12-31 | 2027-01-01 | 377 units and 28.3 GB pruned, 698 kept; five review findings, one a false guarantee; PR #829              |
