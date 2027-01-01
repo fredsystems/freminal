@@ -222,7 +222,8 @@ The full architecture invariants and what-not-to-leak rules live in the
   `lint-markdown`, `test`, `test-wayland` (the live Wayland clipboard
   test under headless sway; needs `nix develop .#wayland-test`),
   `test-x11` (the live X11 clipboard test under `xvfb-run`; needs
-  `nix develop .#gl-pixel` or `.#wayland-test`), `coverage`, `deny`, `machete`, `terminfo`, `fuzz`, `fuzz-smoke`,
+  `nix develop .#gl-pixel` or `.#wayland-test`), `coverage`, `deny`, `machete`, `terminfo`,
+  `prune-target`, `fuzz`, `fuzz-smoke`,
   `fuzz-replay`, `fuzz-cmin`, `fuzz-list`.
 
 ### Terminal mode representation
@@ -278,6 +279,7 @@ Hardcoded shortcuts outside `BindingMap` are forbidden.
 | `cargo xtask check-gl-pixel`                                           | Clippy on `freminal` with only the `gl-pixel` feature                                  |
 | `cargo xtask check-docs`                                               | Rustdoc for the workspace with `-D warnings`                                           |
 | `cargo xtask terminfo`                                                 | Regenerate `res/terminfo/` + `.tar` from `res/freminal.ti`                             |
+| `cargo xtask prune-target`                                             | Report superseded units in `target/debug`; `--delete` removes them (Linux)             |
 | `cargo xtask changelog check`                                          | Validate `changelog/` + `changelog.d/`; fail if `CHANGELOG.md` is stale                |
 | `cargo deny check`                                                     | Advisories, licences, bans, sources (also a required CI job)                           |
 | `nix develop .#fuzz --command cargo xtask fuzz-replay`                 | Replay fuzz seeds + regressions (required CI gate)                                     |

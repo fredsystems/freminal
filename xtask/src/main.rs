@@ -15,6 +15,7 @@
 mod advisories;
 mod changelog;
 mod fuzz;
+mod prune_target;
 mod published_text;
 mod site_data;
 mod terminfo;
@@ -23,7 +24,14 @@ mod unicode_tables;
 mod vt;
 mod wayland_test;
 
-use std::{fmt::Debug, fs, io, process::Output, vec};
+use std::{
+    ffi::OsString,
+    fmt::Debug,
+    fs, io,
+    process::Output,
+    sync::{Arc, OnceLock},
+    vec,
+};
 
 use cargo_metadata::MetadataCommand;
 use clap::{Parser, Subcommand};
@@ -274,6 +282,18 @@ enum Command {
         formats: Vec<LocalPackageFormat>,
     },
 
+    /// Report, or with `--delete` remove, superseded build units in `target/debug`
+    ///
+    /// Runs the builds most CI jobs run and compares the units they name with the ones
+    /// on disk. A unit of a workspace crate is superseded when cargo named a
+    /// different unit of the same kind; everything else is kept. Without
+    /// `--delete` nothing is deleted, but the builds still write to `target/`:
+    /// stable cargo cannot report the live units without building them. Stops
+    /// if a build is running in the worktree or if any of the builds fails.
+    /// `--only-when-warm` stops instead of building a tree that is out of date.
+    /// Needs `/proc`, so Linux only.
+    PruneTarget(prune_target::PruneTargetArgs),
+
     /// Regenerate the committed terminfo tree and archive from `res/freminal.ti`
     ///
     /// Runs `tic -x` and writes `res/terminfo/{x,f,78,66}/...` and
@@ -518,6 +538,7 @@ impl Command {
             Self::Precommit => precommit(),
             Self::BumpVersion { version } => bump_version(&version),
             Self::PackageLocal { formats } => package_local(&formats),
+            Self::PruneTarget(args) => prune_target::run(&args),
             Self::Terminfo => terminfo::terminfo(),
             Self::UnicodeTables => unicode_tables::unicode_tables(),
             Self::FuzzList => fuzz::fuzz_list(),
@@ -787,26 +808,39 @@ const LINT_PACKAGE_SCOPE: [&str; 1] = ["--workspace"];
 /// (which points at the *outer* `cargo xtask` binary) so the chosen cargo
 /// dispatches its own matching `rustc`.
 fn check_windows() -> Result<()> {
-    const TARGET: &str = "x86_64-pc-windows-gnu";
+    run_cross_cargo(CROSS_CARGO_WINDOWS, windows_clippy_args())?;
+    // The `gl-pixel`-only combination hides items that `--all-features`
+    // keeps alive, on this target as on Linux.
+    run_cross_cargo(
+        CROSS_CARGO_WINDOWS,
+        gl_pixel_only_clippy_args(Some(WINDOWS_TARGET)),
+    )?;
+    // Libraries and binaries only, default features: see
+    // [`lib_only_clippy_args`].
+    run_cross_cargo(
+        CROSS_CARGO_WINDOWS,
+        lib_only_clippy_args(Some(WINDOWS_TARGET)),
+    )
+}
 
+/// The target [`check_windows`] lints for.
+const WINDOWS_TARGET: &str = "x86_64-pc-windows-gnu";
+
+/// The `cargo` arguments of the all-targets, all-features pass of
+/// [`check_windows`].
+fn windows_clippy_args() -> Vec<&'static str> {
     let mut args = vec!["clippy"];
     args.extend(LINT_PACKAGE_SCOPE);
     args.extend([
         "--target",
-        TARGET,
+        WINDOWS_TARGET,
         "--all-targets",
         "--all-features",
         "--",
         "-D",
         "warnings",
     ]);
-    run_cross_cargo(CROSS_CARGO_WINDOWS, args)?;
-    // The `gl-pixel`-only combination hides items that `--all-features`
-    // keeps alive, on this target as on Linux.
-    run_cross_cargo(CROSS_CARGO_WINDOWS, gl_pixel_only_clippy_args(Some(TARGET)))?;
-    // Libraries and binaries only, default features: see
-    // [`lib_only_clippy_args`].
-    run_cross_cargo(CROSS_CARGO_WINDOWS, lib_only_clippy_args(Some(TARGET)))
+    args
 }
 
 /// Run clippy for the `aarch64-apple-darwin` target with warnings denied.
@@ -860,23 +894,11 @@ const CROSS_CARGO_MACOS: &str = "FREMINAL_MACOS_CARGO";
 fn run_cross_cargo(env_var: &str, args: Vec<&str>) -> Result<()> {
     match std::env::var(env_var) {
         Ok(cargo) if !cargo.is_empty() => {
-            // cargo resolves `rustc` via `RUSTC`/PATH, not its own sibling, and
-            // the CI toolchain (without the target std) is also on PATH.
-            // Pin `RUSTC` to the sibling rustc and prepend the toolchain's bin
-            // dir to PATH so cargo uses the cross-capable rustc, not the CI
-            // one. Drop the inherited `CARGO` (the outer `cargo xtask` binary).
-            let bin_dir = std::path::Path::new(&cargo)
-                .parent()
-                .map(std::path::Path::to_path_buf)
-                .ok_or_else(|| color_eyre::eyre::eyre!("{env_var} has no parent dir: {cargo}"))?;
-            let rustc = bin_dir.join("rustc");
-            let path = std::env::var("PATH").unwrap_or_default();
-            let new_path = format!("{}:{path}", bin_dir.display());
-
+            let [rustc, path] = cross_cargo_env(env_var, &cargo)?;
             cmd(&cargo, args)
                 .env_remove("CARGO")
-                .env("RUSTC", rustc)
-                .env("PATH", new_path)
+                .env(rustc.0, rustc.1)
+                .env(path.0, path.1)
                 .run_with_trace()?;
             Ok(())
         }
@@ -888,6 +910,24 @@ fn run_cross_cargo(env_var: &str, args: Vec<&str>) -> Result<()> {
             run_cargo(args)
         }
     }
+}
+
+/// The variables that select the cross-check toolchain whose cargo is at
+/// `cargo`, the value of the environment variable `env_var`.
+///
+/// cargo resolves `rustc` via `RUSTC`/PATH, not its own sibling, and the CI
+/// toolchain (without the target std) is also on PATH. So `RUSTC` is the sibling
+/// rustc, and the toolchain's bin dir comes first in PATH. The caller must also
+/// drop the inherited `CARGO`, which names the outer `cargo xtask` binary.
+fn cross_cargo_env(env_var: &str, cargo: &str) -> Result<[(&'static str, std::ffi::OsString); 2]> {
+    let bin_dir = std::path::Path::new(cargo)
+        .parent()
+        .ok_or_else(|| color_eyre::eyre::eyre!("{env_var} has no parent dir: {cargo}"))?;
+    let path = std::env::var("PATH").unwrap_or_default();
+    Ok([
+        ("RUSTC", bin_dir.join("rustc").into()),
+        ("PATH", format!("{}:{path}", bin_dir.display()).into()),
+    ])
 }
 
 /// Run cargo-rdme to check if README.md is up-to-date with the library documentation
@@ -1651,19 +1691,48 @@ trait ExpressionExt {
 
 impl ExpressionExt for duct::Expression {
     fn run_with_trace(&self) -> io::Result<Output> {
-        tracing::info!("running command: {:?}", self);
-        self.run().inspect_err(|_| {
+        let (traced, started) = record_cmdline(self, |cmdline| {
+            tracing::info!("running command: {cmdline:?}");
+        });
+        traced.run().inspect_err(|_| {
             // The command that was run may have scrolled off the screen, so repeat it here
-            tracing::error!("failed to run command: {:?}", self);
+            if let Some(cmdline) = started.get() {
+                tracing::error!("failed to run command: {cmdline:?}");
+            }
         })
     }
+}
+
+/// `expression` with a hook that gives `log` the program and its arguments just
+/// before it starts, and the cell that holds them from then on.
+///
+/// The expression's own `Debug` output is not used: it prints every variable
+/// the command sets, and a cross-check command sets all of `PATH`. `duct` shows
+/// the program and arguments only to a hook like this one.
+fn record_cmdline(
+    expression: &duct::Expression,
+    log: impl Fn(&[OsString]) + Send + Sync + 'static,
+) -> (duct::Expression, Arc<OnceLock<Vec<OsString>>>) {
+    let started: Arc<OnceLock<Vec<OsString>>> = Arc::new(OnceLock::new());
+    let cell = Arc::clone(&started);
+    let traced = expression.before_spawn(move |command| {
+        let cmdline = cell.get_or_init(|| {
+            std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(ToOwned::to_owned)
+                .collect()
+        });
+        log(cmdline);
+        Ok(())
+    });
+    (traced, started)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        gl_pixel_only_clippy_args, lib_only_clippy_args, rpm_version, rustdoc_env_denying_warnings,
-        rustdoc_flags_denying_warnings, Args, Command,
+        gl_pixel_only_clippy_args, lib_only_clippy_args, record_cmdline, rpm_version,
+        rustdoc_env_denying_warnings, rustdoc_flags_denying_warnings, Args, Command,
     };
     use crate::fuzz::{BodyPart, CrashPolicy, Sandbox};
     use clap::{CommandFactory, Parser};
@@ -1744,6 +1813,25 @@ mod tests {
                 "warnings"
             ]
         );
+    }
+
+    #[test]
+    fn a_traced_command_shows_its_arguments_but_not_its_environment() {
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let log = std::sync::Arc::clone(&shown);
+        // It does not exist, so this also covers a command that fails to start.
+        let expression = duct::cmd!("no-such-program", "--flag", "two words")
+            .env("PATH", "/a/long/path")
+            .stdout_capture();
+        let (traced, started) = record_cmdline(&expression, move |cmdline| {
+            *log.lock().unwrap() = format!("{cmdline:?}");
+        });
+        assert!(traced.run().is_err());
+        assert_eq!(
+            *shown.lock().unwrap(),
+            r#"["no-such-program", "--flag", "two words"]"#
+        );
+        assert_eq!(started.get().unwrap().len(), 3);
     }
 
     #[test]

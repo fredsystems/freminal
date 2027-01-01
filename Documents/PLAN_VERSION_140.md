@@ -10837,8 +10837,8 @@ fields printed to the public log, and gaps in the skill and in the 285.2 rules a
 `~/.cargo`, and `cargo clean` is all-or-nothing or `-p` per package, with **no stale-only mode**. Artefacts are keyed by a
 fingerprint of their inputs, and every generation is kept so that returning to a previous input set reuses the cache
 rather than rebuilding. That is defensible when artefacts are small. Freminal's integration test binaries are about
-126 MB each and there are 157 of them in `freminal-terminal-emulator` alone, so nine editing rounds cost over 200 GB in
-one worktree.
+126 MB each and there are 157 of them in `freminal-terminal-emulator` alone, so a few generations cost tens of
+gigabytes in one worktree, and the largest found held over 200 GB.
 
 Measured on 2027-01-01, before any pruning:
 
@@ -10848,7 +10848,14 @@ Measured on 2027-01-01, before any pruning:
 | `freminal-262` | 762            | 28.4 GB    | 452        | 28.0 GB   |
 
 An earlier guess that Task 278's `vergen` removal caused the churn was **wrong**: Task 278 is an ancestor of the branch,
-and every unit was created within one day. No bug is needed to explain the number.
+and every unit was created within one day.
+
+**Editing source is not the cause either**, though this section first said it was. Measured on freminal on 2027-01-01
+with the all-features test build: editing `freminal-common` and `freminal-terminal-emulator` recompiled seven crates and
+added **no** unit, because cargo rebuilds into the same directory. Changing the workspace version added **206**. In two
+older worktrees the repeated units differ in their dependencies' fingerprints, and further down in toolchain and
+third-party versions. What produced the 2,293 units in `freminal-82` was not traced; the tool does not depend on
+knowing.
 
 ### Task 286 rulings
 
@@ -10856,27 +10863,104 @@ and every unit was created within one day. No bug is needed to explain the numbe
   deliverable is the tool, not the recovery.
 - **`R286.2`** (orchestrator) Liveness is asked of cargo, never guessed. A heuristic on modification times would be the
   one computation whose mistakes destroy work rather than cost a rebuild.
+- **`R286.3`** (orchestrator, 2027-01-01) Reporting is the default and `--delete` acts. Both modes run most of the
+  builds CI runs, so both write whatever cargo writes to `target/`, lock files and timestamps included: stable cargo has no option
+  that reports the live units without building. The code says so, so that nobody later takes it for an oversight. The
+  live-build check runs first, and a failing cargo command stops the run.
+- **`R286.4`** (orchestrator, 2027-01-01) Keep by default; delete only what is provably superseded. A unit may be deleted
+  only if it belongs to a first-party crate, shares its crate and kind with a unit cargo named in this run, and is not
+  itself named. The first wording of 286.1 removed everything cargo did not name, which treats unknown as stale.
+- **`R286.5`** (orchestrator, 2027-01-01) Live is defined by the eight measured commands, a plain `freminal` build, and the
+  GL, X11, Wayland and Windows builds where their toolchain is present, with a printed note where it is not. The set is
+  printed on every run.
+- **`R286.6`** (orchestrator, 2027-01-01; not about subtask 286.6) "Same kind" in `R286.4` means more than the same crate
+  and record name. That simpler form was tried and was not enough: clippy leaves a record under the same name as the real
+  binary, and cargo names clippy's, so three live binaries looked superseded. What the unit holds and how it was
+  configured are compared too, and binaries are also matched by hard link. Do not simplify this back.
+- **`R286.7`** (maintainer, 2027-01-01) The tool gets `--only-when-warm`, and **nothing drives it for now**: a weekly
+  systemd unit was considered and declined, and no timer, hook, CI step or `cargo xtask ci` step was added. Subtask
+  286.6 stays open. The flag guarantees that an unattended run cannot turn into a build. An idle worktree is the one
+  nobody has built in, and it gains no generations either, so declining is the right answer there. The tool stops cargo
+  at the status line it prints on stderr when it **starts** on a crate (`Compiling`, `Checking`, `Documenting`). The
+  first version waited for the JSON message with `fresh: false`, which comes only when the crate is **done**: with only
+  `freminal` out of date that was up to 42 s later, so the flag paid the cost it exists to avoid. Found in review of
+  the pull request. Stable cargo has no other signal before the work; the JSON message is still a second trigger, for a
+  status line that is not recognised. Every command of the set but the two
+  `gl-pixel` ones was measured to print the line first. A progress bar forced on in the user's cargo configuration could
+  hide the line, so the tool turns it off. A run that declines
+  says so and why, and cannot report the superseded units, because the live set is then incomplete. Done in this task.
+- **`R286.8`** (orchestrator, 2027-01-01) Paths follow the same principle as units: only
+  `target/debug/build/<first-party crate>/<hash>/` is in scope, and every other path under `target/` is left alone
+  without being listed. This replaced a check for one directory by name, which protected nothing once that directory
+  was gone. `target/debug` and `target/debug/build` may not be symbolic links either: that is checked before cargo runs
+  and again before the units are read. A unit containing a link, or anything else that is not a regular file,
+  is not understood and is kept, so nothing outside
+  `target/` can decide what is deleted.
+
+### Task 286 findings
+
+- **Cargo's JSON does not name every live unit.** On a freshly built tree, 13 of 676 first-party units were missing from
+  it: the `xtask`, `chrome_gallery` and `hello` binaries (966 MB) and ten rustdoc records. Cargo names a built binary only
+  by the path it is hard-linked to, `target/debug/<name>`. 286.1 as first written would have deleted all 13. This is why
+  `R286.4` is comparative.
+- **Crate and record name are not enough to say "same kind".** Clippy's unit for a binary has the same record name as the
+  real one, and cargo does name clippy's. Compared on those two alone, all three live binaries still looked superseded.
+  Kind therefore also covers what the unit holds (library, metadata, linked file, nothing) and its features, profile,
+  target, path and compile kind. That only narrows what may be deleted.
+- **A binary is matched to its unit by hard link**, so that old generations of binaries can be recognised too.
+- **What can still be lost is a rebuild.** Some units left by commands outside the set look like old generations of a
+  named one: `cargo check` and an editor's background check (identical records to clippy's), `-p <crate>` builds, the
+  extra passes of a local `cargo xtask ci`, a skipped group, or another toolchain. Deleting one costs a rebuild. The tool
+  prints this, and the cargo version it ran, every time.
+- **Runs of build scripts are kept.** Their records hold no configuration, so two of them cannot be told apart.
 
 ### Task 286 subtasks
 
-- **286.1 — `cargo xtask prune-target`.** Runs the same commands CI runs with `--message-format=json` and collects every
-  `filenames`, `executable` and `out_dir` under `target/debug/build/<crate>/<hash>/`, then removes the units not in that
-  set. Restricted to first-party crates (`freminal*`, `xtask`, `portable-pty`, `filedescriptor`) so no third-party cache
-  is touched.
-- **286.2 — Refuse to run against a live build.** Deleting units under a running cargo is the one case where a wrong
-  liveness set breaks something. Detect by matching `/nix/store/...` process paths against the worktree, **not** a bare
-  `pgrep`: a bare match caught the orchestrator's own shell and reported two builds that did not exist.
-- **286.3 — A dry mode that reports what it would remove, with sizes.** This is how the hand-run was verified and it is
-  the only way a reviewer can check the liveness computation without losing a day to rebuilds.
-- **286.4 — Never touch a declared-private path.** `target/t276-private/` holds unpublished security material, and
-  `cargo clean` there is forbidden. The tool needs the same prohibition, enforced rather than documented.
-- **286.5 — Verification.** After a real prune, `cargo build -p xtask` must recompile exactly one crate. Hundreds means
-  the liveness computation is wrong. This caught nothing on the hand-run, which is the result wanted.
+- **286.1 — `cargo xtask prune-target`.** **Done.** Runs the commands of `R286.5` with cargo's JSON output, collects
+  the units under `target/debug/build/<crate>/<hash>/` they name, and reports or deletes the superseded ones by
+  `R286.4`. Restricted to first-party crates (`freminal*`, `xtask`, `portable-pty`, `filedescriptor`) so no third-party
+  cache is touched.
+- **286.2 — Refuse to run against a live build.** **Done.** Deleting units under a running cargo is the one case where a
+  wrong liveness set breaks something. A process counts when the program file it runs is cargo, a cargo subcommand or a
+  compiler and it works in the worktree, **not** by a bare `pgrep`: a bare match caught the orchestrator's own shell and
+  reported two builds that did not exist. The deletion also holds cargo's own lock files, so no build can start during it.
+  Cargo runs in a process group of its own, and the whole group is killed when the run is interrupted (SIGINT,
+  SIGTERM or SIGHUP), declines, or cannot read cargo's output, even if the process that was started has already ended. A cargo
+  that ends by itself has normally waited for its own jobs, and is not followed by a kill. Accepted limits: one killed
+  from outside can leave compilers that then finish on their own, and a process that outlived cargo and kept its output
+  open would keep the run waiting, though an interrupt still ends it. Nothing in this build does that.
+- **286.3 — Reporting, with sizes, is the default.** **Done.** It runs most of the builds CI runs and deletes nothing. It is
+  how a reviewer checks the liveness computation without losing a day to rebuilds. The eight commands took 4 min 51 s on
+  an empty `target/` and about 2 s on one just built, so on a tree in use it is nearly free.
+- **286.4 — Never touch anything that is not a build unit.** **Done.** The scan reads only
+  `target/debug/build/<first-party crate>/<hash>/`, and the one function that deletes checks again that the path has
+  exactly that form and is reached through no link (`R286.8`). A private directory, a scratch tree or someone's notes
+  under `target/` is safe without being named.
+- **286.5 — Verification.** **Done.** Deleting was exercised on a copy of the source outside every worktree, with two full
+  generations made by a version change. It removed 687 units (59.6 GB) and kept the 698 live ones; nothing outside
+  `debug/build` changed, a planted directory that is not cargo's survived, and a run during a live `cargo clippy` was refused.
+  Running the whole command set afterwards compiled **no** crate. Nine of the 687 came from a plain
+  `cargo clippy --workspace`, a command outside the set: the rebuild cost described above. After a prune,
+  `cargo build -p xtask` must also compile **nothing**. This section first expected exactly one crate; that one would
+  have been `xtask` itself, its live binary deleted by the rule `R286.4` replaced.
+  Confirmed on a real worktree of 114 GB on 2027-01-01: 377 units (28.3 GB) deleted, 698 (59.6 GB) live, 47 (908.4 kB)
+  kept unmatched, and `cargo build -p xtask` then compiled nothing.
 - **286.6 — Decide where it is driven from.** Open. The standing rule is that nobody should have to remember a command.
   Candidates: the existing disk check, a pre-commit stage, or `cargo xtask ci`. It must not run automatically in a
   worktree it would interrupt, which rules out the unconditional forms of all three.
 
-**Not in scope:** reducing the churn. Nine generations per editing session is cargo working as designed.
+**Not in scope:** reducing the churn. Keeping every generation is cargo working as designed.
+
+### Task 286 cleanup entries
+
+- **286.C1 — The log line for a command printed its whole environment.** Found by the orchestrator in the confirmation
+  run; older than this task. `run_with_trace` in `xtask/src/main.rs` logged the `Debug` form of the command builder.
+  Impact: a cross-check command sets `PATH`, so its line ran to several thousand characters, and `prune-target`'s table
+  was lost among them. Scope: that one function, which every `xtask` command outside the fuzz tooling logs through.
+  Nothing parses or asserts on the text; the fuzz commands have their own log line. Approach: log the program and its
+  arguments only, in the form the fuzz commands use, for the start and the failure line alike. Verification: a test
+  checks that the arguments are shown and the environment is not. Status: fixed in this task, in the commit that adds
+  this entry.
 
 ---
 
