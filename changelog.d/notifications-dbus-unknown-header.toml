@@ -11,3 +11,4 @@ as the D-Bus specification requires. This is
 version 6.9.0.
 """
 platforms = ["linux"]
+no_advisory = "The flaw is in the zbus dependency and has its own advisory, RUSTSEC-2026-0724; freminal has none for it."

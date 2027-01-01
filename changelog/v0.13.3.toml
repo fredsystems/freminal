@@ -288,6 +288,7 @@ A config file that is a symbolic link, such as one managed by a Nix home-manager
 as it is, and a mode that cannot be changed never stops the settings from being saved.
 '''
 platforms = ["linux", "macos"]
+no_advisory = "Hardens file permissions in freminal's own code; no advisory was published for it."
 
 [[entry]]
 kind = "security"
@@ -300,6 +301,7 @@ left in place. On OpenBSD, shared-memory transmission is now always refused: the
 shared-memory call cannot be made safe against this, so send images directly or as files
 instead.
 '''
+no_advisory = "Fixed in freminal's own code, behind a setting that is off by default; no advisory was published for it."
 
 [[entry]]
 kind = "security"
@@ -313,3 +315,4 @@ file, including whenever a later, unrelated sequence failed to parse. Logs now r
 of sequence arrived, its length and why it was rejected, never what it carried. Pasted and typed
 text and toast text are kept out of the logs as well.
 '''
+no_advisory = "Changes what freminal's own debug and trace logs record; no advisory was published for it."

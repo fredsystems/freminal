@@ -42,7 +42,9 @@ use crate::published_text::text_problems;
 use release::{release, ReleaseRequest};
 use render::{render_changelog, unreleased_notes, version_notes};
 use require::require_fragment;
-use schema::{date_problem, entry_problems, Fragment, Patterns, ReleasedVersion};
+use schema::{
+    date_problem, entry_problems, unfixed_advisory_problems, Fragment, Patterns, ReleasedVersion,
+};
 
 /// The directory of released versions, relative to the workspace root.
 const VERSIONS_DIR: &str = "changelog";
@@ -481,6 +483,7 @@ fn check_version_file(
         &released.highlights,
         patterns.published(),
     ));
+    messages.extend(unfixed_advisory_problems(&released, patterns));
     if released.entry.is_empty() {
         messages.push("has no `[[entry]]` tables; a version needs at least one".to_owned());
     }
@@ -658,6 +661,79 @@ mod tests {
         assert!(problems[0].contains("backticks"));
     }
 
+    /// A version file whose `unfixed_advisories` is `list`, and whose one
+    /// entry fixes `GHSA-cfgh-jmpq-rvwx`.
+    fn version_with_unfixed(list: &str) -> String {
+        format!(
+            "version = \"1.0.0\"\ndate = \"2026-01-01\"\nhighlights = \"H.\"\n\
+             unfixed_advisories = [{list}]\n{ENTRY}advisories = [\"GHSA-cfgh-jmpq-rvwx\"]\n"
+        )
+    }
+
+    fn unfixed_problems(list: &str) -> Vec<String> {
+        version_problems("v1.0.0.toml", &version_with_unfixed(list))
+    }
+
+    const UNFIXED: &str = "{ id = \"GHSA-8f32-mj37-fw6v\", reason = \"Still open.\" }";
+
+    #[test]
+    fn a_listed_unfixed_advisory_with_a_reason_passes() {
+        assert_empty(&unfixed_problems(UNFIXED));
+        assert_empty(&unfixed_problems(""));
+    }
+
+    #[test]
+    fn each_rule_for_an_unfixed_advisory_names_the_id() {
+        for (list, id, expected) in [
+            (
+                "{ id = \"CVE-2026-1\", reason = \"Open.\" }".to_owned(),
+                "CVE-2026-1",
+                "is not a GHSA id",
+            ),
+            (
+                "{ id = \"GHSA-8f32-mj37-fw6v\", reason = \" \" }".to_owned(),
+                "GHSA-8f32-mj37-fw6v",
+                "is blank",
+            ),
+            (
+                "{ id = \"GHSA-8f32-mj37-fw6v\", reason = \"See Task 12.\" }".to_owned(),
+                "GHSA-8f32-mj37-fw6v",
+                "internal planning document",
+            ),
+            (
+                "{ id = \"GHSA-8f32-mj37-fw6v\", reason = \"Only <b>bold</b>.\" }".to_owned(),
+                "GHSA-8f32-mj37-fw6v",
+                "backticks",
+            ),
+            (
+                format!("{UNFIXED}, {UNFIXED}"),
+                "GHSA-8f32-mj37-fw6v",
+                "more than once",
+            ),
+            (
+                "{ id = \"GHSA-cfgh-jmpq-rvwx\", reason = \"Open.\" }".to_owned(),
+                "GHSA-cfgh-jmpq-rvwx",
+                "also in the `advisories`",
+            ),
+        ] {
+            let problems = unfixed_problems(&list);
+            assert_eq!(problems.len(), 1, "{list}: {problems:?}");
+            assert!(problems[0].contains(id), "{problems:?}");
+            assert!(problems[0].contains(expected), "{problems:?}");
+        }
+    }
+
+    #[test]
+    fn an_unfixed_advisory_needs_exactly_an_id_and_a_reason() {
+        for list in [
+            "{ id = \"GHSA-8f32-mj37-fw6v\" }",
+            "{ reason = \"Open.\" }",
+            "{ id = \"GHSA-8f32-mj37-fw6v\", reason = \"Open.\", note = \"x\" }",
+        ] {
+            assert_eq!(unfixed_problems(list).len(), 1, "{list}");
+        }
+    }
+
     #[test]
     fn a_version_needs_at_least_one_entry() {
         let text = "version = \"1.0.0\"\ndate = \"2026-01-01\"\nhighlights = \"H.\"\n";
@@ -744,6 +820,26 @@ mod tests {
             check_fragment_file(&fragment_file("fix.toml", ENTRY), &patterns()).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_security_entry_without_an_advisory_or_a_reason_is_reported_in_either_file() {
+        let security = "kind = \"security\"\narea = \"terminal\"\nsummary = \"Fixes it.\"\n";
+        let fragments = [fragment_file("flaw.toml", security)];
+        let problems = check_sources(&[], &fragments, &patterns());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].path, "changelog.d/flaw.toml");
+        assert!(problems[0].message.contains("`no_advisory`"));
+
+        let text = format!(
+            "{}[[entry]]\n{security}",
+            version_text("1.0.0", "2026-01-01")
+        );
+        let problems = check_sources(&[version_file("v1.0.0.toml", &text)], &[], &patterns());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].path, "changelog/v1.0.0.toml");
+        assert!(problems[0].message.starts_with("entry 2:"), "{problems:?}");
+        assert!(problems[0].message.contains("`no_advisory`"));
     }
 
     #[test]

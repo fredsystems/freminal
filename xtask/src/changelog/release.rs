@@ -36,7 +36,7 @@ use color_eyre::{
 
 use super::{
     check_fragment_file, load_data,
-    schema::{date_problem, Entry, Fragment, Patterns, ReleasedVersion},
+    schema::{date_problem, Entry, Fragment, Patterns, ReleasedVersion, UnfixedAdvisory},
     write_changelog, FRAGMENTS_DIR, VERSIONS_DIR,
 };
 
@@ -125,6 +125,8 @@ pub fn plan_release(
         date: request.date.clone(),
         roadmap: request.roadmap.clone(),
         highlights: String::new(),
+        // Which published advisories stay unfixed is a person's statement.
+        unfixed_advisories: Vec::new(),
         entry: ordered
             .iter()
             .map(|fragment| fragment.entry.clone())
@@ -166,9 +168,13 @@ fn order_problem(version: &semver::Version, released: &[ReleasedVersion]) -> Opt
 
 /// The text of a version file, with its keys in the documented order.
 ///
+/// `unfixed_advisories` follows `highlights`, one inline table per line, and is
+/// left out when empty.
+///
 /// The keys of an entry are written as `kind`, `area`, `summary`, `details`,
-/// `migration`, `platforms`, `prs`, `issues`, `advisories`; those that are
-/// absent or empty are left out. Empty `highlights` are written as `''''''`.
+/// `migration`, `platforms`, `prs`, `issues`, `advisories`, `no_advisory`;
+/// those that are absent or empty are left out. Empty `highlights` are written
+/// as `''''''`.
 #[must_use]
 pub fn version_file_text(released: &ReleasedVersion) -> String {
     let mut out = String::new();
@@ -183,10 +189,33 @@ pub fn version_file_text(released: &ReleasedVersion) -> String {
         text_value(&released.highlights)
     };
     push_line(&mut out, "highlights", &highlights);
+    if !released.unfixed_advisories.is_empty() {
+        push_line(
+            &mut out,
+            "unfixed_advisories",
+            &unfixed_list(&released.unfixed_advisories),
+        );
+    }
     for entry in &released.entry {
         out.push_str("\n[[entry]]\n");
         push_entry(&mut out, entry);
     }
+    out
+}
+
+/// An array with one `{ id = "...", reason = "..." }` per line. An inline
+/// table must stay on one line, so both values are basic strings.
+fn unfixed_list(advisories: &[UnfixedAdvisory]) -> String {
+    let mut out = "[\n".to_owned();
+    for advisory in advisories {
+        let _ = writeln!(
+            out,
+            "  {{ id = {}, reason = {} }},",
+            basic_string(&advisory.id),
+            basic_string(&advisory.reason)
+        );
+    }
+    out.push(']');
     out
 }
 
@@ -217,6 +246,9 @@ fn push_entry(out: &mut String, entry: &Entry) {
     }
     if !entry.advisories.is_empty() {
         push_line(out, "advisories", &string_list(&entry.advisories));
+    }
+    if let Some(reason) = &entry.no_advisory {
+        push_line(out, "no_advisory", &text_value(reason));
     }
 }
 
@@ -588,6 +620,7 @@ mod tests {
             date: "2026-01-02".to_owned(),
             roadmap: Vec::new(),
             highlights: "Highlights.".to_owned(),
+            unfixed_advisories: Vec::new(),
             entry: entries,
         }
     }
@@ -906,7 +939,8 @@ mod tests {
     fn an_entry_is_written_with_every_key_in_order() {
         let entry = entry_of(
             "details = \"More.\"\nmigration = \"Do this.\"\nplatforms = [\"linux\", \"macos\"]\n\
-             prs = [625, 627]\nissues = [3]\nadvisories = [\"GHSA-8f32-mj37-fw6v\"]\n",
+             prs = [625, 627]\nissues = [3]\nadvisories = [\"GHSA-8f32-mj37-fw6v\"]\n\
+             no_advisory = \"None.\"\n",
         );
         assert_eq!(
             version_file_text(&version_with(vec![entry])),
@@ -923,8 +957,47 @@ mod tests {
              platforms = [\"linux\", \"macos\"]\n\
              prs = [625, 627]\n\
              issues = [3]\n\
-             advisories = [\"GHSA-8f32-mj37-fw6v\"]\n"
+             advisories = [\"GHSA-8f32-mj37-fw6v\"]\n\
+             no_advisory = \"None.\"\n"
         );
+    }
+
+    fn unfixed(id: &str, reason: &str) -> UnfixedAdvisory {
+        UnfixedAdvisory {
+            id: id.to_owned(),
+            reason: reason.to_owned(),
+        }
+    }
+
+    #[test]
+    fn unfixed_advisories_are_written_after_highlights_one_per_line() {
+        let mut file = version_with(vec![entry_of("")]);
+        file.unfixed_advisories = vec![
+            unfixed("GHSA-8f32-mj37-fw6v", "Still open."),
+            unfixed("GHSA-cfgh-jmpq-rvwx", "Also open."),
+        ];
+        let written = version_file_text(&file);
+        assert!(
+            written.contains(
+                "highlights = \"Highlights.\"\n\
+                 unfixed_advisories = [\n\
+                 \x20 { id = \"GHSA-8f32-mj37-fw6v\", reason = \"Still open.\" },\n\
+                 \x20 { id = \"GHSA-cfgh-jmpq-rvwx\", reason = \"Also open.\" },\n\
+                 ]\n\
+                 \n\
+                 [[entry]]\n"
+            ),
+            "{written}"
+        );
+        assert_eq!(ReleasedVersion::parse(&written).unwrap(), file);
+    }
+
+    #[test]
+    fn a_release_lists_no_unfixed_advisory() {
+        let fragments = [Fragment::parse("a.toml", &fragment_text("added", "Adds.")).unwrap()];
+        let plan = plan_release(&request("1.0.0"), &[], &fragments).unwrap();
+        assert_eq!(plan.released.unfixed_advisories, []);
+        assert!(!plan.text.contains("unfixed_advisories"), "{}", plan.text);
     }
 
     #[test]
@@ -937,7 +1010,9 @@ mod tests {
             "prs",
             "issues",
             "advisories",
+            "no_advisory",
             "roadmap",
+            "unfixed_advisories",
         ] {
             assert!(!text.contains(key), "{key} in {text}");
         }
@@ -1040,6 +1115,7 @@ mod tests {
             entry.migration = Some(text.clone());
             let mut file = version_with(vec![entry]);
             file.highlights = text.clone();
+            file.unfixed_advisories = vec![unfixed("GHSA-8f32-mj37-fw6v", &text)];
             let written = version_file_text(&file);
             let parsed = ReleasedVersion::parse(&written)
                 .unwrap_or_else(|error| panic!("{error}\n--- for {text:?}\n{written}"));
@@ -1059,9 +1135,14 @@ mod tests {
         first.prs = vec![1, 18_446_744_073_709_551_615];
         first.issues = vec![7];
         first.advisories = vec!["GHSA-8f32-mj37-fw6v".to_owned()];
+        first.no_advisory = Some("Quotes \" and \\ and ''' in a reason.".to_owned());
         let mut file = version_with(vec![first, entry_of("")]);
         file.roadmap = vec!["v0.11.0".to_owned(), "v0.11.1".to_owned()];
         file.highlights = markdown_text();
+        file.unfixed_advisories = vec![
+            unfixed("GHSA-cfgh-jmpq-rvwx", "Quotes \" and \\ and ''' here."),
+            unfixed("GHSA-2345-6789-cfgh", "Second."),
+        ];
 
         let written = version_file_text(&file);
         assert_eq!(ReleasedVersion::parse(&written).unwrap(), file, "{written}");

@@ -582,6 +582,7 @@ outside the range the system can store, and freminal's handling of that pane's o
 panic. The time is now clamped or ignored when the system cannot store it, and the symlink is still
 created.
 '''
+advisories = ["GHSA-93vx-v3f5-73cq"]
 
 [[entry]]
 kind = "fixed"

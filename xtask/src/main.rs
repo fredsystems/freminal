@@ -12,6 +12,7 @@
 //! This crate is **not** production code. `anyhow`/`color-eyre` are
 //! acceptable here.
 
+mod advisories;
 mod changelog;
 mod fuzz;
 mod published_text;
@@ -433,6 +434,17 @@ enum Command {
         action: changelog::ChangelogAction,
     },
 
+    /// Compare the changelog with the security advisories on GitHub
+    ///
+    /// The version files say which advisories each release fixes, in the
+    /// `advisories` of an entry, and which published ones it does not, in
+    /// `unfixed_advisories`. Only `apply` changes anything on GitHub.
+    Advisories {
+        /// What to do with the advisories.
+        #[command(subcommand)]
+        action: advisories::AdvisoriesAction,
+    },
+
     /// Work with the escape-sequence reference (`docs/vt/`)
     ///
     /// Sources, one file per sequence and the concept pages are structured
@@ -519,6 +531,7 @@ impl Command {
             Self::FuzzTriage(args) => fuzz::fuzz_triage(&args),
             Self::FuzzIssueBody(args) => fuzz::fuzz_issue_body(&args),
             Self::Changelog { action } => changelog::run(action),
+            Self::Advisories { action } => advisories::run(&action),
             Self::Vt { action } => vt::run(&action),
             Self::SiteData(args) => site_data::run(&args),
         }

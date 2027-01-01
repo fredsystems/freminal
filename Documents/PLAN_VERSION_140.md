@@ -119,6 +119,7 @@ in this version is withheld pending the maintainer's approval.
 | 281 | A Shortcut Replaces the Default      | Small  | In progress   | None (was B.147)      |
 | 282 | Font Zoom Belongs to the Tab         | Small  | In progress   | None                  |
 | 284 | Search Bar Border Left Behind        | Small  | In progress   | None; before 262      |
+| 285 | Patched Versions on Advisories       | Medium | In progress   | None                  |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -10457,6 +10458,245 @@ Nothing blocking. Every finding was fixed in 284.5:
 **Not seen on a screen.** The pixel harnesses pass but do not draw the search bar, and nobody has yet looked at the fix in a real
 window. The steps: fill the scrollback, search for `\w` with Regex on, then change the query so that the counter gets wider and narrower.
 The border must be whole each time, without scrolling.
+
+---
+
+## Task 285 — A Release Sets the Patched Version on the Advisories It Fixes
+
+Status: **In progress** (2026-12-31). Nothing set `patched_versions` on a published advisory when its
+fix shipped: no workflow and no skill mentioned it, and five advisories in a row were left without
+one. The changelog already carries the data (`advisories` on an entry, folded into
+`changelog/vX.Y.Z.toml`), so that file stays the only list of what a version fixes. This task makes
+that input reliable, checks it against GitHub, and has Deploy write the result back.
+
+### Task 285 findings
+
+- **The default `GITHUB_TOKEN` cannot write advisories.** The update endpoint needs the "Repository
+  security advisories" permission (write), and a workflow's `permissions:` block has no key for it.
+  `security-events` covers code scanning alerts only. This is from GitHub's documentation; it has not
+  been tried in a run.
+- **Reading needs no permission.** GitHub documents the list endpoint as usable without
+  authentication when only public resources are requested, and an unauthenticated request returned all
+  19 published advisories. The Actions token itself has not been tried; if GitHub refused it, the
+  check could read without one. Only 285.4 needs a credential.
+- **`patched_versions` is inside the `vulnerabilities` array**, and a PATCH replaces the array. A
+  request holding only the changed field would drop the package, the range and the functions.
+- **All five unpatched advisories have a closed range** (each ends in `<= 0.13.4`).
+- **The guard this task was asked for could not have caught every gap.** The request was a guard over
+  `security` entries. `GHSA-93vx-v3f5-73cq` is patched in 0.13.4, but its entry shipped as
+  `kind = "fixed"` and named no advisory, so a rule about `security` entries never looks at it. The
+  guard is kept (285.1b), but the rule that closes the gap is the wider one in 285.2: every published
+  advisory is named by some version file or listed as unfixed in the newest one.
+- **`cargo xtask changelog check` is not the "Changelog fragment" job.** That job runs
+  `changelog require-fragment`. `check` runs in `ci.yml`'s "Run the other checks in devShell" step,
+  and first in `cargo xtask precommit`. The guard goes into `check`.
+
+### Task 285 rulings
+
+- **R285.1 — CI may write `patched_versions` to published advisories** (maintainer). Nothing else: not
+  the range, the text, the severity or the state.
+- **R285.2 — An open-ended range fails the step, naming the advisory.** Narrowing a range is a claim
+  about which versions are vulnerable, which is the maintainer's to make.
+- **R285.3 — A `security` entry names an advisory or says why there is none**, in
+  `no_advisory = "<reason>"`. The reason says which kind of case it is: a RustSec advisory in a
+  dependency is not one of freminal's own advisories and never gets such an id.
+- **R285.4 — A version file lists the published advisories it does not fix**, in
+  `unfixed_advisories`, each with a reason. An id that is also in an entry's `advisories`, or that
+  GitHub already shows a patched version for, is an error.
+- **R285.5 — A GitHub App of its own writes the advisories** (maintainer). Not a personal token, which
+  is tied to a person and can expire unnoticed between releases. What it must be is below.
+
+- **R285.6 — An advisory listed as unfixed must say that this version is affected** (Q285.1, ruled
+  2026-12-31). One whose range stops before the version being shipped tells its users that they are safe
+  when they are not, and the release is the moment that becomes false. False security information is
+  worse than a blocked release. The message gives the two ways out: extend the range, or move the id to
+  the entry that fixes it. The check never edits a range (R285.2).
+  - A range that only starts later is right for an unfixed advisory: this version's users are safe.
+  - **For 0.14.0:** `GHSA-p9g4-j987-jq97` has the range `>= 0.1.1, <= 0.13.4`. Task 276.8 is its fix. If
+    that ships in 0.14.0, name the id in its changelog entry and nothing else is needed. If it does not,
+    the id goes in `unfixed_advisories` and the release PR fails until the maintainer extends the range
+    on GitHub to include 0.14.0. The same holds for any of the other four whose fix is held back.
+  - **`GHSA-fmj8-8hwq-32r9` is named nowhere yet.** The fragment for its fix (Task 276.0) must name it.
+  - **The 0.14.0 rehearsal was not a live check.** A 0.14.0 was folded in a scratch copy and `check` ran
+    against a stub `gh` loaded with the ranges and patched versions of the 19 real advisories, as read on
+    2026-12-31. It failed on exactly those two ids, and passed once both were listed as unfixed with
+    their ranges extended. It shows that the rules fit the real data. It says nothing about GitHub's
+    answers, either token or the writes, and the advisories may have changed since.
+  - An advisory that stays open needs its range extended for every release. An open-ended range would
+    avoid that, but the release that fixes it then fails until the range is closed (R285.2).
+
+- **R285.7 — A draft advisory is named by its id** (ruled 2026-12-31). The id exists from the moment the
+  draft is created, so naming it satisfies the guard and the link works once it is published.
+  `no_advisory` is for an entry that has no advisory at all. This replaces the neutral reason text that
+  285.6 first prescribed. The check still refuses an unpublished id, so a draft is published before the
+  release, and a withdrawn one is caught then.
+
+### Task 285: what the GitHub App must be
+
+This is the requirement to audit the App against, not a record of how it was set up. The App is
+created by the maintainer; until then nothing here exists.
+
+| Item                   | Must be                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------- |
+| Installed on           | `fredsystems/freminal` only ("Only select repositories", one entry)                         |
+| Repository permissions | "Repository security advisories": read and write. GitHub adds "Metadata": read to every App |
+| Other permissions      | None: no other repository permission, no organization or account permission                 |
+| Webhook                | Off                                                                                         |
+| Environment            | `security-advisories` on `fredsystems/freminal`, deployments limited to tags matching `v*`  |
+| Environment variable   | `SECURITY_ADVISORIES_CLIENT_ID`, the App's client ID                                        |
+| Environment secret     | `SECURITY_ADVISORIES_APP_PRIVATE_KEY`. Never a repository or organization secret            |
+
+- **How the token is made.** The Deploy job mints an installation token with the pinned
+  `actions/create-github-app-token`, with `owner: fredsystems` and `repositories: freminal`. The token
+  lasts at most an hour and is passed to `gh` as `GH_TOKEN` in the one step that needs it.
+- **The token holds everything the App holds.** With no `permission-*` input set, the action asks for
+  every permission of the installation. The pinned version declares no such input for repository
+  advisories (`permission-security-events` is code scanning). Its source passes an undeclared one
+  through, but that is undocumented, so nothing here relies on it. The App's own permission list is the
+  limit, which is why it must hold nothing else.
+- **A missing credential fails the job.** With an empty client ID, or an empty key and no
+  `id-token: write` permission, the action stops with an error. The job must not be given
+  `id-token: write`.
+- **Check the environment's `v*` rule; do not assume it.** A workflow run that names an environment
+  which does not exist creates it, with no restriction. If a release ran before the maintainer made it,
+  it is there but open to every branch.
+- **The `site-sync` App must not be reused.** Giving it this permission would put it in every token
+  minted from that App without narrowing, and its key is also available to `main`, not only to `v*`
+  tags.
+
+### Task 285 subtasks
+
+- **285.1a — The `no_advisory` field and the released data.** Done (2026-12-31). Scope: `xtask/src/changelog/schema.rs`,
+  `xtask/src/changelog/release.rs`, `changelog/v0.13.0.toml`, `changelog/v0.13.2.toml`,
+  `changelog/v0.13.3.toml`, `changelog/v0.13.4.toml`,
+  `changelog.d/notifications-dbus-unknown-header.toml`, `changelog.d/zbus-advisory.toml`,
+  `CHANGELOG.md` (by `changelog render` only).
+  - `Entry` gains `pub no_advisory: Option<String>` after `advisories`, `#[serde(default)]`.
+  - `entry_problems` reports: `no_advisory` together with a non-empty `advisories`; `no_advisory` on an
+    entry whose kind is not `Security`; a blank `no_advisory`; and the published-text rules on it, as
+    for `details`.
+  - `push_entry` writes it after `advisories`, and its doc comment lists it.
+  - It is not rendered and not exported to `site-data`: it is a note for the check, not for users.
+  - Data: the seven `security` entries without an advisory get a reason (texts below). The symlink
+    entry in `v0.13.4.toml` gets `advisories = ["GHSA-93vx-v3f5-73cq"]`; its kind stays as published.
+  - Verification: `cargo nextest run -p xtask`, clippy, `cargo xtask changelog check`,
+    `cargo xtask site-data --out target/site-data`.
+- **285.1b — The guard.** Done (2026-12-31), once the branch had #799, which names the advisory in
+  `changelog.d/url-detection-freeze.toml`. Scope: `schema.rs` and the changelog fixtures and tests.
+  `entry_problems` reports a `Security` entry with neither field, in a fragment or a version file, and
+  the message names both ways to fix it.
+- **285.2 — `cargo xtask advisories check`, read-only.** Done (2026-12-31), against fakes and a stub `gh`: it
+  makes no request until a release is being prepared, so its first real read is the 0.14.0 release PR.
+  A new `xtask/src/advisories/` module.
+  `ReleasedVersion` gains `unfixed_advisories`, a list of `{ id, reason }`; `changelog check` validates
+  it offline (id pattern, a real reason, no duplicate, no id that an entry of the same file fixes).
+  The online command reads the published advisories through `gh` and fails, naming each id, when:
+  - a published advisory is named by no version file and not listed as unfixed in the newest one;
+  - an id this version names is not published, does not have exactly one vulnerability with the package
+    `freminal`, has a different patched version already, or has a range that is open-ended or contains
+    this version;
+  - an id an earlier version names still has no patched version;
+  - an id listed as unfixed has a patched version, or a range that stops before this version (R285.6);
+  - an id is named by both the newest file and an earlier one;
+  - an id an earlier version names has a patched version that is not a version, or is later than that file;
+  - an id an earlier version names, or that is listed as unfixed, does not have exactly one vulnerability
+    for `freminal`.
+
+  Versions compare by SemVer precedence, and a range that does not parse is an error.
+
+  It applies when the workspace version, without its pre-release part, equals the newest version
+  file's: the changelog is folded, so a release is being prepared, whether or not the version is bumped
+  yet. When the workspace is ahead it makes no request and says that it checked nothing and why; when
+  it is behind, that is an error. It runs as a step of `ci.yml`'s `build-and-check` job, which
+  `ci-success` needs.
+- **285.3 — `cargo xtask advisories apply <VERSION>`.** Done (2026-12-31), against fakes and a stub
+  `gh`; never run against GitHub. VERSION must be exactly the workspace version, and its GitHub release
+  must be published. That one read uses the job's own token (`RELEASE_READ_TOKEN`), which has
+  `contents: read`, so the App needs no "Contents". Runs every rule of 285.2 before the first
+  write. A problem with an id this version names stops everything, with nothing written. Any other
+  problem (an advisory published since the release was prepared, say) does not hold back the patched
+  versions, because the tagged tree can no longer be changed to answer it: the writes are made and the
+  command then fails, naming it. Per id: skip when the patched version is already this one; otherwise
+  send the whole `vulnerabilities` array as it was read, with that one field changed, read the advisory
+  back and compare every other field except `updated_at`. Any difference fails, names the field and
+  stops before the next id. It also prints the advisory as it was before the write, and says that a
+  re-run will not find the damage: the patched version is then already right, so a re-run skips that
+  id and ends green. A person has to restore the field.
+- **285.4 — The Deploy job.** Written (2026-12-31), **not exercised live**. Its own job after `release`, only for `v*` tags, in the
+  `security-advisories` environment, with `permissions: contents: read` and without
+  `continue-on-error`, so a failure turns the run red and the job can be re-run alone once its cause is
+  fixed. It checks out the tag, mints the token and runs `cargo xtask advisories apply` for the tag's
+  version. A missing credential fails the job and never skips it. **Built and tested against a stub
+  only:** the stub proves the logic, not the credential. It has never authenticated, and its first real
+  run is the first release after the App exists; this entry stays marked "not exercised live" until
+  then.
+- **285.5 — Tests against a stub `gh`.** Done (2026-12-31), with 285.3: same value, different value,
+  missing id, closed since the list was read, 403, 404, 422, a write refused between two others and the
+  re-run after it, a lost read-back, a response that drops a credit, a CWE or a field, and a whole run
+  through `gh`'s command line twice, the second writing nothing. What the stub cannot prove:
+  - that the real token is accepted;
+  - that GitHub takes the `vulnerabilities` array exactly as it returns it (an unknown key or a null
+    could be refused with 422, which writes nothing);
+  - that GitHub leaves every other field alone. If it recomputes one, `apply` reports damage and stops
+    after that one advisory;
+  - what it does on a repeated write. `apply` never sends one.
+- **285.6 — The skills.** Done (2026-12-31): `freminal-release` (the step, and what a failure means) and
+  `freminal-changelog` (`no_advisory`, `unfixed_advisories`).
+
+Order: 285.1a, 285.2, 285.3 with 285.5, 285.6, 285.4, 285.1b. The branch can merge before the App
+exists; a release published without the App is still published, and its run ends red.
+
+The reasons 285.1a writes:
+
+| Entry                                       | `no_advisory`                                                                                                                 |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| v0.13.0, malformed color sequences          | `Fixed in freminal's own code; no advisory was published for it.`                                                             |
+| v0.13.2, OSC 52 write past the cap          | `Tightens the existing clipboard limit in freminal's own code; no advisory was published for it.`                             |
+| v0.13.3, config file readable by you        | `Hardens file permissions in freminal's own code; no advisory was published for it.`                                          |
+| v0.13.3, named pipe under a graphics name   | `Fixed in freminal's own code, behind a setting that is off by default; no advisory was published for it.`                    |
+| v0.13.3, content in debug and trace logs    | `Changes what freminal's own debug and trace logs record; no advisory was published for it.`                                  |
+| `notifications-dbus-unknown-header.toml`    | `The flaw is in the zbus dependency and has its own advisory, RUSTSEC-2026-0724; freminal has none for it.`                   |
+| `zbus-advisory.toml`                        | `The flaw is in the zbus dependency and has its own advisory, RUSTSEC-2026-0740; freminal has none for it.`                   |
+
+### Task 285 branch review
+
+One reviewer over the whole branch. No path was found that changes a second field, or that ends green
+after a failed write.
+
+| Finding                                                                | Disposition                                                                |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| R1 `apply` could name a version that is not out                        | Fixed: exact workspace version, and the GitHub release must exist          |
+| R2 a failure at the first id said nothing was written                  | Fixed                                                                      |
+| R3 a write that does not show yet was reported as damage               | Fixed: its own failure, and a re-run is right                              |
+| R4 another package's vulnerability blocked a release                   | Fixed: only the freminal one is judged                                     |
+| R5 no path for an advisory that is still a draft                       | Fixed: R285.7, in `freminal-release`                                       |
+| R6 the check does nothing on a patch release before its bump           | Fixed: the skill runs it after the bump. Deploy already refused such a tag |
+| R7 unrelated PRs fail between the release merge and the beta bump      | Kept, with the way out in the message and the skill                        |
+| R8 an advisory listed as unfixed whose range says this version is safe | Fixed: R285.6                                                              |
+| R9 a failed first read had no test                                     | Fixed                                                                      |
+| R10 the Actions token has never read the list                          | 285.C1                                                                     |
+| R11 one id named by two version files                                  | Fixed: a blocking problem naming both                                      |
+| R12 any text passed as an earlier patched version                      | Fixed: it must be a version, and no later than the file naming it          |
+| R13 a pre-release version file                                         | Fixed: a clear error                                                       |
+| R14 an edit made between the read and the write                        | Documented in the code; GitHub offers no conditional write                 |
+| R15 the advisory from before goes to a public log                      | Fixed: the fields an anonymous reader may not see are left out             |
+| R16 a build cache in the job that holds the token                      | Fixed: removed                                                             |
+| R17–R20 comment, skill coverage, skill wording, a line with no effect  | Fixed                                                                      |
+
+A second pass over those fixes, 285.1b and R285.6 found nothing that blocks. All fixed: the range rule also
+refused a range that starts after the release (S1); the message for an unaccounted advisory left out one
+already fixed by an earlier release (S2); the draft path collided with the guard (S3, settled by R285.7); the release lookup
+relied on a permission the App does not have (S4); and the advice after a write that does not show, the
+fields printed to the public log, and gaps in the skill and in the 285.2 rules above (N1–N5).
+
+### Task 285 cleanup entries
+
+- **285.C1 — The Actions token has never read the advisory list.** Found by the branch review (R10).
+  Impact: if GitHub refused it, the 0.14.0 release PR would be blocked until CI is changed. GitHub
+  documents the request as needing no permission, and it works unauthenticated, so this is unlikely.
+  Approach: if the step fails with 403 or 404, read without a token. Verification: the step in the
+  0.14.0 release PR says how many advisories it checked. Scheduled: the 0.14.0 release PR, where the
+  step first makes a request.
 
 ---
 
