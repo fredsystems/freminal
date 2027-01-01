@@ -9983,11 +9983,20 @@ that input reliable, checks it against GitHub, and has Deploy write the result b
     that ships in 0.14.0, name the id in its changelog entry and nothing else is needed. If it does not,
     the id goes in `unfixed_advisories` and the release PR fails until the maintainer extends the range
     on GitHub to include 0.14.0. The same holds for any of the other four whose fix is held back.
-  - **`GHSA-fmj8-8hwq-32r9` is named nowhere yet.** The fragment for its fix (Task 276.0) must name it. A
-    simulated 0.14.0 against the 19 real advisories failed on exactly these two ids, and passed once both
-    were listed as unfixed with their ranges extended.
+  - **`GHSA-fmj8-8hwq-32r9` is named nowhere yet.** The fragment for its fix (Task 276.0) must name it.
+  - **The 0.14.0 rehearsal was not a live check.** A 0.14.0 was folded in a scratch copy and `check` ran
+    against a stub `gh` loaded with the ranges and patched versions of the 19 real advisories, as read on
+    2026-12-31. It failed on exactly those two ids, and passed once both were listed as unfixed with
+    their ranges extended. It shows that the rules fit the real data. It says nothing about GitHub's
+    answers, either token or the writes, and the advisories may have changed since.
   - An advisory that stays open needs its range extended for every release. An open-ended range would
     avoid that, but the release that fixes it then fails until the range is closed (R285.2).
+
+- **R285.7 — A draft advisory is named by its id** (ruled 2026-12-31). The id exists from the moment the
+  draft is created, so naming it satisfies the guard and the link works once it is published.
+  `no_advisory` is for an entry that has no advisory at all. This replaces the neutral reason text that
+  285.6 first prescribed. The check still refuses an unpublished id, so a draft is published before the
+  release, and a withdrawn one is caught then.
 
 ### Task 285: what the GitHub App must be
 
@@ -10127,7 +10136,7 @@ after a failed write.
 | R2 a failure at the first id said nothing was written                  | Fixed                                                                      |
 | R3 a write that does not show yet was reported as damage               | Fixed: its own failure, and a re-run is right                              |
 | R4 another package's vulnerability blocked a release                   | Fixed: only the freminal one is judged                                     |
-| R5 no path for an advisory that is still a draft                       | Fixed: written down in `freminal-release`                                  |
+| R5 no path for an advisory that is still a draft                       | Fixed: R285.7, in `freminal-release`                                       |
 | R6 the check does nothing on a patch release before its bump           | Fixed: the skill runs it after the bump. Deploy already refused such a tag |
 | R7 unrelated PRs fail between the release merge and the beta bump      | Kept, with the way out in the message and the skill                        |
 | R8 an advisory listed as unfixed whose range says this version is safe | Fixed: R285.6                                                              |
@@ -10143,7 +10152,7 @@ after a failed write.
 
 A second pass over those fixes, 285.1b and R285.6 found nothing that blocks. All fixed: the range rule also
 refused a range that starts after the release (S1); the message for an unaccounted advisory left out one
-already fixed by an earlier release (S2); the draft path collided with the guard (S3); the release lookup
+already fixed by an earlier release (S2); the draft path collided with the guard (S3, settled by R285.7); the release lookup
 relied on a permission the App does not have (S4); and the advice after a write that does not show, the
 fields printed to the public log, and gaps in the skill and in the 285.2 rules above (N1–N5).
 

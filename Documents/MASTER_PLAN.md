@@ -1163,7 +1163,7 @@ Update this section as tasks complete:
 | 262  | 2026-12-31 |            | 262.1 (Settings chrome font, R261.9, R79.4) ahead of the rest, which waits on rulings; Q262.1, C1         |
 | 282  | 2026-12-31 |            | one zoom per tab; a focus change resizes nothing, a split keeps the zoom; R282.1, C1 (262.C2), C2 (B.148) |
 | 284  | 2026-12-31 |            | two faults: top and left edges never damaged; a resize misplaced; R284.1-R284.4                           |
-| 285  | 2026-12-31 |            | a release sets `patched_versions` on the advisories it fixes; R285.1-R285.5; 285.4 not run live yet       |
+| 285  | 2026-12-31 |            | a release sets `patched_versions` on the advisories it fixes; R285.1-R285.7; 285.4 not run live yet       |
 
 ---
 

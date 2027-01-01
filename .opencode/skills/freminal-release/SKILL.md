@@ -136,19 +136,28 @@ integration-branch version, its own plan documents).
    belongs in its entry. Ask the maintainer about the range; never edit an
    advisory yourself.
 
-   **An advisory that is still a draft**, such as a private report under
-   coordinated disclosure, cannot be named: the check refuses an id that is
-   not published, and naming it would reveal it. Ask the maintainer which
-   of these applies:
-   - It is published just before the release PR opens. Name it as above, and
-     Deploy patches it.
-   - It is published only after the release. Leave its id out of the version
-     file and the PR. If the fix's entry is `kind = "security"`, it needs a
-     `no_advisory`: write only `"Fixed in freminal's own code."`, which is
-     true and gives nothing away. The maintainer sets the patched version by
-     hand when publishing the advisory. Then a small PR puts its id in
-     `advisories` of the released version file, in place of `no_advisory`.
-     If that is forgotten, the next release's check fails on it.
+   **An advisory that is still a draft is named by its id like any other.**
+   `no_advisory` is only for an entry that has none: a flaw in a dependency
+   with its own RUSTSEC advisory, or a fix that did not warrant one. Do not
+   "fix" a draft id back into a `no_advisory` reason. Naming it is safe:
+   - GitHub gives an advisory its id when the draft is created, and
+     publishing it keeps that id. The link in the changelog starts working
+     when the advisory is published, with no second edit to forget.
+   - Until then nobody outside can open it. The id shows only that an
+     advisory exists, which a `security` entry already suggests. A reason
+     would either say nothing or hint at what is being withheld.
+   - freminal normally publishes an advisory before its fix ships
+     (`.github/SECURITY.md`), so a draft is meant to last hours.
+
+   The check refuses an id that is not published, so a draft must be
+   published before the release PR can pass. Ask the maintainer to do it.
+
+   **If a draft is withdrawn instead of published**, the id named in the
+   changelog never resolves. Nothing notices while it is in a fragment:
+   `changelog check` looks only at the form of an id. `advisories check`
+   catches it at release time, as "not a published advisory". Then remove
+   the id, and give the entry a `no_advisory` if it is still a `security`
+   one.
 3. **Dependency refresh**, if the version needs one (for example so
    `cargo deny check` passes against newly-published advisories).
 4. **Bump the version:** `cargo xtask bump-version X.Y.Z`, then

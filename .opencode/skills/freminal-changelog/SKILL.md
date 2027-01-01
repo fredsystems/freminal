@@ -93,7 +93,8 @@ rejects it.
   on `security` entries never looks at those; this has already happened once.
   Before writing any fix's fragment, look whether it has an advisory. Deploy
   sets the patched version on exactly the ids listed here, so an id left out is
-  an advisory that never says where the fix is.
+  an advisory that never says where the fix is. An advisory that is still a
+  draft already has its id: name it (`freminal-release` says why that is safe).
 - `no_advisory` — one sentence saying why a `security` entry has no advisory
   of freminal's own. A `security` entry has either this or `advisories`, never
   both. A flaw in a dependency has the dependency's advisory (a RUSTSEC id),
