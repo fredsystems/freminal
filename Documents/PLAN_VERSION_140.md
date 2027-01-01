@@ -5840,11 +5840,13 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 
 **Hand checks for 262.2.** Each line says what a failure looks like.
 
-1. _The prompt, in the gallery._ Run `cargo run -p freminal --example chrome_gallery` and scroll to "Prompt
-   shown while files are held over a pane". Step through `solarized-light`, `everforest-light`,
-   `solarized-dark` and your own theme, in Modern and in Retro. **Fails if** the words are hard to read over
-   either the black or the white half, if the small text under the scrim can no longer be made out, or if
-   any shadow or border shows outside the black and white area.
+1. _The prompt, in the gallery._ Run `cargo run -p freminal --example chrome_gallery`.
+   - Drag the window from wide to as narrow as it goes and back. **Fails if** the preview ever covers the
+     controls, or if anything at the right edge or the bottom cannot be reached by scrolling (`262.C7`).
+   - Scroll to "Prompt shown while files are held over a pane". Step through `solarized-light`,
+     `everforest-light`, `solarized-dark` and your own theme, in Modern and in Retro. **Fails if** the words
+     are hard to read over either the black or the white half, if the small text under the scrim can no
+     longer be made out, or if any shadow or border shows outside the black and white area.
 2. _The prompt, in a pane._ **Not on native Wayland**, where winit reports no file drags; check 1 stands in
    for it. On macOS, or under X11 with `env -u WAYLAND_DISPLAY freminal`: split the tab and hold a file over
    one pane. Nothing at all appearing is `262.C6`, not a failure of this subtask. **Fails if** the prompt
@@ -6013,6 +6015,22 @@ during a file drag; egui forgets the last one when the pointer leaves the window
   arrives in the same frame as the drop.
 - **Scheduled:** `FUTURE_PLANS.md` C.4 (Task 105), under this number. It is a limit of winit, and the same
   dependency bump answers both.
+
+**`262.C7` — the style gallery's columns overlap in a narrow window.** Found by the maintainer's first hand
+check of 262.2, in the `chrome_gallery` example. It is as old as the gallery; no part of the product has it.
+
+- **Cause:** `ui.columns` halves the window's width and clips nothing, and nothing scrolled. In a window
+  200 points wide the controls reached x = 275 and the preview began at x = 104.
+- **Impact:** hand check 1 could not be run, and the gallery is the only place the prompt can be seen on
+  native Wayland.
+- **Fix:** one scroll area round both columns, each with a least width, the second starting where the first
+  ends. A side panel for the controls was the other choice; it still squeezes the preview to nothing in a
+  narrow window, and needs two scroll areas.
+- **Verified by:** a test in the example, which the suite runs: both styles, default and roomiest geometry,
+  windows of 200x200, 700x500, 1100x760 and 2500x1400. The columns never overlap, no painted shape but a soft
+  shadow leaves its column, and at 1100 and wider the default geometry fits without scrolling. It fails on
+  the old layout. Shapes scrolled out of view are not painted, so for them only the column's extent counts.
+- **Status: fixed in this task.**
 
 **`262.C8` — a focused pane's steady cursor still counts as blinking.** Found while testing `262.C5`:
 `effective_cursor_blink_phase` holds the phase still for an unfocused cursor only, so a steady or hidden

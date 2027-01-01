@@ -42,6 +42,12 @@ fn palettes() -> &'static [&'static ThemePalette] {
     themes::all_themes()
 }
 
+/// The width the controls are laid out in, in points.
+const CONTROLS_WIDTH: f32 = 340.0;
+/// The least width the preview is laid out in, in points. A wider window gives
+/// it all the room the controls leave.
+const PREVIEW_MIN_WIDTH: f32 = 640.0;
+
 /// Gallery application state.
 struct ChromeGallery {
     /// The geometry draft being tuned. Edited live by the controls.
@@ -76,6 +82,43 @@ impl ChromeGallery {
     fn palette(&self) -> &'static ThemePalette {
         let all = palettes();
         all[self.palette_idx.min(all.len() - 1)]
+    }
+
+    /// Apply the draft style as the window's GLOBAL visuals so that top-level
+    /// popup surfaces (combo dropdowns, context menus), which do not inherit a
+    /// local `ui.scope` style, also follow the theme. The real app does the
+    /// same via the per-frame hook.
+    fn restyle(&self, ctx: &egui::Context) {
+        ctx.set_visuals(build_visuals(&self.draft, self.palette(), self.bg_opacity));
+        ctx.global_style_mut(|style| {
+            freminal::gui::chrome_style::apply_chrome_spacing(style, &self.draft);
+        });
+    }
+
+    /// Draw both columns side by side, and return where each one is.
+    ///
+    /// A window too small for them scrolls. Neither column is squeezed under
+    /// the width its widgets need, and the second starts where the first ends.
+    fn columns(&mut self, ui: &mut egui::Ui) -> [egui::Rect; 2] {
+        let window = ui.available_width();
+        egui::ScrollArea::both()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    let controls = ui.vertical(|ui| {
+                        ui.set_width(CONTROLS_WIDTH);
+                        self.controls(ui);
+                    });
+                    let left = CONTROLS_WIDTH + ui.spacing().item_spacing.x;
+                    let preview = ui.vertical(|ui| {
+                        ui.set_width((window - left).max(PREVIEW_MIN_WIDTH));
+                        self.preview(ui);
+                    });
+                    [controls.response.rect, preview.response.rect]
+                })
+                .inner
+            })
+            .inner
     }
 
     /// Draw the control column (left): profile, geometry, palette, mode.
@@ -311,15 +354,7 @@ impl App for ChromeGallery {
         _gl: &glow::Context,
         _handle: &WindowHandle<'_>,
     ) {
-        // Apply the draft style as the window's GLOBAL visuals so that
-        // top-level popup surfaces (combo dropdowns, context menus) — which
-        // do not inherit a local `ui.scope` style — also follow the theme.
-        // The real app does the same via the per-frame hook.
-        let visuals = build_visuals(&self.draft, self.palette(), self.bg_opacity);
-        ctx.set_visuals(visuals);
-        ctx.global_style_mut(|style| {
-            freminal::gui::chrome_style::apply_chrome_spacing(style, &self.draft);
-        });
+        self.restyle(ctx);
 
         // Mirror the app's root-Ui + `show(ui, …)` idiom (the top-level
         // `CentralPanel::default().show(ctx, …)` form is gone in egui 0.35;
@@ -330,10 +365,7 @@ impl App for ChromeGallery {
             egui::UiBuilder::default(),
         );
         egui::CentralPanel::default().show(&mut root_ui, |ui| {
-            ui.columns(2, |cols| {
-                self.controls(&mut cols[0]);
-                self.preview(&mut cols[1]);
-            });
+            self.columns(ui);
         });
     }
 
@@ -367,4 +399,99 @@ fn main() -> Result<(), freminal_windowing::Error> {
         option_as_alt: freminal_windowing::OptionAsAlt::None,
     };
     freminal_windowing::run(config, ChromeGallery::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChromeGallery, StyleProfile};
+
+    /// The bounds of every shape in `shape`, leaving out soft shadows, which
+    /// spread past what casts them.
+    fn bounds(shape: egui::Shape, into: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|s| bounds(s, into)),
+            egui::Shape::Rect(rect) if rect.blur_width > 0.0 => {}
+            shape => into.push(shape.visual_bounding_rect()),
+        }
+    }
+
+    /// Where each column is in a window `size`, and the bounds of everything
+    /// painted over them, once the scroll area has settled.
+    fn draw(gallery: &mut ChromeGallery, size: egui::Vec2) -> ([egui::Rect; 2], Vec<egui::Rect>) {
+        let ctx = egui::Context::default();
+        let mut drawn = ([egui::Rect::NOTHING; 2], Vec::new());
+        for _ in 0..3 {
+            gallery.restyle(&ctx);
+            // A scroll area fades its content out at the window's edges, across
+            // both columns.
+            ctx.global_style_mut(|style| style.spacing.scroll.fade.strength = 0.0);
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut columns = [egui::Rect::NOTHING; 2];
+            let mut output = ctx.run_ui(raw, |ui| columns = gallery.columns(ui));
+            let mut painted = Vec::new();
+            for clipped in std::mem::take(&mut output.shapes) {
+                bounds(clipped.shape, &mut painted);
+            }
+            // The window's scroll bars stand in a strip at its bottom and
+            // right edges, and belong to neither column.
+            let scroll = ctx.global_style().spacing.scroll;
+            let bar = scroll.bar_inner_margin + scroll.bar_width + scroll.bar_outer_margin;
+            let strips = size - egui::Vec2::splat(bar);
+            painted.retain(|bounds| {
+                bounds.is_positive() && bounds.top() < strips.y && bounds.left() < strips.x
+            });
+            output.drop_without_applying_deltas();
+            drawn = (columns, painted);
+        }
+        drawn
+    }
+
+    /// At no window size does a column reach into the other, and nothing is
+    /// painted across the gap between them. The roomiest geometry the sliders
+    /// offer is included.
+    #[test]
+    fn nothing_is_drawn_outside_its_own_column_at_any_window_size() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let mut roomy = profile.defaults();
+            roomy.item_spacing = (20.0, 20.0);
+            roomy.window_padding = 24.0;
+            for draft in [profile.defaults(), roomy] {
+                for (width, height) in [
+                    (200.0, 200.0),
+                    (700.0, 500.0),
+                    (1100.0, 760.0),
+                    (2500.0, 1400.0),
+                ] {
+                    let mut gallery = ChromeGallery {
+                        draft,
+                        ..ChromeGallery::default()
+                    };
+                    let ([controls, preview], painted) =
+                        draw(&mut gallery, egui::vec2(width, height));
+                    let what = format!("{profile:?} at {width}x{height}");
+                    assert!(
+                        controls.right() <= preview.left(),
+                        "{what}: {controls:?} {preview:?}"
+                    );
+                    if draft == profile.defaults() && width >= 1100.0 {
+                        assert!(preview.right() <= width, "{what}: {preview:?} is cut off");
+                    }
+                    assert!(!painted.is_empty(), "{what}: nothing drawn");
+                    for bounds in painted {
+                        let inside = |column: egui::Rect| {
+                            column.expand(1.0).x_range().contains(bounds.left())
+                                && column.expand(1.0).x_range().contains(bounds.right())
+                        };
+                        assert!(
+                            inside(controls) || inside(preview),
+                            "{what}: {bounds:?} is in neither {controls:?} nor {preview:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
