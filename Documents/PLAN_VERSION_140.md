@@ -11564,8 +11564,9 @@ exact, but could not replace this fix: no shell can report its own `exec` or its
   able to answer it.** The guard's policy is unchanged.
 - **`R294.2`** (orchestrator, and the maintainer may overrule it after seeing it) Declining the close leaves the ended pane
   held, showing its last output, as `--hold` does. The next key closes it.
-- **`R294.3`** (task lead) Any prompt whose reason has gone is withdrawn: every listed program has ended, or the Settings edit
-  was saved or dropped. A last pane that was only waiting for the answer then closes its window.
+- **`R294.3`** (task lead) A prompt whose reason has gone is withdrawn: every program it lists has ended, or the Settings window
+  that held the edit has closed. A last pane that was only waiting for the answer then closes its window. Settings being
+  open with nothing unsaved is **not** enough: a slider dragged past the saved value would quit freminal mid-drag.
 
 ### Task 294 subtasks
 
@@ -11573,19 +11574,27 @@ exact, but could not replace this fix: no shell can report its own `exec` or its
   pane, and every scope of the guard asks it. `last_pane_ended` (`frame_drain.rs`) keeps the window drawn while a question
   about closing it waits, for the frame path and the frameless one alike. A kept pane with no PTY thread left records its
   size instead of logging an error on every later frame.
-- **294.2 — Branch review.** **Done** (2027-01-01). Nothing blocking; four should-fix findings and five nits, of which eight are
-  fixed in `fix: 294.2` and two are `294.C3`:
+- **294.2 — Branch review.** **Done** (2027-01-01). Nothing blocking; four should-fix findings and five nits, of which seven are
+  fixed in `99e9c63a` and two are `294.C3`:
   - R1, a regression in 294.1: an edit settled in Settings left its question behind, and the window then stayed open for it.
     The question is withdrawn, and the Settings window wakes the window that asks.
   - R2 and R3: a prompt went on listing a program that had ended, and the guard counted one that had ended since the last pass.
   - R4: the changelog said "always". R7: comments that no longer held. R8: a test that draws the prompt over an ended pane.
   - R9, older: confirming a settled question could discard an edit made since from another window. Closed by R1's fix.
   - R5 and R6: `294.C3`.
-- **294.3 — The maintainer's smoke check.** Open. It gates the push.
+- **294.3 — Second review, of 294.2.** **Done** (2027-01-01). Nothing blocking; two should-fix findings and four nits, all fixed:
+  - S1: three lines of 294.2 had no test. Each now sits where it is tested and both passes share it: `close_ended_panes`,
+    `FollowUpFrame::request_for_held_close` and `end_settings_session`.
+  - S2: the window closed as soon as the draft matched the saved config, even for a moment. Now `R294.3`.
+  - S3 to S6: this section's count, its reason for the welcome window, its claim about the breaks, and a comment's wrapping.
+- **294.4 — The maintainer's smoke check.** Open. It gates the push.
 
-**How it was proved.** Seven deliberate breaks each fail at least one test: an ended pane counted again, the early return
-restored, declining that keeps nothing, an ended program left in the prompt, a settled question kept, no poll before the
-guard, and an over-broad fix under which nothing ever counts as running. The release build was then driven under a
+**How it was proved.** Ten deliberate breaks each fail at least one test: an ended pane counted again, the early return
+restored, declining that keeps nothing, an ended program left in the prompt, a settled question kept, a clean draft taken
+for a closed Settings window, no wake when Settings closes, a frame requested while the prompt waits, no poll before the
+guard, and an over-broad fix under which nothing ever counts as running.
+
+The release build was then driven under a
 private headless sway, in every scenario that stranded and every one that must still refuse. With a prompt waiting the
 process used no measurable CPU in 5 seconds; `main` used about 4 seconds of CPU time in the same 5.
 
@@ -11601,8 +11610,8 @@ Use the release build of this branch and the repository's own file, in which the
 <path to the build> --config /home/fred/GitHub/freminal/config.toml
 ```
 
-The line that matters is `enabled = true` under `[close_guard]`, which is also the default. No step needs another value. The
-file has `first_run_complete = false`, so a welcome window may open first; dismiss it. Start freminal again for each step,
+The line that matters is `enabled = true` under `[close_guard]`, which is also the default. No step needs another value. A
+welcome window may open first if this build has not run before; dismiss it. Start freminal again for each step,
 from another terminal, so that you can see whether the process ends: the other terminal's prompt comes back.
 
 **Must close:**
@@ -11635,8 +11644,9 @@ from another terminal, so that you can see whether the process ends: the other t
   - Escape: the prompt goes, and the terminal stays with its last output. _Fail:_ it goes blank, or the prompt comes straight back.
   - Any letter: the prompt appears again, because the edit is still unsaved. _Fail:_ nothing happens, or the window closes.
   - Ctrl+Enter: both windows go and the process ends. _Fail:_ either window stays.
-- **10. The edit undone instead.** As step 9 up to the prompt, but leave it unanswered: go to Settings and tick "Enable
-  Ligatures" again. _Pass:_ nothing is unsaved any more, so both windows go by themselves. _Fail:_ the prompt stays.
+- **10. The edit undone instead.** As step 9 up to the prompt, but leave it unanswered and go to Settings. Tick "Enable
+  Ligatures" again. _Pass:_ nothing closes, and the prompt stays. Then close the Settings window. _Pass:_ the terminal window
+  goes too, by itself. _Fail:_ the terminal window goes while Settings is still open, or stays after it has closed.
 
 **Known, and not a failure of this task:** the sentence inside these prompts cannot be read on a dark theme (`294.C1`).
 In steps 9 and 10 it is the whole question, so the box looks empty between its title and its buttons. After Escape in step 9 the
