@@ -12,14 +12,21 @@
 //! the last of them make a final step. An input never has more than
 //! [`MAX_STEPS`] steps nor more than [`EXPANDED_CAP`] expanded bytes.
 //!
-//! **Output between margins costs more than its bytes.** A scroll between left
-//! and right margins moves the cells of every row of the region one by one.
-//! Between margins a few columns apart, every second character or so scrolls,
-//! and each character of a text sizing block of scale `s` can take a line of
-//! its own and scroll by `s` rows. Blocks in every byte of an input would take
-//! the terminal more than a minute. So once margins have been set, each byte
-//! counts as [`MARGIN_WEIGHT`] expanded bytes, and each row a block can scroll
-//! as [`SCROLL_CHARGE`] more.
+//! **Some output costs the terminal far more than its bytes**, and an input
+//! made of it would take over the time a run allows one. Such output counts for
+//! more of [`EXPANDED_CAP`].
+//!
+//! - Clearing the screen: an erase in display (`CSI 0 J`, `1 J`, `2 J`) and
+//!   entering the alternate screen with `?1049h`. With a background colour set
+//!   each writes every cell, a few bytes for 40,000 cells on the largest grid.
+//!   Each counts one byte more for every [`CLEARED_CELLS_PER_BYTE`] cells of
+//!   the grid, whatever the colour, which is not followed.
+//! - Output between left and right margins. A scroll between them moves the
+//!   cells of every row of the region one by one. Between margins a few columns
+//!   apart, every second character or so scrolls, and each character of a text
+//!   sizing block of scale `s` can take a line of its own and scroll by `s`
+//!   rows. So once margins have been set, each byte counts as [`MARGIN_WEIGHT`]
+//!   bytes, and each row a block can scroll as [`SCROLL_CHARGE`] more.
 
 use crate::consumer_work::input::{self as shared, repeat_count};
 
@@ -40,6 +47,9 @@ pub const MARGIN_WEIGHT: usize = 3;
 /// What each row that a block can scroll between margins counts for, in
 /// expanded bytes.
 pub const SCROLL_CHARGE: usize = 10;
+
+/// How many cells of a cleared screen count as one expanded byte.
+pub const CLEARED_CELLS_PER_BYTE: usize = 100;
 
 /// Most steps one input has, the final one included.
 pub const MAX_STEPS: usize = 6;
@@ -302,6 +312,8 @@ struct Pending {
     expanded: usize,
     /// The width the bytes are applied at.
     width: usize,
+    /// The height they are applied at.
+    height: usize,
     margins: Margins,
 }
 
@@ -324,28 +336,37 @@ impl Pending {
                 Margins::Set
             };
         }
-        let charge = match self.margins {
+        let scroll = match self.margins {
             Margins::Unset => 0,
             Margins::Set => SCROLL_CHARGE * scrolled_rows(token, arg),
         };
-        if charge == 0 {
+        // The tokens that can cost more than their bytes. A block and a screen
+        // switch are sent `count` times, so one at a time, each charged as it
+        // is sent; an edit is one sequence with the count as its parameter.
+        let (times, each) = if token == Token::Edit.byte() {
+            (1, count)
+        } else if token == Token::Screen.byte() || scroll > 0 {
+            (count, 1)
+        } else {
             return self.send(token, count, arg);
-        }
-        // One block at a time, so that each is charged as it is sent.
-        for _ in 0..count {
-            let before = self.expanded;
-            self.expanded = before.saturating_add(charge);
-            if self.expanded > EXPANDED_CAP {
-                self.expanded = before;
+        };
+        for _ in 0..times {
+            let (length, expanded) = (self.bytes.len(), self.expanded);
+            let action = self.send(token, each, arg);
+            debug_assert!(action.is_none(), "a charged token ends no step");
+            let sent = self.bytes.get(length..).unwrap_or_default();
+            let charge = if clears_the_screen(sent) {
+                scroll + self.width * self.height / CLEARED_CELLS_PER_BYTE
+            } else {
+                scroll
+            };
+            let total = self.expanded.saturating_add(charge);
+            if sent.is_empty() || total > EXPANDED_CAP {
+                self.bytes.truncate(length);
+                self.expanded = expanded;
                 break;
             }
-            let sent = self.bytes.len();
-            let action = self.send(token, 1, arg);
-            debug_assert!(action.is_none(), "a block ends no step");
-            if self.bytes.len() == sent {
-                self.expanded = before;
-                break;
-            }
+            self.expanded = total;
         }
         None
     }
@@ -402,24 +423,36 @@ impl Pending {
     }
 }
 
+/// Whether `sequence` erases the display or enters the alternate screen
+/// cleared. Erasing only the scrollback (`CSI 3 J`) is cheap.
+const fn clears_the_screen(sequence: &[u8]) -> bool {
+    matches!(
+        sequence,
+        b"\x1b[0J" | b"\x1b[1J" | b"\x1b[2J" | b"\x1b[?1049h"
+    )
+}
+
 /// Decode `data`, or `None` when it is shorter than a header.
 #[must_use]
 pub fn decode(data: &[u8]) -> Option<Plan> {
     let (&[columns, rows, scrollback], operations) = data.split_first_chunk::<HEADER_BYTES>()?;
     let columns = COLUMN_CHOICES[usize::from(columns) % COLUMN_CHOICES.len()];
+    let rows = ROW_CHOICES[usize::from(rows) % ROW_CHOICES.len()];
     let mut steps = Vec::new();
     let mut pending = Pending {
         bytes: Vec::new(),
         expanded: 0,
         width: columns,
+        height: rows,
         margins: Margins::Unset,
     };
     for &[token, count, arg] in operations.as_chunks::<OPERATION_BYTES>().0 {
         let Some(action) = pending.take(token % token_count(), repeat_count(count), arg) else {
             continue;
         };
-        if let Action::Resize { columns, .. } = action {
+        if let Action::Resize { columns, rows } = action {
             pending.width = columns;
+            pending.height = rows;
         }
         steps.push(Step {
             bytes: std::mem::take(&mut pending.bytes),
@@ -437,7 +470,7 @@ pub fn decode(data: &[u8]) -> Option<Plan> {
     }
     Some(Plan {
         columns,
-        rows: ROW_CHOICES[usize::from(rows) % ROW_CHOICES.len()],
+        rows,
         scrollback: SCROLLBACK_CHOICES[usize::from(scrollback) % SCROLLBACK_CHOICES.len()],
         steps,
     })

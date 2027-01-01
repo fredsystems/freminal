@@ -7,9 +7,9 @@ use freminal_terminal_emulator::hints::{HintContent, HintTargetKind, HintTargets
 
 use crate::consumer_work::input as shared;
 use crate::hint_targets::input::{
-    Action, COLUMN_CHOICES, EXPANDED_CAP, EXTRA_ROW_CHOICES, MARGIN_WEIGHT, MAX_STEPS,
-    NAMED_TOKENS, ROW_CHOICES, SAMPLES, SCROLL_CHARGE, SIZES, THICK_MARKS, Token, decode,
-    token_count,
+    Action, CLEARED_CELLS_PER_BYTE, COLUMN_CHOICES, EXPANDED_CAP, EXTRA_ROW_CHOICES, MARGIN_WEIGHT,
+    MAX_STEPS, NAMED_TOKENS, ROW_CHOICES, SAMPLES, SCROLL_CHARGE, SIZES, THICK_MARKS, Token,
+    decode, token_count,
 };
 use crate::hint_targets::session::snapshots;
 
@@ -197,6 +197,38 @@ fn blocks_between_margins_are_charged_by_the_rows_they_can_scroll() {
         .chain(std::iter::repeat_n(line_feeds, 20))
         .collect();
     assert!(sent(&between) <= EXPANDED_CAP / MARGIN_WEIGHT);
+}
+
+#[test]
+fn clearing_the_screen_is_charged_by_the_cells_of_the_grid() {
+    // How often `sequence` is sent, on the grid of `header`, by an input that
+    // asks for it in nearly all of its operations.
+    let times = |header: [u8; 3], operation: [u8; 3], sequence: &str| {
+        let data: Vec<u8> = header
+            .into_iter()
+            .chain(std::iter::repeat_n(operation, 20_000).flatten())
+            .collect();
+        let bytes = decode(&data).unwrap().steps.swap_remove(0).bytes;
+        String::from_utf8(bytes).unwrap().matches(sequence).count()
+    };
+    let (large, small) = ([5, 5, 0], [0, 0, 0]);
+    let enter = [Token::Screen.byte(), 12, 0];
+    let erase = [Token::Edit.byte(), 0, 0x22];
+    for (operation, sequence) in [(enter, "\x1b[?1049h"), (erase, "\x1b[2J")] {
+        let charge = 400 * 100 / CLEARED_CELLS_PER_BYTE;
+        let at_most = EXPANDED_CAP / (charge + sequence.len());
+        assert_eq!(times(large, operation, sequence), at_most, "{sequence:?}");
+        assert!(at_most > 100, "{sequence:?}");
+        assert!(
+            times(small, operation, sequence) > 5 * at_most,
+            "{sequence:?}"
+        );
+    }
+    // Leaving the screen, and erasing only the scrollback, are not charged.
+    let leave = [Token::Screen.byte(), 12, 1];
+    assert!(times(large, leave, "\x1b[?1049l") > EXPANDED_CAP / 10);
+    let scrollback = [Token::Edit.byte(), 0, 0x38];
+    assert!(times(large, scrollback, "\x1b[3J") > EXPANDED_CAP / 5);
 }
 
 #[test]

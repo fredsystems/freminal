@@ -84,6 +84,7 @@ const STORIES: &[(&str, &[&str])] = &[
             "Complete: Number 1111 | Shown",
         ],
     ),
+    ("alternate-screen-entered-over-and-over", &["Complete: "]),
     (
         "block-lost-what-followed-the-target",
         &[

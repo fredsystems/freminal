@@ -3008,6 +3008,27 @@ which was more than `82.C5` found, and what a configured shortcut does now.
 
 ---
 
+### B.148 — Clearing a Blank Screen Writes Every Cell Again
+
+**Severity: Low** | **Reference: Task 82, `82.C10`, 2026-12-31**
+
+With a background colour set, each `CSI ? 1049 h` builds every row of the alternate screen anew, also when that screen is
+already blank (`clear_alternate_screen`, from `switch_to_alternate_cleared`). One request costs about 65 µs on a 400x100
+screen in a release build, so 33 KB of them take 0.27 s, against 0.004 s without the colour. By callgrind about 69% is
+building the rows and 30% dropping the old ones. Erasing the display (`CSI 0 J`, `1 J`, `2 J`) has a like cost.
+
+**Why it is low:** a real program clears the screen once for each picture, and Task 274's limit on a batch of output keeps
+the pane answering.
+
+**In the fuzz targets:** `hint_targets` charges these sequences by the cells they clear. `terminal_state` does not: 64 KB of
+`CSI 2 J` took 10.3 s there. Its inputs end at 32 KB, so it stays under the limit of 25 s.
+
+**Approach, not ruled:** reuse the rows that are there, and skip a row that is already blank in the same colour.
+**Verification:** a benchmark of repeated clears with a colour, at 80x24 and 400x100. **Trigger:** a time-out of
+`terminal_state`, or the next change to erasing or to the alternate screen. **Scope:** Small.
+
+---
+
 ## Category C — Remaining Master Plan Tasks
 
 These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are

@@ -3858,6 +3858,7 @@ cargo xtask check-docs
 | 82.C7 | A tag on a blank part of a link                        | Done        |
 | 82.C8 | The findings of the second review                      | Done        |
 | 82.C9 | The findings of the recheck                            | Done        |
+| 82.C10 | Clearing the screen in the fuzz target                 | Done        |
 | 82.6  | Fuzz target (after Task 269, `R82.8`)                  | Done        |
 | 82.7  | Docs, changelog, branch review                         | Done        |
 
@@ -4175,9 +4176,9 @@ cargo xtask check-docs
 - **Found:** the recheck of 82.C8 (`27cd31b0..64627a53`), which closed R16 to R23. R24 to R29.
 - **R24. Nine bytes of input timed the target out** (limit 25 s): text sizing blocks between margins a few columns apart.
   The cost is the emulator's own (`FUTURE_PLANS.md` B.146). Once margins are set, a byte counts three times toward the
-  size of an input, and each row a block can scroll ten bytes more. The slowest inputs found went from 76 s to 3.5 s.
+  size of an input, and each row a block can scroll ten bytes more. The slowest inputs between margins went from 76 s to 3.5 s.
 - **R25. The fix of R16 made hostile screens up to 4.9 times slower.** It kept a set of pairs. It keeps the last pair, which
-  covers the same cases. Median of three alternating passes, in microseconds, at a load average of 3 to 22:
+  covers the cases a real screen has; three copies that take turns are read at every change again. Median of three alternating passes, in microseconds, at a load average of 3 to 22:
 
   | Case at 400x100                | Before 82.C8 | 82.C8 | Now   |
   | ------------------------------ | ------------ | ----- | ----- |
@@ -4190,6 +4191,15 @@ cargo xtask check-docs
 - **R26.** Nothing in the fuzz crate noticed a target whose text had moved past its edges, or a pair known by one copy
   only. Seeds for each. **R27.** The target claimed more than its oracle asks. **R28.** The oracle could count less than
   `presences` reads, and call a right answer wrong. **R29.** The work figures were measured again.
+
+#### 82.C10 — Clearing the screen in the fuzz target
+
+- **Found:** the recheck of 82.C9, which closed R24 to R29. R30. Twelve bytes of input took 20.5 s of the 25 s allowed, by
+  asking for the alternate screen 8,000 times. R31 was a claim in 82.C9 that was too wide, now corrected there.
+- **Fix:** of every kind of output the target can send, the costly ones are erasing the display and `?1049h`, with a
+  background colour set (the slowest took 40.6 s). Each counts one byte more for every 100 cells of the grid. Of about
+  1,200 inputs built to be slow, none takes over 2 s. The emulator's own cost is `FUTURE_PLANS.md` B.148.
+- **No fourth review:** the change is to the fuzz target's input format only. The task lead read it.
 
 #### 82.6 — Fuzz target
 
@@ -4219,11 +4229,11 @@ cargo xtask check-docs
 - **Recorded in the Done note:** a run's time, exec/s, `cov` and `ft`; and the largest sizes it reached (bytes of a line
   and of a window, targets, cells of one target), because a covered line does not show that a cost was exercised.
 
-- **Done,** with the oracles and seeds of 82.C8 and 82.C9. Run of 601 s in the default sandbox, from the seeds: 24,251
-  executions at 40/s (load average 2), `cov` 13,875, `ft` 59,534, slowest input 1.2 s, no finding. **No production fault was
-  found by fuzzing.** 82.C7 was seen while writing a seed; the long URL of 82.C8 was found by the reviewer, in a case the
-  target had excused.
-  - **Largest sizes reached,** in bytes that are searched: 8,168 in a row (limit 8,192), 65,400 in a line (65,536), 261,608
+- **Done,** with 82.C8 to 82.C10. Run of 601 s in the default sandbox, from the seeds: 20,932 executions at 34/s (load
+  average 2 to 6), `cov` 13,817, `ft` 58,122, slowest input 1.2 s, no finding. **No production fault was found by
+  fuzzing.** 82.C7 was seen while writing a seed; the long URL of 82.C8 was found by the reviewer, in a case the target
+  had excused. The sizes and the work below are the largest over this run and the one before it.
+  - **Largest sizes reached,** in bytes that are searched: 8,174 in a row (limit 8,192), 65,400 in a line (65,536), 261,608
     in a window (262,144), and 4,096 targets (4,096). An earlier figure of 580,905 for a window counted text that the limit
     on a row keeps from being searched.
   - **Comparing addresses is hardly exercised:** at most 12,116 bytes in a call, of 8 MiB. Whether an input can reach that
