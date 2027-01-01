@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "ui"
+prs = [833]
 summary = "The layout picker and the command history list fit a narrow window instead of being cut off at both sides."
 details = """
 They had a fixed width, so a window narrower than that showed only their middle. They now become as narrow as the
