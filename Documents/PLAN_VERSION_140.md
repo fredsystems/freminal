@@ -11104,6 +11104,8 @@ not show what happened in the reported session.
   each toast raised, never for each frame, and in full only when five toasts are already showing. Against a frame of
   16.7 ms that is not a cost. The +54% is large only because the thing measured is tiny; the 15% threshold stands in for a
   real cost, and here there is none. Same reasoning as `R262.8`.
+- **`R292.7`** (maintainer) The slower repeat is **accepted: 46 ns before, 58 ns after, so about 12 ns more** (+28%). It is
+  paid once for each repeat, never for each frame, and it buys not redrawing every window when nothing visible changed.
 
 ### Task 292 subtasks
 
@@ -11124,7 +11126,7 @@ not show what happened in the reported session.
   - The PRIMARY wording had no entry (`292.C1`), and this section had no measurement.
 
 - **292.5, 292.6 — Record.** **Done** (2027-01-01): this section, `R292.5`, and the renumbering to B.153.
-- **292.7 — Second review.** **Done** (2027-01-01, `5b190659`): a fresh reviewer over 292.4, whose changes no one else had read.
+- **292.7 — Second review.** **Done** (2027-01-01, `3f43a070`): a fresh reviewer over 292.4, whose changes no one else had read.
   Nothing blocking, nine findings, all handled.
   - Two behaviours had no test that could fail, which the reviewer proved by breaking them: that Reset Terminal restarts the
     toast, and that moving a toast wakes the windows. Both have one now.
@@ -11141,6 +11143,11 @@ not show what happened in the reported session.
     were tidied.
 - **292.9 — Fourth review.** **Done** (2027-01-01, `0b8cc187`): the same reviewer over 292.8. Nothing blocking, two nits:
   a test that a held Reset Terminal key owes no extra frame, and a comment's wrapping.
+- **292.10 — Record.** **Done** (2027-01-01, `c538892c`): the follow-up reviews and the final measurement.
+- **292.11 — Guard the push benchmark.** **Done** (2027-01-01, `68500a62`): `R292.5` and `R292.7` rest on `distinct` and
+  `repeated` timing different work, which nothing checked. They did differ. Two tests now hold them to it; what can break
+  them is under the measurement.
+- **292.12 — Record.** **Done** (2027-01-01): `R292.7`, and what keeps the two push benchmarks apart.
 
 Three tests failed before 292.3 and pass after it: `a_repeated_toast_is_shown_once_and_lives_from_the_repeat`,
 `a_repeat_brings_a_fading_toast_back_and_wakes_the_windows`, and the end-to-end
@@ -11217,8 +11224,20 @@ never for each frame. Accepted in `R292.5`.
 
 **A toast that repeats one already showing** takes about 12 to 13 ns longer, 58 ns against 46 ns. It was within the threshold
 after 292.4 (49 ns). The rest is 292.7 working out whether the repeat changes what is drawn, and it pays for itself: when
-nothing changes, no window draws a frame for it. `R292.5` was given before this and does not name it, so it is open for the
-maintainer.
+nothing changes, no window draws a frame for it. Accepted in `R292.7`.
+
+**What keeps the two push benchmarks apart.** The fixture in `toast_layout_bench.rs` cycles through eight titles
+(`PUSH_TITLES`) on a stack that holds five (`MAX_TOASTS`), and fills it with one push for each entry of `SPECS`, also five.
+These constants are not tied to each other, so the tests of the fixture check the result:
+
+- **`distinct` starts repeating if `MAX_TOASTS` reaches the number of titles**, by raising the one or cutting the other. The
+  cycle then comes back to a title that is still showing. Growing `SPECS` does not cause this: the stack still holds five,
+  so the first title is long evicted when the cycle returns to it.
+- **`repeated` starts with a new toast if `SPECS` outgrows `MAX_TOASTS`.** Filling the stack then evicts the title it
+  repeats, so its first push adds a toast, and only the later ones refresh it.
+
+The tests push sixteen times, two rounds of the titles. One `repeated` push would prove nothing: the toast it repeats starts
+as the oldest, so evicting it and adding it again leaves the same titles as a refresh.
 
 ---
 
