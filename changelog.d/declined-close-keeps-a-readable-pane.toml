@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "tabs-and-panes"
+prs = [838]
 summary = "Declining to close a window whose shell has exited keeps its last output: you can still scroll, search and copy it."
 details = """
 This happens when the window's last shell exits while Settings holds unsaved changes. The pane also shows how the shell ended,
