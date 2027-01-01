@@ -227,8 +227,8 @@ remember to look.
 ### What is missing today
 
 A held dependency has an exact pin and a comment in the workspace `Cargo.toml`, and an
-`allowedVersions` rule in `renovate.json`. Both answer _why is this pinned_. Neither answers _can it
-move yet_, and nothing notices when the blocker clears. The Renovate rule makes that worse as well
+`allowedVersions` rule in `renovate.json`. Both answer _why is this pinned_. They answer _can it move
+yet_ only when someone runs the test they give, and nothing notices when the blocker clears. The Renovate rule makes that worse as well
 as better: it stops the pull request being proposed again, and with it the only reminder.
 
 ### The model
@@ -253,12 +253,12 @@ The maintainer's `nixos` repository already does this for upstream fixes, and th
 
 From Task 280. Each was checked on 2027-01-01 by raising the pin: all four put two versions in the graph.
 
-| Held crate               | Pin       | Blocked by         | Clears when the blocker declares |
-| ------------------------ | --------- | ------------------ | -------------------------------- |
-| `glow`                   | `=0.17.0` | `egui_glow`        | `glow` 0.18                      |
-| `harfrust`               | `=0.15.0` | `epaint`           | `harfrust` 0.16                  |
-| `smithay-client-toolkit` | `=0.19.2` | `winit`            | 0.20 or later                    |
-| `x11rb`                  | `=0.13.2` | `winit`, `arboard` | `x11rb` 0.14, in **both**        |
+| Held crate               | Pin       | Blocked by              | Clears when the blocker declares |
+| ------------------------ | --------- | ----------------------- | -------------------------------- |
+| `glow`                   | `=0.17.0` | `egui_glow`             | `glow` 0.18                      |
+| `harfrust`               | `=0.15.0` | `epaint`                | `harfrust` 0.16                  |
+| `smithay-client-toolkit` | `=0.19.2` | `winit`, `sctk-adwaita` | 0.20 or later, in **both**       |
+| `x11rb`                  | `=0.13.2` | `winit`, `arboard`      | `x11rb` 0.14, in **both**        |
 
 ### Required field: does the upstream reason bind this repository
 

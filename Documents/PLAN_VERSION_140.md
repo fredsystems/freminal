@@ -10454,7 +10454,8 @@ Nothing blocking. Each finding and what was done:
 
 ## Task 280 — Dependency Bump Round
 
-**In v0.14.0** (2027-01-01). Every dependency update open as a Renovate pull request on 2027-01-01, taken on one branch: the
+**In v0.14.0** (2027-01-01). Every dependency update open as a Renovate pull request on 2027-01-01, except `x11rb` (`R280.1`)
+and `lz4_flex` (`R280.4`), taken on one branch: the
 merge queue takes one entry at a time at about 65 minutes each, and each merge makes the others' lock files stale. The
 branch has one commit for each gate, so a failure still names the crate that caused it.
 
@@ -10463,7 +10464,7 @@ branch has one commit for each gate, so a failure still names the crate that cau
 ### Task 280 rulings
 
 - **`R280.1`** (orchestrator, 2027-01-01) **`x11rb` 0.14 is declined for now** (#814; `R280.5` stops it being proposed again).
-  `winit` 0.30 and `arboard` 3.7 both need 0.13.2, so every Linux build would compile two copies of `x11rb` and
+  `winit` 0.30 and `arboard` 3.7 both need 0.13, so every Linux build would compile two copies of `x11rb` and
   `x11rb-protocol`, and only `freminal-clipboard` would use the new one. Take it once both of them have moved.
 - **`R280.2`** (orchestrator, 2027-01-01) `tauri-winrt-notification` 0.9.0 is taken. Its duplicate (0.8.1, through
   `notify-rust`) is in the lock files only, because `notify-rust` is built on macOS alone.
@@ -10494,6 +10495,7 @@ branch has one commit for each gate, so a failure still names the crate that cau
 - **280.7 — Hold-backs (`R280.5`).** Four crates have this shape: `x11rb`, `harfrust`, `glow` and `smithay-client-toolkit`.
   The list, with each blocker, is in Task 299's stub (`PLAN_VERSION_150.md`), written in the same commit. **Done**
   (2027-01-01).
+- **280.8 — What binds `glow` (`R280.6`)**, corrected everywhere it was described, and `280.C2` recorded. **Done** (2027-01-01).
 
 ### Task 280 cleanup entries
 

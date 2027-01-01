@@ -57,7 +57,7 @@
     {
       "matchManagers": ["cargo"],
       "matchPackageNames": ["smithay-client-toolkit"],
-      "description": "smithay-client-toolkit is held below 0.20 because winit 0.30.13 declares 0.19.2. freminal-clipboard attaches to winit's own wl_display, and a newer version here would compile a second toolkit beside winit's. Remove once winit declares 0.20 or later, and then pin the version winit resolves. To test it, raise the pin in the workspace Cargo.toml and run `cargo tree --workspace --target all -i smithay-client-toolkit`: one tree means it is clear, an ambiguity error naming two versions means it is still blocked. Remove this rule and the exact pin together. The pin alone does not stop Renovate proposing the update.",
+      "description": "smithay-client-toolkit is held below 0.20 because winit 0.30.13 declares 0.19.2 and the sctk-adwaita 0.10.1 it enables declares 0.19.0. freminal-clipboard attaches to winit's own wl_display, and a newer version here would compile a second toolkit beside winit's. Remove once winit and its sctk-adwaita both declare 0.20 or later, and then pin the version winit resolves. To test it, raise the pin in the workspace Cargo.toml and run `cargo tree --workspace --target all -i smithay-client-toolkit`: one tree means it is clear, an ambiguity error naming two versions means it is still blocked. Remove this rule and the exact pin together. The pin alone does not stop Renovate proposing the update.",
       "allowedVersions": "<0.20"
     },
     {

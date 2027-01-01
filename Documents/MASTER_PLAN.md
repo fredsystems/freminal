@@ -1182,7 +1182,7 @@ Update this section as tasks complete:
 | 276  | 2026-12-31 | 2027-01-01 | every reader of the history copes with several widths; 8 faults a fresh reviewer found; PR #826           |
 | 292  | 2027-01-01 | 2027-01-01 | a repeated toast refreshes the one showing; three pre-existing click and wake faults; PR #831             |
 | 286  | 2026-12-31 | 2027-01-01 | 377 units and 28.3 GB pruned, 698 kept; five review findings, one a false guarantee; PR #829              |
-| 280  | 2027-01-01 |            | one branch for every open dependency update, a commit for each gate                                       |
+| 280  | 2027-01-01 |            | one branch for the open dependency updates, a commit for each gate; not `x11rb` or `lz4_flex`             |
 
 ---
 
