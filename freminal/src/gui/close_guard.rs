@@ -1133,6 +1133,7 @@ mod last_pane_tests {
             sink.requests().contains(&window()),
             "the window learns of it in a pass of its own, so it is woken"
         );
+        assert_eq!(gui.settings_owner, None);
 
         assert_eq!(pass(&mut gui), Pass::Closed);
     }

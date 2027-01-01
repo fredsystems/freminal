@@ -1486,6 +1486,11 @@ impl freminal_windowing::App for FreminalGui {
             // reverted.
             if let Some((proxy, _)) = self.windows.values().find_map(|w| w.repaint_handle.get()) {
                 proxy.request_repaint(window_id);
+                // A hidden Settings window may not get that update for a
+                // while, and its owner may be asking about the edit.
+                if let Some(owner) = self.settings_owner {
+                    proxy.request_repaint(owner);
+                }
                 return false;
             }
             // No terminal window is left to wake the Settings window from.
@@ -2332,7 +2337,6 @@ impl FreminalGui {
                 self.end_settings_session(handle, None);
                 self.persist_window_state();
                 self.settings_window_id = None;
-                self.settings_owner = None;
                 handle.close_window(window_id);
             }
             // The Settings window's test buttons push to the shared toast

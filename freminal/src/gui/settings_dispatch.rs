@@ -652,7 +652,8 @@ impl FreminalGui {
     }
 
     /// End a Settings session: put every live preview back to the committed
-    /// config and drop the session-scoped preview state.
+    /// config, drop the session-scoped preview state, and release the window
+    /// that owned the session, waking it if it asks about the edit.
     ///
     /// Every close path must run this, whichever way the session ended:
     /// Apply/OK, Cancel, the Settings window's own close button, closing the
@@ -690,7 +691,7 @@ impl FreminalGui {
         self.shader_error_route = visual_preview::shader_error_route_on_settings_close();
         // The window that asks whether to lose the edit withdraws the question
         // in its next pass, and an idle window has none coming.
-        if let Some(owner) = self.settings_owner
+        if let Some(owner) = self.settings_owner.take()
             && self
                 .windows
                 .get(&owner)
