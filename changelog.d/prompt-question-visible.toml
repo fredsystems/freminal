@@ -1,0 +1,6 @@
+kind = "fixed"
+area = "ui"
+summary = "The question in the close, broadcast input and permission prompts can be read in every built-in theme."
+details = """
+In most dark themes it was the colour of the prompt itself, so the prompt seemed to have a title and buttons and to ask nothing.
+"""

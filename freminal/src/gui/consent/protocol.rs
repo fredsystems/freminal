@@ -282,7 +282,7 @@ impl ProtocolPrompt {
 
     /// Draw the heading and what the program claimed.
     pub(super) fn body(&self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new(self.heading()).strong());
+        ui.label(self.heading());
         if let Some(line) = self.titles_line() {
             ui.colored_label(ui.visuals().weak_text_color(), line);
         }

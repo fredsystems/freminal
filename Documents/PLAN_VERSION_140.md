@@ -6056,8 +6056,9 @@ looks like.
 - **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
-  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). **Still open: `262.C10`**, the invisible
-  text in the prompts, which Task 294 filed (`R294.3`); `262.C11` to `262.C13`, old faults that are patch material; and **`262.C4`**, planned before 262.2 and not
+  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). `262.C10`, the invisible
+  text in the prompts, which Task 294 filed (`R294.3`), is done too. `262.C11` to `262.C13` are old faults and go to
+  v0.14.1 (`R262.15`). **Still open: `262.C4`**, planned before 262.2 and not
   done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
@@ -6247,6 +6248,30 @@ alternative is to build the window's fonts from the committed family and give th
 of its own for the draft.
 
 ---
+
+**`262.C10` — emphasised text is invisible on dark themes.** Found by Task 294 (its `294.C1`), in a screenshot
+of the close prompt; ruled into this task and into v0.14.0 by `R294.3`. It is on `main`.
+
+- **Impact:** every label drawn with `.strong()`. In the close prompts that is the question itself. In the
+  unsaved-Settings prompt it is the whole question, so the user sees a title and buttons and nothing asked. The
+  same call draws the heading of the protocol, paste and broadcast prompts, and names and group titles in
+  Settings.
+- **Cause:** egui draws strong text in the active widget's text colour. `build_visuals` (`chrome_style.rs`)
+  sets that to `OnAccent`, which is made for the accent fill and is dark on a dark theme's surface.
+- **Approach:** one way to draw emphasised chrome text, in the chrome text colour, used by every such label.
+- **Verified by:** a contrast test over every theme, and a headless look at each prompt.
+- **Done here (`R262.14`), and an exception to the cadence contract:** it is an old fault, so by the contract it is patch
+  material, and the maintainer ruled it into v0.14.0 all the same, because a question that cannot be read is not polish.
+- **Wider than the report.** The close prompt was the reported symptom. The broadcast prompt's question and the heading
+  of a program's request for permission were found by looking for the cause. 262.6 had already fixed Settings.
+- **As built:** the three are drawn as plain labels, as the Settings window's own close prompt draws its question. No
+  helper: the question stands first, and the text after it is fainter. The paste prompt's banner and the menu bar's "REC"
+  set a colour of their own and are not affected.
+- **Test:** each question's painted colour is at least 4.5:1 on the prompt in every theme and both profiles. Five
+  deliberate breakages, all caught. The fainter text in the prompts is `262.C11`.
+- **Hand check.** In a dark theme, run a command and close its tab, turn broadcast input on with its question enabled,
+  and change a setting and close the terminal window without applying it. **Fails if** the first line under any prompt's
+  title is missing or hard to read.
 
 **`262.C11` — faint and warning text is illegible outside the Settings tabs.** Found by 262.6, by calculation.
 

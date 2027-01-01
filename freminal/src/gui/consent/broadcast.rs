@@ -27,14 +27,11 @@ pub(in crate::gui) struct BroadcastPrompt {
 impl BroadcastPrompt {
     /// Draw the prompt's body.
     pub(super) fn body(&self, ui: &mut egui::Ui) {
-        ui.label(
-            egui::RichText::new(format!(
-                "You are about to broadcast keyboard input to {} pane(s) \
-                 in this tab. Continue?",
-                self.pane_count
-            ))
-            .strong(),
-        );
+        ui.label(format!(
+            "You are about to broadcast keyboard input to {} pane(s) \
+             in this tab. Continue?",
+            self.pane_count
+        ));
         ui.add_space(8.0);
         ui.colored_label(
             ui.visuals().weak_text_color(),
