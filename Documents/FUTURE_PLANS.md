@@ -2308,6 +2308,26 @@ columns the blocks cover beside it. Every path that writes cells has to keep it 
 
 ---
 
+### B.150 — An Old Open Command Block Makes Marks and Clears Visit Every Block
+
+**Severity: Low** | **Reference: Task 276, `276.C2` and `276.C4`, 2027-01-01. Measured, except where stated**
+
+While a command block opened long ago is still open, three things cost more as the command history grows:
+
+- Leaving the alternate screen after a mark for that block was written there visits every block after it. Entering,
+  marking and leaving took about 54 µs at 10,000 blocks, the most the default scrollback limit allows.
+- `CSI 2 J` visits every block as well: always on the alternate screen, and the first time on the primary one.
+- An OSC 133 `A` looks for an open block with its key among all of them (from reading).
+
+The output loop stops a batch after 16 ms and serves a waiting key, so this is a slowdown and not a freeze.
+
+**Approach, not ruled:** the command block log keeps the positions of the open blocks, and of the blocks given an
+alternate-screen row, and each of the three visits only those. **Verification:** the scaling check "marks on the alternate
+screen" with one old block left open, and the same for `CSI 2 J`, each failing first. What is left must equal what a full
+scan leaves. **Trigger:** the next change to the command block log. **Scope:** Small.
+
+---
+
 ### B.136 — The Framebuffer Height Is Worked Out in Two Places
 
 **Severity: Low** | **Reference: Task 96, `96.C4`, `R96.19`. From reading the code, not run**

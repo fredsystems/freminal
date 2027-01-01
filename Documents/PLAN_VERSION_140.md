@@ -8908,12 +8908,14 @@ path as a resize; a resize does it at once. Nothing that reads the history may c
 switch with such a read and pay nothing for the work.
 
 - Rows brought back onto the screen are fitted to it. A wider one is cut there, as in xterm, and loses that text; it
-  takes a switch and `CSI + T` with no pause between them.
+  takes a switch and `CSI + T` with no pause between them. A pause on the alternate screen wraps the primary screen behind
+  it, still at most once for each pause.
 - A scrolled-back view is cut at the pane's edge when it is drawn. What is stored, searched and copied stays whole.
 - A primary screen that returns wider keeps its rows, and the wrap joins them later. One that returns narrower has its
   screen lines wrapped, and no history row.
 - A widened row marks that its recorded wrap column is where it wrapped. The mark takes a bit, so the largest column a row
-  can record is 16,382 instead of 32,765. A row wider than that loses only the attach across its wrap.
+  can record is 16,382 instead of 32,765. A row wider than that loses only the attach across its wrap. A widened row with
+  nothing to attach to keeps its old end up to column 8,190.
 
 **What is left of the cost.** One wrap for each pause: 34 ms for 10,000 coloured rows and 309 ms for 100,000 (single
 runs). A program that switches, waits 100 ms and repeats can keep a pane with 100,000 rows busy about three quarters of
@@ -8923,6 +8925,26 @@ the time. Output that never pauses puts the wrap off for as long as it lasts.
 not erased in packed rows; a debug assertion on a parked cursor) and a route whose cost grew with the command blocks,
 which the scaling check had not covered. All are fixed, each with a test that failed first, and a random test of packed
 against live history finds both faults when their fixes are taken out.
+
+**Whole-branch review (2027-01-01).** A third reviewer, who had not seen the reasoning before, found faults that two
+reviews and the lead had passed. The list of readers of the history had been short, and so had `R276.4`'s "a test or a
+proof for each". All were confirmed by running them, and fixed with a test that failed first (35 tests in all):
+
+- Copying a command's output, triple click, Select All and double click stopped at the pane's edge, or split or joined
+  words, until the next pause. While rows may be cut the PTY thread now answers, and a copy runs to the row's own end.
+- Sixel and iTerm2 images deep in the history were deleted by a switch on the alternate screen, or by a switch and
+  `CSI + T`. Only images on the rows really cut are judged now.
+- `CSI 3 J` forgot a split line left on the screen. A pause on the alternate screen wrapped nothing.
+- Copies of widened rows could gain blanks that no pause repaired: after a margin scroll, after the widening of a
+  character, and for a prompt kept across a reset.
+
+The list of readers was made again from the code: the compiler named 263 functions. Each reader has a test, seen to fail
+with the reader broken, or a guarantee that holds in release builds. The exception is the erasing of sized blocks too wide
+for the wrap: the reflow drops them as well, so only the older tests at a single width notice that break.
+
+The text of finished commands is read on the PTY thread now, out of the buffer and not out of the cut view. A program
+decides its length and how often it is read, so each batch reads at most 256 Ki cells and 256 KiB, no compressed row, and
+at most 256 KiB waits for the GUI in each pane.
 
 #### 276.7 — Close-out
 
@@ -8947,7 +8969,8 @@ verification.
   - **Verification:** the same cases are covered, and each test's processor time is measured, not its time on the clock.
   - **Scheduled:** Task 262, which has the measurements and works in the GUI.
 
-- **276.C2 — Leaving the alternate screen can visit every command block.**
+- **276.C2 — Leaving the alternate screen can visit every command block.** Fixed for blocks opened there; the rest is
+  `FUTURE_PLANS.md` B.150.
   - **Found:** 2026-12-31, by 276.8's implementer. Older than this task.
   - **Cause:** once a shell-integration mark (OSC 133) was written on the alternate screen, leaving it goes through every
     command block (`drop_alternate_marks`).
@@ -8956,24 +8979,27 @@ verification.
   - **Fix:** remember the first block changed since the alternate screen was entered, and go through the blocks from there.
   - **Verification:** a scaling check over many command blocks, failing first; the marks and blocks left are the same.
   - **Fixed in this task (2026-12-31).** The log's `reach` bounds already say which blocks can name a row that high, so the
-    blocks are visited from the first of those. 64 visits over 16,000 blocks: 25.7 million instructions to 73 thousand,
-    and no longer growing.
-- **276.C3 — `CSI 3 J` can leave the lower rows of a sized text block on the screen.** Needs a ruling.
+    blocks are visited from the first of those. 64 visits over 16,000 blocks: 25.7 million instructions to 73 thousand.
+  - **What is left:** a mark that belongs to an old block still open makes leaving visit every block after that one, and
+    `CSI 2 J` does the same: about 54 µs for each repeat at 10,000 blocks. Older than this task.
+  - **No advisory** (proposed by this task's lead, accepted by the orchestrator, 2026-12-31). The output loop stops a batch
+    after 16 ms and serves a waiting key (Task 274), so this was a slowdown that still let keys through. The column switch
+    of 276.8 was a freeze.
+- **276.C3 — `CSI 3 J` can leave the lower rows of a sized text block on the screen.** Open: the maintainer's ruling.
   - **Found:** 2026-12-31, by the recheck of 276.8. Older than this task.
   - **Cause:** the block's upper rows are in the history and go; its lower rows stay, without the rows they belong to.
   - **Impact:** at most six rows of text that cannot be copied, until they are written over or cleared. No panic.
   - **Not a plain defect:** `DESIGN_DECISIONS.md` (R246, R249) names ED 3 as not erasing blocks. kitty's specification has
     "Any multicell character intersecting with the erased region of the screen must be erased", which says nothing of the
-    history. Erasing the block whole would overturn that ruling, so nothing was changed.
-  - **Scheduled:** this task, for the ruling, before 276.7.
-- **276.C4 — A prompt mark searches every command block while one is open.**
-  - **Found:** 2026-12-31, while fixing 276.C2. Older than this task.
-  - **Cause:** from reading: an OSC 133 `A` looks for an open block with its key among all of them, unless none is open.
-  - **Impact:** about 33,000 instructions for a mark at 16,000 blocks, some microseconds. It grows with the history, and the
-    default scrollback limit keeps it to 10,000 blocks. Not noticeable.
-  - **Fix:** keep the positions of the open blocks, and search only those.
-  - **Verification:** the scaling check of 276.C2 with one block left open, failing first at a limit that sees it.
-  - **Scheduled:** `FUTURE_PLANS.md`, category B, at this task's close-out (276.7). It is too small to hold v0.14.0.
+    history. The same section says that a block never leaves a remnant, which this case does.
+  - **Option 1, erase the whole block** (recommended by this task's lead): the rows left are useless, and a block should
+    never leave a remnant. It overturns part of the earlier ruling.
+  - **Option 2, keep it as it is:** intended behaviour, and this entry is closed.
+  - **Scheduled:** with the maintainer. Neither option is implemented. It is cosmetic and does not gate v0.14.0.
+- **276.C4 — A prompt mark searches every command block while one is open.** Moved to `FUTURE_PLANS.md` B.150
+  (orchestrator, 2027-01-01), with what 276.C2 leaves. All of it needs the open blocks to be tracked on their own.
+- **276.C5 — Command history adds a space where a long command wrapped.** Older than this task. Fixed here (2027-01-01):
+  the text comes from the buffer, which knows a wrap from a new line.
 
 **Fuzzing decision.** The two scaling checks cover both faults, and `fuzz-replay` runs them on every pull request.
 
