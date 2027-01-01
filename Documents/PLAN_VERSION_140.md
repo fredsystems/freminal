@@ -10473,6 +10473,9 @@ branch has one commit for each gate, so a failure still names the crate that cau
 - **`R280.5`** (maintainer, 2027-01-01) **Every dependency held back because taking it would put two versions in the graph**
   gets an exact pin, a comment naming the blocker and a test that shows when it has cleared, and an `allowedVersions` rule
   in `renovate.json`. The pin alone is not enough: Renovate proposes updates to exact pins too.
+- **`R280.6`** (maintainer, 2027-01-01) **No upstream issue is filed for `glow`.** freminal needs nothing from 0.18, so the
+  hold costs nothing today. Its entries now separate what binds freminal (`egui_glow`'s requirement) from what does not
+  (egui's own wgpu backend).
 
 ### Task 280 subtasks
 
@@ -10502,6 +10505,8 @@ branch has one commit for each gate, so a failure still names the crate that cau
   counts rule out a gross regression and do not replace a timing.
   **Scheduled:** its own pull request, #815, when the machine is quiet: run `bench_compressed_block_round_trip` on both
   versions in turn, then the fuzz replay, because the fuzz targets reach this code.
+- **`280.C2` — `nix flake check` cannot pass.** Its hooks check runs cargo in a sandbox with no network. Found in 280.5, and
+  the same on the commit this round started from. **Scheduled:** `FUTURE_PLANS.md` B.156.
 
 ---
 

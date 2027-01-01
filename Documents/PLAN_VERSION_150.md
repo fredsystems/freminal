@@ -253,12 +253,28 @@ The maintainer's `nixos` repository already does this for upstream fixes, and th
 
 From Task 280. Each was checked on 2027-01-01 by raising the pin: all four put two versions in the graph.
 
-| Held crate               | Pin       | Blocked by           | Clears when the blocker declares |
-| ------------------------ | --------- | -------------------- | -------------------------------- |
-| `glow`                   | `=0.17.0` | `egui_glow`          | `glow` 0.18                      |
-| `harfrust`               | `=0.15.0` | `epaint`             | `harfrust` 0.16                  |
-| `smithay-client-toolkit` | `=0.19.2` | `winit`              | 0.20 or later                    |
-| `x11rb`                  | `=0.13.2` | `winit`, `arboard`   | `x11rb` 0.14, in **both**        |
+| Held crate               | Pin       | Blocked by         | Clears when the blocker declares |
+| ------------------------ | --------- | ------------------ | -------------------------------- |
+| `glow`                   | `=0.17.0` | `egui_glow`        | `glow` 0.18                      |
+| `harfrust`               | `=0.15.0` | `epaint`           | `harfrust` 0.16                  |
+| `smithay-client-toolkit` | `=0.19.2` | `winit`            | 0.20 or later                    |
+| `x11rb`                  | `=0.13.2` | `winit`, `arboard` | `x11rb` 0.14, in **both**        |
+
+### Required field: does the upstream reason bind this repository
+
+Every entry records **whether the upstream reason applies to freminal**, separately from what that reason
+is. A tracker that copies an upstream blocker without asking this sends people after someone else's problem.
+
+`glow` is the worked example. Its entry used to say that upstream could not move because of wgpu, which read
+as if freminal had months to wait on that chain:
+
+- **Binds freminal:** `egui_glow` declares `glow = "0.17.0"`, and freminal passes `Arc<glow::Context>` to
+  `egui_glow::Painter`, so a second version is a type error.
+- **Does not bind freminal:** egui's own wgpu backend, which is why egui has not moved. No wgpu crate is in
+  freminal's graph.
+
+The `glow` entry also says **what moving would gain**: nothing today, because the renderer uses only
+long-established OpenGL 3.3 core calls. That is worth recording for each entry, beside why it is stuck.
 
 ### The three places must not drift
 

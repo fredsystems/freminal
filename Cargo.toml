@@ -75,12 +75,14 @@ futures-lite = "2.7.0"
 # The operating system's random bytes, for the kitty clipboard paste event's
 # one-time password. The version already in the graph (0.4.4).
 getrandom = "0.4.4"
-# Held at 0.17 deliberately: `egui_glow` 0.38.1 declares `glow = "0.17.0"`, and
-# upstream cannot move to 0.18 because wgpu 30's `wgpu-hal` pins glow 0.17 (a
-# bump would split glow into two versions in egui's own graph). We hand
-# `Arc<glow::Context>` straight to `egui_glow::Painter`, so a mismatch here is
-# not merely a duplicate dependency -- it is a type error across two copies of
-# the crate.
+# Held at 0.17 deliberately: `egui_glow` 0.38.1 declares `glow = "0.17.0"`. We
+# hand `Arc<glow::Context>` straight to `egui_glow::Painter`, so a mismatch here
+# is not merely a duplicate dependency -- it is a type error across two copies
+# of the crate. That one requirement is all that binds us. egui itself has not
+# moved because of its wgpu backend (wgpu 30's `wgpu-hal` pins glow 0.17), which
+# explains the wait but is no constraint here: no wgpu crate is in our graph.
+# The pin costs nothing today: the renderer uses only long-established OpenGL
+# 3.3 core calls, so it needs nothing from 0.18.
 # Blocked by: `egui_glow`, which must declare glow 0.18.
 # Cleared when: with this raised, `cargo tree --workspace --target all -i glow`
 # prints one tree. While blocked it fails as ambiguous and names both versions.
