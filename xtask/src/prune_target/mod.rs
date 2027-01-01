@@ -16,6 +16,10 @@
 //! without building them, and guessing them from modification times would delete
 //! the wrong ones. On a tree that was just built it takes seconds.
 //!
+//! `--only-when-warm` guarantees that a run never turns into a full build: it
+//! stops cargo at the first crate that has to be compiled, and deletes nothing.
+//! (`cargo xtask` itself may still have to compile `xtask` before this starts.)
+//!
 //! A unit is deleted only when it belongs to a crate of this workspace and
 //! cargo named a different unit of the same kind in this run. Everything else
 //! is kept, including whatever cargo's output does not account for. A unit left
@@ -28,6 +32,7 @@ mod units;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use cargo_metadata::MetadataCommand;
@@ -42,7 +47,9 @@ use self::commands::{is_available, live_commands, LiveCommand, Skipped, Toolchai
 use self::live_build::{ensure_no_live_build, BuildLock};
 use self::units::{classify, delete, scan, NamedUnits, Unit, Verdict};
 use crate::{
-    cross_cargo_command, rustdoc_env_denying_warnings, ExpressionExt as _, CROSS_CARGO_WINDOWS,
+    cross_cargo_command, record_cmdline, rustdoc_env_denying_warnings,
+    wayland_test::{kill_process_group, own_process_group},
+    ExpressionExt as _, CROSS_CARGO_WINDOWS,
 };
 
 /// Arguments of `cargo xtask prune-target`.
@@ -51,6 +58,15 @@ pub struct PruneTargetArgs {
     /// Delete the superseded units instead of only reporting them
     #[arg(long)]
     pub delete: bool,
+
+    /// Stop, deleting nothing, if cargo has to compile anything
+    ///
+    /// Guarantees that an unattended run never starts a full build, which takes
+    /// minutes on a tree that is out of date. Cargo is stopped as soon as it
+    /// has compiled one crate, and the run says that it declined. Such a tree
+    /// is not being built in, so it is not gaining old units either.
+    #[arg(long)]
+    pub only_when_warm: bool,
 }
 
 /// What to do with the superseded units.
@@ -60,12 +76,66 @@ enum Mode {
     Delete,
 }
 
+/// What to do when cargo has to compile something to report the live units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColdTree {
+    Build,
+    Decline,
+}
+
+/// What one cargo command did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CargoRun {
+    /// It finished and printed this JSON.
+    Finished(String),
+    /// It was stopped after compiling this crate; see [`ColdTree::Decline`].
+    Stopped { compiled: String },
+}
+
+/// How a run ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Outcome {
+    Reported,
+    NothingToDelete,
+    Deleted(usize),
+    /// The tree was not up to date, and [`ColdTree::Decline`] was asked for.
+    Declined {
+        command: String,
+        compiled: String,
+    },
+}
+
+impl Outcome {
+    /// The last thing printed. A run that declined must never read like one
+    /// that found nothing to delete.
+    fn message(&self) -> String {
+        match self {
+            Self::Reported => {
+                "Nothing was deleted. Run again with --delete to delete the superseded units."
+                    .to_owned()
+            }
+            Self::NothingToDelete => "Nothing to delete: no unit is superseded.".to_owned(),
+            Self::Deleted(units) => format!("Deleted {units} units."),
+            Self::Declined { command, compiled } => format!(
+                "Declined: the tree is not up to date. Nothing was deleted, and the superseded \
+                 units were not counted.\n`{command}` had to compile {compiled}, so cargo was \
+                 stopped.\nRun without --only-when-warm to build everything first."
+            ),
+        }
+    }
+}
+
 /// Run `cargo xtask prune-target`.
 pub fn run(args: &PruneTargetArgs) -> Result<()> {
     let mode = if args.delete {
         Mode::Delete
     } else {
         Mode::Report
+    };
+    let cold_tree = if args.only_when_warm {
+        ColdTree::Decline
+    } else {
+        ColdTree::Build
     };
     let (root, target) = locate_target()?;
     ensure_no_live_build(&root)?;
@@ -76,37 +146,64 @@ pub fn run(args: &PruneTargetArgs) -> Result<()> {
     let version = cmd!("cargo", "--version").dir(&root).read()?;
     let (commands, skipped) = live_commands(is_available);
     println!("{}", describe_commands(&version, &commands, &skipped));
-    let named = named_by(&commands, &target, |command| cargo_json(command, &root))?;
 
-    if mode == Mode::Delete {
-        // A build may have started, or finished, during the commands above.
-        ensure_no_live_build(&root)?;
-        ensure!(
-            fs::read(&lockfile)? == dependencies,
-            "nothing was deleted: Cargo.lock changed during the run"
-        );
-    }
-    finish(&target, &named, mode)
+    let run_command = |command: &LiveCommand| run_cargo(command, &root, cold_tree);
+    let outcome = match named_by(&commands, &target, run_command)? {
+        Live::Declined(outcome) => outcome,
+        Live::Known(named) => {
+            if cold_tree == ColdTree::Decline {
+                println!("The tree is up to date: cargo compiled nothing.\n");
+            }
+            if mode == Mode::Delete {
+                // A build may have started, or finished, during the commands above.
+                ensure_no_live_build(&root)?;
+                ensure!(
+                    fs::read(&lockfile)? == dependencies,
+                    "nothing was deleted: Cargo.lock changed during the run"
+                );
+            }
+            finish(&target, &named, mode)?
+        }
+    };
+    println!("{}", outcome.message());
+    Ok(())
+}
+
+/// The live units, or why they are not known.
+#[derive(Debug)]
+enum Live {
+    Known(NamedUnits),
+    /// Always [`Outcome::Declined`].
+    Declined(Outcome),
 }
 
 /// Run every command with `run` and collect the units they name. The first
-/// failure ends the run: an incomplete set would make live units look old.
+/// failure ends the run: an incomplete set would make live units look old. For
+/// the same reason a command that was stopped leaves no set at all.
 fn named_by(
     commands: &[LiveCommand],
     target: &Path,
-    run: impl Fn(&LiveCommand) -> Result<String>,
-) -> Result<NamedUnits> {
+    run: impl Fn(&LiveCommand) -> Result<CargoRun>,
+) -> Result<Live> {
     let mut named = NamedUnits::default();
     for command in commands {
-        let json = run(command)
+        let result = run(command)
             .wrap_err_with(|| format!("nothing was deleted: `{}` failed", command.describe()))?;
-        named.record(target, &json)?;
+        match result {
+            CargoRun::Finished(json) => named.record(target, &json)?,
+            CargoRun::Stopped { compiled } => {
+                return Ok(Live::Declined(Outcome::Declined {
+                    command: command.describe(),
+                    compiled,
+                }))
+            }
+        }
     }
-    Ok(named)
+    Ok(Live::Known(named))
 }
 
 /// Report the units and, in [`Mode::Delete`], delete the superseded ones.
-fn finish(target: &Path, named: &NamedUnits, mode: Mode) -> Result<()> {
+fn finish(target: &Path, named: &NamedUnits, mode: Mode) -> Result<Outcome> {
     // Held until the deletion is done, so that no build can start during it.
     let _lock = match mode {
         Mode::Report => None,
@@ -115,18 +212,13 @@ fn finish(target: &Path, named: &NamedUnits, mode: Mode) -> Result<()> {
     let units = scan(target)?;
     let verdicts = classify(&units, named);
     println!("{}", report(&units, &verdicts));
-    match mode {
-        Mode::Report => {
-            println!(
-                "Nothing was deleted. Run again with --delete to delete the superseded units."
-            );
-        }
-        Mode::Delete => {
-            let deleted = delete_superseded(target, &units, &verdicts)?;
-            println!("Deleted {deleted} units.");
-        }
-    }
-    Ok(())
+    Ok(match mode {
+        Mode::Report => Outcome::Reported,
+        Mode::Delete => match delete_superseded(target, &units, &verdicts)? {
+            0 => Outcome::NothingToDelete,
+            deleted => Outcome::Deleted(deleted),
+        },
+    })
 }
 
 /// The workspace root and its `target/`, both free of symbolic links.
@@ -158,9 +250,8 @@ fn checked_target(root: &Path, configured: &Path) -> Result<PathBuf> {
     Ok(expected)
 }
 
-/// Run one command and return the JSON it printed. Its progress and the
-/// compiler's messages stay on stderr.
-fn cargo_json(command: &LiveCommand, root: &Path) -> Result<String> {
+/// Run one command. Its progress and the compiler's messages stay on stderr.
+fn run_cargo(command: &LiveCommand, root: &Path, cold_tree: ColdTree) -> Result<CargoRun> {
     let expression = match command.toolchain {
         Toolchain::Default => cmd("cargo", &command.args),
         Toolchain::Rustdoc => {
@@ -175,8 +266,66 @@ fn cargo_json(command: &LiveCommand, root: &Path) -> Result<String> {
             cross_cargo_command(CROSS_CARGO_WINDOWS, &cargo, command.args.clone())?
         }
     };
-    let output = expression.dir(root).stdout_capture().run_with_trace()?;
-    String::from_utf8(output.stdout).wrap_err("cargo printed something that is not UTF-8")
+    let expression = expression.dir(root);
+    match cold_tree {
+        ColdTree::Build => {
+            let output = expression.stdout_capture().run_with_trace()?;
+            String::from_utf8(output.stdout)
+                .map(CargoRun::Finished)
+                .wrap_err("cargo printed something that is not UTF-8")
+        }
+        ColdTree::Decline => run_until_compiled(&expression),
+    }
+}
+
+/// Run a cargo command, but stop it as soon as it has compiled something.
+///
+/// Waiting for it to end and looking afterwards would be too late: the long
+/// build would already have run.
+fn run_until_compiled(expression: &duct::Expression) -> Result<CargoRun> {
+    let (traced, _) = record_cmdline(expression, |cmdline| {
+        tracing::info!("running command: {cmdline:?}");
+    });
+    // `cargo clippy` runs a second cargo, which would carry on building if only
+    // the first were stopped, so they get a process group to stop together. An
+    // interrupt at the terminal does not reach that group, but it ends this
+    // process, and cargo then fails at its next message for want of a reader.
+    let reader = traced
+        .before_spawn(|command| {
+            own_process_group(command);
+            Ok(())
+        })
+        .reader()?;
+    let result = read_until_compiled(BufReader::new(&reader))?;
+    if matches!(result, CargoRun::Stopped { .. }) {
+        for pid in reader.pids() {
+            kill_process_group(pid);
+        }
+        reader.kill()?;
+    }
+    Ok(result)
+}
+
+/// Read cargo's JSON up to its end, or up to the first artefact that was not
+/// already up to date.
+fn read_until_compiled(output: impl BufRead) -> Result<CargoRun> {
+    let mut json = String::new();
+    for line in output.lines() {
+        let line = line?;
+        if line.starts_with('{') {
+            let message: serde_json::Value =
+                serde_json::from_str(&line).wrap_err("cargo printed a malformed JSON message")?;
+            if message["fresh"].as_bool() == Some(false) {
+                let name = message["target"]["name"].as_str().unwrap_or("a crate");
+                return Ok(CargoRun::Stopped {
+                    compiled: name.to_owned(),
+                });
+            }
+        }
+        json.push_str(&line);
+        json.push('\n');
+    }
+    Ok(CargoRun::Finished(json))
 }
 
 /// Delete every superseded unit and return how many there were.
@@ -343,16 +492,21 @@ mod tests {
     #[test]
     fn reporting_deletes_nothing() {
         let (_dir, target, units, named) = two_generations();
-        finish(&target, &named, Mode::Report).unwrap();
+        let outcome = finish(&target, &named, Mode::Report).unwrap();
+        assert_eq!(outcome, Outcome::Reported);
         assert!(units.iter().all(|unit| unit.exists()));
     }
 
     #[test]
     fn deleting_removes_only_the_superseded_unit() {
         let (_dir, target, [live, old], named) = two_generations();
-        finish(&target, &named, Mode::Delete).unwrap();
+        let outcome = finish(&target, &named, Mode::Delete).unwrap();
+        assert_eq!(outcome, Outcome::Deleted(1));
         assert!(live.join("out/xtask").exists());
         assert!(!old.exists());
+        // Again, with nothing left to delete.
+        let outcome = finish(&target, &named, Mode::Delete).unwrap();
+        assert_eq!(outcome, Outcome::NothingToDelete);
     }
 
     #[test]
@@ -395,11 +549,110 @@ mod tests {
             if ran.get() == 2 {
                 color_eyre::eyre::bail!("does not compile");
             }
-            Ok(String::new())
+            Ok(CargoRun::Finished(String::new()))
         });
         let error = result.unwrap_err().to_string();
         assert!(error.contains("nothing was deleted"), "{error}");
         assert_eq!(ran.get(), 2);
+    }
+
+    /// Cargo's JSON for the live unit of [`two_generations`].
+    fn artefact(live: &Path, fresh: bool) -> String {
+        let json = serde_json::json!({
+            "reason": "compiler-artifact", "target": {"name": "xtask"},
+            "executable": live.join("out/xtask"), "fresh": fresh,
+        });
+        format!("{json}\n")
+    }
+
+    /// Every step of a `--delete --only-when-warm` run, with `output` standing
+    /// in for what each cargo command prints.
+    fn delete_when_warm(target: &Path, output: &str) -> Outcome {
+        let (commands, _) = live_commands(|_| false);
+        match named_by(&commands, target, |_| {
+            read_until_compiled(output.as_bytes())
+        })
+        .unwrap()
+        {
+            Live::Known(named) => finish(target, &named, Mode::Delete).unwrap(),
+            Live::Declined(outcome) => outcome,
+        }
+    }
+
+    #[test]
+    fn a_warm_tree_is_pruned_and_a_cold_one_is_declined() {
+        let (_dir, target, [live, old], _) = two_generations();
+        let outcome = delete_when_warm(&target, &artefact(&live, false));
+        assert_eq!(
+            outcome,
+            Outcome::Declined {
+                command: "cargo build -p xtask".to_owned(),
+                compiled: "xtask".to_owned(),
+            }
+        );
+        assert!(old.exists(), "a cold tree loses nothing");
+
+        let outcome = delete_when_warm(&target, &artefact(&live, true));
+        assert_eq!(outcome, Outcome::Deleted(1));
+        assert!(!old.exists());
+        assert!(live.exists());
+    }
+
+    #[test]
+    fn nothing_after_the_first_compiled_artefact_is_read() {
+        let output = format!(
+            "{}{}not read: {{",
+            artefact(Path::new("/a"), true),
+            artefact(Path::new("/b"), false)
+        );
+        let mut rest = output.as_bytes();
+        let result = read_until_compiled(&mut rest).unwrap();
+        assert!(matches!(result, CargoRun::Stopped { .. }));
+        assert_eq!(rest, b"not read: {");
+    }
+
+    #[test]
+    fn declining_does_not_read_like_having_nothing_to_delete() {
+        let declined = Outcome::Declined {
+            command: "cargo build -p xtask".to_owned(),
+            compiled: "serde".to_owned(),
+        }
+        .message();
+        for part in [
+            "Declined",
+            "not up to date",
+            "compile serde",
+            "Nothing was deleted",
+        ] {
+            assert!(declined.contains(part), "{declined}");
+        }
+        let nothing = Outcome::NothingToDelete.message();
+        assert!(nothing.contains("no unit is superseded"), "{nothing}");
+        assert!(!nothing.contains("Declined"), "{nothing}");
+    }
+
+    /// A command that reports a compiled crate and then keeps running, through
+    /// a second process, is stopped at once, and so is that process.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_stopped_with_everything_it_started() {
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = r#"sleep 600 & echo $! > "$1"; printf '%s' "$2"; wait"#;
+        let line = artefact(Path::new("/a"), false);
+        let expression = cmd!("sh", "-c", script, "sh", &pid_file, line);
+        let result = run_until_compiled(&expression).unwrap();
+        assert!(matches!(result, CargoRun::Stopped { .. }));
+        let pid = fs::read_to_string(&pid_file).unwrap();
+        // `kill -0` keeps succeeding until the killed process has been reaped.
+        let gone = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cmd!("sh", "-c", "kill -0 \"$1\"", "sh", pid.trim())
+                .stderr_null()
+                .run()
+                .is_err()
+        });
+        assert!(gone, "the second process is still running");
     }
 
     #[test]

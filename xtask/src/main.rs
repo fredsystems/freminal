@@ -290,6 +290,7 @@ enum Command {
     /// `--delete` nothing is deleted, but the builds still write to `target/`:
     /// stable cargo cannot report the live units without building them. Stops
     /// if a build is running in the worktree or if any of the builds fails.
+    /// `--only-when-warm` stops instead of building a tree that is out of date.
     /// Needs `/proc`, so Linux only.
     PruneTarget(prune_target::PruneTargetArgs),
 

@@ -10749,7 +10749,15 @@ knowing.
   and record name. That simpler form was tried and was not enough: clippy leaves a record under the same name as the real
   binary, and cargo names clippy's, so three live binaries looked superseded. What the unit holds and how it was
   configured are compared too, and binaries are also matched by hard link. Do not simplify this back.
-- **`R286.7`** (orchestrator, 2027-01-01) Paths follow the same principle as units: only
+- **`R286.7`** (maintainer, 2027-01-01) The tool gets `--only-when-warm`, and **nothing drives it for now**: a weekly
+  systemd unit was considered and declined, and no timer, hook, CI step or `cargo xtask ci` step was added. Subtask
+  286.6 stays open. The flag guarantees that an unattended run cannot start a full build. An idle worktree is the one
+  nobody has built in, and it gains no generations either, so declining is the right answer there. The tool stops cargo
+  at the first crate it has to compile, because checking after the builds would be too late. A run that declines says so
+  and why, and cannot report the superseded units, because the live set is then incomplete. Done in this task. On the
+  copy used for 286.5 a cold run was stopped inside clippy after 2 s with no build process left, and a warm one deleted
+  678 units in 3 s: the same units as the first version of the tool.
+- **`R286.8`** (orchestrator, 2027-01-01) Paths follow the same principle as units: only
   `target/debug/build/<first-party crate>/<hash>/` is in scope, and every other path under `target/` is left alone
   without being listed. This replaced a check for one directory by name, which protected nothing once that directory
   was gone.
@@ -10786,7 +10794,7 @@ knowing.
   an empty `target/` and about 2 s on one just built, so on a tree in use it is nearly free.
 - **286.4 — Never touch anything that is not a build unit.** **Done.** The scan reads only
   `target/debug/build/<first-party crate>/<hash>/`, and the one function that deletes checks again that the path has
-  exactly that form and is reached through no link (`R286.7`). A private directory, a scratch tree or someone's notes
+  exactly that form and is reached through no link (`R286.8`). A private directory, a scratch tree or someone's notes
   under `target/` is safe without being named.
 - **286.5 — Verification.** **Done.** Deleting was exercised on a copy of the source outside every worktree, with two full
   generations made by a version change. It removed 687 units (59.6 GB) and kept the 698 live ones; nothing outside
