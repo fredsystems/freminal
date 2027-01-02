@@ -1726,6 +1726,34 @@ spare room in a patch. **Scope:** Small.
 
 ---
 
+### B.189 — Record What Came Before the Recording Started
+
+**Severity: Low** | **Reference: the maintainer's feedback on rewind, 2027-01-02**
+
+**The idea.** `ToggleRecording` writes the windows, tabs and panes as they are into the header, and records events from then on. What
+was already on the screen is not in the file. With what came before it, a `.frec` could be used to diagnose something that has
+already happened.
+
+**The constraint, which is why this entry exists.** FREC stores the bytes a program sent (`PtyOutput`, 0x01), and a reader rebuilds
+the screen by replaying them. The scrollback is what freminal made of those bytes. Writing it out would record freminal's own
+reading and lose the input, which is the wrong evidence when that reading is what is in doubt. So this needs the raw bytes to have
+been kept.
+
+**So the way rewind stores its history (Task 305) decides whether this is ever possible:**
+
+- kept bytes with a saved state from time to time: this becomes a writer over a buffer that exists;
+- saved screen states, or the differences between them: this is impossible, because input cannot be worked out from output. **If
+  rewind ships that way, this entry is closed, not deferred.**
+
+**Two consequences, recorded and not solved:**
+
+- It would be an exception to keeping the history in memory only and never on disk, which is what v0.16.0 recommends.
+- The user agrees after the bytes were captured and not before, and they include whatever was echoed in the meantime.
+
+**Trigger:** the activation of v0.16.0. The storage question has to be answered with this entry in view.
+
+---
+
 ## Category C — Deferred Master Plan Tasks
 
 These have a row in `MASTER_PLAN.md` and no version.

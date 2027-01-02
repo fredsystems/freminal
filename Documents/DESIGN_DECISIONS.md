@@ -9618,8 +9618,15 @@ the `freminal-version-cadence` skill, and not repeated here.
 
 The maintainer's rule for changing the order (2027-01-02). It is for a change of mind about what a feature is, and not for a defect.
 
-- **It never goes into a patch.** A patch carries defects only. It can ship with less scrutiny than a minor because it has no design
-  risk, and feature work would end that.
+- **It never goes into a patch.** A patch carries work with **no new user-facing surface and no unsettled design:** defects,
+  measurements, baselines and internal improvements. It never carries a new capability. That is why it can ship with less scrutiny
+  than a minor.
+- **The test is design risk, not the kind of work.** The rule was first written as "defects only", and v0.14.1 already broke it: Task
+  334 is an improvement and Task 301 is benchmark work. Both belong in a patch, because neither gives a user anything new to learn
+  or leaves a design open. "Defects only" stood in for the real test, and failed on the contents of its own
+  version.
+- **It applies to defects too.** One whose fix needs a design that is not settled waits for a version, as Task 317 does. A small choice
+  between ways to fix something is made when the patch is activated, and does not count as unsettled design.
 - **At each new minor the maintainer says what they think of its tasks,** and adds any new ideas.
 - **The orchestrator then decides:** the version absorbs the change, or every later minor moves back one version and the expanded
   scope takes the free place. Patch slots move with their minors.

@@ -1,8 +1,8 @@
 # PLAN_VERSION_210.md — v0.21.0 "Text Input"
 
-> **STATUS: ENRICHED STUB.** What is decided is below. The subtasks are written when the version is
-> activated, in a session of their own, against the code as it then is (see the
-> `freminal-version-activation` skill). Do not invent them early.
+> **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
+> there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is
+> (see the `freminal-version-activation` skill). Do not invent them early.
 
 ## Goal
 

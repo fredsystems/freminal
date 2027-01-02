@@ -59,8 +59,8 @@ this rule, and kept in v0.14.0 only as a maintainer exception, recorded as one.
 ## When a feature turns out to be more
 
 A change of mind about a feature is not a defect, so **it never goes into a
-patch** (maintainer, 2027-01-02). The maintainer gives feedback at each new
-minor, and the orchestrator decides:
+patch** (maintainer, 2027-01-02); see "Patch versions" for what does. The
+maintainer gives feedback at each new minor, and the orchestrator decides:
 
 - **Absorb** it if it stays inside the version's premise and adds no new kind of
   risk.
@@ -102,6 +102,10 @@ protects the plan from additions, which is what it is for.
 
 ## Patch versions
 
+- **A patch carries work with no new user-facing surface and no unsettled
+  design:** defects, measurements, baselines and internal improvements. It never
+  carries a new capability. The test is design risk, not the kind of work: a
+  defect whose fix needs an unsettled design waits for a version.
 - A patch is bounded by the same 2-3 day budget.
 - **Patches repeat until the deferred backlog is drained** -- v0.15.1, v0.15.2,
   v0.15.3 -- and only then does the next minor start. The backlog being drained

@@ -1,8 +1,8 @@
 # PLAN_VERSION_160.md — v0.16.0 "Rewind"
 
-> **STATUS: ENRICHED STUB.** What is decided is below. The subtasks are written when the version is
-> activated, in a session of their own, against the code as it then is (see the
-> `freminal-version-activation` skill). Do not invent them early.
+> **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
+> there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is
+> (see the `freminal-version-activation` skill). Do not invent them early.
 
 ## Goal
 
@@ -77,10 +77,12 @@ The overlay that steps through the history Task 305 keeps. It is a surface that 
 
 ---
 
-## Owed at activation: two rulings, each with a recommendation
+## Owed at activation: three rulings
 
-Neither is settled.
+None is settled. Two have a recommendation.
 
 - **Privacy. Recommended: memory only, never on disk, and erased by Clear Scrollback.** Rewind would otherwise keep exactly what
   the user ran `clear` to remove, secrets included.
 - **Cost. Recommended: shrink the history, or drop the version, if the measured memory is bad.**
+- **What the history stores: bytes or screen states.** Task 305 says "screen states", and that is not a ruling. The choice decides for
+  good whether freminal can ever record what came before the user started a recording. Read `FUTURE_PLANS.md` B.189 first.

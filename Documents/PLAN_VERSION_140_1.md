@@ -1,8 +1,8 @@
 # PLAN_VERSION_140_1.md — v0.14.1 "Patch"
 
 > **STATUS: IN PROGRESS.** Task 301 is complete and Task 334 is under way. **Everything else here waits for activation:** what is
-> decided is below, and the subtasks are written when the version is activated, in a session of their own, against the code as it
-> then is (see the `freminal-version-activation` skill). Do not invent them early.
+> proposed is below, and only what is marked as the maintainer's ruling is settled. The subtasks are written at activation, in a
+> session of their own, against the code as it then is (see the `freminal-version-activation` skill). Do not invent them early.
 
 ## Goal
 

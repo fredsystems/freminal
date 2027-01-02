@@ -57,9 +57,10 @@ activated, and get task numbers then. Why the versions are in this order is in `
 (2027-01-02)". The table ends where the ranked work does; more versions follow as work appears.
 
 **The order is a queue, not a commitment** (maintainer, 2027-01-02). When a feature turns out to be more than its stub says, the
-orchestrator either lets the version absorb it or moves every later minor back one version to make room; it never goes into a patch.
-**So a task's version can change, and its number cannot.** A stub is there to be reacted to at activation, and nothing in it is
-settled until the maintainer says so then. The rule and the test are in `DESIGN_DECISIONS.md`, "When a Feature Turns Out to Be More".
+orchestrator either lets the version absorb it or moves every later minor back one version to make room. It never goes into a
+patch, which carries only work with no new user-facing surface and no unsettled design.
+**So a task's version can change, and its number cannot.** A stub is there to be reacted to at activation, and only what it
+marks as the maintainer's ruling is settled before then. The rule and the test are in `DESIGN_DECISIONS.md`, "When a Feature Turns Out to Be More".
 
 **Decided in advance, for when a version turns out too large** (maintainer, 2027-01-02):
 
@@ -111,7 +112,7 @@ Task 270 fixes OSC 8 hyperlink hashing and comparison, and absorbed Task 272's
 scrollback-memory fix when the caps alone proved insufficient (`R270.5`; Task 272 keeps its number); Task 271 fixes line
 feeds inside left/right margins. Three carry security advisories, drafted and published with their
 fixes. The audit's own answer came on 2026-12-31 and **Task 83a was declined and dropped** on the strength of it. **Task 208 (the Nix binary cache) was added to v0.14.0 on 2026-12-31**, from `FUTURE_PLANS.md` C.7, once the maintainer had created the cache and added its token. Every version not yet activated (v0.14.1 onward) is an
-**enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
+**enriched stub**: goal, task summary, the rulings made so far and a proposed design, but **no subtask
 decomposition** — that happens in a dedicated session when the version is activated, against
 the code as it then exists. Capturing a durable decision in a far-term stub is expected;
 inventing its subtasks early is not.
