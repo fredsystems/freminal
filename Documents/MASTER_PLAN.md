@@ -32,29 +32,36 @@ and plan document maintenance rules.
 | v0.14.0 | Power-User Toolkit                       | (retired — see DESIGN_DECISIONS.md)                                   | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298, 300                                       | Complete    |
 | v0.14.1 | Patch                                    | `PLAN_VERSION_140_1.md`                                               | 295; B.107, B.111, B.139, B.157, B.158, B.167–B.169, B.175                                    | Stub        |
 | v0.14.2 | Patch                                    | `PLAN_VERSION_140_2.md`                                               | B.159–B.166, B.171                                                                            | Stub        |
-| v0.15.0 | Control Surface                          | `PLAN_VERSION_150.md`                                                 | 301–303                                                                                       | Stub        |
-| v0.16.0 | Rewind                                   | `PLAN_VERSION_160.md`                                                 | 304–306                                                                                       | Stub        |
-| v0.17.0 | Agent Host                               | `PLAN_VERSION_170.md`                                                 | 307–310                                                                                       | Stub        |
-| v0.18.0 | Command Blocks                           | `PLAN_VERSION_180.md`                                                 | 311–314                                                                                       | Stub        |
+| v0.15.0 | Control Surface                          | `PLAN_VERSION_150.md`                                                 | 302–304                                                                                       | Stub        |
+| v0.16.0 | Rewind                                   | `PLAN_VERSION_160.md`                                                 | 305–307                                                                                       | Stub        |
+| v0.17.0 | Agent Host                               | `PLAN_VERSION_170.md`                                                 | 308–311                                                                                       | Stub        |
+| v0.18.0 | Command Blocks                           | `PLAN_VERSION_180.md`                                                 | 312–315                                                                                       | Stub        |
 | v0.19.0 | Remote                                   | `PLAN_VERSION_190.md`                                                 | 86a, 86b                                                                                      | Stub        |
 | v0.20.0 | Remote Sessions                          | `PLAN_VERSION_200.md`                                                 | 86c, 86d                                                                                      | Stub        |
 | v0.21.0 | Text Input                               | `PLAN_VERSION_210.md`                                                 | 88a–88c                                                                                       | Stub        |
-| v0.22.0 | Accessibility                            | `PLAN_VERSION_220.md`                                                 | 89a, 89b, 315                                                                                 | Stub        |
-| v0.23.0 | Reflow and Scrolling                     | `PLAN_VERSION_230.md`                                                 | 316–319                                                                                       | Stub        |
-| v0.24.0 | Status Bar                               | `PLAN_VERSION_240.md`                                                 | 85, 320                                                                                       | Stub        |
+| v0.22.0 | Accessibility                            | `PLAN_VERSION_220.md`                                                 | 89a, 89b, 316                                                                                 | Stub        |
+| v0.23.0 | Reflow and Scrolling                     | `PLAN_VERSION_230.md`                                                 | 317–320                                                                                       | Stub        |
+| v0.24.0 | Status Bar                               | `PLAN_VERSION_240.md`                                                 | 85, 321                                                                                       | Stub        |
 | v0.25.0 | Event Hooks                              | `PLAN_VERSION_250.md`                                                 | 84a, 84b                                                                                      | Stub        |
 | v0.26.0 | Hook Integrations                        | `PLAN_VERSION_260.md`                                                 | 84c, 84d                                                                                      | Stub        |
-| v0.27.0 | Smoothness                               | `PLAN_VERSION_270.md`                                                 | 321–324                                                                                       | Stub        |
-| v0.28.0 | Panes and Windows                        | `PLAN_VERSION_280.md`                                                 | 325–327                                                                                       | Stub        |
-| v0.29.0 | Small Features                           | `PLAN_VERSION_290.md`                                                 | 18, 91a, 93, 328                                                                              | Stub        |
-| v0.30.0 | Small Features II                        | `PLAN_VERSION_300.md`                                                 | 290, 291, 299, 329                                                                            | Stub        |
-| v0.31.0 | Terminal Conformance                     | `PLAN_VERSION_310.md`                                                 | 330–332                                                                                       | Stub        |
+| v0.27.0 | Smoothness                               | `PLAN_VERSION_270.md`                                                 | 322–325                                                                                       | Stub        |
+| v0.28.0 | Panes and Windows                        | `PLAN_VERSION_280.md`                                                 | 326–328                                                                                       | Stub        |
+| v0.29.0 | Small Features                           | `PLAN_VERSION_290.md`                                                 | 18, 91a, 93, 329                                                                              | Stub        |
+| v0.30.0 | Small Features II                        | `PLAN_VERSION_300.md`                                                 | 290, 291, 299, 330                                                                            | Stub        |
+| v0.31.0 | Terminal Conformance                     | `PLAN_VERSION_310.md`                                                 | 331–333                                                                                       | Stub        |
 
 **The roadmap from v0.14.1 on was rearranged on 2027-01-02.** What a version may hold, and when a patch runs, is in the
 `freminal-version-cadence` skill: about three planned tasks, and patches after a minor until the defects it left are gone. Further
 patches therefore appear in this table as they are needed. A patch's items keep their `FUTURE_PLANS.md` numbers until it is
 activated, and get task numbers then. Why the versions are in this order is in `DESIGN_DECISIONS.md`, "The Order of the Roadmap
 (2027-01-02)". The table ends where the ranked work does; more versions follow as work appears.
+
+**Decided in advance, for when a version turns out too large** (maintainer, 2027-01-02):
+
+- **v0.14.1 holds ten items, which is over budget.** If it overflows, B.167 and B.169 move to v0.14.2 first. Neither is a fault
+  that misleads or loses anything: B.169 is cosmetic and older than v0.14.0, and B.167 limits a cost and corrects nothing.
+- **v0.23.0 holds four tasks, and that is accepted.** If it overflows, Task 318 is the one to drop. Nothing depends on it, and it
+  waits for a design decision with no peer to copy.
 
 **v0.8.0 is a hard gate.** No work on v0.9.0 or later begins until v0.8.0 (Tasks 70 and 71)
 is complete. v0.8.0 closes every correctness and hygiene gap identified in the post-v0.7.0
@@ -234,7 +241,7 @@ a version and which were deleted. Split panes were subsumed by Task 58. Task 56 
 | 83a | Expanded Auto-Detection                     | (dropped)                                     | Dropped     | —                             |
 | 84a | Hooks: Event List and Payloads              | `PLAN_VERSION_250.md` (Task 84a)              | Stub        | Tasks 72, 76, 86a, 86c        |
 | 84b | Hooks: Lua Runtime, First Events            | `PLAN_VERSION_250.md` (Task 84b)              | Stub        | Task 84a                      |
-| 84c | Hooks: What a Hook May Do                   | `PLAN_VERSION_260.md` (Task 84c)              | Stub        | Tasks 84b, 302                |
+| 84c | Hooks: What a Hook May Do                   | `PLAN_VERSION_260.md` (Task 84c)              | Stub        | Tasks 84b, 303                |
 | 84d | Hooks: Status Bar and Notifications         | `PLAN_VERSION_260.md` (Task 84d)              | Stub        | Tasks 84c, 85                 |
 | 85  | Powerline-Capable Status Bar                | `PLAN_VERSION_240.md` (Task 85)               | Stub        | None                          |
 | 86a | SSH Launch and Terminfo                     | `PLAN_VERSION_190.md` (Task 86a)              | Stub        | Task 151                      |
@@ -444,38 +451,39 @@ a version and which were deleted. Split panes were subsumed by Task 58. Task 56 
 | 299 | Track Held-Back Dependencies                | `PLAN_VERSION_300.md` (Task 299)              | Stub        | Task 280 (its seed list)      |
 | 298 | A Preset Can Be Found and Used              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 78                       |
 | 300 | Printed Text Stays Out of the Log           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from nightly fuzzing)   |
-| 301 | Control Socket and Read Commands            | `PLAN_VERSION_150.md` (Task 301)              | Stub        | None (split from Task 84)     |
-| 302 | Commands That Act                           | `PLAN_VERSION_150.md` (Task 302)              | Stub        | Task 301                      |
-| 303 | Shell Completions and Man Page              | `PLAN_VERSION_150.md` (Task 303)              | Stub        | Tasks 301, 302                |
-| 304 | Screen History                              | `PLAN_VERSION_160.md` (Task 304)              | Stub        | None                          |
-| 305 | A Main Frame Function Tests Can Run         | `PLAN_VERSION_160.md` (Task 305)              | Stub        | None (was B.126)              |
-| 306 | Rewind Overlay                              | `PLAN_VERSION_160.md` (Task 306)              | Stub        | Tasks 304, 305                |
-| 307 | An Agent Asks for a Block                   | `PLAN_VERSION_170.md` (Task 307)              | Stub        | Task 301                      |
-| 308 | An Agent's Approval Request in the Chrome   | `PLAN_VERSION_170.md` (Task 308)              | Stub        | Task 307                      |
-| 309 | Program-Status Notices Lead to Their Pane   | `PLAN_VERSION_170.md` (Task 309)              | Stub        | None (was B.48)               |
-| 310 | Program Text Stays Within Its Own Lines     | `PLAN_VERSION_170.md` (Task 310)              | Stub        | Task 309 (was B.49)           |
-| 311 | Session Outline and Pager                   | `PLAN_VERSION_180.md` (Task 311)              | Stub        | None                          |
-| 312 | Export a Block                              | `PLAN_VERSION_180.md` (Task 312)              | Stub        | None                          |
-| 313 | The Running Command's Text                  | `PLAN_VERSION_180.md` (Task 313)              | Stub        | None (was B.131)              |
-| 314 | Sticky Command Header                       | `PLAN_VERSION_180.md` (Task 314)              | Stub        | Task 313                      |
-| 315 | A Keyboard Way Into the Menus               | `PLAN_VERSION_220.md` (Task 315)              | Stub        | None (was B.106)              |
-| 316 | Narrowing a Pane Keeps Its History          | `PLAN_VERSION_230.md` (Task 316)              | Stub        | None (was B.100)              |
-| 317 | Double-Size Lines Survive a Resize          | `PLAN_VERSION_230.md` (Task 317)              | Stub        | Task 316 (was B.67)           |
-| 318 | Sized Text Survives a Narrowing             | `PLAN_VERSION_230.md` (Task 318)              | Stub        | Task 316 (was B.55)           |
-| 319 | Marks Move With Their Text                  | `PLAN_VERSION_230.md` (Task 319)              | Stub        | None (was B.65, B.90)         |
-| 320 | Agent Pane Segment                          | `PLAN_VERSION_240.md` (Task 320)              | Stub        | Task 85                       |
-| 321 | Pixel Tests on Pull Requests                | `PLAN_VERSION_270.md` (Task 321)              | Stub        | None (was B.46, B.87)         |
-| 322 | Operations Over 1 ms                        | `PLAN_VERSION_270.md` (Task 322)              | Stub        | Task 321 (was B.19)           |
-| 323 | Keystroke Latency and Small Updates         | `PLAN_VERSION_270.md` (Task 323)              | Stub        | Task 322 (was B.29)           |
-| 324 | Redraws That Change Nothing                 | `PLAN_VERSION_270.md` (Task 324)              | Stub        | Task 321 (was B.11, B.152)    |
-| 325 | Divider Faults                              | `PLAN_VERSION_280.md` (Task 325)              | Stub        | None (B.123, B.125, B.138)    |
-| 326 | Drag Panes With the Mouse                   | `PLAN_VERSION_280.md` (Task 326)              | Stub        | Task 325 (was B.142)          |
-| 327 | Move Tabs and Groups Between Windows        | `PLAN_VERSION_280.md` (Task 327)              | Stub        | None (was B.63)               |
-| 328 | Keyboard Copy Mode                          | `PLAN_VERSION_290.md` (Task 328)              | Stub        | None                          |
-| 329 | Gates That Miss Things                      | `PLAN_VERSION_300.md` (Task 329)              | Stub        | None (six tooling entries)    |
-| 330 | The VT420 Rectangle Commands                | `PLAN_VERSION_310.md` (Task 330)              | Stub        | None (was B.54)               |
-| 331 | Images That Start Above Row 0               | `PLAN_VERSION_310.md` (Task 331)              | Stub        | None (was B.76)               |
-| 332 | Two Differences From xterm                  | `PLAN_VERSION_310.md` (Task 332)              | Stub        | None (was B.68, B.77)         |
+| 301 | Block Compression on Captured Output        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 280 (the lz4_flex hold)  |
+| 302 | Control Socket and Read Commands            | `PLAN_VERSION_150.md` (Task 302)              | Stub        | None (split from Task 84)     |
+| 303 | Commands That Act                           | `PLAN_VERSION_150.md` (Task 303)              | Stub        | Task 302                      |
+| 304 | Shell Completions and Man Page              | `PLAN_VERSION_150.md` (Task 304)              | Stub        | Tasks 302, 303                |
+| 305 | Screen History                              | `PLAN_VERSION_160.md` (Task 305)              | Stub        | None                          |
+| 306 | A Main Frame Function Tests Can Run         | `PLAN_VERSION_160.md` (Task 306)              | Stub        | None (was B.126)              |
+| 307 | Rewind Overlay                              | `PLAN_VERSION_160.md` (Task 307)              | Stub        | Tasks 305, 306                |
+| 308 | An Agent Asks for a Block                   | `PLAN_VERSION_170.md` (Task 308)              | Stub        | Task 302                      |
+| 309 | An Agent's Approval Request in the Chrome   | `PLAN_VERSION_170.md` (Task 309)              | Stub        | Task 308                      |
+| 310 | Program-Status Notices Lead to Their Pane   | `PLAN_VERSION_170.md` (Task 310)              | Stub        | None (was B.48)               |
+| 311 | Program Text Stays Within Its Own Lines     | `PLAN_VERSION_170.md` (Task 311)              | Stub        | Task 310 (was B.49)           |
+| 312 | Session Outline and Pager                   | `PLAN_VERSION_180.md` (Task 312)              | Stub        | None                          |
+| 313 | Export a Block                              | `PLAN_VERSION_180.md` (Task 313)              | Stub        | None                          |
+| 314 | The Running Command's Text                  | `PLAN_VERSION_180.md` (Task 314)              | Stub        | None (was B.131)              |
+| 315 | Sticky Command Header                       | `PLAN_VERSION_180.md` (Task 315)              | Stub        | Task 314                      |
+| 316 | A Keyboard Way Into the Menus               | `PLAN_VERSION_220.md` (Task 316)              | Stub        | None (was B.106)              |
+| 317 | Narrowing a Pane Keeps Its History          | `PLAN_VERSION_230.md` (Task 317)              | Stub        | None (was B.100)              |
+| 318 | Double-Size Lines Survive a Resize          | `PLAN_VERSION_230.md` (Task 318)              | Stub        | Task 317 (was B.67)           |
+| 319 | Sized Text Survives a Narrowing             | `PLAN_VERSION_230.md` (Task 319)              | Stub        | Task 317 (was B.55)           |
+| 320 | Marks Move With Their Text                  | `PLAN_VERSION_230.md` (Task 320)              | Stub        | None (was B.65, B.90)         |
+| 321 | Agent Pane Segment                          | `PLAN_VERSION_240.md` (Task 321)              | Stub        | Task 85                       |
+| 322 | Pixel Tests on Pull Requests                | `PLAN_VERSION_270.md` (Task 322)              | Stub        | None (was B.46, B.87)         |
+| 323 | Operations Over 1 ms                        | `PLAN_VERSION_270.md` (Task 323)              | Stub        | Task 322 (was B.19)           |
+| 324 | Keystroke Latency and Small Updates         | `PLAN_VERSION_270.md` (Task 324)              | Stub        | Task 323 (was B.29)           |
+| 325 | Redraws That Change Nothing                 | `PLAN_VERSION_270.md` (Task 325)              | Stub        | Task 322 (was B.11, B.152)    |
+| 326 | Divider Faults                              | `PLAN_VERSION_280.md` (Task 326)              | Stub        | None (B.123, B.125, B.138)    |
+| 327 | Drag Panes With the Mouse                   | `PLAN_VERSION_280.md` (Task 327)              | Stub        | Task 326 (was B.142)          |
+| 328 | Move Tabs and Groups Between Windows        | `PLAN_VERSION_280.md` (Task 328)              | Stub        | None (was B.63)               |
+| 329 | Keyboard Copy Mode                          | `PLAN_VERSION_290.md` (Task 329)              | Stub        | None                          |
+| 330 | Gates That Miss Things                      | `PLAN_VERSION_300.md` (Task 330)              | Stub        | None (six tooling entries)    |
+| 331 | The VT420 Rectangle Commands                | `PLAN_VERSION_310.md` (Task 331)              | Stub        | None (was B.54)               |
+| 332 | Images That Start Above Row 0               | `PLAN_VERSION_310.md` (Task 332)              | Stub        | None (was B.76)               |
+| 333 | Two Differences From xterm                  | `PLAN_VERSION_310.md` (Task 333)              | Stub        | None (was B.68, B.77)         |
 
 ---
 
@@ -865,8 +873,8 @@ at or below both peers on every matched workload, and anchors that used to drift
 **AI assist (Tasks 87a/87b) is deferred, with no version** (maintainer, 2027-01-02). Freminal hosts agents (v0.17.0) and
 does not call a model. Their stubs are in `FUTURE_PLANS.md` C.9.
 
-**The control surface (Tasks 301–303) was split out of the event hook API (Task 84).** It supplies what a hook may _do_ (Task 84c),
-and not the events or the runtime. Agent requests (Tasks 307 and 308) are built on it too.
+**The control surface (Tasks 302–304) was split out of the event hook API (Task 84).** It supplies what a hook may _do_ (Task 84c),
+and not the events or the runtime. Agent requests (Tasks 308 and 309) are built on it too.
 
 **The status bar (Task 85) does not depend on hooks.** It ships with its own segments and one that runs a command. Segments driven
 by hooks are Task 84d.
@@ -1254,6 +1262,7 @@ Update this section as tasks complete:
 | 280  | 2027-01-01 | 2027-01-01 | ten of twelve updates taken; four crates pinned with their blocker and a clearing test; PR #835           |
 | 297  | 2027-01-01 | 2027-01-02 | a pane colours its own gutter and the margin beside it; C1-C4 (B.157-B.160), R297.1-R297.2                |
 | 300  | 2027-01-01 | 2027-01-02 | printed text reached the debug log through the parser trace; it is now a length, in ANSI and VT52 mode    |
+| 301  | 2027-01-02 | 2027-01-02 | compression measured on captured output, not full-width rows; 25 throughput calls audited; B.186; PR #847 |
 
 ---
 

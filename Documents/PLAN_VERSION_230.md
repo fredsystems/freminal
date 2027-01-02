@@ -9,8 +9,9 @@
 Resizing and scrolling should not lose or misplace what was printed. Each of these was deferred as a rare case. Together they are
 one subject.
 
-**Activation has to check the size.** These are four tasks and none is plainly Small, which is at the edge of the budget. If one
-has to go, Task 317 is the one that waits on a design decision with no peer to copy.
+**Four tasks is accepted for this version** (maintainer, 2027-01-02), although none is plainly Small. **If it overflows, drop
+Task 318.** Nothing depends on it, and it waits for a design decision with no peer to copy: kitty has no double-size lines and
+xterm does not reflow.
 
 ---
 
@@ -18,14 +19,14 @@ has to go, Task 317 is the one that waits on a design decision with no peer to c
 
 | #   | Feature                            | Scope           | Status | Depends On |
 | --- | ---------------------------------- | --------------- | ------ | ---------- |
-| 316 | Narrowing a Pane Keeps Its History | Medium          | Stub   | None       |
-| 317 | Double-Size Lines Survive a Resize | Small to Medium | Stub   | Task 316   |
-| 318 | Sized Text Survives a Narrowing    | Small to Medium | Stub   | Task 316   |
-| 319 | Marks Move With Their Text         | Medium          | Stub   | None       |
+| 317 | Narrowing a Pane Keeps Its History | Medium          | Stub   | None       |
+| 318 | Double-Size Lines Survive a Resize | Small to Medium | Stub   | Task 317   |
+| 319 | Sized Text Survives a Narrowing    | Small to Medium | Stub   | Task 317   |
+| 320 | Marks Move With Their Text         | Medium          | Stub   | None       |
 
 ---
 
-## Task 316 — Narrowing a Pane Keeps Its History
+## Task 317 — Narrowing a Pane Keeps Its History
 
 **Placed here by decision, not as a waiting defect.** It is a Medium defect, and no user has reported it. Its fix is an undecided
 design, too large to share a patch. Since it has a version, it does not count as a reason to run a patch before then.
@@ -58,7 +59,7 @@ Keep a block that does not fit in the stored row and leave it undrawn, rather th
 
 ---
 
-## Task 317 — Double-Size Lines Survive a Resize
+## Task 318 — Double-Size Lines Survive a Resize
 
 Was B.67. **Severity: Low** | **Reference: Task 220 (cleanup entry 220.C4)**
 
@@ -79,7 +80,7 @@ keep a double line double, on screen and in the scrollback. **Scope:** Small to 
 
 ---
 
-## Task 318 — Sized Text Survives a Narrowing
+## Task 319 — Sized Text Survives a Narrowing
 
 Was B.55. **Severity: Low** | **Reference: Task 143 (cleanup entry 143.C2)**
 
@@ -101,7 +102,7 @@ medium (`freminal-buffer` reflow).
 
 ---
 
-## Task 319 — Marks Move With Their Text
+## Task 320 — Marks Move With Their Text
 
 Two halves of one fault: the text moves and what describes it stays behind.
 

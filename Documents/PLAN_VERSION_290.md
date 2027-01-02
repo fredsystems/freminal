@@ -15,14 +15,14 @@ from another terminal, and a local record of a crash.
 
 | #   | Feature                            | Scope  | Status | Depends On     |
 | --- | ---------------------------------- | ------ | ------ | -------------- |
-| 328 | Keyboard Copy Mode                 | Medium | Stub   | None           |
+| 329 | Keyboard Copy Mode                 | Medium | Stub   | None           |
 | 18  | Client-Side Update Mechanism       | Medium | Stub   | Tasks 2, 3, 19 |
 | 93  | Config Import from Other Terminals | Medium | Stub   | None           |
 | 91a | Local Crash Log                    | Small  | Stub   | None           |
 
 ---
 
-## Task 328 — Keyboard Copy Mode
+## Task 329 — Keyboard Copy Mode
 
 Move a cursor through the screen and the scrollback, select and copy, without a mouse. There is no such mode today. Select All,
 hints mode and copying a command's output already have key actions.
@@ -61,7 +61,7 @@ Open questions (decide at activation): import coverage (theme + keybindings + fo
 at minimum); handling of unsupported features (log and skip vs annotated TODOs in the
 generated config); export-to-other-terminal is out of scope.
 
-The spelling `+import-config` and the commands of v0.15.0 should follow one rule (Task 301).
+The spelling `+import-config` and the commands of v0.15.0 should follow one rule (Task 302).
 
 ---
 

@@ -9,7 +9,7 @@
 Let another program ask freminal what it is doing and tell it to do something: a local socket, a command line that uses it, and
 the shell completions and man page that go with the command line.
 
-It is first because other planned work uses it: an agent's requests (Tasks 307 and 308), and what a hook may do (Task 84c). It
+It is first because other planned work uses it: an agent's requests (Tasks 308 and 309), and what a hook may do (Task 84c). It
 was split out of Task 84.
 
 ---
@@ -18,13 +18,13 @@ was split out of Task 84.
 
 | #   | Feature                          | Scope  | Status | Depends On     |
 | --- | -------------------------------- | ------ | ------ | -------------- |
-| 301 | Control Socket and Read Commands | Large  | Stub   | None           |
-| 302 | Commands That Act                | Medium | Stub   | Task 301       |
-| 303 | Shell Completions and Man Page   | Small  | Stub   | Tasks 301, 302 |
+| 302 | Control Socket and Read Commands | Large  | Stub   | None           |
+| 303 | Commands That Act                | Medium | Stub   | Task 302       |
+| 304 | Shell Completions and Man Page   | Small  | Stub   | Tasks 302, 303 |
 
 ---
 
-## Task 301 — Control Socket and Read Commands
+## Task 302 — Control Socket and Read Commands
 
 A local socket, the rule for who may connect to it, a versioned message format, and the commands that only read.
 
@@ -36,7 +36,7 @@ None of it exists today: there is no control socket and no command line that tal
 
 ---
 
-## Task 302 — Commands That Act
+## Task 303 — Commands That Act
 
 The commands that change something, built on the single route for running any `KeyAction` that Task 260 added, so that a command
 does exactly what the key or the menu entry does.
@@ -45,7 +45,7 @@ Hooks reuse these commands (Task 84c). This task supplies what a hook may _do_. 
 
 ---
 
-## Task 303 — Shell Completions and Man Page
+## Task 304 — Shell Completions and Man Page
 
 Both are generated from the command definitions, so that they cannot differ from what the program accepts.
 
@@ -56,7 +56,7 @@ Both are generated from the command definitions, so that they cannot differ from
 - **The command and message formats are marked unstable, and the user docs say so,** until the maintainer chooses to promise
   more. Task 84's design wants an outside surface defined after the features it exposes. Shipping this one first is the
   exception, and this is its price. What the surface promises is in `DESIGN_DECISIONS.md`, "What Each Outside Surface Promises".
-- **A command that sends text into a pane is its own permission** wherever an agent is the one asking (Task 307).
+- **A command that sends text into a pane is its own permission** wherever an agent is the one asking (Task 308).
 
 ## Open questions (decide at activation)
 

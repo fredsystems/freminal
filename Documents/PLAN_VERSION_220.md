@@ -17,7 +17,7 @@ non-negotiable, not a nice-to-have.
 | --- | -------------------------------------- | ------ | ------ | ---------- |
 | 89a | Connect the Accessibility Tree         | Medium | Stub   | None       |
 | 89b | Expose Commands, Output and Exit Codes | Medium | Stub   | Task 89a   |
-| 315 | A Keyboard Way Into the Menus          | Medium | Stub   | None       |
+| 316 | A Keyboard Way Into the Menus          | Medium | Stub   | None       |
 
 ---
 
@@ -42,7 +42,7 @@ Give a screen reader the terminal's content in the units a user thinks in: a com
 
 ---
 
-## Task 315 — A Keyboard Way Into the Menus
+## Task 316 — A Keyboard Way Into the Menus
 
 Was B.106. **Severity: Medium** (every feature should work without a mouse) | **Reference: `R78.26`**
 

@@ -44,28 +44,28 @@ On 2027-01-02 the whole backlog was gone through. These entries are in a version
 | ------------------------------------------------------------- | ---------- | ------- |
 | B.107, B.111, B.139, B.157, B.158, B.167, B.168, B.169, B.175 | themselves | v0.14.1 |
 | B.159 to B.166, B.171                                         | themselves | v0.14.2 |
-| B.126                                                         | Task 305   | v0.16.0 |
-| B.48                                                          | Task 309   | v0.17.0 |
-| B.49                                                          | Task 310   | v0.17.0 |
-| B.131                                                         | Task 313   | v0.18.0 |
+| B.126                                                         | Task 306   | v0.16.0 |
+| B.48                                                          | Task 310   | v0.17.0 |
+| B.49                                                          | Task 311   | v0.17.0 |
+| B.131                                                         | Task 314   | v0.18.0 |
 | B.28, B.78                                                    | Task 88c   | v0.21.0 |
-| B.106                                                         | Task 315   | v0.22.0 |
-| B.100                                                         | Task 316   | v0.23.0 |
-| B.67                                                          | Task 317   | v0.23.0 |
-| B.55                                                          | Task 318   | v0.23.0 |
-| B.65, B.90                                                    | Task 319   | v0.23.0 |
-| B.46, B.87                                                    | Task 321   | v0.27.0 |
-| B.19                                                          | Task 322   | v0.27.0 |
-| B.29                                                          | Task 323   | v0.27.0 |
-| B.11, B.152                                                   | Task 324   | v0.27.0 |
-| B.123, B.125, B.138                                           | Task 325   | v0.28.0 |
-| B.142                                                         | Task 326   | v0.28.0 |
-| B.63                                                          | Task 327   | v0.28.0 |
-| B.98, B.99, B.129, B.143, B.144, B.156                        | Task 329   | v0.30.0 |
+| B.106                                                         | Task 316   | v0.22.0 |
+| B.100                                                         | Task 317   | v0.23.0 |
+| B.67                                                          | Task 318   | v0.23.0 |
+| B.55                                                          | Task 319   | v0.23.0 |
+| B.65, B.90                                                    | Task 320   | v0.23.0 |
+| B.46, B.87                                                    | Task 322   | v0.27.0 |
+| B.19                                                          | Task 323   | v0.27.0 |
+| B.29                                                          | Task 324   | v0.27.0 |
+| B.11, B.152                                                   | Task 325   | v0.27.0 |
+| B.123, B.125, B.138                                           | Task 326   | v0.28.0 |
+| B.142                                                         | Task 327   | v0.28.0 |
+| B.63                                                          | Task 328   | v0.28.0 |
+| B.98, B.99, B.129, B.143, B.144, B.156                        | Task 330   | v0.30.0 |
 | B.84                                                          | Task 290   | v0.30.0 |
-| B.54                                                          | Task 330   | v0.31.0 |
-| B.76                                                          | Task 331   | v0.31.0 |
-| B.68, B.77                                                    | Task 332   | v0.31.0 |
+| B.54                                                          | Task 331   | v0.31.0 |
+| B.76                                                          | Task 332   | v0.31.0 |
+| B.68, B.77                                                    | Task 333   | v0.31.0 |
 
 These were deleted. Their text is in `git show 1c066f40:Documents/FUTURE_PLANS.md`.
 
@@ -141,7 +141,7 @@ state. **Trigger:** a user report of a wrong echo state that persists until the 
 
 Deferred from Task 19. Feed each escape-sequence entry's example to a headless
 `TerminalEmulator`, turn the resulting snapshot into HTML, and export it in the `site-data`
-bundle, so each example on freminal.com shows exactly what freminal draws. **Trigger:** Task 312
+bundle, so each example on freminal.com shows exactly what freminal draws. **Trigger:** Task 313
 (export a block), which supplies the HTML renderer. **Scope:** Medium (a snapshot-to-HTML
 renderer in xtask, colours from the theme data, one new bundle file).
 
@@ -1467,7 +1467,7 @@ a broken reference is caught, for example by a check that each quoted title exis
 
 **Severity: Low** | **Reference: the roadmap rearrangement, 2027-01-02**
 
-Show a FREC recording in freminal and move through it, as Task 306 does for a running pane. `sequence_decoder.py` and a fuzzed Rust
+Show a FREC recording in freminal and move through it, as Task 307 does for a running pane. `sequence_decoder.py` and a fuzzed Rust
 reader (`parse_recording`) exist; what is missing is showing one. A recording does not hold the user's theme or cursor (B.128), so
 that entry comes with it. Left out of v0.16.0 by decision: rewind there is live only. It is the strongest candidate to add next.
 
@@ -1492,7 +1492,7 @@ block stores when it started, ran and finished, and not when each part was print
 
 Show what changed between the output of two commands, such as two runs of one test.
 
-**Trigger:** Task 311 has shipped.
+**Trigger:** Task 312 has shipped.
 
 ---
 
@@ -1575,6 +1575,44 @@ Leaning on usability, as asked, with fun kept deliberately rather than by accide
 - Fun, kept: film grain, and the existing demos stay.
 
 **Trigger:** Task 290 has shipped, and someone wants a particular shader. **Scope:** Small for each.
+
+---
+
+### B.186 — Buffer Benchmarks That Count Work They Do Not Do
+
+**Severity: Low** | **Reference: Task 301's audit of the 25 `throughput` calls in `buffer_row_bench.rs`, 2027-01-02**
+
+The audit fixed two calls and found 19 correct. The other four declare a count that is slightly wrong, so the rate Criterion
+prints for them is wrong by as much. The times are right.
+
+| Benchmark                                | Declared          | Real   | Error     |
+| ---------------------------------------- | ----------------- | ------ | --------- |
+| `bench_scrollback_flatten`               | 81,920 cells      | 83,040 | 1.3% low  |
+| `bench_flatten_wrapped_url_heavy`        | 4,000 cells       | 3,940  | 1.5% high |
+| `bench_scrollback_render`, at offset 0   | 1,920 cells       | 1,904  | 0.8% high |
+| `bench_lf_eviction_long_run`             | 20,462 line feeds | 20,400 | 0.3% high |
+
+**The cause that matters more than the percentages: a `TChar::NewLine` inside inserted text is an ordinary cell and does not end
+a row.** A fixture that puts one after every 80 characters is one long wrapped line, and not the separate lines it reads as. That
+is why the "1,024-row" fixture of `bench_scrollback_flatten` holds 1,038 rows, and why the last row of `bench_scrollback_render`
+is not full. The fixtures of `bench_scroll_into_compressed_region` and of the idle-tick benchmarks are built the same way.
+
+**The other two have causes of their own.** The URL in `bench_flatten_wrapped_url_heavy` is 4,020 cells long, so it runs into a
+51st row and leaves the last one mostly empty. `bench_lf_eviction_long_run` runs whole bursts of 200 line feeds, and 20,462 is not
+a multiple of 200.
+
+**Also:** the `wrap_at_region_bottom` case of `bench_region_scroll` writes 100 rows and should scroll 99 times, because the last
+wrap stays pending.
+
+**Approach:** end rows with `handle_lf` and `handle_cr`, as `bench_flatten_url_heavy` does and explains, and take each count from
+what the benchmark does instead of writing it beside it. Keep **rows** as the unit of the scroll group: Task 301 chose it because
+compression works in rows (a block is 256 rows, and the idle budgets count rows). **Verification:** an assertion in each setup
+that the declared count is the real one.
+
+**Why it was not fixed in Task 301:** correcting a fixture changes the measured times and makes saved baselines useless. It wants
+a change of its own, with a capture before and after.
+
+**Trigger:** the next work that needs new baselines for `buffer_row_bench.rs`, before they are taken. **Scope:** Small.
 
 ---
 
@@ -1804,7 +1842,7 @@ Decomposed after the run, from its result.
 
 ### C.9 — Tasks 87a and 87b: AI Assist (Advisory and Generative)
 
-**Status:** Deferred on 2027-01-02 (maintainer), with no version. Freminal hosts agents (v0.17.0, Tasks 307 to 310) and does not
+**Status:** Deferred on 2027-01-02 (maintainer), with no version. Freminal hosts agents (v0.17.0, Tasks 308 to 311) and does not
 call a model itself. The stubs are kept whole because the invariants in them still bind the agent work: see `DESIGN_DECISIONS.md`,
 "Agents Are Hosted, Not Built In". **Trigger:** the maintainer wants freminal to call a model.
 

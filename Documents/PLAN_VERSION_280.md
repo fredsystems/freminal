@@ -14,15 +14,15 @@ Handle panes and windows with the mouse: reliable dividers, dragging a pane to a
 
 | #   | Feature                              | Scope           | Status | Depends On |
 | --- | ------------------------------------ | --------------- | ------ | ---------- |
-| 325 | Divider Faults                       | Small to Medium | Stub   | None       |
-| 326 | Drag Panes With the Mouse            | Medium          | Stub   | Task 325   |
-| 327 | Move Tabs and Groups Between Windows | Medium          | Stub   | None       |
+| 326 | Divider Faults                       | Small to Medium | Stub   | None       |
+| 327 | Drag Panes With the Mouse            | Medium          | Stub   | Task 326   |
+| 328 | Move Tabs and Groups Between Windows | Medium          | Stub   | None       |
 
 ---
 
-## Task 325 — Divider Faults
+## Task 326 — Divider Faults
 
-First, because Task 326 builds on this code. The first two are one design, not two.
+First, because Task 327 builds on this code. The first two are one design, not two.
 
 ### A drag that stops when a program exits (B.123)
 
@@ -104,7 +104,7 @@ from both kinds of divider. **Scope:** Small.
 
 ---
 
-## Task 326 — Drag Panes With the Mouse
+## Task 327 — Drag Panes With the Mouse
 
 Was B.142. **Severity: Low** | **Reference: issue #750 (second idea), `R265.2`, Task 96. From reading the code, not run**
 
@@ -127,20 +127,20 @@ done — which is why it is Low and why the keyboard half shipped alone.
   pointer, or take a side of it and make a split. The keyboard moves answer this with geometry one level deep
   (`R265.6`); a pointer can name a half or a quarter of a pane instead, which is a different model, not the same
   one with a mouse.
-- **Two live defects in the drag machinery.** Task 325: B.123 (a divider drag can stop when a program exits, because drag
+- **Two live defects in the drag machinery.** Task 326: B.123 (a divider drag can stop when a program exits, because drag
   sensors are numbered by position) and B.138 (one press both resizes a pane and acts on the command gutter) are
   both in the code a pane drag would build on. Fixing or accounting for them comes first.
 - **Sizes.** `R265.7` keeps sizes with the slot so a move back is an exact undo, and `R265.8` makes a new split
   even. A drag should follow both, so that dragging a pane out and back leaves the tab as it was.
 
 **Decide:** whether a drag swaps or splits, and whether a pane can be dragged to another tab or window, which is
-a larger question that meets Task 327.
+a larger question that meets Task 328.
 **Scope:** Medium (hit
 testing, drag state, drop feedback, damage, tests from synthetic pointer events, docs, changelog).
 
 ---
 
-## Task 327 — Move Tabs and Groups Between Windows
+## Task 328 — Move Tabs and Groups Between Windows
 
 **The menu route only.** Dragging a tab out of the strip is not included.
 

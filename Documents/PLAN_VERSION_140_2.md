@@ -17,6 +17,8 @@ version is activated.
 holds. None of them loses work or misdirects input, and most are in the Settings window and its colours, so they can be worked on
 together.
 
+**It may gain two more:** B.167 and B.169 come here if v0.14.1 overflows.
+
 ---
 
 ## Task Summary

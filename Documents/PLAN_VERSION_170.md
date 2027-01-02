@@ -19,21 +19,21 @@ their invariants (`FUTURE_PLANS.md` C.9).
 
 | #   | Feature                                         | Scope  | Status | Depends On |
 | --- | ----------------------------------------------- | ------ | ------ | ---------- |
-| 307 | An Agent Asks for a Block                       | Medium | Stub   | Task 301   |
-| 308 | An Agent's Approval Request in the Chrome       | Medium | Stub   | Task 307   |
-| 309 | Program-Status Notifications Lead to Their Pane | Medium | Stub   | None       |
-| 310 | Program Text Stays Within Its Own Lines         | Small  | Stub   | Task 309   |
+| 308 | An Agent Asks for a Block                       | Medium | Stub   | Task 302   |
+| 309 | An Agent's Approval Request in the Chrome       | Medium | Stub   | Task 308   |
+| 310 | Program-Status Notifications Lead to Their Pane | Medium | Stub   | None       |
+| 311 | Program Text Stays Within Its Own Lines         | Small  | Stub   | Task 310   |
 
 ---
 
-## Task 307 — An Agent Asks for a Block
+## Task 308 — An Agent Asks for a Block
 
-Over the control socket (Task 301), and with the user's consent, an agent reads a command block: its text, its exit code and its
+Over the control socket (Task 302), and with the user's consent, an agent reads a command block: its text, its exit code and its
 folder. The rules for consent are below.
 
 ---
 
-## Task 308 — An Agent's Approval Request in the Chrome
+## Task 309 — An Agent's Approval Request in the Chrome
 
 An agent that waits for the user's approval has the request shown in freminal's own chrome. It needs the agent's cooperation:
 freminal shows what the agent reports, and cannot see what an agent runs by itself. Blocks come from shell markers, so a command
@@ -41,7 +41,7 @@ that an agent runs internally is not one unless the agent reports it.
 
 ---
 
-## Task 309 — Program-Status Notifications Lead to Their Pane
+## Task 310 — Program-Status Notifications Lead to Their Pane
 
 Was B.48. **Severity: Low** | **Reference: Task 201 (rulings R201.9, R201.10)**
 
@@ -64,7 +64,7 @@ close and activation paths, a registry in the GUI, tests per backend).
 
 ---
 
-## Task 310 — Program Text Stays Within Its Own Lines
+## Task 311 — Program Text Stays Within Its Own Lines
 
 Was B.49. **Severity: Low** | **Reference: Task 201 (cleanup entry 201.C7)**
 
@@ -94,4 +94,4 @@ Any consent dialog is a focusable overlay and follows `freminal-modal-input-supp
 
 - How an agent is identified, so that "per agent" means something a program cannot simply claim.
 - How long a grant lasts, how it is withdrawn, and what the mark looks like.
-- Whether the location line comes first in a notification's body (Task 310; `R201.7` ruled it last).
+- Whether the location line comes first in a notification's body (Task 311; `R201.7` ruled it last).

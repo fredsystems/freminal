@@ -18,13 +18,13 @@ save what it kept.
 
 | #   | Feature                             | Scope  | Status | Depends On     |
 | --- | ----------------------------------- | ------ | ------ | -------------- |
-| 304 | Screen History                      | Large  | Stub   | None           |
-| 305 | A Main Frame Function Tests Can Run | Medium | Stub   | None           |
-| 306 | Rewind Overlay                      | Medium | Stub   | Tasks 304, 305 |
+| 305 | Screen History                      | Large  | Stub   | None           |
+| 306 | A Main Frame Function Tests Can Run | Medium | Stub   | None           |
+| 307 | Rewind Overlay                      | Medium | Stub   | Tasks 305, 306 |
 
 ---
 
-## Task 304 — Screen History
+## Task 305 — Screen History
 
 A bounded history of screen states, kept in memory. The snapshots a running pane publishes already carry the theme, the
 resolved colours and the cursor style, so nothing has to be added to the recording format for this.
@@ -34,7 +34,7 @@ activated.
 
 ---
 
-## Task 305 — A Main Frame Function Tests Can Run
+## Task 306 — A Main Frame Function Tests Can Run
 
 The rewind overlay is one more surface in `App::update`, a function that no test runs. This task comes first for that reason.
 
@@ -70,9 +70,9 @@ worked: move one sample below the draws in that function, and a palette test fai
 
 ---
 
-## Task 306 — Rewind Overlay
+## Task 307 — Rewind Overlay
 
-The overlay that steps through the history Task 304 keeps. It is a surface that takes keys, so
+The overlay that steps through the history Task 305 keeps. It is a surface that takes keys, so
 `freminal-modal-input-suppression` applies. Its changes to what is drawn come under `freminal-damage-model`.
 
 ---

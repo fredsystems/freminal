@@ -15,28 +15,28 @@ running or being read.
 
 | #   | Feature                    | Scope  | Status | Depends On |
 | --- | -------------------------- | ------ | ------ | ---------- |
-| 311 | Session Outline and Pager  | Medium | Stub   | None       |
-| 312 | Export a Block             | Medium | Stub   | None       |
-| 313 | The Running Command's Text | Medium | Stub   | None       |
-| 314 | Sticky Command Header      | Small  | Stub   | Task 313   |
+| 312 | Session Outline and Pager  | Medium | Stub   | None       |
+| 313 | Export a Block             | Medium | Stub   | None       |
+| 314 | The Running Command's Text | Medium | Stub   | None       |
+| 315 | Sticky Command Header      | Small  | Stub   | Task 314   |
 
 ---
 
-## Task 311 — Session Outline and Pager
+## Task 312 — Session Outline and Pager
 
 An outline of a pane's commands, with jump, run again, and edit then run. Also: open one block, or the whole scrollback, in a
 pager.
 
 ---
 
-## Task 312 — Export a Block
+## Task 313 — Export a Block
 
 Write a block as text, HTML or SVG. There is no HTML or SVG export today. The HTML half is also what
 `FUTURE_PLANS.md` B.22 waits for.
 
 ---
 
-## Task 313 — The Running Command's Text
+## Task 314 — The Running Command's Text
 
 The text of a finished command is already captured. This is the text of one that is still running.
 
@@ -66,7 +66,7 @@ snapshot benchmark, three shell scripts, bar, docs, changelog, fuzz seeds).
 
 ---
 
-## Task 314 — Sticky Command Header
+## Task 315 — Sticky Command Header
 
 While a long block is being read, a header names the command it belongs to. For a command that is still running, it needs the text
-that Task 313 supplies.
+that Task 314 supplies.

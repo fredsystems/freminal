@@ -3441,7 +3441,7 @@ At 144 Hz, 3 × 30 s medians: CPU down 4–20% on every steady workload, wakeups
 peers: below Ghostty everywhere but the unpaced flood, where every terminal saturates and CPU per
 second is not a fair comparison (see "Full-Redraw Shaping and Flood Cost"); below WezTerm on idle,
 btop, htop, page scroll and sustained output; still above WezTerm on `watch` (+11%), status line
-(+73%) and spinner (+66%, 4.9 against 2.95 ms/s); see Task 323. Keystroke latency 2.36 ms median against
+(+73%) and spinner (+66%, 4.9 against 2.95 ms/s); see Task 324. Keystroke latency 2.36 ms median against
 WezTerm 0.34 and Ghostty 7.4; 2.1 ms of it, echo arrival to frame commit, is unattributed.
 
 - Gate every hot-crate change on its own capture before the next: a new module and a `nix`
@@ -3895,7 +3895,7 @@ line selection, copy and URL detection joined them too.
   `join`.
   A second mark for `?45` alone was rejected: the readers would disagree about where a line ends.
 - **Overwriting does not end a wrap,** as in xterm and Ghostty (`FUTURE_PLANS.md` B.89).
-- **Moving lines does not end one either, and that is a known limit** (Task 319). IL, DL and a
+- **Moving lines does not end one either, and that is a known limit** (Task 320). IL, DL and a
   scroll inside a region can put an unrelated line below a row that wrapped. The mark stays, as in xterm;
   Ghostty resets it, for the same reflow reason as here.
 - **Real wraps still join.** Padded rows that autowrapped (a progress bar printed at full width with no
@@ -5947,7 +5947,7 @@ operation sequences checks them:
   temporary switch the frame drain makes to deliver work to a hidden tab
   (`switch_to_without_reveal`), which must not change what the user sees.
 
-Groups are per window. Moving tabs or groups between windows is Task 327.
+Groups are per window. Moving tabs or groups between windows is Task 328.
 
 ### Colours follow the theme
 
@@ -6633,7 +6633,7 @@ last.
 - **Delivery is not confirmed, and the rate window does not wait for it.** The plain sink is
   fire-and-forget (daemon failures never come back). "Shown" means routed somewhere or
   raising the hint. Real delivery tracking needs the reply channel that click and withdrawal
-  need (Task 309); revisit there. A busy toast stack observes nothing, so
+  need (Task 310); revisit there. A busy toast stack observes nothing, so
   transitions wait for the next pass instead of losing the system leg.
 - **Bench seams take the sink from the caller** (`SystemSinkFactory`). The null sink exists
   outside `test-utils` only on Linux and the BSDs, so a seam that named it broke the release
@@ -6642,7 +6642,7 @@ last.
   that always have a destination.
 - Left as is on purpose: `NotificationKind` already holds GUI-derived kinds, so splitting them
   off would rewrite about 50 arms for nothing. Wrapping tricks that make a 200-character `msg`
-  look like the location line, and stacked combining marks, are Task 310.
+  look like the location line, and stacked combining marks, are Task 311.
 
 ---
 
@@ -7302,7 +7302,7 @@ Behaviour is in `KITTY_PROTOCOL_REFERENCE.md`; this records why it is built as i
   keeps its screen rows. Without margins everything moves with its text. Accepted consequence:
   scrollback text saved by a margined scroll keeps no image.
 - **Known gaps, scheduled.** Plain SD, RI, IL, DL rotate in place and record no remap, so marks
-  and blocks stay on their row numbers while text moves under them (Task 319). A tall text-sizing
+  and blocks stay on their row numbers while text moves under them (Task 320). A tall text-sizing
   block torn at the window top by a plain scroll kept its scrollback rows (fixed by Task 246; see
   "Erasing a Text-Sizing Block Erases It Whole, History Included").
   The fuzz targets created no blocks or placements through splices (fixed by Task 193).
@@ -7345,7 +7345,7 @@ and each kitty difference is a documented divergence in `KITTY_PROTOCOL_REFERENC
   extent, so no row outside the extent is touched and one tag per glyph per row is kept.
 - **DA1 28 is not advertised.** 28 means the whole VT420 rectangular set (DECCRA, DECERA, DECFRA,
   DECSERA, DECRARA); a capability answer must be truthful, and kitty does not advertise it either.
-  What would make it true: Task 330.
+  What would make it true: Task 331.
 - **Work per input byte.** One 256-value DECCARA over a 300x100 screen of distinct tags costs
   ~225k Ir per byte, against ~1.0M for DECALN and ~93k for ED 2 with a background: within the
   order of magnitude of whole-screen operations a program can already send, so no tighter cap.
@@ -7353,8 +7353,8 @@ and each kitty difference is a documented divergence in `KITTY_PROTOCOL_REFERENC
   it is ever wanted. Damage is row-bounded through the row epochs.
 - **Rejected.** Returning structured damage from the mutator: its siblings report damage through
   row dirty flags and epochs and return `()`. DECCARA skips only an unknown 38/48 colour type
-  (xterm continues past it); `CSI m` still stops there, a divergence tracked as Task 332. A
-  narrowing resize erases a block whose row stores blanks to the screen edge: Task 318.
+  (xterm continues past it); `CSI m` still stops there, a divergence tracked as Task 333. A
+  narrowing resize erases a block whose row stores blanks to the screen edge: Task 319.
 
 ---
 
@@ -7435,7 +7435,7 @@ split the draw out so the GL change had its own reviewed task. Drawing and defau
 - **Zero cost when off.** The gate is decided once per frame; off, the instance buffer is
   byte-identical. The builder is generic over a policy (`NoListed` / `Listed`): giving the shared
   emitter a second caller cost +6.2% Ir by losing its inlining; the split restored +0.03%.
-- **Open:** the pixel harness draws opaque frames with blending off, unlike production (Task 321).
+- **Open:** the pixel harness draws opaque frames with blending off, unlike production (Task 322).
 
 ---
 
@@ -8069,7 +8069,7 @@ order of authority: the VT510 manual, then xterm's code (`doublechr.c`, `charpro
 - **Mutations return `()`** and report through each row's dirty flag and epoch. `reset_line_sizes`
   follows that crate convention; changing it is its own decision.
 - **Open:** a width-changing resize makes every double line single, because reflow does not carry
-  `line_width`; how a double line reflows is a design decision (Task 317).
+  `line_width`; how a double line reflows is a design decision (Task 318).
 
 ---
 
@@ -8384,7 +8384,7 @@ by the splice's shift. When the new origin would be before the first row the ses
 numbered (the primary namespace starts at 0 and is never reset), `RowNumber::checked_offset`
 returns `None` and the placement is removed, though part of it was on screen. kitty's image rows
 can be negative, so it keeps the image. Ruled R253.1 (maintainer): **document the removal now as
-a difference from kitty, and represent the position properly later** (Task 331, which
+a difference from kitty, and represent the position properly later** (Task 332, which
 covers reflow and the placement fallback too). Rejected for now: keeping the image at origin
 row 0 with its bottom rows cut, which shows the wrong rows. The fuzz oracle excuses a
 missing straddler only when the shifted origin cannot be numbered. Only an image placed in the
@@ -9558,7 +9558,7 @@ the `freminal-version-cadence` skill, and not repeated here.
 - **No library and no conformance suite yet,** and no version for either. Each has a trigger (`FUTURE_PLANS.md` B.183 and B.184).
 - **Crash reporting is a log on the user's machine.** The reason is structural. An upload is a commitment to run a service, with a
   position on holding other people's terminal state, and `freminal.com` is a static site.
-- **History lost by narrowing a pane (Task 316) waits for its own version.** It is a Medium defect, but its fix is an undecided design
+- **History lost by narrowing a pane (Task 317) waits for its own version.** It is a Medium defect, but its fix is an undecided design
   that is too large for a patch. A defect that has a version does not count as one that is waiting for a patch.
 - **Older Medium defects get one patch after each minor,** until none is left. Clearing them all first would have put about four
   patches in front of the control surface. Never letting them start a patch would have left them to luck.
@@ -9593,7 +9593,7 @@ search of the places named here and not of every document.
 | Layout files                  | Nothing about versions: the format has none. An older freminal drops tab groups silently                                                                                                                                                                                  | —                                                                            | What happens to a renamed key, and how a file says that it needs a newer freminal                             |
 | FREC recordings               | The file carries its version. Freminal writes v3, its reader takes v2 and v3, and `sequence_decoder.py` takes v1 to v3 (`FREC_FORMAT.md`). The reader of an older build may refuse a newer recording of the same version, because it rejects event types it does not know | No limit is stated                                                           | How long v2 stays readable in the application                                                                 |
 | Site-data contract            | `schema_version` (2) rises with any change of shape, and a test fails otherwise. The website accepts a new version before freminal produces it, and goes on accepting the old one for older bundles                                                                       | No limit is stated                                                           | When the website may stop accepting an old version                                                            |
-| Control commands and messages | Nothing: they do not exist yet. They ship marked unstable, with a version in the message format (Task 301)                                                                                                                                                                | —                                                                            | When they stop being unstable, and how a change is announced                                                  |
+| Control commands and messages | Nothing: they do not exist yet. They ship marked unstable, with a version in the message format (Task 302)                                                                                                                                                                | —                                                                            | When they stop being unstable, and how a change is announced                                                  |
 | Hook API                      | Nothing: it does not exist yet (Tasks 84a to 84d)                                                                                                                                                                                                                         | —                                                                            | Payloads, actions, a version, and what a change may break                                                     |
 | The `xterm-freminal` name     | It is the default `TERM`, except on Windows, and the entry declares only what freminal does ("TERM Strategy")                                                                                                                                                             | Not stated. Copies of the entry on remote hosts outlive any freminal release | A promise that the name stays, and that a capability is not taken away                                        |
 | Packaging                     | `docs/install.md` lists the files of a release and their names: `.deb`, `.rpm`, AppImage, the macOS app, the Windows program, bare binaries, `freminal.ti` and `SHA256SUMS`. The flake provides `freminal` and `terminfo`                                                 | Not stated. Task 18's update check will depend on the names                  | Which formats and names are promised, and how a change is announced                                           |

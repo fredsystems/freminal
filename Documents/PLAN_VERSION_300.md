@@ -17,7 +17,7 @@ people who build freminal.
 | --- | --------------------------------------- | ------ | ------ | --------------- |
 | 291 | Session-Scoped Settings                 | Medium | Stub   | None            |
 | 299 | Track Held-Back Dependencies            | Medium | Stub   | Task 280        |
-| 329 | Gates That Miss Things                  | Medium | Stub   | None            |
+| 330 | Gates That Miss Things                  | Medium | Stub   | None            |
 | 290 | Bundled Shaders, Picker, Warning Colour | Small  | Stub   | B.157 (v0.14.1) |
 
 ---
@@ -176,7 +176,7 @@ not match should fail a check rather than wait for someone to notice.
 
 ---
 
-## Task 329 — Gates That Miss Things
+## Task 330 — Gates That Miss Things
 
 Six small gaps in the checks around the code. None is worth a version, so they are one task.
 

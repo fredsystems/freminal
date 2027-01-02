@@ -9,7 +9,7 @@
 Find the small hitches and the redraws that change nothing. Every part of this waited for a profile that nobody was going to run.
 This version is that profile.
 
-**Tasks 322 and 323 are time-boxed,** and may end with an explanation and no fix. Performance investigations are what has overrun
+**Tasks 323 and 324 are time-boxed,** and may end with an explanation and no fix. Performance investigations are what has overrun
 most: Tasks 121 and 125 took 25 and 41 days.
 
 ---
@@ -18,14 +18,14 @@ most: Tasks 121 and 125 took 25 and 41 days.
 
 | #   | Feature                             | Scope           | Status | Depends On |
 | --- | ----------------------------------- | --------------- | ------ | ---------- |
-| 321 | Pixel Tests on Pull Requests        | Small           | Stub   | None       |
-| 322 | Operations Over 1 ms                | Medium          | Stub   | Task 321   |
-| 323 | Keystroke Latency and Small Updates | Medium          | Stub   | Task 322   |
-| 324 | Redraws That Change Nothing         | Small to Medium | Stub   | Task 321   |
+| 322 | Pixel Tests on Pull Requests        | Small           | Stub   | None       |
+| 323 | Operations Over 1 ms                | Medium          | Stub   | Task 322   |
+| 324 | Keystroke Latency and Small Updates | Medium          | Stub   | Task 323   |
+| 325 | Redraws That Change Nothing         | Small to Medium | Stub   | Task 322   |
 
 ---
 
-## Task 321 — Pixel Tests on Pull Requests
+## Task 322 — Pixel Tests on Pull Requests
 
 First, because it protects the renderer work after it.
 
@@ -90,7 +90,7 @@ return their `plain()` frame to the default opacity.
 
 ---
 
-## Task 322 — Operations Over 1 ms
+## Task 323 — Operations Over 1 ms
 
 Was B.19. **Severity: Low** | **Reference: Task 156 (maintainer, 2026-12-09)**
 
@@ -107,7 +107,7 @@ fixes are scheduled per finding into a version, or left here.
 
 ---
 
-## Task 323 — Keystroke Latency and Small Updates
+## Task 324 — Keystroke Latency and Small Updates
 
 The latency is not a gap against every peer: the same measurement that gave WezTerm 0.34 ms and freminal 2.36 ms gave Ghostty
 7.4 ms.
@@ -130,7 +130,7 @@ above WezTerm on small updates: `watch` +11%, a status line +73%, a spinner +66%
 
 ---
 
-## Task 324 — Redraws That Change Nothing
+## Task 325 — Redraws That Change Nothing
 
 ### Render residuals
 

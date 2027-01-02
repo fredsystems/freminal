@@ -16,13 +16,13 @@ The VT420 rectangle commands, images that start above the first row, and two sma
 
 | #   | Feature                       | Scope           | Status | Depends On |
 | --- | ----------------------------- | --------------- | ------ | ---------- |
-| 330 | The VT420 Rectangle Commands  | Medium          | Stub   | None       |
-| 331 | Images That Start Above Row 0 | Medium          | Stub   | None       |
-| 332 | Two Differences From xterm    | Small to Medium | Stub   | None       |
+| 331 | The VT420 Rectangle Commands  | Medium          | Stub   | None       |
+| 332 | Images That Start Above Row 0 | Medium          | Stub   | None       |
+| 333 | Two Differences From xterm    | Small to Medium | Stub   | None       |
 
 ---
 
-## Task 330 — The VT420 Rectangle Commands
+## Task 331 — The VT420 Rectangle Commands
 
 Was B.54. **Severity: Low** | **Reference: Task 143 (cleanup entry 143.C1)**
 
@@ -41,7 +41,7 @@ the two has to change. The notes under `docs/vt/` for both say so.
 
 ---
 
-## Task 331 — Images That Start Above Row 0
+## Task 332 — Images That Start Above Row 0
 
 Was B.76. **Severity: Low** | **Reference: Task 253 (ruling R253.1, 2026-12-24)**
 
@@ -79,7 +79,7 @@ Medium (the placement model, its three users, renderer and damage, tests for eac
 
 ---
 
-## Task 332 — Two Differences From xterm
+## Task 333 — Two Differences From xterm
 
 ### An unknown SGR colour type
 

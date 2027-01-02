@@ -16,7 +16,7 @@ style. Not planned: the buffer's cell model has no per-cell
 protected-character bit, so DECSED (`CSI ? Ps J`) and DECSEL
 (`CSI ? Ps K`) selective erase are unimplemented as a consequence.
 
-Two things to know if this is ever revisited. First, Task 330 (Documents/PLAN_VERSION_310.md) says
+Two things to know if this is ever revisited. First, Task 331 (Documents/PLAN_VERSION_310.md) says
 DECSERA "honours DECSCA", which conflicts with DECSCA being not-planned; one of the two
 must change when it is activated. Second, the "no per-cell protected-character bit"
 rationale still holds, but `TextAttributes`

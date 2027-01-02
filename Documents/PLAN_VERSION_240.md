@@ -16,7 +16,7 @@ segments of the user's own. An agent's pane can pin what it is working on.
 | #   | Feature                      | Scope  | Status | Depends On |
 | --- | ---------------------------- | ------ | ------ | ---------- |
 | 85  | Powerline-Capable Status Bar | Medium | Stub   | None       |
-| 320 | Agent Pane Segment           | Medium | Stub   | Task 85    |
+| 321 | Agent Pane Segment           | Medium | Stub   | Task 85    |
 
 ---
 
@@ -40,7 +40,7 @@ Open questions (decide at activation):
 
 ---
 
-## Task 320 — Agent Pane Segment
+## Task 321 — Agent Pane Segment
 
 Pin an agent pane's folder, branch and uncommitted changes, using Task 85's segments.
 

@@ -724,7 +724,7 @@ modals. Anything built on egui before Phase 3 inherits the port.
 
 Also note: **Task 121 ("Performance Remediation", v0.12.0) is closed**, and its
 surviving work landed as Tasks 123–125. The gaps catalogued in §2A were worked
-there; the render residuals are Task 324. §8's Phase 0.5 (the
+there; the render residuals are Task 325. §8's Phase 0.5 (the
 `DESIGN_DECISIONS.md` entry) was delivered as Task 124.8. The #436 chrome cache
 was deleted (Task 124.5), so any text below that treats chrome caching as a live
 subsystem is historical.

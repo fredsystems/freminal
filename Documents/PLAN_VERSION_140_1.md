@@ -15,9 +15,10 @@ version is activated.
 
 **The version is over the usual size by count:** ten items, where the budget is about three planned tasks. All but
 Task 295 and B.175 have a known place in the code, and most are Small. Activation decides whether they fit in 2–3 days. If they do not,
-the Low ones (B.167, B.169) go to v0.14.2 first.
+**B.167 and B.169 go to v0.14.2 first** (maintainer, 2027-01-02): B.169 is cosmetic and older than v0.14.0, and B.167 limits a
+cost and corrects nothing.
 
-**Due in the same days, and not part of the patch:** the measurement of what a screen history costs in memory (Task 304), which
+**Due in the same days, and not part of the patch:** the measurement of what a screen history costs in memory (Task 305), which
 decides the size of v0.16.0.
 
 ---
