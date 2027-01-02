@@ -1,5 +1,6 @@
 kind = "fixed"
 area = "ui"
+prs = [855]
 summary = "Nothing in the Settings window can be changed while it asks whether to save your unsaved changes."
 details = """
 Check boxes, lists, sliders and text boxes behind the question still took clicks and keys, and
