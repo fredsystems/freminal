@@ -102,6 +102,8 @@ pub enum Requirement {
     Satisfied {
         /// The path of an added or edited fragment.
         fragment: String,
+        /// Which of the two it was.
+        status: ChangeStatus,
     },
     /// A product path changed and no fragment was added or edited.
     Missing {
@@ -151,9 +153,10 @@ pub fn fragment_requirement(changes: &[(ChangeStatus, &str)]) -> Requirement {
         .find(|(status, path)| {
             matches!(status, ChangeStatus::Added | ChangeStatus::Modified) && is_fragment_path(path)
         })
-        .map_or(Requirement::Missing { product_paths }, |(_, path)| {
+        .map_or(Requirement::Missing { product_paths }, |(status, path)| {
             Requirement::Satisfied {
                 fragment: (*path).to_owned(),
+                status: *status,
             }
         })
 }
@@ -210,7 +213,7 @@ fn missing_message(product_paths: &[String]) -> String {
     message.push_str(FRAGMENTS_DIR);
     message.push_str(
         "/, or, if this change is to a feature that is not released yet, edit the fragment that \
-         feature has (see the `freminal-changelog` skill). If users cannot notice this change, \
+         feature has (see the `freminal-changelog` skill). If users of the last release cannot notice this change, \
          apply the `no-changelog` label to the pull request and re-run this job.",
     );
     message
@@ -246,8 +249,13 @@ pub fn require_fragment(root: &Path, base: &str) -> Result<()> {
             println!("changelog: no product path changed relative to {base}; no fragment needed");
             Ok(())
         }
-        Requirement::Satisfied { fragment } => {
-            println!("changelog: product paths changed and {fragment} was added or edited");
+        Requirement::Satisfied { fragment, status } => {
+            let how = match status {
+                ChangeStatus::Added => "added",
+                ChangeStatus::Modified => "edited",
+                ChangeStatus::Deleted => "deleted",
+            };
+            println!("changelog: product paths changed and {fragment} was {how}");
             Ok(())
         }
         Requirement::Missing { product_paths } => bail!("{}", missing_message(&product_paths)),
@@ -274,7 +282,8 @@ mod tests {
         assert_eq!(
             fragment_requirement(&changes),
             Requirement::Satisfied {
-                fragment: FRAGMENT.to_owned()
+                fragment: FRAGMENT.to_owned(),
+                status: Added,
             }
         );
     }
@@ -327,7 +336,8 @@ mod tests {
         assert_eq!(
             fragment_requirement(&changes),
             Requirement::Satisfied {
-                fragment: FRAGMENT.to_owned()
+                fragment: FRAGMENT.to_owned(),
+                status: Modified,
             }
         );
     }
@@ -360,7 +370,8 @@ mod tests {
         assert_eq!(
             fragment_requirement(&changes),
             Requirement::Satisfied {
-                fragment: "changelog.d/new-name.toml".to_owned()
+                fragment: "changelog.d/new-name.toml".to_owned(),
+                status: Added,
             }
         );
     }
@@ -689,9 +700,10 @@ mod tests {
         let deleted =
             repository_changing_its_fragment(|fragment| std::fs::remove_file(fragment).unwrap());
         let left_alone = repository_changing_its_fragment(|_| ());
-        for dir in [deleted, left_alone] {
-            let error = require_fragment(dir.path(), "base").unwrap_err();
-            assert!(error.to_string().contains(PRODUCT), "{error}");
+        for (fragment, dir) in [("deleted", deleted), ("left alone", left_alone)] {
+            let refused = require_fragment(dir.path(), "base")
+                .is_err_and(|error| error.to_string().contains(PRODUCT));
+            assert!(refused, "a fragment that is {fragment}");
         }
     }
 

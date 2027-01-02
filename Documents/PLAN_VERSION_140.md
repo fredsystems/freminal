@@ -12299,7 +12299,10 @@ The band of the wrong colour the maintainer saw afterwards is a separate defect,
     "records nothing about this change", and `a_modified_fragment_does_not_satisfy` held it. That test is now
     `product_change_with_an_edited_fragment_is_satisfied`.
   - **What the check can no longer see:** a branch that edits some unrelated fragment passes. It cannot tell what an edit is
-    about, as it never could for an added one. That is for the review.
+    about, as it never could for an added one. That is for the review, and the check prints whether the fragment it found
+    was added or edited.
+  - **Reviewed:** nothing blocking, one should-fix and four nits, all fixed. The should-fix: `agents.md` still said that a
+    change must add a fragment.
 
 **Tests changed on purpose.** These held the old landing row, and `R298.1` replaces it:
 

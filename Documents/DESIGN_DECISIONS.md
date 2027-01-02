@@ -5197,9 +5197,9 @@ named is still on GitHub.
 ### Gates
 
 - `cargo xtask precommit` runs `changelog check`, so the hooks and CI enforce it.
-- A PR that touches a product path adds or edits a fragment, or carries the `no-changelog` label. The product
-  paths are named constants, and the decision is a pure function over the `(status, path)` list from
-  `git diff -z`, so quoted or tabbed paths cannot slip past.
+- A PR that touches a product path adds or edits a fragment, or carries the `no-changelog` label.
+  The product paths are named constants, and the decision is a pure function over the
+  `(status, path)` list from `git diff -z`, so quoted or tabbed paths cannot slip past.
 - The `changelog` CI job is inside the required check (success or skipped; merge-group runs skip
   it). It reads labels when it runs, so after adding the label the failed job is re-run; a failing
   label lookup fails the step rather than skipping the check.
