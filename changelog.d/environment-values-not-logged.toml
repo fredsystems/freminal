@@ -3,8 +3,8 @@ area = "terminal"
 platforms = ["windows"]
 summary = "The log no longer holds the values of the environment variables set in Windows, which can be passwords or tokens."
 details = """
-It happened only with logging at the `trace` level, which is not the default. The names of the
-variables are still logged.
+It happened only with logging at the `trace` level, which is not the default. At that level the
+names of the variables are still logged.
 
 If you have shared a `trace` level log taken on Windows, check it and replace any secret it holds.
 """

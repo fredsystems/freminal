@@ -1106,22 +1106,30 @@ mod tests {
         );
     }
 
-    // Reads the real registry without writing to it. Every Windows machine has
-    // a system `ComSpec` setting whose value ends in `cmd.exe`.
+    // Reads the real registry without writing to it. Every message must be
+    // exactly a scope and the name of a variable, so nothing else can be in it.
+    // Compared in lower case: a user setting replaces a system one whose name
+    // may be cased differently. The failure texts print no message, since a
+    // message that fails here may hold a secret.
     #[cfg(windows)]
     #[test]
     fn reading_the_registry_environment_logs_names_and_not_values() {
-        let messages = capture(|| {
-            get_base_env();
-        });
-        let messages: Vec<String> = messages.iter().map(|m| m.to_lowercase()).collect();
+        let mut env = BTreeMap::new();
+        let messages = capture(|| env = get_base_env());
+        let allowed: std::collections::HashSet<String> = env
+            .values()
+            .flat_map(|entry| {
+                let name = entry.preferred_key.to_string_lossy();
+                [RegistryScope::System, RegistryScope::User]
+                    .map(|scope| format!("TRACE adding {scope:?} env: {name:?}").to_lowercase())
+            })
+            .collect();
+        assert!(!messages.is_empty(), "no registry variable was logged");
         assert!(
-            messages.iter().any(|message| message.contains("comspec")),
-            "{messages:?}"
-        );
-        assert!(
-            messages.iter().all(|message| !message.contains("cmd.exe")),
-            "a registry value reached the log"
+            messages
+                .iter()
+                .all(|message| allowed.contains(&message.to_lowercase())),
+            "a message holds more than a scope and a variable name"
         );
     }
 
