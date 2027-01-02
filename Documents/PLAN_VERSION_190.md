@@ -1,85 +1,57 @@
-# PLAN_VERSION_190.md — v0.19.0 "AI Assist — Generative"
+# PLAN_VERSION_190.md — v0.19.0 "Remote"
 
-> **STATUS: ENRICHED STUB.** Durable design decisions are captured below;
-> per-subtask decomposition happens at activation in a dedicated session,
-> against the code as it then exists (see the `freminal-version-activation`
-> skill). Do not invent subtasks early.
+> **STATUS: ENRICHED STUB.** What is decided is below. The subtasks are written when the version is
+> activated, in a session of their own, against the code as it then is (see the
+> `freminal-version-activation` skill). Do not invent them early.
 
 ## Goal
 
-The second, generative half of AI assist: opt-in features that produce **a command or
-script that lands somewhere editable**, which the user reviews and triggers. Builds on the
-shared AI foundation (endpoint client, consent, key storage) established in v0.18.0
-(Task 87a).
+Connect to another machine from freminal, with its terminfo entry in place, and take a saved layout along. **Carrying the layout
+is what sets this apart** from WezTerm's remote support: "take my saved workspace with me".
 
-Depends on Task 87a (v0.18.0 Advisory — the endpoint/consent/key foundation must be solid
-first). **Does NOT depend on the event hook API** (Task 84).
+Task 86 was Very Large with an undecided protocol, so it is split over two versions. What survives a lost connection is v0.20.0.
 
 ---
 
 ## Task Summary
 
-| #   | Feature                         | Scope  | Status | Depends On |
-| --- | ------------------------------- | ------ | ------ | ---------- |
-| 87b | AI Assist — Generative (opt-in) | Medium | Stub   | Task 87a   |
+| #   | Feature                  | Scope  | Status | Depends On |
+| --- | ------------------------ | ------ | ------ | ---------- |
+| 86a | SSH Launch and Terminfo  | Medium | Stub   | Task 151   |
+| 86b | Layouts on a Remote Host | Medium | Stub   | Task 86a   |
 
 ---
 
-## Task 87b — AI Assist — Generative
+## Task 86a — SSH Launch and Terminfo
 
-Generation features, all producing runnable text into a reviewable surface:
+A direct SSH connection from the terminal (a connection dialog, key management), and the copying of the terminfo entry.
 
-- **Command generation (NL→command)** — the highest daily-driver value ("generate a
-  command to push this repo to GitHub"). Output lands at the prompt for review; the user
-  presses enter. The "I forget the git/rsync syntax" case.
-- **Script generation** — "parse this dir and sort by X"; output lands in a scratch buffer
-  / `$EDITOR`, never executed.
-- **Regex / jq / awk / sed builder** — "jq to extract `.name` from this array", with the
-  actual JSON from scrollback as context. This is where terminal-context AI beats a
-  generic chatbot: it sees the real data.
-- **Commit message generation** from the staged diff — narrow, beloved, low-risk.
-- **Pipeline explanation (reverse)** — explain a gnarly pasted one-liner before running it
-  (sits between advisory and generative; include here or in v0.18.0 at activation).
+**Terminfo propagation lands here** (absorbed from the dropped Task 92). Since Task 151 freminal
+gives children `TERM=xterm-freminal` by default (see `DESIGN_DECISIONS.md`, "TERM Strategy
+(Task 151)"), so copying that entry to remote hosts that lack it belongs to SSH integration —
+mirroring kitty's `kitten ssh` — not a standalone `+install-terminfo` subcommand. Local
+terminfo distribution remains an OS-packaging concern.
 
-### Open questions (decide at activation)
-
-- Which generation features ship first (command-gen is the anchor).
-- Where generated commands land: prompt line vs a reviewable inline widget. Whichever, it
-  is **populate-then-user-triggers**, never auto-run (invariant 1).
-- Whether streaming responses (typewriter effect) are added here vs kept blocking. (Lean:
-  consider streaming now that the foundation is proven; weigh SSE-parsing + cancel-mid-
-  stream complexity.)
-- Whether `keychain` key storage (if deferred from v0.18.0) is completed here.
-- Prompt templates / customization surface (without inventing the event hook API).
+A config section for connections is likely to be the first that holds a secret. `FUTURE_PLANS.md` B.104 (refuse a value that is
+not a table) waits for exactly that, so take it up with this task.
 
 ---
 
-## AI Invariants
+## Task 86b — Layouts on a Remote Host
 
-**All invariants from `PLAN_VERSION_180.md` apply unchanged.** The ones that bite hardest
-for the generative half:
+Carry a saved layout to the remote host and open it there.
 
-- **Never auto-execute** (invariant 1). Generated commands/scripts populate the prompt or
-  a buffer; the human presses the key. This single rule is the entire trust model for
-  generation.
-- **No agentic interaction** (invariant 2). No loop of generate→run→observe→generate.
-- **Local detection, gestured send** (invariant 5); **first-per-endpoint three-button
-  consent** with payload preview (invariant 6); **adults decide** the endpoint
-  (invariant 7).
+---
 
-See `PLAN_VERSION_180.md` for the full, authoritative invariant list and the shared
-foundation (one OpenAI-compatible client, default-off/default-local, `keyring` 4.x layered
-key storage with the persistence-first Linux ladder, no redaction).
+## Design Decisions (provisional)
 
-## Design Decisions (provisional, invariants firm)
+- **No scripting here.** Hooks are Task 84. Hooks for remote connections are added when those tasks land.
+- **Carrying the layout is in scope from the first ship,** not deferred.
+- **Copying the terminfo entry belongs here, not in a self-install subcommand** (Task 92, dropped).
+- Any connection or key-management dialog is a focusable overlay and MUST follow `freminal-modal-input-suppression`.
 
-- **Generation rides on the proven Advisory foundation.** The endpoint client, consent
-  flow, and key storage are not re-litigated here — they were built and hardened in
-  v0.18.0. This version adds the generation features and (optionally) streaming.
-- **The reviewable-surface rule is the safety model.** Everything generative produces
-  output into a place the user edits and then triggers. Anything that would auto-run is out
-  of scope.
-- **Out of scope (carried from v0.18.0):** ghost-text autocomplete, suggest-next-command,
-  agentic execution.
-- Any generation-review / consent overlay is focusable and MUST follow
-  `freminal-modal-input-suppression`.
+## Open questions (decide at activation)
+
+- Authentication: key delegation, agent forwarding, the OS keychain. The `keyring` 4.x decisions kept with Tasks 87a and 87b
+  (`FUTURE_PLANS.md` C.9) may apply here too.
+- What the smallest useful first ship is.

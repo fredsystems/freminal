@@ -1,120 +1,72 @@
-# PLAN_VERSION_180.md — v0.18.0 "AI Assist — Advisory"
+# PLAN_VERSION_180.md — v0.18.0 "Command Blocks"
 
-> **STATUS: ENRICHED STUB.** Durable design decisions are captured below;
-> per-subtask decomposition happens at activation in a dedicated session,
-> against the code as it then exists (see the `freminal-version-activation`
-> skill). Do not invent subtasks early.
+> **STATUS: ENRICHED STUB.** What is decided is below. The subtasks are written when the version is
+> activated, in a session of their own, against the code as it then is (see the
+> `freminal-version-activation` skill). Do not invent them early.
 
 ## Goal
 
-The first, read-only half of AI assist: opt-in features that produce **text the user
-reads** — output analysis & remediation, error explanation, and summarization — riding on
-the OSC 133 command blocks already shipped (Task 72). This version also builds the shared
-AI foundation (endpoint client, consent, key storage) that the generative half
-(v0.19.0, Task 87b) reuses.
-
-Depends on Task 72 (OSC 133 command blocks, complete). **Does NOT depend on the event hook
-API** (Task 84) — the earlier scripting dependency was aspirational and is dropped. AI
-needs only command-block context and a configured endpoint.
+Do more with the commands a shell marks: find one again, read it in a pager, run it again, export it, and see which command is
+running or being read.
 
 ---
 
 ## Task Summary
 
-| #   | Feature                       | Scope  | Status | Depends On |
-| --- | ----------------------------- | ------ | ------ | ---------- |
-| 87a | AI Assist — Advisory (opt-in) | Medium | Stub   | Task 72    |
+| #   | Feature                    | Scope  | Status | Depends On |
+| --- | -------------------------- | ------ | ------ | ---------- |
+| 311 | Session Outline and Pager  | Medium | Stub   | None       |
+| 312 | Export a Block             | Medium | Stub   | None       |
+| 313 | The Running Command's Text | Medium | Stub   | None       |
+| 314 | Sticky Command Header      | Small  | Stub   | Task 313   |
 
 ---
 
-## Task 87a — AI Assist — Advisory
+## Task 311 — Session Outline and Pager
 
-Read-only AI features, all triggered by an explicit user gesture, all producing reviewable
-text:
-
-- **Output analysis & remediation** — a command exited (OSC 133 gives exact block
-  boundaries and exit code); feed the block's output to the endpoint for analysis.
-- **Explain-this-error** — on a non-zero exit, a quiet, **local** gutter affordance offers
-  "Ask AI about this?"; clicking it (a user gesture) sends the block.
-- **Summarization** — summarize a long output block, a `git diff`/`git log`, or the last N
-  commands.
-
-### Shared AI foundation (built here, reused by v0.19.0)
-
-This is subtask 1 of the version: every later AI feature sits on it.
-
-- **One OpenAI-compatible chat client.** Config: `base_url`, `model`, `api_key`. Ollama,
-  llama.cpp, LM Studio, OpenAI, OpenRouter, etc. all speak this dialect, so there is **one
-  client, not a provider matrix**. (Ollama exposes `/v1/chat/completions`.)
-- **Default-off, default-local.** Ships pointing at nothing (or example Ollama localhost);
-  the user must deliberately configure a remote endpoint + key. No preconfigured cloud.
-- **Blocking request + spinner + cancel** in this version (streaming is a v0.19.0
-  consideration if it earns its keep).
-- **Key storage — layered tagged reference** in `config.toml`:
-  - `api_key = { keychain = "..." }` — OS keychain via the `keyring` 4.x crate.
-  - `api_key = { env = "..." }` — env-var reference (universal; the GUI round-trips the
-    reference, never the secret).
-  - `api_key = { literal = "..." }` — discouraged; **the settings GUI never writes this**.
-  - **macOS** `use_apple_keychain_store`; **Windows** `use_windows_native_store`.
-  - **Linux ladder, persistence-first, never the auto-picker:** Secret Service (zbus) →
-    kernel keyutils (with a visible "won't survive reboot" warning) → env-ref/literal.
-    Rationale: Secret Service is persistent; keyutils is session-scoped (silent key loss
-    on reboot), so it is a warned fallback, not a default.
-  - **No SQLite store** (`use_sqlite_store`) — encrypted-with-what-key theater; rejected.
-  - Pull only the needed store crates, target-gated, full-semver pinned (`keyring` 4.x +
-    per-platform store crates).
-- **Privacy = legibility, not redaction.** See invariants below.
-
-### Open questions (decide at activation)
-
-- Which Advisory features ship in this first cut vs slip (error-explain is the anchor;
-  summarization is cheap; full output-analysis prompt design needs care).
-- Payload-preview UX: the three-button consent (below) is decided; the exact rendering of
-  the preview is not.
-- Key storage: ship the full tagged-reference (`keychain`/`env`/`literal`) now, or start
-  `env`+`literal` (local Ollama needs no key) and add `keychain` in v0.19.0? (Advisory
-  against localhost needs no auth, so the key UI can lag by one version if desired.)
-- The proactive gutter affordance's exact placement (ties into Task 73 command gutters).
+An outline of a pane's commands, with jump, run again, and edit then run. Also: open one block, or the whole scrollback, in a
+pager.
 
 ---
 
-## AI Invariants (NON-NEGOTIABLE — apply to v0.18.0 and v0.19.0)
+## Task 312 — Export a Block
 
-These are durable design decisions, not open questions. They are stated here once and
-referenced by `PLAN_VERSION_190.md`.
+Write a block as text, HTML or SVG. There is no HTML or SVG export today. The HTML half is also what
+`FUTURE_PLANS.md` B.22 waits for.
 
-1. **Never auto-execute.** AI output never runs on its own. It populates the prompt line
-   or a scratch buffer; the human presses the key. (Relevant mostly to v0.19.0 generation,
-   but stated globally.)
-2. **No agentic interaction.** freminal will never run LLM-decided commands in a loop. An
-   agent that auto-runs commands is a different product and is explicitly out of scope.
-3. **No redaction — byte-for-byte send.** freminal sends exactly what the user asked for,
-   unmodified. A scrubber is rejected: it cannot reliably catch secrets and it manufactures
-   false trust that makes the user less careful. The honest contract keeps the user's own
-   vigilance engaged.
-4. **Explicit privacy warnings** on both the AI config page (persistent) and the confirm
-   dialog: AI sends terminal output to the configured endpoint, exactly as shown, with no
-   filtering; if pointed at a remote service, that service receives whatever is on screen,
-   including any visible secrets; freminal does not and cannot scrub this.
-5. **Local detection, gestured send.** Proactive _offers_ (e.g. an "Ask AI?" gutter
-   affordance on a non-zero exit) are 100% local — detecting the failure and showing the
-   affordance sends zero bytes. The network call happens only on a user gesture (a
-   keybinding or clicking the affordance). No bytes leave the machine without a gesture in
-   _this_ interaction. No background traffic, no model pre-warming, no telemetry.
-6. **First-time-per-endpoint consent**, three-button: `[Send & don't ask again for this
-endpoint] [Send once] [Cancel]`. Adding a new remote endpoint re-triggers the prompt.
-   The payload preview shows the exact bytes to be sent. (Lean: preview always for remote
-   endpoints; localhost may skip — decide at activation.)
-7. **Adults make the decision.** freminal does not police endpoint choice. Its job is to
-   make the data flow legible (visible preview, no surprise traffic), not to restrict it.
+---
 
-## Design Decisions (provisional, but the invariants above are firm)
+## Task 313 — The Running Command's Text
 
-- **The Advisory/Generative split mirrors the kitty low-risk-first sequencing.** Read-only
-  advisory (zero execution risk) ships first and builds the shared endpoint/consent/key
-  foundation; generation rides on it in v0.19.0.
-- **Out of scope (both AI versions):** ghost-text inline autocomplete (fights the
-  architecture, most me-too), suggest-next-command (wants to call ahead of a gesture —
-  violates invariant 5), agentic execution (violates invariants 1–2).
-- Any consent/preview dialog is a focusable overlay and MUST follow
-  `freminal-modal-input-suppression`.
+The text of a finished command is already captured. This is the text of one that is still running.
+
+Was B.131. **Severity: Medium** | **Reference: Task 96, `R96.6`. From reading the code, not run**
+
+The pane title bar shows a pane's title or its folder. A pane running `htop` or `cargo watch` shows neither
+name unless something set a title for it, although telling such panes apart was the reason the bar was
+first proposed. freminal does not know the text of a running command:
+
+- `extract_command_text` (`freminal/src/gui/command_history.rs`) reads it from the visible rows, and is
+  called only when a command finishes. A program on the alternate screen has replaced those rows, and fast
+  output scrolls them away.
+- kitty's `cmdline_url` on the OSC 133 `C` marker carries the text. The parser accepts it and drops it
+  (`freminal-common/src/buffer_states/ftcs.rs`), and freminal's bash, zsh and fish scripts do not send it.
+
+**Do not test `end_row: None` to find a running command.** An idle prompt has an open block with no end row
+too. The test is `CommandBlock::is_open()` and `CommandBlock::executed()`.
+
+**Approach:** send `cmdline_url` from all three scripts, with a new version marker; parse it under a named
+length cap, drop control characters, and never log it; keep it on the command block, which the snapshot
+already shares; and show it in the bar while the command runs. Read kitty's shell-integration page first
+for the encoding and for `cmdline`. **Decide:** whether it goes before or after a title a program set, and
+whether it needs an option, as a command line can hold a secret that the bar would keep on screen after it
+has scrolled away.
+**Scope:** Medium (parser,
+snapshot benchmark, three shell scripts, bar, docs, changelog, fuzz seeds).
+
+---
+
+## Task 314 — Sticky Command Header
+
+While a long block is being read, a header names the command it belongs to. For a command that is still running, it needs the text
+that Task 313 supplies.

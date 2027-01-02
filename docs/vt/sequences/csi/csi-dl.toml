@@ -51,8 +51,7 @@ xterm `DeleteLine` (`util.c`) calls `ResetWrap` and moves the cursor to the left
 Scrollback: freminal never saves lines deleted by DL, which is what kitty does. xterm's
 `DeleteLine` has a `canSave` path that saves the deleted lines to the scrollback when the cursor
 is on the top row of a full-width, top-anchored region on the main screen; whether `CSI M`
-itself sets `canSave` has not been confirmed. Whether freminal should follow xterm here is an
-open decision tracked in FUTURE_PLANS B.44.
+itself sets `canSave` has not been confirmed. freminal follows kitty here on purpose.
 '''
 
 [[reference]]

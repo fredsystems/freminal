@@ -1,0 +1,39 @@
+# PLAN_VERSION_260.md — v0.26.0 "Hook Integrations"
+
+> **STATUS: ENRICHED STUB.** What is decided is below. The subtasks are written when the version is
+> activated, in a session of their own, against the code as it then is (see the
+> `freminal-version-activation` skill). Do not invent them early.
+
+## Goal
+
+What a hook may do back to the terminal, and the first features that use hooks.
+
+---
+
+## Task Summary
+
+| #   | Feature                           | Scope  | Status | Depends On     |
+| --- | --------------------------------- | ------ | ------ | -------------- |
+| 84c | What a Hook May Do                | Medium | Stub   | Tasks 84b, 302 |
+| 84d | Status-Bar and Notification Hooks | Medium | Stub   | Tasks 84c, 85  |
+
+---
+
+## Task 84c — What a Hook May Do
+
+Write to a pane, set a title, open a pane, show a notification and the like. **It reuses the commands of Task 302,** so that a hook
+and a command line do the same thing by the same route. What a hook may do is part of what users will depend on, as the events
+are.
+
+---
+
+## Task 84d — Status-Bar and Notification Hooks
+
+Segments of the status bar driven by a hook (Task 85), and a hook that can filter notifications (Task 76).
+
+---
+
+## Open questions (decide at activation)
+
+- Which actions a hook may take without asking, and the security model for the rest.
+- Which other features get hooks first.

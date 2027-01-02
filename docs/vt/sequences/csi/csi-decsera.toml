@@ -8,11 +8,11 @@ internal_notes = """
 `dollar()` in `csi_dispatch.rs` routes only `p` (DECRQM) and `r` (DECCARA); final byte `{` returns
 `None` and `dispatch_csi` calls `warn_unhandled`, which logs and drops it. No arm is specific to
 this sequence, so `stub` does not apply. It belongs to the VT420 rectangle set, which
-`Documents/FUTURE_PLANS.md` B.54 holds for a maintainer decision (reuse DECCARA's rectangle
+Task 330 (`Documents/PLAN_VERSION_310.md`) plans (reuse DECCARA's rectangle
 resolution and extent walker, then advertise DA1 feature 28); freminal implements only DECCARA and
 DECSACE of that set.
-B.54 says DECSERA honours DECSCA, which conflicts with DECSCA (`csi-decsca`) being not planned;
-one of the two changes if B.54 is activated.
+Task 330 says DECSERA honours DECSCA, which conflicts with DECSCA (`csi-decsca`) being not planned;
+one of the two changes when it is activated.
 """
 
 [[reference]]

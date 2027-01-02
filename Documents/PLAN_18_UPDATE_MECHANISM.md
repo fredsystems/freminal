@@ -1,6 +1,6 @@
 # PLAN 18 — Client-Side Update Mechanism
 
-**Status:** Stub, v0.16.0 (`PLAN_VERSION_160.md`, Task 18). This document is the task's detail
+**Status:** Stub, v0.29.0 (`PLAN_VERSION_290.md`, Task 18). This document is the task's detail
 document. Its design predates the stub; the subtask list below is historical and is
 re-decomposed at activation against the code as it then exists. Refreshed 2026-12-21 against
 `main`.

@@ -10,7 +10,7 @@ internal_notes = """
 sequence, so `stub` does not apply. Plain `CSI Ps K` (EL) is unaffected. Selective erase spares
 cells marked protected by DECSCA (`csi-decsca`, not planned: the cell model has no
 protected-character bit), so implementing it is tied to that decision; see also
-`Documents/FUTURE_PLANS.md` B.54, whose DECSERA approach assumes protection exists.
+Task 330 (`Documents/PLAN_VERSION_310.md`), whose DECSERA approach assumes protection exists.
 """
 
 [[reference]]
