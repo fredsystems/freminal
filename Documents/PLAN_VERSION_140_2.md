@@ -17,7 +17,7 @@ version is activated.
 holds. None of them loses work or misdirects input, and most are in the Settings window and its colours, so they can be worked on
 together.
 
-**The version is over the usual size by count:** eleven items, where the budget is about three planned tasks. A patch collects
+**The version is over the usual size by count:** twelve items, where the budget is about three planned tasks. A patch collects
 small defects, so it holds more items than a minor holds features. That does not give it more days: the limit is the same 2–3. Six
 of them are not sized, so the count cannot say whether they fit; activation sizes them first. **If they do not fit, B.162 and
 B.165 go to the next patch first:** both are old and cosmetic.
@@ -25,7 +25,8 @@ B.165 go to the next patch first:** both are old and cosmetic.
 **B.167 and B.169 did not come here.** v0.14.1 was activated on 2027-01-02 keeping all ten of its items, and they became Tasks 341
 and 342 there. They remain that version's named relief if it runs long, so this version may still gain them.
 
-**It gained two on 2027-01-02:** B.190 and B.191, two missing bounds found by the restructuring audits. They were created here and
+**It gained three on 2027-01-02:** B.190 and B.191, two missing bounds found by the restructuring audits, and B.192, a wrong
+documented default found in Task 335's sweep. They were created here and
 were never backlog entries. The maintainer placed them in a patch rather than in the restructuring: a missing bound is a fix with no
 new user-facing surface and no unsettled design, which is what a patch takes (`freminal-version-cadence`). **The value of each bound
 may still need a ruling, and for B.191 so does one question of kind** — see its entry.
@@ -47,6 +48,7 @@ may still need a ruling, and for B.191 so does one question of kind** — see it
 | B.171 | The nightly fuzz job's build time                 | Small     | Stub   | None       |
 | B.190 | The queue of withheld raw keys has no bound       | Small     | Stub   | None       |
 | B.191 | A reply queue bounds how many, not how large      | Small     | Stub   | None       |
+| B.192 | The documented default log level is the wrong one | Small     | Stub   | None       |
 
 ---
 
@@ -248,3 +250,22 @@ therefore whether it ships with an advisory.
 `1024` constants here beyond giving them distinguishable names; the shared policy is the restructuring's work.
 **Verification:** a test that a queue of few but large replies is refused at the byte bound, and one that the count bound still
 holds for many small ones. **Scope:** Small.
+
+---
+
+## B.192 — The Documented Default Log Level Is the Wrong One
+
+**Severity: Low** | **Reference: found in Task 335's sweep, 2027-01-02**
+
+Three places say freminal logs at `debug` by default. **The code uses `info`.** `config_example.toml:171` and `:179` say so in
+the documentation a user reads to set the level, and a comment at `freminal/src/main.rs:197` says it to the next reader of the
+code.
+
+It is only wrong documentation, which is why it is Low. It is worth fixing rather than leaving because of *what it documents*:
+a user following `config_example.toml` to turn logging down would believe they had, and the level a user chooses is what decides
+whether the things Task 335 fixed are written at all.
+
+**Approach:** correct all three to `info`, from the code rather than from each other. Check whether anything else states a default
+level — the user documentation under `docs/` and the generated configuration reference both describe configuration, and a figure
+stated in two places has usually been stated in three. **Verification:** the stated default and `main.rs`'s actual default are
+read from the same place, or a test holds them together. **Scope:** Small.
