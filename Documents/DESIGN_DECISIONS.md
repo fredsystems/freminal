@@ -9205,6 +9205,13 @@ freminal does not use; what binds freminal is that `egui_glow` takes the `glow` 
 
 ### `lz4_flex` 1.0 declined (#815)
 
+**The timing this rests on was taken in the wrong size regime, and is being re-measured.** Every corpus in
+`bench_compressed_block_round_trip` serialises to 72 KB or more, which is at or above the 65,535-byte boundary where
+both versions emit identical bytes; real blocks of the same 256 rows are frequently below it. The corpora are
+uniformly dense — every row filled to the full width, no blank cells and no blank lines — which is what puts them
+there. Until that is fixed the time and size figures below describe blocks freminal rarely compresses, and the 24%
+is from one unverified run.
+
 - **Time.** Decompression is the interactive path: a scrolled-back view, a copy and a search all wait for it, and it
   measured slower with 1.0.1. Compression runs on the idle tick, where being faster is worth little. Instruction
   counts had pointed the other way (1.5% to 9% fewer to decompress), so a count does not replace a timing here.
