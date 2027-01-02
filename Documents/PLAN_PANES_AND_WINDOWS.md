@@ -1,4 +1,4 @@
-# PLAN_VERSION_280.md — v0.28.0 "Panes and Windows"
+# PLAN_PANES_AND_WINDOWS.md — v0.30.0 "Panes and Windows"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is

@@ -9,7 +9,7 @@
 The rest of what v0.14.0 left: text that cannot be read, smaller faults of the Settings window and of pane drawing, and one
 measurement.
 
-Patch versions repeat until the defects waiting from v0.14.0 are gone, and only then does v0.15.0 start
+Patch versions repeat until the defects waiting from v0.14.0 are gone, and only then does v0.17.0 start
 (`freminal-version-cadence`). The items keep their `FUTURE_PLANS.md` entry numbers here. An item gets a task number when the
 version is activated.
 
@@ -17,28 +17,119 @@ version is activated.
 holds. None of them loses work or misdirects input, and most are in the Settings window and its colours, so they can be worked on
 together.
 
-**The version is over the usual size by count:** nine items, where the budget is about three planned tasks. A patch collects
+**The version is over the usual size by count:** sixteen items, where the budget is about three planned tasks. A patch collects
 small defects, so it holds more items than a minor holds features. That does not give it more days: the limit is the same 2–3. Six
-of the nine are not sized, so the count cannot say whether they fit; activation sizes them first. **If they do not fit, B.162 and
+of them are not sized, so the count cannot say whether they fit; activation sizes them first. **If they do not fit, B.162 and
 B.165 go to the next patch first:** both are old and cosmetic.
 
-**It may gain two more:** B.167 and B.169 come here if v0.14.1 overflows.
+**B.167 and B.169 did not come here.** v0.14.1 was activated on 2027-01-02 keeping all ten of its items, and they became Tasks 341
+and 342 there. They remain that version's named relief if it runs long, so this version may still gain them.
+
+**It gained three on 2027-01-02:** B.190 and B.191, two missing bounds found by the restructuring audits, and B.192, a wrong
+documented default found in Task 335's sweep. They were created here and
+were never backlog entries. The maintainer placed them in a patch rather than in the restructuring: a missing bound is a fix with no
+new user-facing surface and no unsettled design, which is what a patch takes (`freminal-version-cadence`). **The value of each bound
+may still need a ruling, and for B.191 so does one question of kind** — see its entry.
 
 ---
 
 ## Task Summary
 
-| #     | Item                                              | Scope     | Status | Depends On |
-| ----- | ------------------------------------------------- | --------- | ------ | ---------- |
-| B.161 | Faint and warning text outside the Settings tabs  | Not sized | Stub   | None       |
-| B.166 | Settings text over a see-through background       | Not sized | Stub   | None       |
-| B.164 | The cost of a cut label's tooltip                 | Not sized | Stub   | None       |
-| B.165 | A Retro text field grows when focused             | Not sized | Stub   | None       |
-| B.163 | A long description hides a layout's Delete button | Not sized | Stub   | None       |
-| B.162 | Two footer buttons overlap in a narrow window     | Not sized | Stub   | None       |
-| B.159 | No background image in a pane from a layout       | Small     | Stub   | None       |
-| B.160 | A line of theme colour beside a divider           | Small     | Stub   | None       |
-| B.171 | The nightly fuzz job's build time                 | Small     | Stub   | None       |
+| #      | Item                                               | Scope     | Status  | Depends On |
+| ------ | -------------------------------------------------- | --------- | ------- | ---------- |
+| 351    | A program can keep a consent prompt covered        | Small     | Planned | None       |
+| 352    | A prompt answered before it is visible             | Small     | Planned | None       |
+| 353    | A held key confirms two prompts in a row           | Small     | Planned | Task 352   |
+| B.161  | Faint and warning text outside the Settings tabs   | Not sized | Stub    | None       |
+| B.166  | Settings text over a see-through background        | Not sized | Stub    | None       |
+| B.164  | The cost of a cut label's tooltip                  | Not sized | Stub    | None       |
+| B.163  | A long description hides a layout's Delete button  | Not sized | Stub    | None       |
+| B.159  | No background image in a pane from a layout        | Small     | Stub    | None       |
+| B.160  | A line of theme colour beside a divider            | Small     | Stub    | None       |
+| B.171  | The nightly fuzz job's build time                  | Small     | Stub    | None       |
+| B.190  | The queue of withheld raw keys has no bound        | Small     | Stub    | None       |
+| B.191  | A reply queue bounds how many, not how large       | Small     | Stub    | None       |
+| B.192  | The documented default log level is the wrong one  | Small     | Stub    | None       |
+| B.193  | A failed start may hang the pane on older Windows  | Small     | Stub    | None       |
+| B.194  | An answer can outlive the tabs it was about        | Small     | Stub    | None       |
+| 295.C1 | The per-control checks the cover made redundant    | Small     | Stub    | None       |
+| 295.C2 | Cancel leaves nothing focused after a Presets list | Small     | Stub    | None       |
+
+---
+
+## Task 351 (B.115) — A Program Can Keep a Consent Prompt Covered
+
+**Severity: Medium** | **Reference: `78.C22`, `R78.39`; older than Task 78, found by reading, not tried**
+
+**A program in the terminal can hide the text and the buttons of a consent prompt for as long as it likes, in a window of any
+size and with the default settings.** Every OSC 52 clipboard write from the active pane — allowed by default — raises a toast
+in the middle of the window (`route_osc52_toasts`, `WINDOW_CENTERED`), which is where the prompts are. No limit on how often
+was found, and `notifications.enabled` does not govern it. Up to five toasts stack; a click closes one while the next arrives.
+
+**What is lost is the user's ability to read what they are allowing.** What limits the harm: the keyboard goes on working,
+Escape always declines, and a prompt guarding something a program asked for is confirmed by Ctrl+Enter. **One case is not ruled
+out:** a toast that disappears just before the click leaves the prompt's button under the pointer, and a program can both
+evict a toast with a newer one and withdraw its own notification.
+
+**Why it is a task and not a backlog entry** (maintainer, 2027-01-02): untrusted terminal output defeating a consent gate is a
+trust-boundary matter, which `freminal-trust-boundary` treats as one, and it is reachable with default settings. It is placed
+at the front of this version, ahead of the cosmetic work.
+
+**Approach:** a toast raised by terminal output must not be allowed to cover a prompt. Decide between keeping prompts above
+toasts in the draw order and refusing the centred placement while a prompt is open; prefer whichever also closes the
+pointer case, since a prompt the user can read but mis-clicks is not fixed. The two-tier routing in `freminal-toast-options` is
+the model: an OSC-sourced notification is not a freminal toast and need not share its placement.
+
+**Verification:** a headless test that raises OSC 52 toasts at the highest rate the code permits while a consent prompt is
+open, and asserts the prompt's text and both buttons are readable and hittable throughout. **Reproduce it first** — the entry
+was written from reading, and says so. **Whether this carries an advisory is the maintainer's** (its text is already public in
+`main`'s history, so withholding it conceals nothing; cf. the 2026-10-18 disclosure decision). **Scope:** Small to Medium.
+
+---
+
+## Task 352 (B.109) — A Prompt Answered Before It Is Visible
+
+**Severity: Low to Medium** | **Reference: `78.C16`, `R78.27`, `R78.28`, `R78.40`; found by reading**
+
+**A key already on its way can answer a prompt before it has ever been drawn**, once for each kind of prompt in a session.
+Which key matters: plain Enter confirms the broadcast prompt, and what is typed next then goes to every pane of the tab; a
+close prompt is confirmed by Ctrl+Enter or the force-close key. The user answers a question they have not seen.
+
+**And an old fault a louder one used to hide.** The prompt asking before a tab or pane with a running command is closed has
+always stayed open when that tab or pane closed by itself. Confirming used to close a *different* one; since `R78.27` it does
+nothing, so only the lingering is left — the user is asked about something that no longer exists.
+
+**Two related cases,** both older than Task 78 and both when the target has become the last in the window while the prompt was
+open: confirming a **tab** close does nothing, because `close_tabs_by_id` refuses to close every tab; confirming a **pane**
+close asks a second time, because closing the window goes through its own check. **Treat both as a window close the user has
+confirmed.**
+
+**Approach:** a prompt ignores a key that was already down when it appeared — the same rule Task 267 applied to lists and
+dialogs, and the rule Task 353 needs. Close a prompt whose subject is gone. **Verification:** a test that holds each
+confirming key as each kind of prompt opens and shows it unanswered; and a test that closes the subject under an open prompt.
+**Scope:** Small to Medium.
+
+---
+
+## Task 353 (B.135) — A Held Key Confirms Two Prompts in a Row
+
+**Severity: Medium** | **Reference: Task 267, `267.C3`; reproduced by probe. Already ruled: `R267.2`**
+
+Hold Ctrl+Enter on a close prompt with a paste prompt queued behind it, and the first press confirms the close while a repeat
+a few frames later **confirms the paste, which the user may not have read.** The close and paste prompts count repeats on
+purpose; the permission prompts wait a moment before they can be confirmed.
+
+**`R267.2` (already ruled): every prompt needs a press of its own.** Clearing a queue by holding the key is a convenience;
+confirming a paste the user has not read is the hazard the paste guard exists to prevent.
+
+**Approach:** in `freminal/src/gui/consent/`, count only first presses. This shares its rule with Task 352 — a prompt ignores a
+key that was already down when it appeared — so Task 352 lands first and this builds on it rather than implementing the rule
+twice. **With it, a smaller case of a prompt's key acting twice:** with the Close button of About focused, one Ctrl+Enter
+confirms a close prompt *and* closes About. Reproduced by probe; nothing is lost. Draw About and Welcome disabled under a
+prompt, as Task 267's dialogs are.
+
+**Verification:** a held key confirms the first of two queued prompts and not the second; a new press confirms that one.
+**Scope:** Small.
 
 ---
 
@@ -106,20 +197,6 @@ Found by the review of
 
 ---
 
-## B.165 — In Retro a Text Field Grows by a Point When It Takes the Focus
-
-**Severity: Low** | **Reference: Task 262, `262.C15`, 2027-01-01**
-
-Measured for 262.7: 22.125 points tall
-at rest and 23.125 focused, so what is below it moves. Old.
-
-- **Cause:** egui keeps the border's width as a whole number of points in its padding. Retro's border is 1.5 points and
-  the focused one is 1. Modern's are both 1, and it does not move.
-- **Fix:** give the focused border the profile's width.
-- **Verified by:** a test that a field is as tall focused as at rest, in both profiles.
-
----
-
 ## B.163 — A Saved Layout's Long Description Hides Its Delete Button
 
 **Severity: Low** | **Reference: Task 262, `262.C13`, 2027-01-01**
@@ -131,19 +208,6 @@ tab, in Retro at 600 points, the button is pushed out of sight to the right. Old
 - **Fix:** lay the button out first, from the right, and the name and description in the room it leaves, cut with an
   ellipsis (`show_layout_library_group`). Tried here and it works; taken out again, because this task did not cause it.
 - **Verified by:** a test that name, description and button are all in sight and apart, in both profiles at 600 points.
-
----
-
-## B.162 — Two Footer Buttons of Settings Overlap in a Very Narrow Window
-
-**Severity: Low** | **Reference: Task 262, `262.C12`, 2027-01-01**
-
-Found by 262.6: in Retro at 300 points
-"Reset to Defaults" and "Cancel" are painted over each other. At 400 they are not. Old.
-
-- **Impact:** cosmetic, in a window no one has reason to make. The window has no minimum size.
-- **Fix:** a minimum size, or a footer that wraps.
-- **Verified by:** the overlap test of 262.6 at 300 points.
 
 ---
 
@@ -184,3 +248,144 @@ with the time `consumer_work` spends loading its corpus. A run that starts late 
 
 That same run is the first live check of the step that judges the night's own log (targets never fuzzed, lost coverage),
 which was tested on made-up logs only. **Verification:** the run's log. **Scope:** Small.
+
+---
+
+## B.190 — The Queues of Withheld Raw Keys and of Link Opens Have No Bound
+
+**Severity: Low (not reproduced)** | **Reference: the restructuring audit of cross-layer hand-offs, 2027-01-02**
+
+Freminal bounds its hand-offs between layers in seventeen different ways. **Two of them are not bounded at all:**
+
+- **`pending_raw_keys`**, the queue of keys the windowing layer takes before egui sees them, is a plain `Vec` with an
+  unconditional `push` (`app_impl.rs:2019`, `live_window.rs:637`). It is emptied when a frame is drawn. A window that does not
+  draw — hidden, or with its frames suppressed — therefore has nothing to empty it.
+- **`LinkRoute`** uses a `std::sync::mpsc` channel, which has no capacity.
+
+**Neither has been reproduced**, and that is the honest state of this entry: the reading says a window that never draws
+accumulates keys, and nobody has made it happen. Reproduce each before changing it. If a queue turns out to be drained on a path
+that does not need a frame, say so and close that half rather than adding a bound that cannot be reached.
+
+**A key is small, so this is not a memory fault so much as an unbounded thing that nobody decided the size of.** The severity is
+Low because the filling requires a window that takes keys and never draws, which is not a normal state.
+
+**Approach:** a named bound on each, with a boundary test, and a decision recorded for what happens at the bound — freminal uses
+drop-newest, drop-oldest and replace in different places today, with no shared rule. **The shared rule is not this entry's
+work**; reconciling the seventeen schemes belongs to the restructuring. Here, each queue takes the rule that suits it and says
+why. **The value of each bound may need a ruling.**
+
+**Check Task 337 first at activation.** It is changing how withheld keys are delivered, in v0.14.1, and may have bounded
+`pending_raw_keys` already or moved it. **Verification:** a test that fills each queue past its bound and shows what is
+dropped, and that nothing else changes. **Scope:** Small.
+
+---
+
+## B.191 — A Reply Queue Bounds How Many Replies, Not How Large
+
+**Severity: Low to Medium, depending on one question below** | **Reference: the same audit, 2027-01-02**
+
+`send_gui_reply` admits up to `MAX_QUEUED_GUI_REPLIES` (1024) replies and does not look at their size. A single reply can carry
+about 100 KiB, so roughly 100 MB can stand in that queue before the byte bound of the next stage applies to any of it. The
+channel it uses also carries keystrokes, so a full queue is not only a memory figure.
+
+Two neighbouring facts from the same audit, recorded because they bear on the fix and not because they are faults in
+themselves: the same number `1024` is **two unrelated constants** (`MAX_QUEUED_GUI_REPLIES` here, and `REPLY_QUEUE_CAPACITY` on
+a different, dedicated reply channel), and "an empty queue admits one oversized item" is implemented twice with different
+constants (16 MiB in `pty.rs:1752`, 4 MiB in `pty_writer.rs:41`).
+
+**The question that sets the severity, and that needs the maintainer (not ruled):** a program in the terminal can write the
+clipboard with OSC 52 and then read it back, so the content of a reply is influenced by the program. **Does that make this a
+trust-boundary matter** — an allocation sized by untrusted input, which `freminal-trust-boundary` governs with a named cap,
+boundary tests and possibly an advisory — **or is it merely untidy**, because the path is gated and the total is bounded
+downstream anyway? Answer that before sizing the bound: it decides whether this is a security fix or housekeeping, and
+therefore whether it ships with an advisory.
+
+**Approach:** bound the queue by bytes as well as by count, with both named, and a boundary test for each. Do not unify the two
+`1024` constants here beyond giving them distinguishable names; the shared policy is the restructuring's work.
+**Verification:** a test that a queue of few but large replies is refused at the byte bound, and one that the count bound still
+holds for many small ones. **Scope:** Small.
+
+---
+
+## B.192 — The Documented Default Log Level Is the Wrong One
+
+**Severity: Low** | **Reference: found in Task 335's sweep, 2027-01-02**
+
+Three places say freminal logs at `debug` by default. **The code uses `info`.** `config_example.toml:171` and `:179` say so in
+the documentation a user reads to set the level, and a comment at `freminal/src/main.rs:197` says it to the next reader of the
+code.
+
+It is only wrong documentation, which is why it is Low. It is worth fixing rather than leaving because of *what it documents*:
+a user following `config_example.toml` to turn logging down would believe they had, and the level a user chooses is what decides
+whether the things Task 335 fixed are written at all.
+
+**Approach:** correct all three to `info`, from the code rather than from each other. Check whether anything else states a default
+level — the user documentation under `docs/` and the generated configuration reference both describe configuration, and a figure
+stated in two places has usually been stated in three. **Verification:** the stated default and `main.rs`'s actual default are
+read from the same place, or a test holds them together. **Scope:** Small.
+
+---
+
+## B.193 — A Failed Start May Hang the Pane on Older Windows
+
+**Severity: Low, and unconfirmed** | **Reference: found in Task 335's review, `335.C3`, 2027-01-02**
+
+When a program fails to start, `run_terminal` (`freminal-terminal-emulator/src/io/pty.rs`) drops the Windows pseudoconsole
+without reading its output first. **Microsoft documents that closing a pseudoconsole this way can block before Windows 11
+24H2**, so the pane's start could freeze rather than report the failure.
+
+**Nobody has seen this happen.** It is recorded because Task 335 met the same behaviour in a *test* it had just written, fixed
+it there by answering the console's cursor request and draining its output, and then noticed that the product does the same
+thing. It predates that branch.
+
+**Approach:** read the output until the console closes, as the test now does. **Verification needs a run on an older Windows
+build** — the `windows-latest` job is 11 24H2 or later and would pass either way, which is precisely why reading the code is
+not enough here. If that run cannot be had, say so rather than claiming the fix is verified. **Scope:** Small.
+
+---
+
+## B.194 — An Answer Can Outlive the Tabs It Was About
+
+**Severity: Low** | **Reference: found in Task 336's review, `336.C2`, 2027-01-02**
+
+A broadcast-input question left waiting while a layout loads can come back and apply to **the new layout's first tab**, because
+tab identifiers restart when the tabs are replaced. The user answers a question about one tab and the answer lands on a
+different one.
+
+**It is the same class as the defect Task 336 fixed** — an answer outliving the thing it was about — and it is worth saying so,
+because a reader could reasonably assume Task 336's guard covered it. It does not: the guard stops a *layout load* from ending
+work unasked, and this is a question that was already open when the load happened.
+
+**Approach:** drop a pending question when the tabs it refers to are replaced, rather than trying to re-target it. **Check
+whether any other pending answer is keyed by tab identifier** — if one is, this is a class and not an instance, and the fix
+belongs wherever that keying lives. **Verification:** a test that opens a broadcast question, loads a layout, and shows the
+question gone rather than re-aimed. **Scope:** Small.
+
+---
+
+## `295.C1` — The Per-Control Checks the Cover Made Redundant
+
+**Severity: Low, with no user-visible effect** | **Reference: Task 295, `295.C1`, 2027-01-02**
+
+Task 295 put one cover over the whole Settings window body while the "Unsaved changes" prompt is up. The handful of controls
+that behaved *before* that — the theme lists and editor, the preset editor, and the reset, remove and unbind buttons — each
+check `Listening::Held` themselves. Those checks are now dead weight.
+
+**Why it is worth removing rather than leaving:** a per-control opt-in is the shape that produced the fault in the first
+place. Task 295's audit found **198 of 331 controls acting behind the prompt**, and the reason was that nobody had carried
+the per-control check to the other tabs. Leaving the old checks in place leaves the pattern in place to be copied.
+
+**Approach:** remove them and rely on the cover. **Verification:** Task 295's every-tab tests already assert that nothing acts
+and that Save writes the untouched file, so they verify the removal directly. **Scope:** Small.
+
+---
+
+## `295.C2` — Cancel Leaves Nothing Focused After a Presets List
+
+**Severity: Low** | **Reference: Task 295's review, `295.C2`, 2027-01-02**
+
+If a Presets list is open when the "Unsaved changes" prompt appears, the list closes with the rest of the body, and answering
+Cancel returns the focus to nothing. Everywhere else Task 295 restores both the focus and the text selection.
+
+**Approach:** in `show_choice` (`settings_presets.rs`), return the focus to the list's own button. **Verification:** a test
+that opens the list, triggers the prompt, cancels, and asserts the button holds the focus. **Scope:** Small.

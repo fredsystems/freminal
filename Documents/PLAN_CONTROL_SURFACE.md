@@ -1,4 +1,4 @@
-# PLAN_VERSION_150.md — v0.15.0 "Control Surface"
+# PLAN_CONTROL_SURFACE.md — v0.17.0 "Control Surface"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is
