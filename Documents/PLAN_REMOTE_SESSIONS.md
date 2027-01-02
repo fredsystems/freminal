@@ -1,4 +1,4 @@
-# PLAN_VERSION_200.md — v0.20.0 "Remote Sessions"
+# PLAN_REMOTE_SESSIONS.md — v0.22.0 "Remote Sessions"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is

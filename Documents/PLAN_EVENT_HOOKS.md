@@ -1,4 +1,4 @@
-# PLAN_VERSION_250.md — v0.25.0 "Event Hooks"
+# PLAN_EVENT_HOOKS.md — v0.27.0 "Event Hooks"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is
@@ -7,7 +7,7 @@
 ## Goal
 
 Let users register handlers, in Lua, that run when something happens in the terminal. What a handler may do in return, and the
-places that use hooks, are v0.26.0.
+places that use hooks, are v0.28.0.
 
 The hooks come after the features they expose, so that events and their payloads are taken from working code rather than guessed.
 

@@ -1,4 +1,4 @@
-# PLAN_VERSION_300.md — v0.30.0 "Small Features II"
+# PLAN_SMALL_FEATURES_II.md — v0.32.0 "Small Features II"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is

@@ -44,28 +44,28 @@ On 2027-01-02 the whole backlog was gone through. These entries are in a version
 | ------------------------------------------------------------- | ---------- | ------- |
 | B.107, B.111, B.139, B.157, B.158, B.167, B.168, B.169, B.175 | themselves | v0.14.1 |
 | B.159 to B.166, B.171                                         | themselves | v0.14.2 |
-| B.126                                                         | Task 306   | v0.16.0 |
-| B.48                                                          | Task 310   | v0.17.0 |
-| B.49                                                          | Task 311   | v0.17.0 |
-| B.131                                                         | Task 314   | v0.18.0 |
-| B.28, B.78                                                    | Task 88c   | v0.21.0 |
-| B.106                                                         | Task 316   | v0.22.0 |
-| B.100                                                         | Task 317   | v0.23.0 |
-| B.67                                                          | Task 318   | v0.23.0 |
-| B.55                                                          | Task 319   | v0.23.0 |
-| B.65, B.90                                                    | Task 320   | v0.23.0 |
-| B.46, B.87                                                    | Task 322   | v0.27.0 |
-| B.19                                                          | Task 323   | v0.27.0 |
-| B.29                                                          | Task 324   | v0.27.0 |
-| B.11, B.152                                                   | Task 325   | v0.27.0 |
-| B.123, B.125, B.138                                           | Task 326   | v0.28.0 |
-| B.142                                                         | Task 327   | v0.28.0 |
-| B.63                                                          | Task 328   | v0.28.0 |
-| B.98, B.99, B.129, B.143, B.144, B.156                        | Task 330   | v0.30.0 |
-| B.84                                                          | Task 290   | v0.30.0 |
-| B.54                                                          | Task 331   | v0.31.0 |
-| B.76                                                          | Task 332   | v0.31.0 |
-| B.68, B.77                                                    | Task 333   | v0.31.0 |
+| B.126                                                         | Task 306   | v0.18.0 |
+| B.48                                                          | Task 310   | v0.19.0 |
+| B.49                                                          | Task 311   | v0.19.0 |
+| B.131                                                         | Task 314   | v0.20.0 |
+| B.28, B.78                                                    | Task 88c   | v0.23.0 |
+| B.106                                                         | Task 316   | v0.24.0 |
+| B.100                                                         | Task 317   | v0.25.0 |
+| B.67                                                          | Task 318   | v0.25.0 |
+| B.55                                                          | Task 319   | v0.25.0 |
+| B.65, B.90                                                    | Task 320   | v0.25.0 |
+| B.46, B.87                                                    | Task 322   | v0.29.0 |
+| B.19                                                          | Task 323   | v0.29.0 |
+| B.29                                                          | Task 324   | v0.29.0 |
+| B.11, B.152                                                   | Task 325   | v0.29.0 |
+| B.123, B.125, B.138                                           | Task 326   | v0.30.0 |
+| B.142                                                         | Task 327   | v0.30.0 |
+| B.63                                                          | Task 328   | v0.30.0 |
+| B.98, B.99, B.129, B.143, B.144, B.156                        | Task 330   | v0.32.0 |
+| B.84                                                          | Task 290   | v0.32.0 |
+| B.54                                                          | Task 331   | v0.33.0 |
+| B.76                                                          | Task 332   | v0.33.0 |
+| B.68, B.77                                                    | Task 333   | v0.33.0 |
 
 v0.14.1 was activated on 2027-01-02 and its nine entries took task numbers there: B.111 is Task 335, B.107 is 336, B.139 is 337,
 B.157 is 338, B.158 is 339, B.168 is 340, B.167 is 341, B.169 is 342 and B.175 is 343. **All ten of that version's items were
@@ -1566,9 +1566,9 @@ a broken reference is caught, for example by a check that each quoted title exis
 
 Show a FREC recording in freminal and move through it, as Task 307 does for a running pane. `sequence_decoder.py` and a fuzzed Rust
 reader (`parse_recording`) exist; what is missing is showing one. A recording does not hold the user's theme or cursor (B.128), so
-that entry comes with it. Left out of v0.16.0 by decision: rewind there is live only. It is the strongest candidate to add next.
+that entry comes with it. Left out of v0.18.0 by decision: rewind there is live only. It is the strongest candidate to add next.
 
-**Trigger:** v0.16.0 has shipped.
+**Trigger:** v0.18.0 has shipped.
 
 ---
 
@@ -1772,10 +1772,10 @@ been kept.
 
 **Two consequences, recorded and not solved:**
 
-- It would be an exception to keeping the history in memory only and never on disk, which is what v0.16.0 recommends.
+- It would be an exception to keeping the history in memory only and never on disk, which is what v0.18.0 recommends.
 - The user agrees after the bytes were captured and not before, and they include whatever was echoed in the meantime.
 
-**Trigger:** the activation of v0.16.0. The storage question has to be answered with this entry in view.
+**Trigger:** the activation of v0.18.0. The storage question has to be answered with this entry in view.
 
 ---
 
@@ -2005,7 +2005,7 @@ Decomposed after the run, from its result.
 
 ### C.9 — Tasks 87a and 87b: AI Assist (Advisory and Generative)
 
-**Status:** Deferred on 2027-01-02 (maintainer), with no version. Freminal hosts agents (v0.17.0, Tasks 308 to 311) and does not
+**Status:** Deferred on 2027-01-02 (maintainer), with no version. Freminal hosts agents (v0.19.0, Tasks 308 to 311) and does not
 call a model itself. The stubs are kept whole because the invariants in them still bind the agent work: see `DESIGN_DECISIONS.md`,
 "Agents Are Hosted, Not Built In". **Trigger:** the maintainer wants freminal to call a model.
 
