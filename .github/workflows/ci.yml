@@ -640,8 +640,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # A pull request that changes the product carries a changelog fragment
-  # (`changelog.d/*.toml`), or the `no-changelog` label. `cargo xtask
+  # A pull request that changes the product adds or edits a changelog fragment
+  # (`changelog.d/*.toml`), or has the `no-changelog` label. `cargo xtask
   # changelog require-fragment` decides from the PR's changed files. The label
   # is read from the API each run, but adding a label does not re-trigger CI:
   # re-run this failed job after applying it. Merge-group runs skip the job (it

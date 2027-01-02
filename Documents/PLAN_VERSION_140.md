@@ -12197,6 +12197,9 @@ The band of the wrong colour the maintainer saw afterwards is a separate defect,
   material. It is fixed here all the same, because this task's own rule depends on it: highlighting the preset that just
   arrived is wrong if the row can be off screen, and that is the case the rule exists for. The boundary has not moved:
   another old fault found here would still go to a patch.
+- **`R298.6`** (orchestrator) The "Changelog fragment" check is fixed in this task (298.7), though this task only found the
+  fault. It blocks this pull request and every later branch that follows the documented rule for a change to an unreleased
+  feature, and the fix is a few lines and a test. This is an in-scope ruling and not an exception.
 
 ### Task 298 subtasks
 
@@ -12245,7 +12248,7 @@ The band of the wrong colour the maintainer saw afterwards is a separate defect,
     "No preset" is in view the first time.
   - Corrected here: the break-checks came from a filtered run, one changed test was not listed, a task number did not
     resolve on this branch, and the limits of the end-to-end tests were not said. A comment in `widget.rs` claimed too much.
-  - Open until the pull request exists: its number goes into `changelog.d/presets.toml`.
+  - The pull request's number, 840, is in `changelog.d/presets.toml`.
 
 - **298.5 — The highlight rule, reviewed once more.** **Done** (2027-01-01). The rule had been fixed three times, and each
   fix was wrong in a case its author had not pictured: presets that come to exist while the list is open, then a filter
@@ -12286,6 +12289,17 @@ The band of the wrong colour the maintainer saw afterwards is a separate defect,
 - **298.C1 — A filter can land on a preset that is no longer configured.** Found by the review of 298.5. A pane uses "preset",
   which is renamed "preset work" in Settings. Typing `pre` in Switch Preset highlights "preset", marked as no longer
   configured, and Enter changes nothing. **Closed as accepted behaviour** (`R298.4`): nothing is to be fixed.
+
+- **298.7 — The changelog check accepts an edited fragment.** **Done** (2027-01-01), under `R298.6`. The `freminal-changelog`
+  skill says that a fix to an unreleased feature edits that feature's fragment and adds none. This branch did that, and
+  `cargo xtask changelog require-fragment` refused it: only an added file counted, while the message said that the change
+  "adds no changelog fragment". An added or an edited fragment now counts, a deleted one still does not, and the message
+  names both ways.
+  - **The old behaviour was deliberate**, and not only untested: a doc comment gave the reason that editing an old fragment
+    "records nothing about this change", and `a_modified_fragment_does_not_satisfy` held it. That test is now
+    `product_change_with_an_edited_fragment_is_satisfied`.
+  - **What the check can no longer see:** a branch that edits some unrelated fragment passes. It cannot tell what an edit is
+    about, as it never could for an added one. That is for the review.
 
 **Tests changed on purpose.** These held the old landing row, and `R298.1` replaces it:
 

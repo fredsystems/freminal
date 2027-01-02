@@ -7,7 +7,7 @@
 //!
 //! `cargo xtask changelog require-fragment --base <REV>` lists what a branch
 //! changed relative to `<REV>` and fails when a product path changed and no
-//! file was added to `changelog.d/`.
+//! fragment in `changelog.d/` was added or edited.
 //!
 //! The decision is a pure function, [`fragment_requirement`], over the
 //! `(status, path)` pairs [`parse_name_status`] reads from
@@ -98,12 +98,12 @@ pub enum ChangeStatus {
 pub enum Requirement {
     /// No product path changed, so no fragment is needed.
     NotRequired,
-    /// A product path changed and this fragment was added.
+    /// A product path changed and this fragment was added or edited.
     Satisfied {
-        /// The path of an added fragment.
+        /// The path of an added or edited fragment.
         fragment: String,
     },
-    /// A product path changed and no fragment was added.
+    /// A product path changed and no fragment was added or edited.
     Missing {
         /// Every product path that changed, in the order given.
         product_paths: Vec<String>,
@@ -133,9 +133,10 @@ fn is_fragment_path(path: &str) -> bool {
 
 /// What `changes` demand of the changelog.
 ///
-/// A product path changed in any way requires a fragment. Only an *added*
-/// fragment satisfies it: editing or deleting an old one records nothing about
-/// this change.
+/// A product path changed in any way requires a fragment. An added fragment
+/// satisfies it, and so does an edited one: a change to a feature no release
+/// has yet is described in the fragment that feature already has. Deleting a
+/// fragment records nothing.
 pub fn fragment_requirement(changes: &[(ChangeStatus, &str)]) -> Requirement {
     let product_paths: Vec<String> = changes
         .iter()
@@ -147,7 +148,9 @@ pub fn fragment_requirement(changes: &[(ChangeStatus, &str)]) -> Requirement {
     }
     changes
         .iter()
-        .find(|(status, path)| *status == ChangeStatus::Added && is_fragment_path(path))
+        .find(|(status, path)| {
+            matches!(status, ChangeStatus::Added | ChangeStatus::Modified) && is_fragment_path(path)
+        })
         .map_or(Requirement::Missing { product_paths }, |(_, path)| {
             Requirement::Satisfied {
                 fragment: (*path).to_owned(),
@@ -190,7 +193,8 @@ pub fn parse_name_status(output: &str) -> Result<Vec<(ChangeStatus, String)>> {
 /// The message for a change to the product with no fragment.
 fn missing_message(product_paths: &[String]) -> String {
     let mut message = String::from(
-        "this change touches the product but adds no changelog fragment.\nChanged product paths:\n",
+        "this change touches the product but neither adds nor edits a changelog fragment.\n\
+         Changed product paths:\n",
     );
     for path in product_paths.iter().take(MAX_LISTED_PATHS) {
         message.push_str("  ");
@@ -205,7 +209,8 @@ fn missing_message(product_paths: &[String]) -> String {
     message.push_str("Add a fragment in ");
     message.push_str(FRAGMENTS_DIR);
     message.push_str(
-        "/ (see the `freminal-changelog` skill), or, if users cannot notice this change, \
+        "/, or, if this change is to a feature that is not released yet, edit the fragment that \
+         feature has (see the `freminal-changelog` skill). If users cannot notice this change, \
          apply the `no-changelog` label to the pull request and re-run this job.",
     );
     message
@@ -242,7 +247,7 @@ pub fn require_fragment(root: &Path, base: &str) -> Result<()> {
             Ok(())
         }
         Requirement::Satisfied { fragment } => {
-            println!("changelog: product paths changed and {fragment} was added");
+            println!("changelog: product paths changed and {fragment} was added or edited");
             Ok(())
         }
         Requirement::Missing { product_paths } => bail!("{}", missing_message(&product_paths)),
@@ -314,10 +319,17 @@ mod tests {
         assert_eq!(fragment_requirement(&changes), Requirement::NotRequired);
     }
 
+    /// A fix to a feature no release has yet goes into that feature's own
+    /// fragment, and the branch adds none.
     #[test]
-    fn a_modified_fragment_does_not_satisfy() {
+    fn product_change_with_an_edited_fragment_is_satisfied() {
         let changes = [(Modified, PRODUCT), (Modified, FRAGMENT)];
-        assert_eq!(fragment_requirement(&changes), missing(&[PRODUCT]));
+        assert_eq!(
+            fragment_requirement(&changes),
+            Requirement::Satisfied {
+                fragment: FRAGMENT.to_owned()
+            }
+        );
     }
 
     #[test]
@@ -399,11 +411,13 @@ mod tests {
             "other/changelog.d/fix.toml",
             "changelog.d",
         ] {
-            assert_eq!(
-                fragment_requirement(&[(Modified, PRODUCT), (Added, path)]),
-                missing(&[PRODUCT]),
-                "{path}"
-            );
+            for status in [Added, Modified] {
+                assert_eq!(
+                    fragment_requirement(&[(Modified, PRODUCT), (status, path)]),
+                    missing(&[PRODUCT]),
+                    "{status:?} {path}"
+                );
+            }
         }
     }
 
@@ -489,6 +503,8 @@ mod tests {
         assert!(message.contains("... and 3 more"));
         assert!(message.contains("freminal-changelog"));
         assert!(message.contains("no-changelog"));
+        assert!(message.contains("neither adds nor edits a changelog fragment"));
+        assert!(message.contains("edit the fragment"));
     }
 
     #[test]
@@ -644,6 +660,39 @@ mod tests {
     fn real_git_accepts_an_added_fragment_next_to_an_odd_product_name() {
         let dir = repository_with_added(&[ODD_NAME, "changelog.d/fix.toml"]);
         require_fragment(dir.path(), "base").unwrap();
+    }
+
+    /// A branch that changes the product and, in `changelog.d/`, only does
+    /// `change` to a fragment its base already has.
+    #[cfg(unix)]
+    fn repository_changing_its_fragment(change: impl Fn(&Path)) -> tempfile::TempDir {
+        let dir = repository_with_added(&[PRODUCT, FRAGMENT]);
+        git(dir.path(), &["tag", "-f", "base"]);
+        std::fs::write(dir.path().join(PRODUCT), "changed").unwrap();
+        change(&dir.path().join(FRAGMENT));
+        git(dir.path(), &["add", "-A"]);
+        git(dir.path(), &["commit", "-q", "-m", "follow-up"]);
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_git_accepts_an_edit_to_a_fragment_the_base_has() {
+        let dir =
+            repository_changing_its_fragment(|fragment| std::fs::write(fragment, "new").unwrap());
+        require_fragment(dir.path(), "base").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_git_refuses_a_deleted_fragment_and_one_left_alone() {
+        let deleted =
+            repository_changing_its_fragment(|fragment| std::fs::remove_file(fragment).unwrap());
+        let left_alone = repository_changing_its_fragment(|_| ());
+        for dir in [deleted, left_alone] {
+            let error = require_fragment(dir.path(), "base").unwrap_err();
+            assert!(error.to_string().contains(PRODUCT), "{error}");
+        }
     }
 
     #[cfg(unix)]
