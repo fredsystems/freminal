@@ -357,9 +357,8 @@ impl Pane {
     /// Returns what was sent: [`PaneSizeChange::Unchanged`] when nothing was
     /// (the size had not changed, or the PTY thread is gone and the send
     /// failed, in which case the size is not recorded and the next frame
-    /// tries again). A pane that was kept after its program ended may have no
-    /// PTY thread left to tell, and never will: its size is recorded, so that
-    /// not every later frame tries.
+    /// tries again). A pane kept after its program ended still has its PTY
+    /// thread.
     pub fn send_size_if_changed(
         &mut self,
         grid: (usize, usize),
@@ -373,11 +372,7 @@ impl Pane {
             .input_tx
             .send(InputEvent::Resize(grid.0, grid.1, cell_px.0, cell_px.1))
         {
-            if self.ended.is_some() {
-                self.view_state.record_sent_size(grid, cell_px);
-            } else {
-                tracing::error!("Failed to send resize event for {}: {e}", self.id);
-            }
+            tracing::error!("Failed to send resize event for {}: {e}", self.id);
             return PaneSizeChange::Unchanged;
         }
         self.view_state.record_sent_size(grid, cell_px);
@@ -2396,18 +2391,6 @@ mod tests {
         assert_eq!(change, PaneSizeChange::Unchanged);
         assert_eq!(pane.view_state.last_sent_size, (0, 0));
         assert_eq!(pane.view_state.last_sent_cell_px, (0, 0));
-    }
-
-    #[test]
-    fn a_kept_pane_with_no_reader_is_not_told_its_size_again_and_again() {
-        let mut pane = dummy_pane(PaneId(1), "gone");
-        pane.ended = Some(crate::gui::pane_exit::ChildInput::Received);
-
-        let change = pane.send_size_if_changed((80, 24), (8, 16));
-
-        assert_eq!(change, PaneSizeChange::Unchanged);
-        assert_eq!(pane.view_state.last_sent_size, (80, 24));
-        assert_eq!(pane.view_state.last_sent_cell_px, (8, 16));
     }
 
     #[test]

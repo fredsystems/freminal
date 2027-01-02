@@ -859,13 +859,21 @@ mod last_pane_tests {
     //! when it asks for the window to close, the close request it leads to.
 
     use std::sync::Arc;
+    #[cfg(unix)]
+    use std::sync::Mutex;
     use std::time::Instant;
 
     use crossbeam_channel::Sender;
     use freminal_common::buffer_states::ftcs::MarkerKey;
     use freminal_common::buffer_states::row_number::RowNumber;
+    #[cfg(unix)]
+    use freminal_common::buffer_states::tchar::TChar;
     use freminal_common::config::Config;
     use freminal_notify::PlainSink;
+    #[cfg(unix)]
+    use freminal_terminal_emulator::io::{InputEvent, ScrollTarget, SelectionShape};
+    #[cfg(unix)]
+    use freminal_terminal_emulator::snapshot::TerminalSnapshot;
     use freminal_windowing::WindowId;
 
     use super::*;
@@ -873,6 +881,8 @@ mod last_pane_tests {
     use crate::gui::consent::{ConsentOutcome, ConsentRequest, headless_frame};
     use crate::gui::pane_exit::{ChildInput, PaneDeath};
     use crate::gui::panes::{PaneInputGate, PaneLife};
+    #[cfg(unix)]
+    use crate::gui::renderer::WindowPostRenderer;
     use crate::gui::test_support::{RecordingSink, gui_with_windows, pane_mut};
 
     /// What a pane's markers say when its program ends.
@@ -1095,6 +1105,175 @@ mod last_pane_tests {
             PaneInputGate::CloseHeldPane
         );
         assert_eq!(pass(&mut gui), Pass::Closed);
+    }
+
+    /// Put a pane over a real `/bin/sh` running `script` in the place of
+    /// `pane`.
+    #[cfg(unix)]
+    fn run_script_in(gui: &mut FreminalGui, pane: PaneId, script: &str) {
+        let slot = pane_mut(gui, window(), pane);
+        *slot = Pane::from_channels(
+            pane,
+            crate::gui::pty::script_pane::spawn_script(script),
+            Arc::new(Mutex::new(WindowPostRenderer::new())),
+            "script".to_owned(),
+            crate::gui::pane_preset::PanePreset::default(),
+        );
+    }
+
+    /// Repeat `step` until it returns something.
+    #[cfg(unix)]
+    fn eventually<T>(what: &str, mut step: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(done) = step() {
+                return done;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(unix)]
+    fn screen(snap: &TerminalSnapshot) -> Vec<String> {
+        text_rows(&snap.visible_chars)
+    }
+
+    /// The rows of `chars`, without the blanks at their ends.
+    #[cfg(unix)]
+    fn text_rows(chars: &[TChar]) -> Vec<String> {
+        let text: String = chars
+            .iter()
+            .map(|c| match c {
+                TChar::Ascii(byte) => char::from(*byte),
+                TChar::NewLine => '\n',
+                _ => ' ',
+            })
+            .collect();
+        text.lines().map(|row| row.trim_end().to_owned()).collect()
+    }
+
+    /// The pane kept by declining the close is a held one: it says how the
+    /// program ended and still scrolls, searches, copies and reflows. Its
+    /// thread goes with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_pane_can_still_be_read_and_leaves_no_thread_when_it_goes() {
+        const WIDE: usize = 100;
+
+        let (mut gui, panes) = app(&guarded(), 1, Markers::Absent);
+        let pane = panes[0].0;
+        let script = format!("seq 1 200; printf '%0{WIDE}d\\n' 7; exit 3");
+        run_script_in(&mut gui, pane, &script);
+        let thread = Arc::downgrade(&pane_mut(&mut gui, window(), pane).arc_swap);
+        edit_settings(&mut gui);
+        eventually("the refused close", || {
+            (pass(&mut gui) == Pass::Refused).then_some(())
+        });
+        assert_eq!(pass(&mut gui), Pass::Drawn);
+        press(&mut gui, egui::Key::Escape, egui::Modifiers::NONE);
+
+        let kept = pane_mut(&mut gui, window(), pane);
+        let shown = eventually("the exit line", || {
+            let snap = kept.arc_swap.load_full();
+            screen(&snap)
+                .iter()
+                .any(|row| row == "[process exited with status 3]")
+                .then_some(snap)
+        });
+        assert!(!screen(&shown).contains(&"1".to_owned()), "scrolled off");
+
+        kept.input_tx
+            .send(InputEvent::ScrollView {
+                target: ScrollTarget::TopRow {
+                    row: shown.row_base,
+                    numbered_in: shown.reflow_latest,
+                    history: shown.history_epoch,
+                },
+                extra_rows: 0,
+            })
+            .expect("the thread serves the kept pane");
+        eventually("the top of the history", || {
+            (screen(&kept.arc_swap.load()).first()? == "1").then_some(())
+        });
+
+        kept.input_tx
+            .send(InputEvent::RequestSearchBuffer)
+            .expect("the thread serves the kept pane");
+        let corpus = kept
+            .search_buffer_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the whole text is there to search");
+        assert_eq!(
+            text_rows(&corpus.chars)[..3],
+            ["1", "2", "3"],
+            "history included"
+        );
+
+        kept.input_tx
+            .send(InputEvent::ExtractSelection {
+                start_row: shown.row_base.saturating_add(1),
+                start_col: 0,
+                end_row: shown.row_base.saturating_add(2),
+                end_col: 0,
+                reflow: shown.reflow_latest,
+                shape: SelectionShape::Linear,
+            })
+            .expect("the thread serves the kept pane");
+        assert_eq!(
+            kept.clipboard_rx
+                .recv_timeout(Duration::from_secs(30))
+                .as_deref(),
+            Ok("2\n3")
+        );
+
+        kept.send_size_if_changed((60, 31), (7, 15));
+        kept.input_tx
+            .send(InputEvent::ScrollView {
+                target: ScrollTarget::LiveBottom,
+                extra_rows: 0,
+            })
+            .expect("the thread serves the kept pane");
+        eventually("the long line on two rows", || {
+            let rows = screen(&kept.arc_swap.load());
+            (rows.contains(&"0".repeat(60))
+                && rows.contains(&format!("{}7", "0".repeat(WIDE - 61))))
+            .then_some(())
+        });
+
+        settle_settings(&mut gui);
+        pane_mut(&mut gui, window(), pane).gate_input();
+        assert_eq!(pass(&mut gui), Pass::Closed);
+        eventually("the end of the thread", || {
+            thread.upgrade().is_none().then_some(())
+        });
+    }
+
+    /// A program that ends takes its pane with it in one pass, and the pane's
+    /// thread goes too, when a tab closes and when the window does.
+    #[cfg(unix)]
+    #[test]
+    fn a_pane_that_closes_leaves_no_thread_behind() {
+        let (mut gui, panes) = app(&guarded(), 2, Markers::Absent);
+        for (tab, expected) in [(1_usize, Pass::Drawn), (0, Pass::Closed)] {
+            let pane = panes[tab].0;
+            run_script_in(&mut gui, pane, "exit 0");
+            let slot = pane_mut(&mut gui, window(), pane);
+            let thread = Arc::downgrade(&slot.arc_swap);
+            let ended = slot.pty_dead_rx.clone();
+            eventually("the program's end", || (!ended.is_empty()).then_some(()));
+
+            assert_eq!(pass(&mut gui), expected, "tab {tab}");
+
+            let left = gui
+                .windows
+                .get(&window())
+                .map_or(0, |win| win.tabs.tab_count());
+            assert_eq!(left, tab, "closed in the first pass after its end");
+            eventually("the end of the thread", || {
+                thread.upgrade().is_none().then_some(())
+            });
+        }
     }
 
     #[test]

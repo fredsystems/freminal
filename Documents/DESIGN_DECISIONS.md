@@ -3161,6 +3161,12 @@ open the shell there.
   `ExitStatus::signal_number` because it kept only the `strsignal` text.
 - The PTY thread owns the emulator and posts the final snapshot and a held death; the GUI decides
   closing. The thread keeps serving resize, scroll, theme, search and selection.
+- **A pane is also held when the user declines to close the window with it** (Task 296). Any pane's
+  thread lives until the GUI drops the pane, so there is one kind of held pane and one code path. A
+  closing pane's thread reports the death first and then waits, without showing the exit line, waiting
+  for a late status or doing background work on the scrollback; `InputEvent::KeepEndedPane` turns it
+  into a held pane. Ending the thread at the program's end left a kept pane that could not scroll,
+  search or copy.
 - `PaneLife::gate_input` is the one gate: any key, text or paste that would reach the program closes
   the pane; freminal's own bindings are matched first. Mouse reports and focus events are dropped
   without closing. A held pane is treated as legacy keyboard and mouse-tracking off, so a key

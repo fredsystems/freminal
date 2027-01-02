@@ -125,8 +125,9 @@ in this version is withheld pending the maintainer's approval.
 | 288 | The Markdown Gate CI Does Not Run    | Small  | Complete      | None (from 287)       |
 | 289 | Bounds on Reported Directories       | Small  | Complete      | None (from Task 276)  |
 | 292 | Repeated Toasts Are Shown Once       | Small  | Complete      | None (maintainer)     |
-| 293 | A Picker Window Fits Its Terminal    | Small  | In progress   | None (from Task 262)  |
+| 293 | A Picker Window Fits Its Terminal    | Small  | Complete      | None (from Task 262)  |
 | 294 | A Dead Last Pane Strands Its Window  | Medium | Complete      | None (265.C7)         |
+| 296 | A Held Pane Behaves Like a Held Pane | Small  | In progress   | Task 294 (294.C3)     |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -11909,7 +11910,7 @@ replace this fix, because no shell can report its own `exec` or being killed.
   retrofit. It is `FUTURE_PLANS.md` B.155.
 - **`R294.5`** (maintainer) `R294.2` stands: declining a close and losing the output would be worse than an inert pane. But it
   was justified by `--hold`, and that obliges the same behaviour: the kept pane must say that its program ended, and allow
-  scrolling, searching and copying. That is `294.C3`, fixed properly and not on this branch.
+  scrolling, searching and copying. That is `294.C3`, fixed by Task 296.
 - **`R294.6`** (task lead) A prompt whose reason has gone is withdrawn: every program it lists has ended, or the Settings window
   that held the edit has closed. A last pane that was only waiting for the answer then closes its window. Settings being
   open with nothing unsaved is **not** enough: a slider dragged past the saved value would quit freminal mid-drag.
@@ -12004,8 +12005,8 @@ a title and buttons and nothing between them. Judge those steps by whether the b
   Ligatures" again. _Pass:_ nothing closes, and the prompt stays. Then close the Settings window. _Pass:_ the terminal window
   goes too, by itself. _Fail:_ the terminal window goes while Settings is still open, or stays after it has closed.
 
-**Also known:** after Escape in step 9 the terminal looks like a live shell but is not one, and cannot be scrolled, searched or
-copied from. That is `294.C3`, to be fixed separately.
+**Also known:** on this branch, after Escape in step 9 the terminal looks like a live shell but is not one, and cannot be
+scrolled, searched or copied from. That is `294.C3`, fixed by Task 296.
 
 ### Task 294 cleanup entries
 
@@ -12028,7 +12029,102 @@ copied from. That is `294.C3`, to be fixed separately.
     once the pane is kept. A pane that simply closes must not close later, or leave a thread behind.
   - _Verification:_ on a kept pane, the exit line shows, and scrolling, searching and copying work, in a test and by hand; a pane
     that closes at once leaves no thread.
-  - _Status:_ not fixed here (`R294.5`). The orchestrator is getting it a task number and a version.
+  - _Status:_ **closed by Task 296**, in v0.14.0, with the approach above.
+
+---
+
+## Task 296 — A Held Pane Behaves Like a Held Pane
+
+**In v0.14.0** (2027-01-01), by the maintainer's decision: a wart new in this version is fixed in it. It closes `294.C3`.
+**Its smoke check, below, passed on 2027-01-01.**
+
+Declining to close a window whose last program has ended keeps the pane (`R294.2`). That pane passed for a live shell: nothing
+said that its program had ended, and it could not be scrolled, searched or copied from. `R294.5` requires it to be what
+`--hold` keeps.
+
+### Task 296 design
+
+**There is one kind of held pane.** `--hold` already had everything needed; the other pane only lost its PTY thread too early.
+Now that thread goes on serving either pane after its program ends, through the same code.
+
+- **When the program ends,** the thread tells the GUI to close the pane at the same point as before. It no longer ends there. It
+  waits for the GUI, and answers scrolling, searching, copying and resizing meanwhile.
+- **When the user declines the close,** the GUI sends `InputEvent::KeepEndedPane`, and the thread writes the line that `--hold`
+  writes. It does so once, however often the user declines. A pane started with `--hold` already shows the line and ignores it.
+- **When the pane goes,** its thread ends with it: the pane owns the only lasting senders of the input channel, and the thread
+  ends when that channel closes.
+- **Until it is kept, a pane gets no background work.** Its history is neither compacted nor wrapped while it waits to be
+  dropped. That work starts once the pane is kept.
+- **The exit status can arrive after the output has ended.** A closing pane does not wait for it, which would delay the close.
+  It is looked for when the line is written, within the 500 ms that `--hold` allows.
+
+**What this costs.** The thread of a pane that closes now lives until the GUI's next pass drops the pane, and no longer ends by
+itself. In one headless run that took 20 ms. While a close question waits, a job the program left in the background stays
+attached to the terminal, as in a `--hold` pane.
+
+### Task 296 subtasks
+
+- **296.1 — The kept pane is a held pane.** **Done** (2027-01-01). As designed above. The special case `294.1` added for a kept pane
+  with no PTY thread left to tell its size is removed, since there is no such pane now.
+- **296.2 — Independent review.** **Done** (2027-01-01). One blocking finding, two to fix and six nits:
+  - _Blocking, fixed:_ a pane that was about to be dropped still had its history wrapped and compacted, which could hold up
+    the end of its thread. It also made an existing test fail in 21 of 300 runs. The test was right and is unchanged.
+  - _Fixed:_ no test would have noticed a closing pane waiting for its exit status. One does now.
+  - _Fixed:_ the resize step of the smoke check could not fail, as nothing on the screen was long enough to wrap.
+  - _Fixed (nits):_ a pointless 500 ms wait when the watcher itself did not know the status; a test that did not check what is
+    sent to the thread; a stale comment; `DESIGN_DECISIONS.md` not naming this second kind of held pane; two Markdown errors.
+  - _Nit, settled elsewhere:_ Task 294 still read "In progress" here, though it merged as #834. The orchestrator has updated it
+    in the main checkout.
+
+**How it was proved.** Eleven deliberate breaks were made one at a time, beside an unbroken control run. Each fails at least one
+test, and each new test fails for at least one of them: the thread ending with its program, as on `main`; the thread ignoring
+the request; the GUI not sending it; the line written on every decline; a `--hold` pane writing it again; a late status not
+looked for; a sender that outlives the pane; a closing pane writing the line at once; a running program said to have ended; a
+running pane held; and a pane never told to close. Two of the tests run a real `/bin/sh` and go through the GUI's own close.
+
+Five more breaks cover what the review changed: background work in a pane that waits to close; that work staying off once the
+pane is kept; a closing pane waiting for the status; every pane being sent the request; and an outstanding status not waited
+for. The last passed every test at first, so a test was added that fails for it. The test the review found unreliable, and the
+tests around it, then passed 1,000 runs in a row.
+
+Before the review, the release build was driven under a private headless sway with bash. The kept pane showed
+`[process exited with status 3]`, scrolled back two pages, found the text searched for, and copied its whole screen. Declining
+a second time kept it without a second line, and confirming ended the process.
+
+**Fuzzing.** Not applicable: no parser, cap or buffer invariant changes, and no sequence can cause the new event.
+
+### Task 296 smoke check
+
+**Passed, all eight steps** (2027-01-01). The maintainer ran it on the release build from the task's worktree.
+
+Two windows side by side, about a minute. Nothing from Task 294's check needs repeating.
+
+```bash
+<path to the build> --config /home/fred/GitHub/freminal/config.toml
+```
+
+**To reach the kept pane:**
+
+1. Run `seq 1 200; printf '%0300d\n' 7`. That gives something to scroll, and one line of 300 digits that wraps.
+2. Press Ctrl+Shift+, and untick "Enable Ligatures" on the Font tab. Do **not** press Apply or OK: they write to the file.
+3. Back in the terminal window, type `exit 3`. "Close — Unsaved Settings" appears. Press Escape.
+
+**Then check, in order:**
+
+- **1. It says that it ended.** _Pass:_ a dim `[process exited with status 3]` under the last output. _Fail:_ no such line, or
+  another number.
+- **2. Scrolling.** Use the wheel, or Shift+PageUp. _Pass:_ the earlier numbers come into view. _Fail:_ nothing moves.
+- **3. Searching.** Ctrl+Shift+F, type `150`. _Pass:_ the count shows a match and Enter goes to it. _Fail:_ no match.
+  Press Escape once to close the search bar.
+- **4. Copying.** Drag over a few numbers, press Ctrl+Shift+C and paste into another program. _Pass:_ those numbers. _Fail:_
+  nothing, or what was copied before.
+- **5. Resizing.** Make the window much narrower and wider again. _Pass:_ the line of 300 digits, which ends in 7, takes more
+  rows and then fewer. _Fail:_ it is cut off, or keeps its old rows.
+- **6. Declining twice.** Press a letter: the question returns. Press Escape. _Pass:_ the pane stays, and the exit line is there
+  **once**. _Fail:_ it is there twice.
+- **7. Closing.** Press a letter, then Ctrl+Enter. _Pass:_ both windows go and the process ends. _Fail:_ either stays.
+- **8. The ordinary close, for comparison.** Start again and type `exit` with Settings closed. _Pass:_ the window goes as fast as
+  before. _Fail:_ a pause, or the exit line flashes up first.
 
 ---
 

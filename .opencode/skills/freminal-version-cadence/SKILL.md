@@ -35,6 +35,19 @@ Ask in this order and stop at the first match.
 4. **Is it new behaviour?** It belongs to a future version. Propose where; do
    not absorb it.
 
+**One clause narrows step 3.** An old fault is *in scope* when the version's own
+new behaviour is **incorrect without the fix** -- not merely uglier or less
+convenient, but wrong in the case the new behaviour exists for. Task 298 is the
+worked example: its new rule highlights a row that has just appeared, and that
+is not a correct behaviour if the highlighted row can be off screen, so fixing
+the pre-existing scroll was part of shipping the rule rather than an extra.
+Removing such a fix to respect the boundary ships a feature that is wrong on
+purpose, which is the worse trade.
+
+Note how narrow this is. The test is *depends on*, not *is adjacent to*: an old
+fault your work walks past is still patch material however tempting it looks,
+and that is the majority case.
+
 The distinction in 2 versus 3 is *caused by*, not *found by*. Work that reveals
 an old fault has done its job by revealing it. Task 297 is the worked example: a
 preset's theme not reaching the window's surround was found by a preset feature,
@@ -140,3 +153,12 @@ Bring it to the maintainer as an exception and **record it as an exception**.
 The failure mode is not breaking a rule deliberately; it is a rule quietly
 acquiring a new meaning because one piece of work did not fit it. If the same
 exception is needed twice, the rule is wrong and should be changed on purpose.
+
+That has happened once already, and it is worth knowing how. Two exceptions were
+taken on the same day, and they looked like the same one -- both "an old fault a
+new feature exposed". They were not: one feature merely walked past its fault
+and the other could not be correct while its fault stood. The second became the
+in-scope clause above; the first is still an exception, correctly. **Before
+claiming the rule needs changing, check that the two cases really are the same
+case** -- a rule can be incomplete rather than wrong, and the repair for those
+is not the same.
