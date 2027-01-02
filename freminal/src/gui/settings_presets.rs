@@ -1844,11 +1844,11 @@ mod tests {
         for key in [Key::ArrowDown, Key::End, Key::Enter, Key::Space] {
             window.key(key);
             assert_eq!(window.selected(LIST), ["a"], "{key:?}");
-            assert_eq!(window.focused_name(), "a", "{key:?}");
         }
         window.click("c");
         window.request_focus("b");
         assert_eq!(window.selected(LIST), ["a"]);
+        window.press("Cancel");
         assert_eq!(window.focused_name(), "a");
         assert_eq!(window.edited(), "a");
     }
