@@ -5929,7 +5929,7 @@ theme. Open the command palette once first: it is what the lists should look lik
 2. _The history's status._ Run `true`, then `false`, and open the command history. **Fails if** `true` does not have
    OK at its right edge, `false` does not have ER, or a command from an earlier session has either. This needs
    freminal's shell integration.
-3. _A long command._ Run `echo` followed by about 200 letters and open the history. **Fails if** the command does not
+3. _A long command._ In a window of ordinary size run `echo` followed by about 200 letters and open the history. **Fails if** the command does not
    end in "…", if its OK is pushed out of the row, or if resting the pointer on the command does not show all of it.
 4. _The pane's preset._ Give a pane a preset, then open Switch Preset. **Fails if** that row does not say "current" or
    is not the highlighted one. In a narrow window the text at the right may end in "…"; that is not a failure.
@@ -5949,11 +5949,18 @@ theme. Open the command palette once first: it is what the lists should look lik
   which closes on a click whenever it appeared.
 - **The chrome theme is kept with the egui context** (`apply_chrome` stores it, `chrome_theme` reads it). The search
   bar is drawn by the terminal widget, which knew no `GuiTheme`. The command history reads its shape there too,
-  and no longer takes it as an argument, so nothing is left for `app_impl.rs` to get wrong.
+  and no longer takes it as an argument, and a test runs the frame's own style step to see that the profile reaches it.
 - **Damage:** none new. The buttons are inside the rectangle the bar already reports, and a pointer on any of the
   three still reports that a tooltip may reach outside it.
 - **Tests mutated:** 15 deliberate breakages. 13 were caught at first. The other two, a cross in the colour of the
   window and the history button without its tooltip, led to stronger tests, which catch them.
+- **A review of 262.3 and 262.4** found nothing blocking. Fixed: in Retro the close button was 8 points shorter than the
+  buttons beside it; nothing tested that a window's own style step stores the chrome theme, nor the cross under the
+  pointer; two hand checks and a changelog fragment were wrong or vague. It broke the code in two ways the tests had
+  not noticed. Both are now caught. Not a fault: the label and the text beside it are measured in different text
+  styles, because each is drawn in its own.
+- **The cross is held to 3:1,** the measure for a symbol, in every theme, with and without the pointer. At rest it is
+  under 4.5:1 in four themes, 3.68 at worst.
 - **Hand checks**, in Modern and then in Retro:
   1. Open search and type a word that is on the screen several times. _Fails if_ previous, next or close is an empty
      box, a letter, or cannot be told from the bar; or if the left arrow does not go to the previous match and the
@@ -5961,7 +5968,7 @@ theme. Open the command palette once first: it is what the lists should look lik
   2. Rest the pointer on each of the three. _Fails if_ no tooltip appears, or if a piece of one stays on the terminal
      after the pointer has left.
   3. Click the cross of the search bar, and that of the command history. _Fails if_ either stays open.
-  4. Make the window about 300 points wide and open the command history. _Fails if_ the cross is cut or is over the
+  4. Make the window as narrow as it goes and open the command history. _Fails if_ the cross is cut or is over the
      title.
 
 #### 262.5 — The Presets list
@@ -6123,8 +6130,8 @@ looks like.
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
   `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). `262.C10`, the invisible
-  text in the prompts, which Task 294 filed (`R294.3`), is done too. `262.C11` to `262.C13` are old faults and go to
-  v0.14.1 (`R262.15`). **Still open: `262.C4`**, planned before 262.2 and not
+  text in the prompts, which Task 294 filed (`R294.3`), is done too. `262.C11` to `262.C15` are old faults and go to
+  v0.14.1 (`R262.15` for the first three). **Still open: `262.C4`**, planned before 262.2 and not
   done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
@@ -6372,6 +6379,25 @@ tab, in Retro at 600 points, the button is pushed out of sight to the right. Old
   ellipsis (`show_layout_library_group`). Tried here and it works; taken out again, because this task did not cause it.
 - **Verified by:** a test that name, description and button are all in sight and apart, in both profiles at 600 points.
 - **Severity: Low.** Patch material. **Status: scheduled for v0.14.1 if there is room (`R262.15`).**
+
+**`262.C14` — the tooltip of a very long entry is taller than the window.** Found by the review of 262.3. Old: a cut
+command in the history had the same tooltip before.
+
+- **Impact:** at 1200 by 800 points, a command of 60 lines has a tooltip 1037 points tall, which covers the list and
+  whose end cannot be seen. One of 1 MB on one line takes 119 ms a frame in a release build. A program can name the
+  history file that is read (OSC 1338), and up to 8 MiB of it is.
+- **Fix:** cap the text a cut label's tooltip shows, in `item_row` and `label_within`, and say that it was cut.
+- **Verified by:** a test that the tooltip of a 1 MB entry fits the window.
+- **Severity: Low.** Old, so patch material. **Status: scheduled for v0.14.1, as `R262.15` did with the older faults.**
+
+**`262.C15` — in Retro a text field grows by a point when it takes the focus.** Measured for 262.7: 22.125 points tall
+at rest and 23.125 focused, so what is below it moves. Old.
+
+- **Cause:** egui keeps the border's width as a whole number of points in its padding. Retro's border is 1.5 points and
+  the focused one is 1. Modern's are both 1, and it does not move.
+- **Fix:** give the focused border the profile's width.
+- **Verified by:** a test that a field is as tall focused as at rest, in both profiles.
+- **Severity: Low.** Old, so patch material. **Status: scheduled for v0.14.1, as `R262.15` did with the older faults.**
 
 ## Task 263 — Stale Soft-Wrap Marks After an Erase
 

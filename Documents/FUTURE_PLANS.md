@@ -1746,7 +1746,7 @@ again for this entry: it rests on an earlier test run in which Tab never reached
 source. The application itself was not tried.
 
 **Approach:** first the chip: `ui.interact` with its own id over the painted rect, about three lines, as
-`list_row` in `select_list.rs` does. Then a key action that opens the menu bar and one that opens the menu of
+`item_row` in `chrome_paint/row.rs` does. Then a key action that opens the menu bar and one that opens the menu of
 all tabs, with the focus on the first entry, arrows to move, Escape to return to the terminal, and a decision
 on what they do when the bar is hidden. Give the entries without a key action one, or accept that the menu is
 their only route. Tests: Tab visits every widget of a bar with groups; each menu opened by key can be used

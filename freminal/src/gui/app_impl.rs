@@ -11485,6 +11485,26 @@ mod window_theme_tests {
     }
 
     #[test]
+    fn what_a_window_draws_outside_eguis_style_follows_the_profile_too() {
+        use crate::gui::chrome_style;
+        use freminal_common::gui_theme::StyleProfile;
+
+        let mut gui = gui_with_a_themed_focused_pane();
+        let ctx = egui::Context::default();
+        let window_id = WindowId::for_test(1);
+        let mut win = gui.windows.remove(&window_id).expect("the window");
+        for profile in [
+            StyleProfile::Retro,
+            StyleProfile::Modern,
+            StyleProfile::Retro,
+        ] {
+            gui.gui_theme = profile.defaults();
+            gui.style_window_chrome(&ctx, &mut win);
+            assert_eq!(chrome_style::chrome_theme(&ctx), profile.defaults());
+        }
+    }
+
+    #[test]
     fn the_chrome_is_restyled_for_new_colours_and_not_for_an_equal_copy() {
         let mut gui = gui_with_a_themed_focused_pane();
         let ctx = egui::Context::default();

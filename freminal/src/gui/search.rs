@@ -1391,6 +1391,10 @@ mod tests {
             let drawn = dressed_bar(profile).draw();
             let [prev, next, close] = BUTTONS.map(|(name, _)| named(&drawn, name));
             assert!(prev.right() < next.left() && next.right() < close.left());
+            let arrows = [ChromeIcon::ChevronLeft, ChromeIcon::ChevronRight].map(ChromeIcon::glyph);
+            let mut shown = drawn.texts.clone();
+            shown.retain(|text| arrows.contains(text));
+            assert_eq!(shown, arrows, "{profile:?}");
             assert!(drawn.frame.paint_rect.contains_rect(close), "{profile:?}");
         }
     }

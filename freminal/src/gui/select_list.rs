@@ -608,9 +608,9 @@ pub(super) fn focus_before_field(ui: &egui::Ui, id: egui::Id, input: ListInput) 
 /// Draw a filter field over `items`, the matching rows and the footer into
 /// `ui` for one frame.
 ///
-/// `rows` says how an item is drawn, and `empty_hint` is shown when there are no items at
-/// all. With [`ListInput::Takes`], Up/Down/Enter/Escape are consumed so they
-/// reach neither the filter field nor the terminal.
+/// `rows` says how an item is drawn, and `empty_hint` is shown when there are
+/// no items at all. With [`ListInput::Takes`], Up/Down/Enter/Escape are
+/// consumed so they reach neither the filter field nor the terminal.
 pub(super) fn show_list_content<T: ListItem>(
     ui: &mut egui::Ui,
     window: ListWindow,
