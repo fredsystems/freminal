@@ -1613,13 +1613,14 @@ mod tests {
         focus_on(&mut window, "Theme name");
         retype(&mut window, "renamed");
         focus_on(&mut window, "Text, #eeeeee");
+        let row = window.focus();
         assert!(!window.modal.request_close(), "closing asks");
         window.settle();
-        let row = window.focus();
 
         window.key(Key::ArrowDown);
         window.key(Key::Enter);
         window.activate("other, edit");
+        window.answer("Cancel");
 
         assert_eq!(window.focus(), row);
         assert_eq!(

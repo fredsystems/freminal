@@ -15,9 +15,9 @@ use egui::{Id, Response, Ui};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Listening {
     Choosing,
-    /// A prompt is asking: the focus stays where it is, and nothing is chosen,
-    /// changed or removed. The prompt's Save would write what was, without the
-    /// user having seen it.
+    /// A prompt is asking, and nothing is chosen, changed or removed: the
+    /// prompt's Save would write what was, without the user having seen it. The
+    /// whole window is disabled then as well.
     Held,
 }
 

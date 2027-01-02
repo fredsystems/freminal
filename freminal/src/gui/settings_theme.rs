@@ -2675,10 +2675,10 @@ pub(in crate::gui) mod tests {
         window.key(Key::Enter);
         // Not the chosen row, so that Enter or Space getting through shows.
         focus_named(&mut window, "Nord, dark theme");
+        let row = window.focus();
         assert!(!window.modal.request_close(), "closing asks");
         window.settle();
         assert!(window.is_asking());
-        let row = window.focus();
 
         for key in [
             Key::ArrowDown,
@@ -2690,22 +2690,23 @@ pub(in crate::gui) mod tests {
             Key::PageDown,
         ] {
             window.key(key);
-            assert_eq!(window.focus(), row, "{key:?}");
+            assert!(window.is_asking(), "{key:?}");
         }
         window.press(&[
             (Key::ArrowDown, Modifiers::NONE),
             (Key::Enter, Modifiers::NONE),
         ]);
-        window.settle();
+        // Released, as the focus is not given back while it is down.
+        window.key(Key::Enter);
         window.click(window.painted("Nord", DARK).place.center());
         window.activate("Dracula, dark theme");
 
         assert_eq!(window.theme().dark_name, "catppuccin-macchiato");
-        assert_eq!(window.focus(), row);
         assert!(window.is_asking());
 
         window.answer("Cancel");
         assert!(!window.is_asking(), "the prompt is gone");
+        assert_eq!(window.focus(), row, "it has the focus again");
         focus_named(&mut window, MACCHIATO);
         window.key(Key::ArrowDown);
         window.key(Key::Enter);
@@ -3089,13 +3090,15 @@ pub(in crate::gui) mod tests {
         window.frame_after(1.0, Vec::new());
         assert!(!window.modal.request_close(), "closing asks");
         window.settle();
+        // Its rows cannot be pointed at, so the drafted theme is shown.
+        assert_eq!(window.modal.theme_pointed(), None, "prompt");
         for key in [Key::ArrowDown, Key::End] {
             window.key(key);
-            assert_eq!(window.modal.theme_pointed(), Some("dracula"), "{key:?}");
+            assert_eq!(window.modal.theme_pointed(), None, "{key:?}");
         }
         request(&mut window, egui::accesskit::Action::Focus, row);
         window.settle();
-        assert_eq!(window.modal.theme_pointed(), Some("dracula"), "request");
+        assert_eq!(window.modal.theme_pointed(), None, "request");
     }
 
     #[test]

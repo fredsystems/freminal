@@ -3,6 +3,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use self::close_prompt::{Answer, ClosePrompt};
 use super::chrome_damage::TabActivity;
 use super::chrome_paint::prose::{help_text, section_heading};
 use super::chrome_paint::surface::ChromeShape;
@@ -37,6 +38,8 @@ use freminal_common::term_name::{TermPlatform, validate_term_name};
 use freminal_common::themes::SharedTheme;
 use freminal_windowing::{KeyRecord, SideModifiers};
 use std::path::PathBuf;
+
+mod close_prompt;
 
 /// The result of showing the settings modal for one frame.
 ///
@@ -88,20 +91,6 @@ enum KeyCapture {
     Cancelled,
     /// A valid binding combo was captured.
     Combo(KeyCombo),
-}
-
-/// Pending close request state for the unsaved-changes guard.
-///
-/// When the user tries to close the settings modal while `is_dirty()` is true,
-/// the close is deferred and a confirmation prompt is shown asking whether to
-/// save, discard, or cancel.  The variant records how the close was requested
-/// so the guard can answer correctly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PendingClose {
-    /// No close pending.
-    None,
-    /// Close was requested — show the confirm prompt until the user chooses.
-    Asking,
 }
 
 /// State machine for the press-to-record keybinding editor.
@@ -358,10 +347,9 @@ pub struct SettingsModal {
     /// required once per close attempt.
     baseline_toml: String,
 
-    /// Pending close request from Cancel or OS close.  When
-    /// `Asking`, the settings UI renders a confirmation prompt instead of
-    /// actually closing.  Cleared by Save / Discard / keep-open decisions.
-    pending_close: PendingClose,
+    /// The question asked instead of closing when Cancel or the window's own
+    /// close button would lose unsaved edits.
+    close_prompt: ClosePrompt,
 
     /// Set by `show_notifications_tab` when the user clicks "Test
     /// Notification".  Consumed by `show_standalone` which returns it
@@ -472,7 +460,7 @@ impl SettingsModal {
             discovered_layouts: Vec::new(),
             pending_delete_layout: None,
             baseline_toml: String::new(),
-            pending_close: PendingClose::None,
+            close_prompt: ClosePrompt::Closed,
             pending_test_notification: false,
             osc99_filters_text: String::new(),
             osc99_filters_errors: Vec::new(),
@@ -520,7 +508,7 @@ impl SettingsModal {
         self.committed_preview = VisualPreview::from_config(live_config);
         self.committed = live_config.clone();
         self.baseline_toml = Self::serialize_for_baseline(live_config);
-        self.pending_close = PendingClose::None;
+        self.close_prompt = ClosePrompt::Closed;
         self.forget_word_character_boxes();
         self.presets_editor.forget(&mut self.status_message);
         self.theme_editor.forget(&mut self.status_message);
@@ -660,47 +648,29 @@ impl SettingsModal {
         }
         if self.read_only_reason.is_some() || !self.is_dirty() {
             self.is_open = false;
-            self.pending_close = PendingClose::None;
+            self.close_prompt = ClosePrompt::Closed;
             return true;
         }
-        self.pending_close = PendingClose::Asking;
+        self.close_prompt.request();
         false
     }
 
-    /// Render the unsaved-changes confirmation prompt, if one is pending.
+    /// Draw the question about unsaved changes, if it is asked, and act on the
+    /// answer.
     ///
-    /// Returns `Some(action)` when the user chose Save (triggers apply) or
-    /// Discard (closes the modal).  Returns `None` for Cancel / still
-    /// deciding / no prompt pending.
+    /// Returns `SettingsAction::Applied` when the user chose Save and the draft
+    /// was saved, which closes the modal as Discard does. A refused save leaves
+    /// it open, with the reason in the status line.
     fn show_confirm_close_prompt(&mut self, ctx: &egui::Context) -> SettingsAction {
-        if self.pending_close != PendingClose::Asking {
-            return SettingsAction::None;
+        match self.close_prompt.show(ctx) {
+            Some(Answer::Save) => self.try_apply(),
+            Some(Answer::Discard) => {
+                self.is_open = false;
+                self.close_prompt = ClosePrompt::Closed;
+                SettingsAction::None
+            }
+            Some(Answer::Cancel) | None => SettingsAction::None,
         }
-        let mut action = SettingsAction::None;
-        egui::Window::new("Unsaved changes")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label("You have unsaved changes in Settings.");
-                ui.add_space(6.0);
-                ui.label("Save before closing?");
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
-                        action = self.try_apply();
-                        self.pending_close = PendingClose::None;
-                    }
-                    if ui.button("Discard").clicked() {
-                        self.is_open = false;
-                        self.pending_close = PendingClose::None;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.pending_close = PendingClose::None;
-                    }
-                });
-            });
-        action
     }
 
     /// Open the modal, cloning the live config into the draft for editing.
@@ -737,7 +707,7 @@ impl SettingsModal {
 
         self.key_recording = KeyRecordingState::Idle;
         self.baseline_toml = Self::serialize_for_baseline(live_config);
-        self.pending_close = PendingClose::None;
+        self.close_prompt = ClosePrompt::Closed;
         self.forget_word_character_boxes();
         self.presets_editor.forget(&mut self.status_message);
         self.theme_editor.forget(&mut self.status_message);
@@ -790,6 +760,8 @@ impl SettingsModal {
             egui::Id::unique("settings_root"),
             egui::UiBuilder::default(),
         );
+        // Everything drawn in the root, so the prompt must not be.
+        let held = self.close_prompt.cover(&mut root_ui);
 
         // Bottom bar must be laid out first (Panel reserves space from the root).
         let is_read_only = self.read_only_reason.is_some();
@@ -829,6 +801,10 @@ impl SettingsModal {
                     self.draw_active_tab(ui);
                 });
         });
+
+        if let Some(held) = held {
+            held.release(ctx);
+        }
 
         // Render the unsaved-changes prompt on top of the settings UI.
         // If it returns Applied (Save button), adopt it so the revert/preview
@@ -1017,11 +993,13 @@ impl SettingsModal {
     }
 
     /// Whether the controls that remove what the user made act. They do not
-    /// while the prompt about unsaved changes is up.
+    /// while the prompt about unsaved changes is up, when the whole window is
+    /// disabled as well ([`ClosePrompt::cover`]).
     const fn listening(&self) -> Listening {
-        match self.pending_close {
-            PendingClose::None => Listening::Choosing,
-            PendingClose::Asking => Listening::Held,
+        if self.close_prompt.is_asking() {
+            Listening::Held
+        } else {
+            Listening::Choosing
         }
     }
 
@@ -1037,7 +1015,7 @@ impl SettingsModal {
             SettingsTab::Theme => {
                 let access = if self.read_only_reason.is_some() {
                     ThemeAccess::ReadOnly
-                } else if self.pending_close == PendingClose::Asking {
+                } else if self.close_prompt.is_asking() {
                     ThemeAccess::BehindPrompt
                 } else {
                     ThemeAccess::Editable
@@ -1061,7 +1039,7 @@ impl SettingsModal {
             SettingsTab::Presets => {
                 let access = if self.read_only_reason.is_some() {
                     PresetsAccess::ReadOnly
-                } else if self.pending_close == PendingClose::Asking {
+                } else if self.close_prompt.is_asking() {
                     PresetsAccess::BehindPrompt
                 } else {
                     PresetsAccess::Editable
@@ -3217,7 +3195,13 @@ impl SettingsModal {
     /// When in `Recording` state, intercepts key events from the current frame
     /// and transitions to `Confirming` (with conflict info) or directly writes
     /// the new binding.
+    ///
+    /// The dialogs are drawn over the whole window, so they are left out while
+    /// `ui` is disabled, and are there again afterwards.
     fn handle_key_recording(&mut self, ui: &Ui) {
+        if !ui.is_enabled() {
+            return;
+        }
         match &self.key_recording {
             KeyRecordingState::Idle => {}
             KeyRecordingState::Recording { action } => {
@@ -3582,7 +3566,7 @@ impl SettingsModal {
                 self.baseline_toml = Self::serialize_for_baseline(&self.draft);
                 self.committed_preview = VisualPreview::from_config(&self.draft);
                 self.committed = self.draft.clone();
-                self.pending_close = PendingClose::None;
+                self.close_prompt = ClosePrompt::Closed;
                 SettingsAction::Applied
             }
             Err(e) => {
@@ -6297,7 +6281,7 @@ mod tests {
             (modal.draft.ui.background_opacity - 0.25).clamp(0.0, 1.0);
         assert!(!modal.request_close(), "dirty close should be vetoed");
         assert!(modal.is_open, "modal must stay open while Asking");
-        assert_eq!(modal.pending_close, PendingClose::Asking);
+        assert!(modal.close_prompt.is_asking());
     }
 
     #[test]
@@ -6821,7 +6805,7 @@ mod tests {
     }
 
     #[test]
-    fn the_close_prompt_leaves_the_focus_where_it_was() {
+    fn the_close_prompt_gives_the_focus_back_when_it_is_cancelled() {
         let mut window = focused_on_apply();
         let apply = window.focus();
         window.modal.draft.theme.mode = ThemeMode::Light;
@@ -6830,6 +6814,8 @@ mod tests {
         window.settle();
 
         assert!(window.shows("Save before closing?"));
+        assert_ne!(window.focus(), apply);
+        window.answer("Cancel");
         assert_eq!(window.focus(), apply);
     }
 

@@ -1,0 +1,9 @@
+kind = "fixed"
+area = "ui"
+prs = [855]
+summary = "Nothing in the Settings window can be changed while it asks whether to save your unsaved changes."
+details = """
+Check boxes, lists, sliders and text boxes behind the question still took clicks and keys, and
+choosing Save then wrote those changes too. The window is now greyed out until you answer. If you
+choose Cancel, you can go on where you were.
+"""
