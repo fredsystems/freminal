@@ -462,6 +462,39 @@ fn ed_3_erases_a_block_whose_scrollback_rows_are_compressed() {
     assert!(buf.blocks.is_empty(), "no compressed history is left");
 }
 
+#[test]
+fn ed_3_erases_two_side_by_side_blocks_over_compressed_history() {
+    let mut buf = prefixed_buffer();
+    buf.insert_multicells(scaled(2), &[block(b'a', 1), block(b'b', 1)], Irm::Replace);
+    let top = block_rows(&buf)[0];
+    for _ in 0..HEIGHT * 4 {
+        if buf.visible_window_start(0) > top {
+            break;
+        }
+        line_feed(&mut buf);
+    }
+    assert_eq!(
+        buf.visible_window_start(0),
+        top + 1,
+        "setup: both blocks straddle the top of the window"
+    );
+    assert_eq!(
+        screen_block_cells(&buf),
+        [(0, 0, 1), (0, 1, 1), (0, 2, 1), (0, 3, 1)],
+        "setup: two blocks side by side"
+    );
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+    let _ = buf.compress_idle_scrollback(usize::MAX);
+    assert!(
+        buf.rows[top].is_evicted(),
+        "setup: the blocks' scrollback row is compressed"
+    );
+
+    buf.erase_scrollback();
+
+    assert_ed_3_left_no_block(&buf);
+}
+
 /// A compressed row can be left inside the window, as defence in depth, so
 /// the window is widened over one here, as no resize does.
 #[test]

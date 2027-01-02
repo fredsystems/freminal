@@ -314,7 +314,8 @@ pub enum InputEvent {
         /// The reflow generation `row` is numbered in.
         reflow: ReflowGeneration,
     },
-    /// Erase the scrollback buffer, leaving the visible display intact.
+    /// Erase the scrollback buffer. The screen's text stays, except a sized-text
+    /// block reaching from the scrollback onto it, which is erased whole.
     ///
     /// Triggered by the `ClearScrollback` `KeyAction`. The PTY thread calls
     /// `TerminalEmulator::clear_scrollback`, which erases the scrollback,

@@ -36,6 +36,10 @@
 //! rows behind, ED 3 may not. ED 22 is not checked: it moves whole rows into
 //! the scrollback instead of erasing cells.
 //!
+//! A block whose top-left row was already evicted before the operation is not
+//! followed, even if it still reaches from the scrollback onto the screen: only
+//! a block that was whole is held to the rule.
+//!
 //! A block is followed by what it is (size, sizing, text, left column), as
 //! the structure oracle follows a remnant, because rows have no identity the
 //! oracle can read. A block that shares those four with another block or
