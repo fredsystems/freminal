@@ -1,4 +1,4 @@
-# Live Wayland clipboard test on a headless sway compositor.
+# Live Wayland clipboard and keypad tests on a headless sway compositor.
 #
 # WHY THIS IS ITS OWN WORKFLOW, AND NOT A JOB IN ci.yml OR nightly.yml
 #
@@ -22,9 +22,9 @@
 #
 # `cargo xtask test-wayland` starts sway headless on a private runtime
 # directory, scrubs every variable that could reach another session, runs
-# `freminal-windowing/tests/wayland_clipboard.rs` and always tears sway down.
-# Outside that command the test skips itself, so `cargo xtask test` stays green
-# on every platform.
+# `wayland_clipboard.rs` and `wayland_keypad.rs` from `freminal-windowing/tests/`
+# and always tears sway down. Outside that command the tests skip themselves, so
+# `cargo xtask test` stays green on every platform.
 #
 # It then runs `cargo xtask test-x11 --coverage`, which runs
 # `freminal-clipboard/tests/x11_clipboard.rs` under `xvfb-run` (the X11
@@ -92,7 +92,7 @@ jobs:
       # `.#wayland-test` rather than `.#ci` or `.#default`: it is the only
       # shell carrying sway, wtype and wl-clipboard together with the llvmpipe
       # environment (`glPixelEnv` in flake.nix).
-      - name: Run the live Wayland clipboard test
+      - name: Run the live Wayland tests
         run: |
           nix develop --impure .#wayland-test --command bash -e -c '
             set -euxo pipefail

@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "keyboard"
+summary = "The numeric keypad now types into text fields, and its Enter key works there."
+details = """
+Keypad digits, operators and Enter did nothing in the search bar, a tab's name, the Save Layout
+prompt, filter boxes and the text fields of the Settings window.
+"""

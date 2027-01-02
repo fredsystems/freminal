@@ -197,22 +197,22 @@ enum Command {
     /// Not part of `test`, which also runs where that module is missing.
     TestDecoder,
 
-    /// Run the live Wayland clipboard test on a headless sway
+    /// Run the live Wayland clipboard and keypad tests on a headless sway
     ///
     /// Needs `nix develop .#wayland-test` (sway, wtype, wl-clipboard). Starts
     /// sway headless on a private runtime directory and socket, scrubs every
-    /// variable that could reach another session, runs
-    /// `freminal-windowing/tests/wayland_clipboard.rs` against it, and always
-    /// kills sway and removes the directory. Not part of `test`: that test
-    /// skips itself outside this command.
+    /// variable that could reach another session, runs `wayland_clipboard.rs`
+    /// and `wayland_keypad.rs` of `freminal-windowing/tests/` against it, and
+    /// always kills sway and removes the directory. Not part of `test`: those
+    /// tests skip themselves outside this command.
     ///
     /// With `--coverage` the build and the run go through `cargo llvm-cov`
-    /// and a passing run is followed by an lcov report of the live test in
+    /// and a passing run is followed by an lcov report of the live tests in
     /// `target/lcov-wayland.info` under the workspace root, wherever the
     /// command is started. A report from an earlier run is deleted first.
     #[command(visible_alias = "tw")]
     TestWayland {
-        /// Measure the live test with `cargo llvm-cov` and write
+        /// Measure the live tests with `cargo llvm-cov` and write
         /// `target/lcov-wayland.info`
         #[arg(long)]
         coverage: bool,

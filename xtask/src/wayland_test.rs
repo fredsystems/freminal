@@ -3,13 +3,14 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-//! `cargo xtask test-wayland`: run the live Wayland clipboard test against a
-//! headless sway.
+//! `cargo xtask test-wayland`: run the live Wayland tests ([`LIVE_TESTS`], in
+//! `freminal-windowing/tests/`) against a headless sway.
 //!
-//! The test (`freminal-windowing/tests/wayland_clipboard.rs`) needs a real
-//! compositor, because the behaviour it guards (serving a selection while the
-//! event loop is idle, and the compositor's selection-serial check) exists only
-//! between a real client and a real compositor. This command provides one that
+//! They need a real compositor. What the clipboard test guards (serving a
+//! selection while the event loop is idle, and the compositor's
+//! selection-serial check) exists only between a real client and a real
+//! compositor, and winit's key events, which the keypad test needs, cannot be
+//! built any other way. This command provides one that
 //! can never be confused with the developer's own session:
 //!
 //! * sway gets a **private** `XDG_RUNTIME_DIR` in a fresh temporary directory
@@ -75,8 +76,11 @@ const FOREIGN_SESSION_VARS: [&str; 6] = [
 ];
 
 /// Name of the variable that gates the test; its value is the private runtime
-/// directory. Must match `GATE` in `wayland_clipboard.rs`.
+/// directory. Must match `GATE` in `tests/wayland_session/mod.rs`.
 const GATE: &str = "FREMINAL_WAYLAND_TEST";
+
+/// The test targets run against the private sway, one after the other.
+const LIVE_TESTS: [&str; 2] = ["wayland_clipboard", "wayland_keypad"];
 
 /// How long sway has to create its socket.
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
@@ -457,7 +461,7 @@ pub fn wait_with_timeout(
 /// [`clean_profiles_command`]. The report needs no package or target
 /// selection, see [`report_command`].
 ///
-/// The test's second client is this same binary and inherits
+/// The clipboard test's second client is its own binary and inherits
 /// `LLVM_PROFILE_FILE`; the `%p` in cargo-llvm-cov's pattern gives each
 /// process its own profile file.
 ///
@@ -471,7 +475,14 @@ fn test_command(coverage: CoverageMode, step: TestStep, root: &Path) -> Command 
         CoverageMode::Off => command.arg("test"),
         CoverageMode::On => command.args(["llvm-cov", "test", "--no-report"]),
     };
-    command.args(["-p", "freminal-windowing", "--test", "wayland_clipboard"]);
+    command.args(["-p", "freminal-windowing"]);
+    for test in LIVE_TESTS {
+        command.args(["--test", test]);
+    }
+    if step == TestStep::Run {
+        // A failure of one test must not hide the result of the next.
+        command.arg("--no-fail-fast");
+    }
     if step == TestStep::Build {
         if coverage == CoverageMode::Off {
             command.arg("--no-run");
@@ -635,7 +646,7 @@ fn start_sway(dir: &Path, runtime_dir: &Path, interrupted: &AtomicBool) -> Resul
     }
 }
 
-/// Run the live Wayland clipboard test on a headless sway.
+/// Run the live Wayland tests on a headless sway.
 ///
 /// See the module documentation for what is isolated and why.
 ///
@@ -686,12 +697,10 @@ pub fn test_wayland(coverage: CoverageMode) -> Result<()> {
 /// (coverage) it can only skip.
 fn build_test(coverage: CoverageMode, root: &Path, interrupted: &AtomicBool) -> Result<()> {
     let mut build = test_command(coverage, TestStep::Build, root);
-    let mut child = build
-        .spawn()
-        .context("building the wayland_clipboard test")?;
+    let mut child = build.spawn().context("building the live Wayland tests")?;
     let status = wait_with_timeout(&mut child, "building the test", BUILD_TIMEOUT, interrupted)?;
     if !status.success() {
-        bail!("building the wayland_clipboard test failed ({status})");
+        bail!("building the live Wayland tests failed ({status})");
     }
     Ok(())
 }
@@ -727,10 +736,10 @@ fn run_live_test(coverage: CoverageMode, root: &Path, interrupted: &AtomicBool) 
         .env("WINIT_UNIX_BACKEND", "wayland")
         .env(GATE, &runtime_dir)
         .stdin(Stdio::null());
-    let mut child = test.spawn().context("running the wayland_clipboard test")?;
+    let mut child = test.spawn().context("running the live Wayland tests")?;
     let outcome = wait_with_timeout(
         &mut child,
-        "the wayland_clipboard test",
+        "the live Wayland tests",
         TEST_TIMEOUT,
         interrupted,
     );
@@ -739,7 +748,7 @@ fn run_live_test(coverage: CoverageMode, root: &Path, interrupted: &AtomicBool) 
         Ok(status) if status.success() => Ok(()),
         Ok(status) => {
             eprintln!("--- sway log (tail) ---\n{}", sway.log_tail(60));
-            Err(eyre!("the wayland_clipboard test failed ({status})"))
+            Err(eyre!("a live Wayland test failed ({status})"))
         }
         Err(error) => {
             eprintln!("--- sway log (tail) ---\n{}", sway.log_tail(60));
@@ -793,6 +802,8 @@ mod tests {
                 "freminal-windowing",
                 "--test",
                 "wayland_clipboard",
+                "--test",
+                "wayland_keypad",
                 "--no-run"
             ]
         );
@@ -804,7 +815,10 @@ mod tests {
                 "-p",
                 "freminal-windowing",
                 "--test",
-                "wayland_clipboard"
+                "wayland_clipboard",
+                "--test",
+                "wayland_keypad",
+                "--no-fail-fast"
             ]
         );
     }
@@ -822,6 +836,8 @@ mod tests {
             "freminal-windowing",
             "--test",
             "wayland_clipboard",
+            "--test",
+            "wayland_keypad",
         ];
         assert_eq!(
             argv(&test_command(CoverageMode::On, TestStep::Build, root())),
@@ -829,7 +845,7 @@ mod tests {
         );
         assert_eq!(
             argv(&test_command(CoverageMode::On, TestStep::Run, root())),
-            expected
+            [&expected[..], &["--no-fail-fast"]].concat()
         );
     }
 

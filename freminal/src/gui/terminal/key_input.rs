@@ -74,7 +74,7 @@ use freminal_terminal_emulator::recording::{EventPayload, RecordingContext};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_terminal_emulator::terminal_handler::InputReportingReset;
 use freminal_windowing::{KeyOrigin, KeyRecord, KeyTransition, SideModifiers};
-use winit::keyboard::{Key, NamedKey, PhysicalKey};
+use winit::keyboard::{Key, KeyLocation, NamedKey, PhysicalKey};
 
 use crate::gui::panes::{PaneId, PaneInputGate, PaneLife};
 use crate::gui::tabs::Tab;
@@ -348,7 +348,13 @@ impl KeyInput<'_> {
 
     /// The action the binding map has for a key press, or for the copy or cut
     /// event egui-winit makes of a clipboard shortcut.
+    ///
+    /// A keypad key is never a binding. Most never get here, but one pressed
+    /// as a text field closes does, and egui names it like its main-row twin.
     fn bound_action(&self, event: &Event, record: Option<&KeyRecord>) -> Option<KeyAction> {
+        if record.is_some_and(|record| record.location == KeyLocation::Numpad) {
+            return None;
+        }
         let combo = match event {
             Event::Key {
                 key,

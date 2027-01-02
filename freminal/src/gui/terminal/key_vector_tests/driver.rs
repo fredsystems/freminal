@@ -44,7 +44,7 @@ use freminal_terminal_emulator::test_support::kitty_key_vectors::model::{
 };
 use freminal_windowing::{KeyRecord, RawKeyEvent, SideModifiers};
 
-use super::emission::{Delivery, deliver};
+use super::emission::{Delivery, KeypadRecipient, deliver, deliver_keypad_to};
 use crate::gui::panes::PaneLife;
 use crate::gui::terminal::alt_text::HostPlatform;
 use crate::gui::terminal::held_keys::HeldKeys;
@@ -217,4 +217,19 @@ pub(super) fn run(vector: &Vector) -> Outcome {
     } else {
         Outcome::Bytes(bytes)
     }
+}
+
+/// What the GUI sends for the keypad key of `vector` when the key is queued
+/// raw, and when it reaches the terminal through egui. `None` for a vector of
+/// any other key.
+pub(super) fn run_keypad_both_ways(vector: &Vector) -> Option<(Vec<u8>, Vec<u8>)> {
+    let Delivery::Raw(raw) = deliver(&vector.event) else {
+        return None;
+    };
+    let Delivery::Egui { events, record } = deliver_keypad_to(&vector.event, KeypadRecipient::Egui)
+    else {
+        return None;
+    };
+    let snap = snapshot_for(&vector.modes);
+    Some((run_raw(raw, &snap), run_frame(events, record, &snap)))
 }

@@ -2029,6 +2029,11 @@ that boundary and added a per-key record beside egui's events. The GUI does not 
 callback: it queues onto `PerWindowState.pending_raw_keys` and drains in `update()`, where the
 active pane's super state, keyboard-mode snapshot and input funnel are in scope.
 
+**A keypad key goes to egui when something other than the terminal is being typed into** (Task 337):
+a focused egui text field, or whatever the GUI claims through `App::keypad_key_use`. The press
+decides and its repeats and release follow it. Deciding each event on its own would leave egui
+holding a key whose release went past it, so that the next Enter counted as a repeat and was ignored.
+
 The protocol reports **transitions; it does not diff state.** Rules for any lock-key or modifier work:
 
 - Never synthesise a press or release from a state delta (for example on focus gain). The protocol

@@ -54,10 +54,10 @@
 //! queues an [`Action`], wakes the window with `RepaintProxy::request_repaint`,
 //! and waits, bounded, for the application's `update` to carry it out.
 
-/// Set by `cargo xtask test-wayland` to the path of the private runtime
-/// directory that holds its sway socket. Absent means "skip".
 #[cfg(all(unix, not(target_os = "macos")))]
-const GATE: &str = "FREMINAL_WAYLAND_TEST";
+mod wayland_session;
+#[cfg(all(unix, not(target_os = "macos")))]
+use wayland_session::GATE;
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn main() -> std::process::ExitCode {
@@ -92,12 +92,12 @@ mod live {
     use std::collections::VecDeque;
     use std::ffi::OsStr;
     use std::io::Read;
-    use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use crate::wayland_session::{FOREIGN_SESSION_VARS, Session};
     use freminal_windowing::{
         App, ClipboardContent, ClipboardError, KeyOrigin, KeyRecord, KeyTransition, MimeSupport,
         MimeType, ReadOutcome, ReadToken, RepaintProxy, SelectionKind, WindowConfig,
@@ -142,76 +142,17 @@ mod live {
     /// How long the loop may take to exit once told to close.
     const EXIT_GRACE: Duration = Duration::from_secs(10);
 
-    /// Variables that could point a child at some other session. They are
-    /// removed from every process the test starts.
-    const FOREIGN_SESSION_VARS: [&str; 5] = [
-        "DISPLAY",
-        "HYPRLAND_INSTANCE_SIGNATURE",
-        "SWAYSOCK",
-        "WAYLAND_SOCKET",
-        "I3SOCK",
-    ];
-
-    /// The compositor session the test was given, checked to be the private one.
-    struct Session {
-        runtime_dir: PathBuf,
-        display: String,
-    }
-
-    impl Session {
-        /// Reads and verifies the environment, refusing anything that could
-        /// reach a session other than the xtask's private one.
-        fn from_env(gate_value: &OsStr) -> Result<Self, String> {
-            let runtime_dir = PathBuf::from(gate_value);
-            let xdg = std::env::var_os("XDG_RUNTIME_DIR")
-                .ok_or_else(|| "XDG_RUNTIME_DIR is not set".to_owned())?;
-            if Path::new(&xdg) != runtime_dir {
-                return Err(format!(
-                    "XDG_RUNTIME_DIR ({}) is not the private runtime directory the \
-                     gate names ({}); refusing to touch another session",
-                    Path::new(&xdg).display(),
-                    runtime_dir.display()
-                ));
-            }
-            for var in FOREIGN_SESSION_VARS {
-                if std::env::var_os(var).is_some() {
-                    return Err(format!(
-                        "{var} is set; refusing to run where it could reach another session"
-                    ));
-                }
-            }
-            let display = std::env::var("WAYLAND_DISPLAY")
-                .map_err(|_| "WAYLAND_DISPLAY is not set to a socket name".to_owned())?;
-            if display.is_empty() || display.contains('/') {
-                return Err(format!(
-                    "WAYLAND_DISPLAY ({display:?}) must be a bare socket name inside the \
-                     private runtime directory"
-                ));
-            }
-            if !runtime_dir.join(&display).exists() {
-                return Err(format!(
-                    "{} does not exist; sway is not serving this session",
-                    runtime_dir.join(&display).display()
-                ));
-            }
-            Ok(Self {
-                runtime_dir,
-                display,
-            })
+    /// A command that can reach only `session`.
+    fn client(session: &Session, program: &str) -> Command {
+        let mut command = Command::new(program);
+        for var in FOREIGN_SESSION_VARS {
+            command.env_remove(var);
         }
-
-        /// A command that can reach only this session.
-        fn client(&self, program: &str) -> Command {
-            let mut command = Command::new(program);
-            for var in FOREIGN_SESSION_VARS {
-                command.env_remove(var);
-            }
-            command
-                .env("XDG_RUNTIME_DIR", &self.runtime_dir)
-                .env("WAYLAND_DISPLAY", &self.display)
-                .stdin(Stdio::null());
-            command
-        }
+        command
+            .env("XDG_RUNTIME_DIR", &session.runtime_dir)
+            .env("WAYLAND_DISPLAY", &session.display)
+            .stdin(Stdio::null());
+        command
     }
 
     /// Something the application is asked to do on the main thread.
@@ -597,7 +538,7 @@ mod live {
         kind: SelectionKind,
         timeout: Duration,
     ) -> Result<Finished, String> {
-        let mut command = session.client("wl-paste");
+        let mut command = client(session, "wl-paste");
         command.arg("--no-newline");
         if kind == SelectionKind::Primary {
             command.arg("--primary");
@@ -616,7 +557,7 @@ mod live {
 
     /// The MIME types `wl-paste` lists for `kind`, one per line.
     fn wl_paste_types(session: &Session, kind: SelectionKind) -> Result<Vec<String>, String> {
-        let mut command = session.client("wl-paste");
+        let mut command = client(session, "wl-paste");
         command.arg("--list-types");
         if kind == SelectionKind::Primary {
             command.arg("--primary");
@@ -643,7 +584,7 @@ mod live {
 
     /// Copies `text` onto `kind` with `wl-copy`, as another client would.
     fn wl_copy(session: &Session, kind: SelectionKind, text: &str) -> Result<(), String> {
-        let mut command = session.client("wl-copy");
+        let mut command = client(session, "wl-copy");
         if kind == SelectionKind::Primary {
             command.arg("--primary");
         }
@@ -663,7 +604,7 @@ mod live {
         kind: SelectionKind,
         mime: &str,
     ) -> Result<Vec<u8>, String> {
-        let mut command = session.client("wl-paste");
+        let mut command = client(session, "wl-paste");
         command.args(["--no-newline", "--type", mime]);
         if kind == SelectionKind::Primary {
             command.arg("--primary");
@@ -694,7 +635,7 @@ mod live {
             .map_err(|error| format!("could not write {}: {error}", path.display()))?;
         let input = std::fs::File::open(&path)
             .map_err(|error| format!("could not open {}: {error}", path.display()))?;
-        let mut command = session.client("wl-copy");
+        let mut command = client(session, "wl-copy");
         command.stdin(Stdio::from(input));
         if kind == SelectionKind::Primary {
             command.arg("--primary");
@@ -725,7 +666,7 @@ mod live {
     fn press_key(shared: &Shared, session: &Session) -> Result<(), String> {
         let presses = shared.lock().key_presses;
         // One plain letter, which no binding of the test window uses.
-        let mut command = session.client("wtype");
+        let mut command = client(session, "wtype");
         command.arg("a");
         let typed = run_client(command, "wtype", STEP_TIMEOUT, Capture::Output)?;
         if !typed.status.success() {
@@ -886,7 +827,7 @@ mod live {
         // window exists and keeps one between the per-key `wtype` runs, each
         // of which creates and destroys a keyboard of its own. It never types:
         // it sleeps first and is killed long before.
-        let mut keyboard = session.client("wtype");
+        let mut keyboard = client(session, "wtype");
         keyboard
             .args(["-s", "600000", "x"])
             .stdout(Stdio::null())
@@ -1095,7 +1036,7 @@ mod live {
     fn unfocused_copies(shared: &Shared, session: &Session) -> Result<(), String> {
         let exe = std::env::current_exe()
             .map_err(|error| format!("could not find the test binary: {error}"))?;
-        let mut command = session.client(&exe.to_string_lossy());
+        let mut command = client(session, &exe.to_string_lossy());
         command
             .env(ROLE, FOCUS_THIEF)
             .stdout(Stdio::null())

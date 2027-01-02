@@ -25,6 +25,8 @@ use crate::frame_pacing::frame_interval;
 use crate::frame_watchdog::FrameWatchdog;
 use crate::gl_context::GlState;
 use crate::input_since_frame::InputSinceFrame;
+use crate::key_record::KeyRecord;
+use crate::keypad_route::{KeyDelivery, KeypadKeystrokes, is_keypad_key};
 use crate::monitor_placement::{
     DesktopUnits, MonitorArea, MonitorPlacement, MonitorTarget, place_on_monitor,
 };
@@ -290,38 +292,23 @@ impl PasteWindow for WindowState {
 /// deliver: print/pause/menu keys, keypad operators and digits, and the
 /// media keys winit's `KeyCode` exposes. These are intercepted
 /// BEFORE egui-winit sees them and routed to [`App::on_raw_key_event`]
-/// instead; every other key falls through to egui unchanged.
+/// instead, except a keypad key meant for a text field or the application's
+/// own interface ([`KeypadKeystrokes::deliver`]); every other key falls
+/// through to egui unchanged.
 const fn is_blocked_key(key_code: winit::keyboard::KeyCode) -> bool {
     use winit::keyboard::KeyCode;
 
+    // egui unifies the keypad with the main row, so the physical distinction
+    // is otherwise lost.
+    if is_keypad_key(key_code) {
+        return true;
+    }
     matches!(
         key_code,
         // System keys.
         KeyCode::PrintScreen
             | KeyCode::Pause
             | KeyCode::ContextMenu
-            // Keypad operators.
-            | KeyCode::NumpadDivide
-            | KeyCode::NumpadMultiply
-            | KeyCode::NumpadSubtract
-            | KeyCode::NumpadAdd
-            | KeyCode::NumpadEnter
-            | KeyCode::NumpadEqual
-            | KeyCode::NumpadComma
-            | KeyCode::NumpadDecimal
-            | KeyCode::NumpadStar
-            // Keypad digits (egui unifies these with the main-row digits, so
-            // the physical distinction is otherwise lost).
-            | KeyCode::Numpad0
-            | KeyCode::Numpad1
-            | KeyCode::Numpad2
-            | KeyCode::Numpad3
-            | KeyCode::Numpad4
-            | KeyCode::Numpad5
-            | KeyCode::Numpad6
-            | KeyCode::Numpad7
-            | KeyCode::Numpad8
-            | KeyCode::Numpad9
             // Media keys.
             | KeyCode::MediaPlayPause
             | KeyCode::MediaStop
@@ -544,6 +531,8 @@ struct WindowState {
     /// platforms that withhold frames from a hidden window. Armed by
     /// [`Self::request_redraw`], cleared by every frame that runs.
     frame_watchdog: FrameWatchdog,
+    /// The keypad keystrokes egui was given the press of.
+    keypad_keystrokes: KeypadKeystrokes,
 }
 
 impl WindowState {
@@ -862,6 +851,7 @@ impl<A: App> Handler<A> {
             pointer_motion_needed_last: true,
             input_since_frame: InputSinceFrame::default(),
             frame_watchdog: FrameWatchdog::default(),
+            keypad_keystrokes: KeypadKeystrokes::default(),
         };
 
         state.sync_pty_frame_interval();
@@ -1137,6 +1127,26 @@ impl<A: App> Handler<A> {
     ) {
         self.app_reads
             .request(&mut self.clipboard, id, kind, what, token);
+    }
+
+    /// Where a key event of `window` that [`is_blocked_key`] names goes.
+    fn blocked_key_delivery(
+        &mut self,
+        window: winit::window::WindowId,
+        event: &WindowEvent,
+    ) -> KeyDelivery {
+        let Self { app, windows, .. } = self;
+        let Some(state) = windows.get_mut(&window) else {
+            return KeyDelivery::Raw;
+        };
+        let Some(record) = KeyRecord::from_window_event(event) else {
+            return KeyDelivery::Raw;
+        };
+        state
+            .keypad_keystrokes
+            .deliver(&record, state.egui.focused_widget(), || {
+                app.keypad_key_use(WindowId(window))
+            })
     }
 
     /// Starts a clipboard read for a terminal paste into `window`. The text is
@@ -1502,6 +1512,9 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 PasteAction::ForwardAsKey => {
                     if let Some(state) = self.windows.get_mut(&winit_id) {
                         let response = state.egui.forward_paste_shortcut(&state.window, &event);
+                        if let Some(record) = KeyRecord::from_window_event(&event) {
+                            state.keypad_keystrokes.note_given_to_egui(&record);
+                        }
                         // Real input scheduled a frame — see the pointer fast
                         // path for why this invalidates the suppression premise.
                         state.input_since_frame.record_real_input();
@@ -1519,7 +1532,9 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
         // (keypad operators/digits, media, print/pause/menu)
         // BEFORE egui-winit sees them, and route them to
         // `App::on_raw_key_event` instead. Every other key falls through to
-        // egui unchanged — this must stay narrow (see `is_blocked_key`).
+        // egui unchanged — this must stay narrow (see `is_blocked_key`) — and
+        // so does a keypad key that something other than the terminal is to
+        // be typed into.
         //
         // The app receives the key's record, built by the window's own key
         // recorder so the per-side modifier state is applied; it has no egui
@@ -1533,6 +1548,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
             ..
         } = event
             && is_blocked_key(key_code)
+            && self.blocked_key_delivery(winit_id, &event) == KeyDelivery::Raw
         {
             if let Some(state) = self.windows.get_mut(&winit_id) {
                 if let Some(record) = state.egui.record_intercepted_key(&event) {
@@ -1544,8 +1560,8 @@ impl<A: App> ApplicationHandler<UserEvent> for Handler<A> {
                 // why this invalidates the suppression premise.
                 state.input_since_frame.record_real_input();
             }
-            // Don't pass to egui-winit — this key has no egui `Key` variant
-            // and would otherwise be silently dropped.
+            // Don't pass to egui-winit: it would drop the key or unify it with
+            // its main-row twin.
             self.update_control_flow(event_loop);
             return;
         }

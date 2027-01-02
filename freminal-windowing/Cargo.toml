@@ -62,6 +62,11 @@ criterion.workspace = true
 # `test-utils`; this puts the feature on for the crate's own benches and tests.
 freminal-windowing = { path = ".", features = ["test-utils"] }
 
+# The keypad test plays a physical keyboard on its sway session.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+wayland-client.workspace = true
+wayland-protocols-misc.workspace = true
+
 [[bench]]
 harness = false
 name = "clipboard_routing_bench"
@@ -73,6 +78,12 @@ name = "clipboard_routing_bench"
 harness = false
 name = "wayland_clipboard"
 path = "tests/wayland_clipboard.rs"
+
+# Live keypad test, run and skipped the same way.
+[[test]]
+harness = false
+name = "wayland_keypad"
+path = "tests/wayland_keypad.rs"
 
 [[example]]
 name = "hello"

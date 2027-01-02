@@ -10555,7 +10555,7 @@ mod zoom_wheel_tests {
 /// freminal's bound actions still run.
 #[cfg(test)]
 mod held_pane_input_tests {
-    use super::raw_key_fixtures::{numlock_on_key, released, system_key};
+    use super::raw_key_fixtures::{numlock_on_key, released, repeated, system_key};
     use super::*;
     use freminal_common::buffer_states::modes::mouse::{MouseEncoding, MouseTrack};
     use freminal_windowing::{EmittedEvents, EventIndex, KeyRecord, KeyRepeat, ModifierSide};
@@ -11159,6 +11159,29 @@ mod held_pane_input_tests {
         assert_eq!(life, PaneLife::Held);
     }
 
+    /// A keypad key that reaches the terminal through egui is still not a
+    /// binding, though egui names it like the main-row key that is one.
+    #[test]
+    fn a_keypad_key_through_egui_runs_no_binding() {
+        let ctrl_zero = |code, location| {
+            let mut record = key_record(code, WinitKey::Character(SmolStr::new("0")), CTRL_SIDES);
+            record.location = location;
+            drive_records_on(
+                &with_kitty_flags(1),
+                vec![press(Key::Num0, Modifiers::CTRL)],
+                vec![emitting_key(record, 0)],
+                &mut PaneLife::Running,
+            )
+        };
+        let main_row = ctrl_zero(KeyCode::Digit0, KeyLocation::Standard);
+        assert_eq!(main_row.deferred, vec![KeyAction::ZoomReset]);
+        assert!(main_row.sent.is_empty());
+
+        let keypad = ctrl_zero(KeyCode::Numpad0, KeyLocation::Numpad);
+        assert_eq!(keypad.deferred, vec![]);
+        assert_eq!(key_bytes(&keypad.sent).len(), 1, "the program gets it");
+    }
+
     /// The same bare modifier press is a key for a running program that asked
     /// for it. egui has no event for a modifier key, so it arrives as a record.
     #[test]
@@ -11296,6 +11319,76 @@ mod held_pane_input_tests {
         let (drain, sent) = deliver(super::super::widget::InputSuppression::Accepting);
         assert_eq!(drain, RawKeyDrain::Sent);
         assert!(sent > 0);
+    }
+
+    /// Deliver one queued stroke of a key after another, each in a frame with
+    /// its own suppression, with the window's held keys carried across. What
+    /// the program was sent, frame by frame.
+    fn delivered_over_frames(
+        frames: Vec<(
+            super::super::widget::InputSuppression,
+            freminal_windowing::RawKeyEvent,
+        )>,
+    ) -> Vec<Vec<Vec<u8>>> {
+        // Flag 2 reports releases, so one that leaks is seen.
+        let snap = with_kitty_flags(0b1011);
+        let mut held = HeldKeys::default();
+        frames
+            .into_iter()
+            .map(|(suppression, event)| {
+                let (tx, rx) = crossbeam_channel::unbounded();
+                let mut pending = vec![event];
+                let _ = deliver_pending_raw_keys(
+                    RawKeyQueue::new(&mut pending, &mut held),
+                    suppression,
+                    &tx,
+                    &snap,
+                    &[],
+                    MacosOptionAsAlt::None,
+                    &mut PaneLife::Running,
+                );
+                key_bytes(&rx.try_iter().collect::<Vec<_>>())
+            })
+            .collect()
+    }
+
+    /// The program hears nothing of a key that went down while a surface had
+    /// the keyboard, however long it is held after the surface has closed.
+    #[test]
+    fn a_raw_key_held_as_a_surface_closes_stays_quiet_until_pressed_again() {
+        use super::super::widget::InputSuppression::{Accepting, Suppressed};
+        let one = || numlock_on_key(KeyCode::Numpad1, "1");
+        let sent = delivered_over_frames(vec![
+            (Suppressed, one()),
+            (Accepting, repeated(one())),
+            (Accepting, released(one())),
+            (Accepting, one()),
+        ]);
+        assert!(
+            sent[..3].iter().all(Vec::is_empty),
+            "the held key leaked: {sent:?}"
+        );
+        assert_eq!(sent[3].len(), 1, "the next press is the program's");
+    }
+
+    /// A key the program saw go down is not typed again by a surface that
+    /// opened over it, and its release there is not the program's.
+    #[test]
+    fn a_raw_key_held_as_a_surface_opens_sends_nothing_while_it_is_open() {
+        use super::super::widget::InputSuppression::{Accepting, Suppressed};
+        let one = || numlock_on_key(KeyCode::Numpad1, "1");
+        let sent = delivered_over_frames(vec![
+            (Accepting, one()),
+            (Suppressed, repeated(one())),
+            (Suppressed, released(one())),
+            (Accepting, one()),
+        ]);
+        assert_eq!(sent[0].len(), 1, "the press was the program's");
+        assert!(
+            sent[1..3].iter().all(Vec::is_empty),
+            "the held key leaked: {sent:?}"
+        );
+        assert_eq!(sent[3].len(), 1, "the next press is the program's");
     }
 
     #[test]
