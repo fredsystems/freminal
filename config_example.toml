@@ -285,7 +285,8 @@ limit = 10000
 #
 # The texture is the size of the window, and its 0..1 coordinates span the
 # window. Only the terminal area of the shader's output is drawn: the menu bar,
-# the tab bar and the margin around the panes stay as they are.
+# the tab bar and the margin around the panes stay as they are. An effect placed
+# by those coordinates, such as a vignette, is therefore centred on the window.
 #
 # Bundled examples can be found in shaders/examples/:
 #   crt.frag         — CRT scanlines + vignette + chromatic aberration

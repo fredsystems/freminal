@@ -283,6 +283,9 @@ pub struct HarnessDriver {
     painter: egui_glow::Painter,
     width: u32,
     height: u32,
+    /// The physical pixels in a logical point -- see
+    /// [`Self::set_scale_factor`].
+    scale_factor: f32,
     /// This driver's record of recent frames' own declared damage
     /// -- owned here, not per-`run_frames`-call, so a test can call
     /// [`Self::run_frames`] more than once (e.g. to change
@@ -334,6 +337,7 @@ impl HarnessDriver {
             painter,
             width,
             height,
+            scale_factor: 1.0,
             history: DamageHistory::new(),
             // Deliberately distinct from every colour a test paints by
             // default -- see [`PaintFrameRequest::clear_color`]'s doc at
@@ -349,6 +353,12 @@ impl HarnessDriver {
     #[must_use]
     pub const fn context(&self) -> &egui::Context {
         &self.ctx
+    }
+
+    /// Paint subsequent frames on a display of this many physical pixels per
+    /// logical point. The surface keeps its size in pixels. Defaults to 1.
+    pub const fn set_scale_factor(&mut self, scale_factor: f32) {
+        self.scale_factor = scale_factor;
     }
 
     /// Publish the present region of every frame from now on to `flag`, which
@@ -380,8 +390,8 @@ impl HarnessDriver {
     /// Paint each of `frames` in order into the same surface, returning one
     /// [`HarnessFrameResult`] per frame in the order painted.
     pub fn run_frames(&mut self, frames: Vec<FrameFn<'_>>) -> Vec<HarnessFrameResult> {
-        let width_pts = self.width.approx_as::<f32>().unwrap_or(0.0);
-        let height_pts = self.height.approx_as::<f32>().unwrap_or(0.0);
+        let width_pts = self.width.approx_as::<f32>().unwrap_or(0.0) / self.scale_factor;
+        let height_pts = self.height.approx_as::<f32>().unwrap_or(0.0) / self.scale_factor;
         let screen_rect =
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(width_pts, height_pts));
 
@@ -389,10 +399,16 @@ impl HarnessDriver {
         for ui_fn in frames {
             self.surface.reset_cleared();
 
-            let raw_input = egui::RawInput {
+            let mut raw_input = egui::RawInput {
                 screen_rect: Some(screen_rect),
                 ..Default::default()
             };
+            // As a window backend reports its display's scale.
+            raw_input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(self.scale_factor);
             let request = PaintFrameRequest {
                 size_px: [self.width, self.height],
                 raw_input,

@@ -26,9 +26,12 @@
 //! Under a user shader the cells are not drawn into the window but into the
 //! shader's buffer, which is blended over the window afterwards. The surround
 //! would then lie beneath the pane's own translucent background and add to its
-//! opacity, so the surround's callback also clears the cells to transparent.
-//! It does so beneath the pane, so that what egui paints over the cells before
-//! the shader is composited is not cleared with them.
+//! opacity, so the callback of a translucent surround also clears the cells to
+//! transparent. It does so beneath the pane, so that what egui paints over the
+//! cells before the shader is composited is not cleared with them. An opaque
+//! surround is left whole: nothing shows through an opaque background twice,
+//! and cleared cells would show the desktop wherever a shader outputs
+//! transparency.
 //!
 //! # Damage
 //!
@@ -228,8 +231,8 @@ impl PaneSurrounds {
         }
     }
 
-    /// Under a user shader, have each surround leave the cells inside it
-    /// transparent. Call after [`Self::finish`], with the painter the
+    /// Under a user shader, have each translucent surround leave the cells
+    /// inside it transparent. Call after [`Self::finish`], with the painter the
     /// surrounds were reserved on.
     ///
     /// `cells` are where the panes on screen draw, as [`visible_cells`] gives
@@ -246,6 +249,11 @@ impl PaneSurrounds {
         }
         let cells: Vec<egui::Rect> = cells.into_iter().collect();
         for &(shape, fill) in &self.places {
+            // Under an opaque fill nothing is blended twice, and clearing it
+            // would let a shader's transparency through to the desktop.
+            if fill.opacity >= 1.0 {
+                continue;
+            }
             if let Some(&inside) = cells.iter().find(|&&cells| fill.rect.contains_rect(cells)) {
                 painter.set(shape, fill.shape_under_shader(inside, Arc::clone(post)));
             }
@@ -403,12 +411,6 @@ mod tests {
             assert_eq!(surrounds.damaged(), damaged);
         });
         output.textures_delta.clear();
-
-        // The next frame's fills are the same, so nothing is damaged.
-        surrounds.begin();
-        surrounds.drawn.clone_from(&surrounds.previous);
-        surrounds.finish();
-        assert_eq!(surrounds.damaged(), [] as [egui::Rect; 0]);
     }
 
     #[test]

@@ -572,6 +572,12 @@ area would apply the margin around the panes twice. The composite is clipped to
 the terminal area, so a shader cannot paint over the menu bar, the tab bar or
 the margin.
 
+The composite is blended over the window, so whatever lies beneath a pane adds
+to its opacity. A pane with a background of its own has its surround beneath it,
+so below full opacity the surround leaves the cells transparent while a shader
+runs. At full opacity nothing is blended twice, and the fill stays: a shader
+that outputs transparency then shows the pane's background, not the desktop.
+
 Additional uniforms can be declared by the shader; Freminal ignores uniforms
 it does not know about.
 

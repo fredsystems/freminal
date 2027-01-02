@@ -11,7 +11,7 @@
 use std::fmt::Write as _;
 
 use conv2::{ApproxFrom, ConvUtil, RoundToZero};
-use freminal_common::config::TabBarPosition;
+use freminal_common::config::{PaneTitleBar, TabBarPosition};
 use freminal_common::themes::{CATPPUCCIN_MOCHA, DRACULA, NORD};
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
@@ -427,4 +427,84 @@ fn an_opaque_pane_of_its_own_colour_looks_the_same_under_a_shader() {
     assert_twin_frames(&mut plain, &mut shaded, "opaque");
 
     assert_shader_runs(&shaded);
+}
+
+#[test]
+fn an_opaque_pane_keeps_its_background_where_a_shader_outputs_nothing() {
+    let Some(mut window) = Painted::new(Live::new(1), 1.0) else {
+        return;
+    };
+    window.set_shader(NOTHING);
+    show(&mut window, &[preset(&NORD)]);
+
+    let frame = window.frame(Present::Everything).readback;
+
+    assert_shader_runs(&window);
+    let (r, g, b) = NORD.background;
+    let area = window.terminal_area();
+    for y in 0..HEIGHT {
+        for x in (0..WIDTH).filter(|&x| inside(area, x, y)) {
+            assert_eq!(frame.pixel(x, y), Some([r, g, b, 255]), "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn translucent_panes_under_title_bars_look_the_same_under_a_shader() {
+    let Some((mut plain, mut shaded)) = twins(0.5, Live::split) else {
+        return;
+    };
+    let snapshots = [preset(&NORD), screen(b"")];
+    for window in [&mut plain, &mut shaded] {
+        window.title_bars = PaneTitleBar::Split;
+        show(window, &snapshots);
+    }
+
+    for frame in ["the first frame", "the second frame"] {
+        assert_twin_frames(&mut plain, &mut shaded, frame);
+        assert_shader_runs(&shaded);
+    }
+
+    let margin = whole_f32(MARGIN);
+    for (pane, rect) in shaded.pane_contents() {
+        assert!(
+            rect.top() > margin,
+            "premise: a bar above {pane:?}: {rect:?}"
+        );
+    }
+}
+
+/// A window's panes, and what each is given to show.
+type Published = (fn() -> Live, Vec<TerminalSnapshot>);
+
+#[test]
+fn translucent_panes_look_the_same_under_a_shader_at_a_fractional_scale() {
+    let layouts: [Published; 2] = [
+        (lone, vec![preset(&NORD)]),
+        (Live::split, vec![preset(&NORD), screen(b"")]),
+    ];
+    for scale in [1.25_f32, 1.5] {
+        for (live, snapshots) in &layouts {
+            let Some((mut plain, mut shaded)) = twins(0.5, *live) else {
+                return;
+            };
+            for window in [&mut plain, &mut shaded] {
+                window.set_scale(scale);
+                show(window, snapshots);
+            }
+
+            for frame in ["the first frame", "the second frame"] {
+                let what = format!("scale {scale}, {} panes, {frame}", snapshots.len());
+                assert_twin_frames(&mut plain, &mut shaded, &what);
+                assert_shader_runs(&shaded);
+            }
+
+            let right = whole_f32(WIDTH) / scale - whole_f32(MARGIN);
+            let area = shaded.terminal_area();
+            assert!(
+                (area.right() - right).abs() < 1.0,
+                "premise: laid out at the scale: {area:?}"
+            );
+        }
+    }
 }

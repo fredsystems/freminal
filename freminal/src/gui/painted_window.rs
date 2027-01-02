@@ -115,6 +115,11 @@ impl Painted {
         })
     }
 
+    /// Paint subsequent frames at `scale` physical pixels per logical point.
+    pub(super) const fn set_scale(&mut self, scale: f32) {
+        self.driver.set_scale_factor(scale);
+    }
+
     /// Draw the app's tab bar from the next frame on.
     pub(super) const fn show_tab_bar(&mut self, position: TabBarPosition) {
         self.live.gui.config.tabs.position = position;
@@ -174,9 +179,11 @@ impl Painted {
 
     fn metrics(&self) -> PaneGridMetrics {
         let (cell_width, cell_height) = self.live.win.terminal_widget.cell_size();
+        // The widget measures cells in physical pixels.
+        let scale = self.driver.context().pixels_per_point();
         PaneGridMetrics {
-            logical_char_w: f32::from(u16::try_from(cell_width).unwrap()),
-            logical_char_h: f32::from(u16::try_from(cell_height).unwrap()),
+            logical_char_w: f32::from(u16::try_from(cell_width).unwrap()) / scale,
+            logical_char_h: f32::from(u16::try_from(cell_height).unwrap()) / scale,
             gutter_inset_logical: GUTTER,
             pane_title_bar: self.title_bars,
         }
