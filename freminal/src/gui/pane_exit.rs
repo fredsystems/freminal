@@ -10,13 +10,15 @@
 //! held pane shows (`held_exit_bytes`). Which pane gets which policy is
 //! decided in [`pane_spawn_site`](super::pane_spawn_site).
 
+use crossbeam_channel::Receiver;
 use freminal_terminal_emulator::io::ChildExitStatus;
 
 /// What a pane does when its child process exits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneExitPolicy {
     /// The pane closes (its tab closes when it was the last pane, and its
-    /// window when that was the last tab, unless the user declines that).
+    /// window when that was the last tab).  If the user declines to close the
+    /// window, the pane is kept as with [`PaneExitPolicy::Hold`].
     Close,
     /// The pane stays open with the child's last output and a dim line saying
     /// how the child ended; the next key or paste that would go to the child
@@ -39,13 +41,14 @@ pub enum ChildInput {
 
 /// How the pane's child ended, as the PTY consumer thread reports it to the
 /// GUI on the `pty_dead` channel.
+///
+/// The thread keeps serving the pane's other input (resize, scroll, search,
+/// selection) after sending either, until the GUI drops the pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneDeath {
     /// The pane had [`PaneExitPolicy::Close`]: the GUI closes it.
     Closed(ChildInput),
-    /// The pane had [`PaneExitPolicy::Hold`]: the GUI keeps it open.  The PTY
-    /// thread keeps serving the pane's other input (resize, scroll, search,
-    /// selection) after sending this.
+    /// The pane had [`PaneExitPolicy::Hold`]: the GUI keeps it open.
     Held(ChildInput),
 }
 
@@ -54,6 +57,31 @@ pub enum PaneDeath {
 /// child as soon as it exits, so the wait ends at once in practice; the bound
 /// only covers a status that never comes.
 pub(super) const HELD_STATUS_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How a child ended whose pane was told to close, kept in case the user
+/// declines to close the window and the pane has to show it after all.
+pub(super) enum UnshownExit {
+    /// The child watcher has reported.
+    Known(ChildExitStatus),
+    /// The read channel closed before the watcher reported on this one.
+    Outstanding(Receiver<ChildExitStatus>),
+}
+
+impl UnshownExit {
+    /// The status to show, waiting no longer than `limit` for an outstanding
+    /// one.
+    ///
+    /// A closing pane does not wait for it, because that would delay the close.
+    /// It is looked for here, once the pane is kept and has to show it.
+    pub(super) fn into_status(self, limit: std::time::Duration) -> ChildExitStatus {
+        match self {
+            Self::Known(status) => status,
+            Self::Outstanding(watcher) => watcher
+                .recv_timeout(limit)
+                .unwrap_or(ChildExitStatus::Unknown),
+        }
+    }
+}
 
 /// The bytes a held pane feeds its own emulator when the child ends.
 ///
@@ -95,5 +123,31 @@ mod tests {
             text,
             "\x18\r\n\x1b[0m\x1b(B\x0f\x1b[2m[process exited with status 3]\x1b[0m"
         );
+    }
+
+    /// The sender waits, so that the status is asked for before it is there.
+    /// The limit is far beyond that, so a slow machine cannot fail this.
+    #[test]
+    fn an_outstanding_status_is_waited_for() {
+        let (watcher, outstanding) = crossbeam_channel::bounded(1);
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            watcher.send(ChildExitStatus::Exited(9))
+        });
+
+        let status =
+            UnshownExit::Outstanding(outstanding).into_status(std::time::Duration::from_secs(30));
+
+        assert_eq!(status, ChildExitStatus::Exited(9));
+        assert_eq!(sender.join().expect("the sender ends"), Ok(()));
+    }
+
+    #[test]
+    fn a_status_that_never_comes_is_unknown() {
+        let (_watcher, outstanding) = crossbeam_channel::bounded(1);
+
+        let status = UnshownExit::Outstanding(outstanding).into_status(std::time::Duration::ZERO);
+
+        assert_eq!(status, ChildExitStatus::Unknown);
     }
 }
