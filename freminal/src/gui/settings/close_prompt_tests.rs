@@ -576,7 +576,7 @@ fn controls_of(tab: SettingsTab, window: &Window) -> Vec<(NodeId, String)> {
     all
 }
 
-/// Every control of `tab` does something by itself, except `idle`, and none
+/// Every control `tab` shows with [`config`] does something by itself, except `idle`, and none
 /// does behind the prompt, whose Save then writes what was there.
 fn assert_all_held(tab: SettingsTab, idle: &[&str]) {
     let mut window = open_tab(tab);
@@ -860,4 +860,48 @@ fn the_focus_comes_back_once_the_key_that_answered_is_up() {
 
     assert_eq!(window.focus(), delete);
     assert!(window.modal.draft.presets.get("work").is_some());
+}
+
+/// The prompt is cancelled with a key and asked for again before the key is up.
+#[test]
+fn the_focus_is_not_forgotten_when_the_prompt_comes_back_at_once() {
+    let mut window = open_tab(SettingsTab::Shell);
+    let boxed = first(&window, Role::TextInput);
+    focus_on(&mut window, boxed);
+    ask(&mut window);
+    for _ in 0..3 {
+        window.key(Key::Tab);
+    }
+    window.frame(vec![Event::Key {
+        key: Key::Enter,
+        physical_key: Some(Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    window.frame(Vec::new());
+    assert!(!window.is_asking(), "it was cancelled");
+
+    ask(&mut window);
+    window.key(Key::Enter);
+    window.answer("Cancel");
+
+    assert_eq!(window.focus(), boxed);
+}
+
+/// A number box takes the rounded number it shows when it loses the focus.
+#[test]
+fn a_number_with_the_focus_is_not_rounded_by_the_prompt() {
+    let exact = 4.123_45;
+    for answer in ["Save", "Cancel"] {
+        let mut window = open_tab(SettingsTab::ShellIntegration);
+        window.modal.draft.command_blocks.duration_threshold_secs = exact;
+        window.settle();
+        let number = first(&window, Role::SpinButton);
+        focus_on(&mut window, number);
+        ask(&mut window);
+        window.answer(answer);
+        let left = window.modal.draft.command_blocks.duration_threshold_secs;
+        assert!((left - exact).abs() < 1e-6, "{answer}: {left}");
+    }
 }

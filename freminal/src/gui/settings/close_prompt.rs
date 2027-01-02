@@ -12,7 +12,7 @@
 
 use egui::text::CCursorRange;
 use egui::text_edit::TextEditState;
-use egui::{Context, Event, Id, Key, Popup, Ui};
+use egui::{Context, Event, Id, Key, Modifiers, Popup, Ui};
 
 /// What the user chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,8 +54,9 @@ impl Focus {
 pub(super) enum ClosePrompt {
     /// It is not.
     Closed,
-    /// Closing was asked for, and no frame has begun since.
-    Requested,
+    /// Closing was asked for, and no frame has begun since. `focus` is what was
+    /// still to be given back from the last time.
+    Requested { focus: Option<Focus> },
     /// It is asking. `focus` is what had the keyboard focus before.
     Asking { focus: Option<Focus> },
     /// It was answered and the window stays open: `focus` is still to be given
@@ -78,14 +79,15 @@ impl HeldEvents {
 impl ClosePrompt {
     /// Ask, from the next frame on.
     pub(super) const fn request(&mut self) {
-        // Asked for again while it is asking: what had the focus stays known.
-        if !self.is_asking() {
-            *self = Self::Requested;
+        match *self {
+            Self::Closed => *self = Self::Requested { focus: None },
+            Self::Answered { focus } => *self = Self::Requested { focus },
+            Self::Requested { .. } | Self::Asking { .. } => {}
         }
     }
 
     pub(super) const fn is_asking(self) -> bool {
-        matches!(self, Self::Requested | Self::Asking { .. })
+        matches!(self, Self::Requested { .. } | Self::Asking { .. })
     }
 
     /// Begin a frame of the window whose every control is drawn in `ui`.
@@ -98,26 +100,36 @@ impl ClosePrompt {
     /// the window must not be drawn while `ui` is disabled.
     pub(super) fn cover(&mut self, ui: &mut Ui) -> Option<HeldEvents> {
         let ctx = ui.ctx().clone();
+        let mut shown = Vec::new();
         match *self {
             Self::Closed => return None,
             Self::Answered { focus } => {
                 self.give_back(&ctx, focus);
                 return None;
             }
-            Self::Requested => {
-                let focus = Focus::take(&ctx);
+            Self::Requested { focus } => {
+                let focus = Focus::take(&ctx).or(focus);
                 *self = Self::Asking { focus };
                 // A slider goes on following the pointer that holds it, also
                 // while it is disabled.
                 ctx.stop_dragging();
+                // A number box that loses the focus takes the rounded number it
+                // shows, unless it sees Escape.
+                shown.push(Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
             }
             Self::Asking { .. } => {}
         }
         Popup::close_all(&ctx);
         ui.disable();
-        Some(HeldEvents(
-            ctx.input_mut(|input| std::mem::take(&mut input.events)),
-        ))
+        Some(HeldEvents(ctx.input_mut(|input| {
+            std::mem::replace(&mut input.events, shown)
+        })))
     }
 
     /// Give the focus back, unless the key that answered is still down: its
@@ -141,7 +153,7 @@ impl ClosePrompt {
     pub(super) fn show(&mut self, ctx: &Context) -> Option<Answer> {
         let focus = match *self {
             Self::Closed | Self::Answered { .. } => return None,
-            Self::Requested => {
+            Self::Requested { .. } => {
                 // Asked for by a control of this frame: the next one covers it.
                 ctx.request_repaint();
                 None
