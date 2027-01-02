@@ -7,3 +7,4 @@ prompt, filter boxes and the text fields of the Settings window, and its Enter k
 lists, dialogs and menus. Keypad keys still cannot be used in shortcuts, so the Settings window
 ignores them while it records one.
 """
+prs = [937]
