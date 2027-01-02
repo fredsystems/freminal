@@ -1,6 +1,6 @@
 ---
 name: freminal-version-activation
-description: Use ONLY in the freminal repository when activating a version from MASTER_PLAN.md whose plan document is a stub (no per-subtask breakdown), or when fleshing out / decomposing any version's tasks into implementable subtasks. Names the freminal-specific reading list for activation recon, the decomposition heuristics peculiar to this codebase (types-before-behaviour-before-render, reverse-PTY-write paths, config-option wiring, escape-sequence data updates, benchmark capture), and which skill owns each downstream step. The generic just-in-time planning policy and subtask contract live in the shared plan-decomposition skill.
+description: Use ONLY in the freminal repository when activating a version from MASTER_PLAN.md whose plan document is a stub (no per-subtask breakdown), when fleshing out / decomposing any version's tasks into implementable subtasks, or when the maintainer refines what a planned feature should be. Carries the mandatory premise gate -- agree with the maintainer what the version is for, and rule absorb-or-shift, before decomposing anything or spawning any lane -- plus the freminal-specific reading list for activation recon, the decomposition heuristics peculiar to this codebase (types-before-behaviour-before-render, reverse-PTY-write paths, config-option wiring, escape-sequence data updates, benchmark capture), and which skill owns each downstream step. The generic just-in-time planning policy and subtask contract live in the shared plan-decomposition skill.
 ---
 
 # Freminal: version activation specifics
@@ -11,9 +11,58 @@ contract and its template, and the "no unresolved design decision
 reaches the implementer" rule -- lives in **`plan-decomposition`**.
 Read that first. This skill only carries what is specific to freminal.
 
+## The premise gate: before any decomposition
+
+**A version is not activated by decomposing it. It is activated by
+agreeing with the maintainer what it is for.** Do the recon below first,
+far enough to know what the current code makes cheap and what it makes
+expensive -- then stop and have this conversation. Decompose nothing,
+and spawn no lane, until it has happened.
+
+This exists because of a structural fact about this project, recorded in
+`DESIGN_DECISIONS.md` ("When a Feature Turns Out to Be More"): there is
+one maintainer and no team of engineers or users grounding a feature
+before code is written. So the design review that a team would hold
+before implementation cannot happen then. It happens at activation, or
+it happens as a pile of mid-task rulings, which is the same review
+arriving late and more expensively.
+
+**What the orchestrator brings to it**, per task in the version:
+
+- What the task is *for*, in a sentence a user would recognise -- not
+  what it does.
+- Who reaches for it, and when. "I don't know" is the useful answer when
+  it is true, and is itself a finding.
+- **What the stub does not decide.** A stub is a *straw man written to be
+  reacted to*, not a record of decisions taken. Do not defend one, and
+  do not present one as settled; only text marked as the maintainer's
+  ruling is settled.
+- What the code makes cheap or expensive, from the recon -- so the
+  maintainer's feedback is priced rather than hypothetical.
+
+**What comes back** is feedback on the tasks, refinements, and new ideas.
+Expect the shape of the feature to change. That is the mechanism working,
+not a planning failure.
+
+**Then the orchestrator rules absorb-or-shift, and writes the reasoning
+down.** The test is in `freminal-version-cadence`: absorb when the change
+stays inside the premise and adds no new risk class; shift when it adds a
+new outside surface, a new consent or privacy question, or design that is
+not yet settled. The maintainer has delegated this call, so the only
+thing that keeps it honest is that the reasoning is recorded and can be
+found wrong later.
+
+**Shifting every later minor back one version is the normal escape
+hatch.** It is cheap -- about 77 lines in `MASTER_PLAN.md`, the
+version-named plan files and a few `docs/vt` entries, all inside this
+repository, with no published commit subject affected. Task numbers
+never move; version numbers move freely. Reach for the shift rather
+than quietly trimming what the maintainer asked for, or quietly
+doubling the version.
+
 ## Activation recon: what to read in this repo
 
-Before decomposing anything, read the _current code_ the version will
+Before decomposing anything, read the *current code* the version will
 touch. In freminal that means:
 
 - `Documents/MASTER_PLAN.md` (the version's row and its dependencies)
@@ -95,6 +144,11 @@ completion trigger, the merge barrier, no forward dependencies).
 The generic stop conditions are in `plan-decomposition`. Freminal
 additions:
 
+- **The premise gate above has not happened in this session.** If you
+  are decomposing a version whose premise the maintainer has not
+  confirmed here and now, stop -- a stub agreed months ago is not
+  confirmation, because a stub settles nothing. This is the one stop
+  condition that fires before any work, not during it.
 - The external spec the version targets is unstable or under active
   revision. Do not decompose against a moving target; keep the version
   a stub and note the instability.
