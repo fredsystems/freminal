@@ -155,6 +155,9 @@ impl PseudoCon {
 
         let (mut exe, mut cmdline) = cmd.cmdline()?;
         let cwd = cmd.current_directory();
+        // Bound here rather than built in the call, so that it is not freed
+        // between the call and reading its error.
+        let mut environment = cmd.environment_block();
 
         // SAFETY: the command line and environment block are NUL-terminated
         // UTF-16 buffers that outlive the call; `si` carries the attribute
@@ -167,7 +170,7 @@ impl PseudoCon {
                 ptr::null_mut(),
                 0,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                cmd.environment_block().as_mut_slice().as_mut_ptr().cast(),
+                environment.as_mut_slice().as_mut_ptr().cast(),
                 cwd.as_ref().map_or(ptr::null(), |c| c.as_slice().as_ptr()),
                 &raw mut si.StartupInfo,
                 &raw mut pi,

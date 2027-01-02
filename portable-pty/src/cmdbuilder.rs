@@ -1170,6 +1170,15 @@ mod tests {
         let pair = crate::native_pty_system()
             .openpty(crate::PtySize::default())
             .unwrap();
+        // Before Windows 11 24H2, closing a pseudo console waits for its last
+        // output to be read, and one that inherits the cursor waits for the
+        // reply to its position request. Answer and read, so that dropping
+        // `pair` cannot hang.
+        let mut writer = pair.master.take_writer().unwrap();
+        std::io::Write::write_all(&mut writer, b"\x1b[1;1R").unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        std::thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
+
         let mut cmd = CommandBuilder::new(program);
         cmd.arg("--token=marker-secret-value").unwrap();
         cmd.cwd(dir.path());

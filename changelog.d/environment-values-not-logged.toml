@@ -1,7 +1,7 @@
 kind = "security"
 area = "terminal"
 platforms = ["windows"]
-summary = "Windows logs no longer hold environment variable values or the arguments of a program that fails to start, which can be passwords or tokens."
+summary = "Windows logs no longer list the values of your environment variables, or the arguments of a program that fails to start, which can be passwords or tokens."
 details = """
 Environment variable values were logged only at the `trace` level, which is not the default. At
 that level the names of the variables are still logged.
