@@ -142,10 +142,19 @@ the work does. Do not write prose that implies an end point, and do not compress
 a sequence to fit inside an existing highest version number -- propose a higher
 one.
 
-What *is* worth recording is a checklist of **what would have to be stable for
-1.0 to be possible** -- the config schema, the layout and FREC formats, the
-site-data contract, the control-command and hook surfaces, the `TERM` name,
-packaging -- with nothing scheduled against it.
+That applies to this section's own earlier advice, which has been corrected.
+It used to say to record "what would have to be stable for 1.0 to be possible",
+which is the framing this very section forbids: it gives the list a destination
+and so implies the end point the rest of the rule denies.
+
+What *is* worth recording is **what each surface promises, and for how long** --
+the config schema, the layout and FREC formats, the site-data contract, the
+control-command and hook surfaces, the `TERM` name, packaging. The list is the
+same; the framing is not. Every row stands on its own, because "older versions
+ignore layout group keys they do not know" is a rule worth writing down whether
+or not a 1.0 ever exists, and a compatibility promise that is only a prerequisite
+for something else gets deferred with it. `DESIGN_DECISIONS.md` holds the list,
+with nothing scheduled against it.
 
 ## When a rule here does not fit
 
