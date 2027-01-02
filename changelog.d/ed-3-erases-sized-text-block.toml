@@ -1,3 +1,4 @@
 kind = "fixed"
 area = "terminal"
 summary = "Clearing the scrollback no longer leaves the lower part of a large sized-text block on the screen."
+prs = [852]
