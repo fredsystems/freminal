@@ -9736,3 +9736,42 @@ search of the places named here and not of every document.
 | Hook API                      | Nothing: it does not exist yet (Tasks 84a to 84d)                                                                                                                                                                                                                                                                    | —                                                                            | Payloads, actions, a version, and what a change may break                                                                             |
 | The `xterm-freminal` name     | It is the default `TERM`, except on Windows, and the entry declares only what freminal does ("TERM Strategy")                                                                                                                                                                                                        | Not stated. Copies of the entry on remote hosts outlive any freminal release | A promise that the name stays, and that a capability is not taken away                                                                |
 | Packaging                     | `docs/install.md` lists the files of a release and their names: `.deb`, `.rpm`, AppImage, the macOS app, the Windows program, bare binaries, `freminal.ti` and `SHA256SUMS`. The flake provides `freminal` and `terminfo`                                                                                            | Not stated. Task 18's update check will depend on the names                  | Which formats and names are promised, and how a change is announced                                                                   |
+
+---
+
+## An Accepted Benchmark Regression With No Proven Cause (2027-01-02)
+
+Tasks 338 and 339 shipped with `pane_frame/long_folder_change_dearest/4` **16.5% slower**, against a 5% gate. The maintainer
+accepted it. This section records the figures so that a recurrence has a baseline, because accepting an unexplained number
+without writing it down means the next person meets it with nothing to compare against.
+
+**The measurement.** Six alternating passes per build, with the quiet gate (PSI `some avg10` under 2.00 and mean idle at or
+above 90%) met before every capture:
+
+| Build     | Six passes (ns)                      | Spread | Median      |
+| --------- | ------------------------------------ | ------ | ----------- |
+| Base      | 6754, 6704, 6770, 6918, 6754, 6481   | 6.7%   | 6754        |
+| 338 alone | 7659, 8116, 7895, 7852, 7621, 7748   | 6.5%   | +15.5%      |
+| Final     | 7884, 7605, 7891, 8041, 7855, 7796   | 5.7%   | +16.5%      |
+
+**It is not noise.** The ranges do not overlap: the fastest final pass is 9.9% slower than the slowest base pass. That was
+checked because the base's own spread is 6.7%, which is large enough that a smaller difference would have been unreadable.
+
+**It is not an algorithmic cost.** Every build runs about 229,800 instructions per iteration, within 0.1%; only the cycles go
+up. The code that got slower, `PaneTitleBars::refresh`, has the same source and the same instruction sequence in all four
+builds, and sits at the same address in a fast build and a slow one. The 339.1 build, which contains the whole of 338, runs at
+base speed (6694 to 6821 ns over three passes).
+
+**It is not a per-frame cost.** `refresh` runs every frame, but the slow path runs only when a title changes, and this
+benchmark changes four very long folder names on every iteration. The four benchmarks in the group where nothing changes are
+between 0.0% and +3.2%.
+
+**Why it was accepted rather than chased.** Memory or code placement fits every observation, and nothing else does, but it was
+not proven. Pinning a placement effect needs profiling below the instruction level, for a cost paid when a folder name changes
+— which is more than a patch is worth. **What would change the decision:** the same benchmark regressing further on an
+unrelated branch, or any benchmark in the group where nothing changes moving above the gate. Either would mean the cost is
+real work rather than layout.
+
+**The rule this does not create.** An unexplained regression is accepted only when the instruction count is unchanged _and_
+the slower code is untouched _and_ some build containing the same feature code runs at base speed. Absent any of those three,
+the gate stands.
