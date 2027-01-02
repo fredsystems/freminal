@@ -303,18 +303,20 @@ What is known:
 
 - **The Presets buttons are fixed, in v0.14.0** (subtask 262.9, `R262.17`). Delete behind the prompt, then Save, removed
   a preset for good. Presets are new in v0.14.0, so that version would have been the first to ship it. An earlier text
-  here said that released versions had the fault, which was false. The boxes of a preset still take changes.
-- **So is everything found that removes or resets something, also in v0.14.0** (subtask 262.10, `R262.18`): the buttons and
-  the editor of the custom themes, Reset to Defaults, unbinding a shortcut, removing a paste guard pattern, and deleting a
-  saved layout.
-- **What is left is what puts one value in place of another:** text boxes, lists, checkboxes and sliders on every tab
-  but for the custom themes' editor, and the Presets tab's boxes. So is the button that adds a
-  paste guard pattern, and Accept in the dialog that assigns a shortcut: it
-  can take the shortcut from another action, but is drawn over the prompt and asks first.
+  here said that released versions had the fault, which was false.
+- **So are the other losses found, also in v0.14.0** (subtask 262.10, `R262.18`): everything that edits a custom theme or a
+  preset, Reset to Defaults, unbinding a shortcut, removing a paste guard pattern, and deleting a saved layout.
+- **The cause is that the prompt does not take the keyboard**, so a box that had the focus takes what is typed: a user who
+  presses "s" for Save types it into the box. Giving the prompt the focus, or keeping the events from what is behind it,
+  would settle it in one place.
+- **Still acting:** the text boxes, lists, checkboxes and sliders of every other setting. Emptying a box there removes its
+  value. So do OK and Apply, which save without an answer to the prompt; the button that adds a paste guard pattern; and
+  Accept in the dialog that assigns a shortcut, which can take the shortcut from another action, but is drawn over the
+  prompt and asks first. These are all in v0.13.4 too.
 - The lists of both tabs hold still behind the prompt already.
 - It is the same family as Tasks 266 and 267 (v0.14.0): input reaching something a dialog is in front of.
 
-**Not checked:** the controls named as left above were not gone through one by one. The task is therefore an audit of the
+**Not checked:** the controls still acting were not gone through one by one. The task is therefore an audit of the
 whole window (`R262.12`): with only the losses fixed the fault would look closed while it was not.
 
 ---

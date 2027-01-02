@@ -6,7 +6,7 @@
 //! What is pressed behind the prompt about unsaved changes, judged by what the
 //! prompt's Save leaves in the file.
 
-use egui::accesskit::{Action, ActionRequest, NodeId, TreeId};
+use egui::accesskit::{Action, ActionRequest, NodeId, Role, TreeId};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use freminal_common::config_reference::SettingsTab;
 use freminal_common::layout::LayoutSummary;
@@ -22,8 +22,10 @@ enum Deed {
     Drag,
     /// With the focus on it.
     Key(Key),
-    /// With the focus on it, replace its text.
+    /// With the focus on it, replace its text, which an empty one removes.
     Type(&'static str),
+    /// Open its list and take the entry of this name.
+    Pick(&'static str),
 }
 
 /// When it is done.
@@ -61,7 +63,9 @@ fn config() -> String {
         )
     };
     format!(
-        "{}{}[presets.work]\nshell = \"/bin/b\"\n\
+        "{}{}[presets.work]\nshell = \"/bin/b\"\ncommand = \"run me\"\n\
+         dark_theme = \"nord\"\nlight_theme = \"nord\"\nbell = \"audio\"\nligatures = true\n\
+         [presets.work.env]\nEDITOR = \"vi\"\n\
          [paste_guard]\npattern_list = [\"sudo\", \"curl\"]\n",
         theme("mine"),
         theme("other"),
@@ -71,9 +75,19 @@ fn config() -> String {
 /// The control called `name`, the topmost if there are several.
 fn control(window: &Window, name: &str) -> NodeId {
     let tree = window.tree.as_ref().expect("an accessibility tree");
+    // A box has no name of its own, but a text beside it that names it.
+    let naming: Vec<NodeId> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Label && node.value() == Some(name))
+        .map(|(id, _)| *id)
+        .collect();
     tree.nodes
         .iter()
-        .filter(|(_, node)| node.label() == Some(name) && node.bounds().is_some())
+        .filter(|(_, node)| {
+            node.label() == Some(name) || node.labelled_by().iter().any(|id| naming.contains(id))
+        })
+        .filter(|(_, node)| node.bounds().is_some())
         .map(|(id, _)| *id)
         .min_by(|a, b| window.bounds(*a).top().total_cmp(&window.bounds(*b).top()))
         .unwrap_or_else(|| panic!("nothing is called {name:?}"))
@@ -113,8 +127,17 @@ fn act(window: &mut Window, id: NodeId, deed: Deed) {
         Deed::Key(key) => window.key(key),
         Deed::Type(text) => {
             window.key_with(Key::A, Modifiers::COMMAND);
-            window.frame(vec![Event::Text(text.to_owned())]);
-            window.settle();
+            if text.is_empty() {
+                window.key(Key::Backspace);
+            } else {
+                window.frame(vec![Event::Text(text.to_owned())]);
+                window.settle();
+            }
+        }
+        Deed::Pick(entry) => {
+            window.click(window.bounds(id).center());
+            let entry = control(window, entry);
+            window.click(window.bounds(entry).center());
         }
     }
 }
@@ -168,6 +191,9 @@ fn left(case: Case<'_>, when: When) -> (Left, Vec<String>) {
         let before = window.painted.clone();
         act(&mut window, id, case.deed);
         assert!(window.is_asking(), "{case:?}: the prompt is still up");
+        if matches!(case.deed, Deed::Key(_) | Deed::Type(_)) {
+            assert_eq!(window.focus(), id, "{case:?}: it keeps the focus");
+        }
         gone(&before, &window)
     } else {
         Vec::new()
@@ -251,6 +277,66 @@ fn no_theme_edited_behind_the_prompt_is_in_what_its_save_writes() {
         deed,
     });
     assert_nothing_is_done(&cases);
+}
+
+/// Every control that changes the preset being edited, and its buttons.
+#[test]
+fn no_preset_edited_behind_the_prompt_is_in_what_its_save_writes() {
+    let global = "Use the global setting";
+    let cases = [
+        ("Name:", Deed::Type("renamed")),
+        ("Shell:", Deed::Type("")),
+        ("Command:", Deed::Type("")),
+        ("Command:", Deed::Type("s")),
+        ("Variable", Deed::Type("s")),
+        ("Value", Deed::Type("")),
+        ("Dark theme:", Deed::Pick(global)),
+        ("Light theme:", Deed::Pick(global)),
+        ("Bell:", Deed::Pick(global)),
+        ("Ligatures:", Deed::Pick(global)),
+        ("Delete", Deed::Key(Key::Enter)),
+        ("Duplicate", Deed::Key(Key::Enter)),
+        ("Add", Deed::Key(Key::Enter)),
+        ("Remove", Deed::Key(Key::Enter)),
+    ]
+    .map(|(control, deed)| Case {
+        tab: SettingsTab::Presets,
+        control,
+        deed,
+    });
+    assert_nothing_is_done(&cases);
+}
+
+/// Typing behind the prompt leaves a box as it was, with what was selected.
+#[test]
+fn a_box_typed_in_behind_the_prompt_keeps_its_selection() {
+    for (tab, name) in [
+        (SettingsTab::Theme, "Theme name"),
+        (SettingsTab::Presets, "Name:"),
+    ] {
+        let (mut window, id) = open(Case {
+            tab,
+            control: name,
+            deed: Deed::Type(""),
+        });
+        window.key_with(Key::A, Modifiers::COMMAND);
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+        window.frame(vec![Event::Text("z".to_owned())]);
+        window.settle();
+        window.answer("Cancel");
+        assert_eq!(window.focus(), id, "{name}: it keeps the focus");
+
+        window.frame(vec![Event::Text("Q".to_owned())]);
+        window.settle();
+
+        let draft = &window.modal.draft;
+        let named = match tab {
+            SettingsTab::Theme => draft.custom_themes.get("Q").is_some(),
+            _ => draft.presets.get("Q").is_some(),
+        };
+        assert!(named, "{name}: all of the old name was still selected");
+    }
 }
 
 /// Reset to Defaults takes every preset and custom theme with it, and is there

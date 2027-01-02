@@ -22,7 +22,8 @@ use super::chrome_paint::prose::{help_text, section_heading};
 use super::chrome_paint::row::{RowLabel, RowState, item_row_with_stop};
 use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
-use super::one_stop_list::{ListInput, Listening, one_stop_list};
+use super::listening::Listening;
+use super::one_stop_list::{ListInput, one_stop_list};
 use super::settings_scroll::keep_in_view;
 use super::theme_editor::{
     AnsiColor, AnsiIntensity, Brightness, ColorSlot, ColorSource, EditorFocus, Hsv, Hue,
@@ -302,9 +303,11 @@ fn show_name(
     let mut text = editor.name_text(&selected).to_owned();
     ui.horizontal(|ui| {
         ui.label("Name:");
-        let response = text_box(ui, id, &mut text, (ThemeBox::Name, focus));
+        let place = (ThemeBox::Name, focus);
+        let response =
+            listening.text_box(ui, id, &mut text, |ui, text| text_box(ui, id, text, place));
         set_name(ui, &response, "Theme name".to_owned());
-        if listening.changed(&response) {
+        if text != editor.name_text(&selected) {
             editor.type_name(draft, &selected, &text);
         }
     });
@@ -505,9 +508,13 @@ fn show_controls(
         ui.horizontal(|ui| {
             ui.label("Hex:");
             let hex_id = Id::unique(("custom_theme_hex", id, slot));
-            let response = text_box(ui, hex_id, &mut text, (ThemeBox::Color(slot), focus));
+            let place = (ThemeBox::Color(slot), focus);
+            let before = text.clone();
+            let response = listening.text_box(ui, hex_id, &mut text, |ui, text| {
+                text_box(ui, hex_id, text, place)
+            });
             set_name(ui, &response, format!("{color_name}, hex colour"));
-            if listening.changed(&response) {
+            if text != before {
                 editor.type_color(draft.custom_themes, name, slot, &text);
             }
         });

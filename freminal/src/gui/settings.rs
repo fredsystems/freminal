@@ -11,7 +11,7 @@ use super::effective_theme::EffectiveTheme;
 use super::font_manager;
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
-use super::one_stop_list::Listening;
+use super::listening::Listening;
 use super::osc99::Osc99Filter;
 use super::settings_presets::{PresetsAccess, PresetsEditor};
 use super::settings_scroll::keep_in_view;

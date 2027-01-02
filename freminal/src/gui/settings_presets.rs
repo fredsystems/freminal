@@ -27,7 +27,8 @@ use super::chrome_paint::prose::{help_text, section_heading};
 use super::chrome_paint::row::{RowState, item_row_with_stop};
 use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
-use super::one_stop_list::{Listening, Use, list_inputs, one_stop_list};
+use super::listening::Listening;
+use super::one_stop_list::{Use, list_inputs, one_stop_list};
 use super::settings_scroll::{SCROLL_HINT, keep_in_view, scroll_by_keys};
 use super::settings_theme::{theme_choices, theme_label};
 
@@ -52,7 +53,7 @@ pub(super) enum PresetsAccess {
     /// The config is managed or read-only: the presets are only listed.
     ReadOnly,
     /// A prompt is asking about the unsaved changes: the list is
-    /// [`Listening::Held`], and the buttons add and remove nothing.
+    /// [`Listening::Held`], and nothing can be changed.
     BehindPrompt,
 }
 
@@ -616,7 +617,7 @@ impl PresetsEditor {
         listening: Listening,
     ) {
         self.fill_boxes(presets, name);
-        self.show_name(ui, presets, name);
+        self.show_name(ui, presets, name, listening);
         // The name box may just have renamed the preset.
         let Some(name) = self.selected.clone() else {
             return;
@@ -628,21 +629,30 @@ impl PresetsEditor {
             return;
         };
         let id = boxes.id;
-        show_appearance(ui, preset, custom_themes, id);
-        show_optional_text(ui, "Shell:", ("preset_shell", id), &mut boxes.shell);
-        show_optional_text(ui, "Command:", ("preset_command", id), &mut boxes.command);
+        show_appearance(ui, preset, custom_themes, id, listening);
+        let shell = ("preset_shell", id);
+        show_optional_text(ui, "Shell:", shell, &mut boxes.shell, listening);
+        let command = ("preset_command", id);
+        show_optional_text(ui, "Command:", command, &mut boxes.command, listening);
         ui.add_space(8.0);
         self.show_env(ui, &name, listening);
     }
 
-    fn show_name(&mut self, ui: &mut Ui, presets: &mut PresetsConfig, name: &str) {
+    fn show_name(
+        &mut self,
+        ui: &mut Ui,
+        presets: &mut PresetsConfig,
+        name: &str,
+        listening: Listening,
+    ) {
         let Some(boxes) = self.boxes.get_mut(name) else {
             return;
         };
         let label = ui.label("Name:");
-        let mut output = TextEdit::singleline(&mut boxes.name)
-            .id(name_box_id(boxes.id))
-            .show(ui);
+        let id = name_box_id(boxes.id);
+        let mut output = listening.text_box(ui, id, &mut boxes.name, |ui, text| {
+            TextEdit::singleline(text).id(id).show(ui)
+        });
         let response = keep_in_view(output.response.response.clone()).labelled_by(label.id);
         if self.focus == FocusRequest::PresetName {
             self.focus = FocusRequest::Nothing;
@@ -686,28 +696,26 @@ impl PresetsEditor {
             };
             ui.horizontal(|ui| {
                 let label = ui.label("Variable");
-                let response = keep_in_view(
-                    ui.add(
-                        TextEdit::singleline(&mut row.name)
-                            .id_salt(("preset_env_name", row.id))
-                            .desired_width(130.0),
-                    ),
-                )
-                .labelled_by(label.id);
+                let id = egui::Id::unique(("preset_env_name", row.id));
+                let response = listening.text_box(ui, id, &mut row.name, |ui, text| {
+                    ui.add(TextEdit::singleline(text).id(id).desired_width(130.0))
+                });
+                let response = keep_in_view(response).labelled_by(label.id);
                 if self.focus == FocusRequest::EnvName(row.id) {
                     self.focus = FocusRequest::Nothing;
                     response.request_focus();
                 }
                 let label = ui.label("Value");
-                keep_in_view(
+                let id = egui::Id::unique(("preset_env_value", row.id));
+                let response = listening.text_box(ui, id, &mut row.value, |ui, text| {
                     ui.add(
-                        TextEdit::singleline(&mut row.value)
-                            .id_salt(("preset_env_value", row.id))
+                        TextEdit::singleline(text)
+                            .id(id)
                             .password(self.env_values == EnvValues::Hidden)
                             .desired_width(160.0),
-                    ),
-                )
-                .labelled_by(label.id);
+                    )
+                });
+                keep_in_view(response).labelled_by(label.id);
                 if is_pressed(ui, "Remove", listening) {
                     removed = Some(index);
                 }
@@ -813,7 +821,13 @@ const fn ligatures_name(ligatures: Option<bool>) -> &'static str {
 }
 
 /// The choices for how a pane looks and sounds: themes, bell and ligatures.
-fn show_appearance(ui: &mut Ui, preset: &mut Preset, custom_themes: &CustomThemesConfig, id: u64) {
+fn show_appearance(
+    ui: &mut Ui,
+    preset: &mut Preset,
+    custom_themes: &CustomThemesConfig,
+    id: u64,
+    listening: Listening,
+) {
     let choices = theme_choices(custom_themes);
     let themes = || {
         choices.iter().map(|choice| {
@@ -835,7 +849,7 @@ fn show_appearance(ui: &mut Ui, preset: &mut Preset, custom_themes: &CustomTheme
             || GLOBAL_CHOICE.to_owned(),
             |name| theme_label(name, custom_themes),
         );
-        show_choice(ui, label, (salt, id), &shown, current, themes());
+        show_choice(ui, label, (salt, id), &shown, current, themes(), listening);
     }
     let shown = preset.bell.map_or(GLOBAL_CHOICE, bell_name);
     let modes = [
@@ -853,6 +867,7 @@ fn show_appearance(ui: &mut Ui, preset: &mut Preset, custom_themes: &CustomTheme
         modes
             .into_iter()
             .map(|mode| (mode, Cow::from(bell_name(mode)))),
+        listening,
     );
     let shown = ligatures_name(preset.ligatures);
     show_choice(
@@ -864,6 +879,7 @@ fn show_appearance(ui: &mut Ui, preset: &mut Preset, custom_themes: &CustomTheme
         [true, false]
             .into_iter()
             .map(|value| (value, Cow::from(ligatures_name(Some(value))))),
+        listening,
     );
 }
 
@@ -884,6 +900,7 @@ fn show_choice<'a, T: PartialEq>(
     shown: &str,
     current: &mut Option<T>,
     options: impl Iterator<Item = (T, Cow<'a, str>)>,
+    listening: Listening,
 ) {
     let label = ui.label(label);
     let room = ui.available_width();
@@ -897,10 +914,20 @@ fn show_choice<'a, T: PartialEq>(
             let global = (None, Cow::from(GLOBAL_CHOICE));
             for (value, name) in std::iter::once(global).chain(options) {
                 // A click closes the list by itself; Enter and Space do not.
-                let entry = keep_in_view(list_entry(ui, room, current, value, &name)).clickable();
+                let entry = keep_in_view(list_entry(
+                    ui,
+                    room,
+                    current.as_ref(),
+                    value.as_ref(),
+                    &name,
+                ))
+                .clickable();
                 // Asked now: Tab moves the focus on as the next entry is added.
                 if entry.has_focus() {
                     in_list = ListFocus::Inside;
+                }
+                if listening.clicked(&entry) {
+                    *current = value;
                 }
                 if entry.clicked() {
                     picked = true;
@@ -942,8 +969,8 @@ fn show_choice<'a, T: PartialEq>(
 fn list_entry<T: PartialEq>(
     ui: &mut Ui,
     room: f32,
-    current: &mut Option<T>,
-    value: Option<T>,
+    current: Option<&T>,
+    value: Option<&T>,
     name: &str,
 ) -> Response {
     let whole = WidgetText::from(name).into_galley(
@@ -954,20 +981,30 @@ fn list_entry<T: PartialEq>(
     );
     let widest = 4.0_f32.mul_add(-ui.spacing().button_padding.x, room);
     if whole.rows.len() == 1 && whole.size().x <= widest {
-        return ui.selectable_value(current, value, name);
+        return ui.selectable_label(current == value, name);
     }
     ui.scope(|ui| {
         ui.set_max_width(widest);
         ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
-        ui.selectable_value(current, value, name)
+        ui.selectable_label(current == value, name)
     })
     .inner
 }
 
 /// The box of an [`OptionalText`], and under it why it is refused.
-fn show_optional_text(ui: &mut Ui, label: &str, salt: (&str, u64), value: &mut OptionalText) {
+fn show_optional_text(
+    ui: &mut Ui,
+    label: &str,
+    salt: (&str, u64),
+    value: &mut OptionalText,
+    listening: Listening,
+) {
     let label = ui.label(label);
-    keep_in_view(ui.add(TextEdit::singleline(&mut value.text).id_salt(salt))).labelled_by(label.id);
+    let id = egui::Id::unique(salt);
+    let response = listening.text_box(ui, id, &mut value.text, |ui, text| {
+        ui.add(TextEdit::singleline(text).id(id))
+    });
+    keep_in_view(response).labelled_by(label.id);
     if let Some(problem) = value.problem() {
         ui.colored_label(ui.visuals().warn_fg_color, problem.message());
     }

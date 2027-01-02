@@ -21,9 +21,8 @@ use super::chrome_paint::prose::help_text;
 use super::chrome_paint::row::{RowLabel, RowState, item_row_with_stop};
 use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
-use super::one_stop_list::{
-    FocusMove, ListInput, ListUse, Listening, Use, list_inputs, one_stop_list,
-};
+use super::listening::Listening;
+use super::one_stop_list::{FocusMove, ListInput, ListUse, Use, list_inputs, one_stop_list};
 use super::settings_scroll::{SCROLL_HINT, keep_in_view, scroll_by_keys};
 use super::theme_editor::{ThemeDraft, ThemeEditor};
 use super::theme_editor_panel;

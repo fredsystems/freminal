@@ -6208,28 +6208,45 @@ looks like.
     press, so it was the widest way to lose them, and neither 262.5 nor 262.9 had seen it;
   - Keybindings: the X that unbinds a shortcut;
   - Security: the button that removes a paste guard pattern;
+  - Presets tab: everything that edits a preset, which is its name, its lists, its Shell and Command boxes and its
+    environment variables. The review found these, see below;
   - Startup: Delete in the Layout Library. This one is worse than the rest: the layout's file is deleted at once, whatever
     the prompt is answered.
-- **Old or new:** the custom themes are new in v0.14.0. The last three, and Reset to Defaults, act behind the prompt in
+- **Old or new:** the custom themes and presets are new in v0.14.0. Unbinding, removing a pattern, deleting a layout and
+  Reset to Defaults act behind the prompt in
   v0.13.4 as well. They are fixed here because `R262.18` says so, and have a changelog fragment.
-- **How:** `Listening::clicked` and `Listening::changed` count nothing while the prompt is up. The controls look as before
-  and keep the focus.
-- **Tests:** 30 cases in `settings/close_prompt_tests.rs`, by pointer and by key. Each is run three times and the saved
+- **How:** `Listening`, now in a module of its own, counts no click or change while the prompt is up, and a text box drops
+  what is typed and keeps its selection. The controls look as before and keep the focus.
+- **Tests:** 44 cases in `settings/close_prompt_tests.rs`, by pointer and by key. Each is run three times and the saved
   files are compared: untouched, done behind the prompt, and done before it. The last shows that the deed does something,
-  so that no case passes for nothing. What the window paints must not change either. **All 30 failed on the unfixed
-  code**, "Copy the dark theme" among them, which 262.9 had only read in the code. Another test deletes a theme after
-  the prompt was cancelled.
-- **Tests mutated:** 14 deliberate breakages, each gate removed in turn and two in the shared rule. All 14 were caught.
-- **How far this was checked: for things removed or reset, the whole window; for the rest, no.** Every button of every tab
-  and of the bottom row was read in the code, and every statement there that removes, clears or resets. What was found is
-  the list above, and only that is tested. **Not checked:** controls that put one value in place of another. Outside the
-  custom themes, text boxes, lists, checkboxes and sliders still act behind the prompt, the boxes of a preset among
-  them, and Save keeps what they did. So do the button that adds a
-  paste guard pattern, and Accept in the dialog that assigns a shortcut, which can take the shortcut from
-  another action: that dialog is drawn over the prompt and asks first. All of it is Task 295's.
+  so that no case passes for nothing. What the window paints must not change, and a control used by key keeps the focus.
+  **The first 30 all failed on the unfixed code**, "Copy the dark theme" among them, which 262.9 had only read in the
+  code. The 14 for presets were written with the fix; each gate they are about was then taken out, and they failed. Other
+  tests delete a theme after the prompt was cancelled, and check that a box keeps its selection.
+- **Tests mutated:** 24 deliberate breakages, all caught. Two of them had survived the reviewer's run: disabling the Presets
+  buttons or Reset to Defaults behind the prompt, which drops the focus.
+- **How far this was checked: every button, and every control that edits a preset or a custom theme. Not the rest.** All
+  buttons of every tab and of the bottom row were read in the code, and so was every statement that removes, clears or
+  resets. Only the controls listed above are tested. **Left to Task 295, and known to act behind the prompt:** the text
+  boxes, lists, checkboxes and sliders of all other settings. Emptying a box there removes its value, and Save keeps that:
+  a shell path, a background image, the text of a paste guard pattern. All of them are in v0.13.4 as well. So do OK and
+  Apply, which save without an answer to the prompt; the button that adds a paste guard pattern; and Accept in the dialog
+  that assigns a shortcut, which can take the shortcut from another action, but is drawn over the prompt and asks first.
+- **Reviewed (2027-01-01)** with 262.8, 262.9 and the merge of `main`. One blocking finding, two to put right and three
+  nits:
+  - _blocking:_ a preset could still be lost in part. The prompt does not take the keyboard, so a box that had the focus took
+    what was typed: pressing "s" for Save renamed the preset or changed its command. Fixed here;
+  - the bound above said that what was left only put one value in place of another. Emptying a box removes a value.
+    Corrected here and in Task 295;
+  - the changelog fragment said that nothing behind the question could be removed any more. It now names the controls;
+  - that the buttons keep the focus was not tested. It is now;
+  - ignored typing moved the cursor of a box. Fixed;
+  - `Listening` had outgrown the module of the lists. Moved.
+  What settles this review has not been reviewed itself.
 - **Hand check.** On the Theme tab, with a custom theme that is in use nowhere, change something and close the window. With
   the prompt up, click that theme's Delete, then Save. **Fails if** the theme is gone when Settings is opened again. Do
-  the same with Reset to Defaults: **fails if** anything but your own change is different.
+  the same with Reset to Defaults: **fails if** anything but your own change is different. On the Presets tab, put the cursor
+  in a preset's name, close the window and press "s": **fails if** the name changes.
 
 ### 262.1 — The Settings window's chrome font
 

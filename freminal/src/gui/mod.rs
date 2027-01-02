@@ -83,6 +83,7 @@ mod layout_ops;
 mod layout_picker;
 mod layout_recorder;
 mod link_open;
+mod listening;
 #[cfg(test)]
 mod live_window;
 mod match_rank;
