@@ -1,5 +1,6 @@
 kind = "performance"
 area = "scrollback"
+prs = [849]
 summary = "Older scrollback that freminal has compressed in the background takes about a fifth less memory."
 details = """
 That is around 90 KB for every 10,000 lines of typical output in each pane. It is most when output
