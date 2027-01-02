@@ -5793,6 +5793,10 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **`R262.13` (orchestrator, 2027-01-01) — the hovered tab's text colour is fixed, in both tab strips.** This amends
   `R262.5` from "a move, not a rewrite" to "a move, except the hover colour". 262.6 had made that colour worse in
   Settings, so it is this task's to fix, and both strips share the one rule.
+- **`R262.16` (orchestrator, 2027-01-01) — 262.7 is dropped,** because its premise is false: a field has the theme's
+  padding since egui 0.38, and 262.7 as written would make Modern's tighter and make them jump by 4 points when hovered
+  or focused. A jump is a defect and not a style. The unused function and its theme values are deleted rather than left
+  as a knob that does nothing. The measurements are in 262.7.
 - **`R262.14` (orchestrator, 2027-01-01) — `262.C10` is fixed here, as an exception to the cadence contract.** It is an
   old fault, so by the contract it is patch material. The orchestrator ruled it into v0.14.0 all the same (`R294.3`): a
   question that cannot be read is not polish. The exception is the orchestrator's, not the maintainer's. The clause
@@ -5810,7 +5814,7 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 | 3     | 262.4 Search and command history buttons | `search.rs`, `command_history.rs`, `icons.rs`                                   |
 | 4     | 262.6 Settings pills, headings and help  | `settings.rs`, `theme_editor_panel.rs`, `menu.rs`, `chrome_paint/`              |
 | 5     | 262.5 Presets list                       | `settings_presets.rs`, `settings_theme.rs`, `theme_editor_panel.rs`             |
-| 6     | 262.7 Text-field padding                 | every file with a product text field                                            |
+| 6     | 262.7 Text-field padding (dropped)       | none: `R262.16`                                                                 |
 | 7     | 262.8 Close-out                          | plan, docs, changelog                                                           |
 
 - **One editor at a time.** 262.3 and 262.4 both edit `command_history.rs`, 262.5 to 262.7 all edit the
@@ -5952,8 +5956,12 @@ theme. Open the command palette once first: it is what the lists should look lik
   and no longer takes it as an argument, and a test runs the frame's own style step to see that the profile reaches it.
 - **Damage:** none new. The buttons are inside the rectangle the bar already reports, and a pointer on any of the
   three still reports that a tooltip may reach outside it.
-- **Tests mutated:** 15 deliberate breakages. 13 were caught at first. The other two, a cross in the colour of the
-  window and the history button without its tooltip, led to stronger tests, which catch them.
+- **Tests mutated:** 15 deliberate breakages. 13 were caught at first, and the other two after the tests were sharpened:
+  - _the cross drawn in the colour of the window._ The test compared the theme's text colour with the window's fill. It
+    never looked at what was painted, so it tested the theme and not the button. It now reads the colour of the
+    painted cross;
+  - _the command history's button without its tooltip._ The test found the button by its accessible name and clicked it.
+    The search bar's tooltips had a test, and this one was taken to be covered by it. It now rests the pointer there.
 - **A review of 262.3 and 262.4** found nothing blocking. Fixed: in Retro the close button was 8 points shorter than the
   buttons beside it; nothing tested that a window's own style step stores the chrome theme, nor the cross under the
   pointer; two hand checks and a changelog fragment were wrong or vague. It broke the code in two ways the tests had
@@ -6112,17 +6120,34 @@ looks like.
 5. _Help text._ Go through the tabs in `solarized-light`, `everforest-light` and your own theme. **Fails if** any
    explanation is hard to read, or looks different from the others. That it is nearly as dark as its label in the first
    two is expected.
+6. _Preset rows_ (from 262.3). Give a preset a shell, a theme and a few environment variables, open Switch Preset, and
+   make the window narrower until the text at the right of that preset's row ends in "…". **Fails if** you cannot find
+   out what the preset sets without a mouse. If it fails, the fix is to bring back the second line under the name. That
+   is a small change, and makes those rows taller than the other lists'.
 
-#### 262.7 — Text-field padding
+#### 262.7 — Text-field padding: dropped (`R262.16`)
 
-- **What:** `text_edit_margin`, which the style defines and nothing uses yet, is applied to the product
-  text fields: search, the list filters, Settings, Save Layout, the theme editor, the tab-group name and
-  the paste prompt.
-- **Deliberately not the tab rename field.** That field once made the tab bar taller while a tab was
-  renamed (`261.C11`), and a change of the bar's height resizes every terminal. It pads its text with only
-  what the row leaves. The difference is intended; do not make it consistent.
-- **Verified by:** each named field takes the margin in both profiles; the tab bar is as tall while
-  renaming as at rest; fields that share a row still fit at 600 pt.
+- **What it was:** apply `text_edit_margin`, which the style defined and nothing used, to every text field of the
+  product except the one a tab is renamed in.
+- **Why it was dropped.** It rested on fields having no padding from the theme. Since egui 0.38 they take the theme's
+  button padding. It was built as written and measured; nothing of that was committed. A field of 180 points:
+
+  | Profile and state       | As it is: padding, height | 262.7 as written: padding, height |
+  | ----------------------- | ------------------------- | --------------------------------- |
+  | Modern, at rest         | 10 by 6, 29               | 8 by 5, 27                        |
+  | Modern, hovered/focused | 10 by 6, 29               | 6 by 3, 23                        |
+  | Retro, at rest          | 8 by 4, 22.1              | 6 by 4, 22.1                      |
+  | Retro, focused          | 8 by 4, 23.1              | 6 by 4, 23.1                      |
+
+  Modern's fields would have had less room, and would have lost 4 points of height whenever they were hovered or
+  focused, with everything below moving. egui makes room for the hover expansion in the theme's padding, and
+  `TextEdit::margin` replaces that padding without it. The point Retro gains on focus is older: `262.C15`.
+- **Done instead (2027-01-01):** `text_edit_margin` and `GuiTheme::text_edit_padding` are deleted, and the gallery's
+  sample is drawn as the product's fields are. Tests keep what there is: every field of the Settings window and of the
+  surfaces over the terminal has the profile's padding, those of Settings fit at 600 points, and a field of Modern is
+  the same size hovered and focused as at rest. The tab rename field is as it was.
+- **Tests mutated:** 9 deliberate breakages, all caught: a padding of its own given to one field at a time, in seven
+  places; a field too wide for its row; and a focused border of another width.
 
 #### 262.8 — Close-out
 
@@ -6131,8 +6156,8 @@ looks like.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
   `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). `262.C10`, the invisible
   text in the prompts, which Task 294 filed (`R294.3`), is done too. `262.C11` to `262.C15` are old faults and go to
-  v0.14.1 (`R262.15` for the first three). **Still open: `262.C4`**, planned before 262.2 and not
-  done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
+  v0.14.1 (`R262.15` for the first three). `262.C4`, planned before 262.2, was done at the close-out. `262.C6` and
+  `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -6199,7 +6224,9 @@ one full run.
 - **Fix:** it runs 24 cases, 8 seeds at each of 3 atlas sizes. Split it into one test per size, with the
   same cases and the same limit, as `262.C2` did.
 - **Verified by:** the case count before and after, and the time of the slowest part.
-- **Scheduled:** the first subtask on the restyle branch, before 262.2.
+- **Status: done (2027-01-01),** at the close-out and not before 262.2 as planned. Three tests, one per atlas size, of 8
+  seeds each, and the test of the production size beside them: the same 32 cases. In a run with little else, the slowest
+  of them takes 5.5 s.
 
 **`262.C5` — a file held over an idle pane shows nothing.** Found by 262.2. The prompt is painted, but no
 damage signal knows about it, so an idle window's frame is decided as `FrameDamage::None` and never
@@ -6380,15 +6407,28 @@ tab, in Retro at 600 points, the button is pushed out of sight to the right. Old
 - **Verified by:** a test that name, description and button are all in sight and apart, in both profiles at 600 points.
 - **Severity: Low.** Patch material. **Status: scheduled for v0.14.1 if there is room (`R262.15`).**
 
-**`262.C14` — the tooltip of a very long entry is taller than the window.** Found by the review of 262.3. Old: a cut
-command in the history had the same tooltip before.
+**`262.C14` — what a cut label's tooltip costs is set by text the terminal does not control.** Found by the review of
+262.3. Old: a cut command in the history had the same tooltip before. Apply `freminal-trust-boundary`.
 
-- **Impact:** at 1200 by 800 points, a command of 60 lines has a tooltip 1037 points tall, which covers the list and
-  whose end cannot be seen. One of 1 MB on one line takes 119 ms a frame in a release build. A program can name the
-  history file that is read (OSC 1338), and up to 8 MiB of it is.
-- **Fix:** cap the text a cut label's tooltip shows, in `item_row` and `label_within`, and say that it was cut.
-- **Verified by:** a test that the tooltip of a 1 MB entry fits the window.
-- **Severity: Low.** Old, so patch material. **Status: scheduled for v0.14.1, as `R262.15` did with the older faults.**
+- **The fault:** the row and its tooltip each lay out the whole entry, however long that is: work in proportion to input
+  that something else chose. An entry comes from two places a program in the terminal can reach:
+  - a history file. A program can name one (OSC 1338), and up to 8 MiB is read. No entry in it has a limit of its own, so
+    one entry can be nearly all of that;
+  - the command line read from the screen when shell integration reports that a command ended. That is at most 256 KiB.
+
+  Both limits protect memory. Neither was chosen for what it costs to draw.
+- **Impact, measured in a release build:** the GUI thread stalls once, not on every frame, because egui keeps a text it
+  has laid out while it is in use. For an entry of 1 MB the row takes 70 ms when the list first shows it, and the tooltip
+  115 and then 37 ms in the two frames it opens in. Later frames take 0.2 ms. For 50 KB it is 4 ms each. Pointing away
+  and back, or opening the list again, stalls it again. By calculation, a file of 8 MiB in long entries would hold
+  the window up for about half a second each time the list opens. The tooltip is also taller than the window, at 60
+  lines already, and its end cannot be seen.
+- **Fix:** a named cap on the text a tooltip is given, applied before it is laid out, in `item_row` and `label_within`,
+  with "…" where it was cut. The same cap on the row's own label, which shows far less than it lays out. What is chosen
+  and sent to the shell stays whole.
+- **Verified by:** tests at the cap and one past it; and a test that counts the characters laid out for a 1 MB entry,
+  not the time, for the row and for its tooltip.
+- **Severity: Low.** Old, so patch material. **Status: scheduled for v0.14.1 (orchestrator, 2027-01-01).**
 
 **`262.C15` — in Retro a text field grows by a point when it takes the focus.** Measured for 262.7: 22.125 points tall
 at rest and 23.125 focused, so what is below it moves. Old.
@@ -6397,7 +6437,7 @@ at rest and 23.125 focused, so what is below it moves. Old.
   the focused one is 1. Modern's are both 1, and it does not move.
 - **Fix:** give the focused border the profile's width.
 - **Verified by:** a test that a field is as tall focused as at rest, in both profiles.
-- **Severity: Low.** Old, so patch material. **Status: scheduled for v0.14.1, as `R262.15` did with the older faults.**
+- **Severity: Low.** Old, so patch material. **Status: scheduled for v0.14.1 (orchestrator, 2027-01-01).**
 
 ## Task 263 — Stale Soft-Wrap Marks After an Erase
 

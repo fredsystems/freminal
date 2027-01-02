@@ -389,8 +389,9 @@ fn chrome_theme_key() -> egui::Id {
 /// example). It bumps button/menu/window/item padding so chrome does not feel
 /// cramped — Modern is more generous than Retro per the profile defaults.
 ///
-/// `TextEdit` inner padding has no global `Spacing` field in egui; callers
-/// that want roomier inputs pass [`text_edit_margin`] to `TextEdit::margin`.
+/// A text field takes the button padding too, and keeps its size when it is
+/// hovered or focused. `TextEdit::margin` would lose the second: the field would
+/// shrink by the widgets' hover expansion, and move what is below it.
 ///
 /// The text styles live on the `Style` too. Each keeps its size and takes the
 /// family of the theme's [`UiFont`], except the monospace style, which is
@@ -426,16 +427,6 @@ pub fn ui_font_of(style: &egui::Style) -> UiFont {
         Some(egui::FontFamily::Monospace) => UiFont::Monospace,
         _ => UiFont::Proportional,
     }
-}
-
-/// The [`egui::Margin`] to apply to a `TextEdit` for the theme's input
-/// padding (egui has no global spacing field for text-input inner padding).
-#[must_use]
-pub fn text_edit_margin(gui_theme: &GuiTheme) -> egui::Margin {
-    egui::Margin::symmetric(
-        f32_to_i8(gui_theme.text_edit_padding.0),
-        f32_to_i8(gui_theme.text_edit_padding.1),
-    )
 }
 
 /// Convert a `u8` padding value to the `i8` egui `Margin` expects, saturating
@@ -930,12 +921,5 @@ mod tests {
                 build_visuals(&theme, &freminal_common::themes::CATPPUCCIN_MOCHA, 1.0)
             );
         }
-    }
-
-    #[test]
-    fn text_edit_margin_reflects_theme() {
-        let gt = StyleProfile::Modern.defaults();
-        let m = text_edit_margin(&gt);
-        assert_eq!(m, egui::Margin::symmetric(f32_to_i8(8.0), f32_to_i8(5.0)));
     }
 }

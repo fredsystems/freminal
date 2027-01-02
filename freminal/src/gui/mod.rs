@@ -61,6 +61,8 @@ mod command_history;
 mod command_palette;
 mod consent;
 mod effective_theme;
+#[cfg(test)]
+mod field_padding_tests;
 mod follow_up_frame;
 mod font_zoom;
 mod frame_damage;

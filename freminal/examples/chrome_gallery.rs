@@ -380,8 +380,7 @@ impl ChromeGallery {
                 ui.add_space(6.0);
                 ui.label("Text edit (extreme_bg_color surface):");
                 let mut sample = String::from("the quick brown fox");
-                let margin = freminal::gui::chrome_style::text_edit_margin(&self.draft);
-                ui.add(egui::TextEdit::singleline(&mut sample).margin(margin));
+                ui.add(egui::TextEdit::singleline(&mut sample));
             });
     }
 }

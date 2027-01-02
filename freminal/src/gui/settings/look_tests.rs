@@ -14,8 +14,9 @@ use freminal_common::themes::{ThemePalette, all_themes, contrast_ratio};
 
 use super::SettingsModal;
 use crate::gui::chrome_paint::surface::{ChromeShape, SurfaceLook};
-use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
+use crate::gui::chrome_style::apply_chrome;
 use crate::gui::fonts::ChromeFonts;
+use crate::gui::test_support::{accessible_rect, fields_of, is_padded};
 
 const PROFILES: [StyleProfile; 2] = [StyleProfile::Modern, StyleProfile::Retro];
 
@@ -32,6 +33,8 @@ struct Seen {
     elided: bool,
     /// The size of its font.
     size: f32,
+    /// The top left corner it was put at.
+    at: egui::Pos2,
     /// Something opaque is painted over it.
     covered: bool,
 }
@@ -43,24 +46,26 @@ struct Look {
     window_fill: Color32,
     /// Every filled or outlined shape of the last frame.
     rects: Vec<egui::epaint::RectShape>,
+    /// What assistive technology was last told, if the test turned that on.
+    tree: Option<egui::accesskit::TreeUpdate>,
     _fonts: ChromeFonts,
     _dir: freminal_common::test_temp::TempDir,
 }
 
 impl Look {
     fn new(profile: StyleProfile, theme: &ThemePalette, size: Vec2) -> Self {
+        Self::with(Config::default(), profile, theme, size)
+    }
+
+    fn with(mut config: Config, profile: StyleProfile, theme: &ThemePalette, size: Vec2) -> Self {
         let ctx = egui::Context::default();
         let gui_theme = profile.defaults();
-        ctx.global_style_mut(|style| {
-            style.visuals = build_visuals(&gui_theme, theme, 1.0);
-            apply_chrome_spacing(style, &gui_theme);
-        });
+        apply_chrome(&ctx, &gui_theme, theme, 1.0);
         // Without a file it can write, Settings is read-only and all faded.
         let dir = freminal_common::test_temp::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "").expect("write the config");
         let mut modal = SettingsModal::new(Some(path));
-        let mut config = Config::default();
         config.chrome.profile = profile;
         modal.open(&config, Vec::new());
         // The real one is the user's, and may be of any length.
@@ -72,6 +77,7 @@ impl Look {
             size,
             window_fill,
             rects: Vec::new(),
+            tree: None,
             _fonts: ChromeFonts::without_system_fonts(&ctx, None),
             _dir: dir,
         }
@@ -93,6 +99,7 @@ impl Look {
         for clipped in std::mem::take(&mut output.shapes) {
             self.look_at(&clipped.shape, clipped.clip_rect, &mut fills, &mut seen);
         }
+        self.tree = output.platform_output.accesskit_update.take();
         output.drop_without_applying_deltas();
         seen
     }
@@ -147,6 +154,7 @@ impl Look {
                     ground: ground.unwrap_or(self.window_fill),
                     elided: text.galley.elided,
                     size: format.map_or(0.0, |format| format.font_id.size),
+                    at: text.pos,
                     covered: false,
                 });
             }
@@ -544,10 +552,7 @@ fn the_active_tab_stays_in_view_when_the_strip_changes() {
             look.show(active, 30);
             look.modal.draft.chrome.profile = StyleProfile::Retro;
             let gui_theme = StyleProfile::Retro.defaults();
-            look.ctx.global_style_mut(|style| {
-                style.visuals = build_visuals(&gui_theme, all_themes()[0], 1.0);
-                apply_chrome_spacing(style, &gui_theme);
-            });
+            apply_chrome(&look.ctx, &gui_theme, all_themes()[0], 1.0);
             let seen = look.show(active, 30);
             let label = in_strip(&look, &seen, active).expect("it is in view");
             assert!(label.clip.contains_rect(label.place), "{width}: {label:?}");
@@ -584,5 +589,85 @@ fn the_strips_scroll_bar_is_not_over_the_tabs() {
             content.expect("the tab is painted").clip.top()
         });
         assert!(with - without >= 6.0, "{profile:?}: {without} {with}");
+    }
+}
+
+/// Settings with something in every list, so that every field there is drawn.
+const EVERY_FIELD: &str = r##"
+[custom_themes.mine]
+foreground = "#ffffff"
+background = "#000000"
+ansi = [
+    "#000000", "#110000", "#220000", "#330000", "#440000", "#550000", "#660000", "#770000",
+    "#880000", "#990000", "#aa0000", "#bb0000", "#cc0000", "#dd0000", "#ee0000", "#ff0000",
+]
+
+[presets.work]
+shell = "/bin/zsh"
+
+[presets.work.env]
+EDITOR = "vi"
+"##;
+
+/// Every field of the Settings window pads its text as the profile says, and is
+/// inside the window at the width Settings opens in, with what shares its row.
+#[test]
+fn every_field_has_the_profiles_padding_and_fits() {
+    for profile in PROFILES {
+        let config = Config::from_toml_str(EVERY_FIELD).expect("the config loads");
+        let size = egui::vec2(600.0, 8000.0);
+        let mut look = Look::with(config, profile, all_themes()[0], size);
+        look.ctx.enable_accesskit();
+        let padding = look.ctx.global_style().spacing.button_padding;
+        let mut counted = Vec::new();
+        for tab in SettingsTab::ALL {
+            let mut seen = look.show(tab, 30);
+            if tab == SettingsTab::Theme {
+                let rows = seen.iter().filter(|seen| seen.text == "mine");
+                let row = rows.map(|seen| seen.place.center()).next();
+                let at = row.expect("the custom theme is listed");
+                look.frame(vec![egui::Event::PointerMoved(at)]);
+                for pressed in [true, false] {
+                    look.frame(vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }]);
+                }
+                seen = look.show(tab, 30);
+            }
+            let tree = look.tree.take().expect("a tree");
+            let fields = fields_of(&tree);
+            for field in &fields {
+                let case = format!("{profile:?} {tab:?}: {field:?}");
+                assert!(
+                    seen.iter().any(|seen| is_padded(*field, seen.at, padding)),
+                    "{case}"
+                );
+                assert!(field.right() <= 600.0, "{case}");
+                let row = tree.nodes.iter().filter_map(|(_, node)| {
+                    (node.role() == egui::accesskit::Role::Button)
+                        .then(|| accessible_rect(node))
+                        .flatten()
+                });
+                for button in row.filter(|rect| rect.y_range().contains(field.center().y)) {
+                    assert!(button.right() <= 600.0, "{case} beside {button:?}");
+                }
+            }
+            counted.push((tab, fields.len()));
+        }
+        let of = |tab| {
+            counted
+                .iter()
+                .find(|(other, _)| *other == tab)
+                .map_or(0, |(_, n)| *n)
+        };
+        assert!(of(SettingsTab::Theme) >= 2, "the theme editor: {counted:?}");
+        assert!(of(SettingsTab::Presets) >= 5, "{counted:?}");
+        let others = counted
+            .iter()
+            .filter(|(tab, _)| ![SettingsTab::Theme, SettingsTab::Presets].contains(tab));
+        assert!(others.map(|(_, n)| n).sum::<usize>() >= 18, "{counted:?}");
     }
 }

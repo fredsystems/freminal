@@ -128,6 +128,27 @@ pub(super) fn accessible_rect(node: &egui::accesskit::Node) -> Option<egui::Rect
     ))
 }
 
+/// Where each text field is.
+pub(super) fn fields_of(tree: &egui::accesskit::TreeUpdate) -> Vec<egui::Rect> {
+    use egui::accesskit::Role;
+    let fields = tree.nodes.iter().filter(|(_, node)| {
+        matches!(
+            node.role(),
+            Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
+        )
+    });
+    fields
+        .filter_map(|(_, node)| accessible_rect(node))
+        .collect()
+}
+
+/// Whether a text put at `text` is the one in `field`, with `padding` around it. A
+/// text is put on a whole pixel, which may move it by up to a point.
+pub(super) fn is_padded(field: egui::Rect, text: egui::Pos2, padding: egui::Vec2) -> bool {
+    let inset = text - field.min;
+    (inset.x - padding.x).abs() <= 1.0 && (inset.y - padding.y).abs() <= 1.0
+}
+
 /// The natural column spans for `chars`, as the snapshot's `visible_widths`
 /// would carry them for plain content: 0 at `NewLine`, otherwise the
 /// character's own width (2 for wide characters, 1 for the rest).

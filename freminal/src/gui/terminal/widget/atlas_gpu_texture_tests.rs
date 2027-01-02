@@ -390,20 +390,31 @@ fn a_cursor_only_rebuild_widened_by_overlay_damage_paints_cursor_only_in_a_small
 
 #[test]
 fn instances_sample_their_own_glyph_from_the_gpu_atlas_at_production_sizes() {
+    assert_own_glyphs(1024, 4096);
+}
+
+/// The eight seeds on an atlas that starts at `first` and may grow to `largest`.
+fn assert_own_glyphs(first: u32, largest: u32) {
     for seed in 1..=8_u64 {
-        if let Err(message) = run(seed, 1024, 4096) {
+        if let Err(message) = run(seed, first, largest) {
             panic!("{message}");
         }
     }
 }
 
+// One test a size, because they are slow and run in parallel.
+
 #[test]
-fn instances_sample_their_own_glyph_from_a_small_gpu_atlas() {
-    for seed in 1..=8_u64 {
-        for (first, largest) in [(64, 256), (128, 512), (256, 1024)] {
-            if let Err(message) = run(seed, first, largest) {
-                panic!("{message}");
-            }
-        }
-    }
+fn instances_sample_their_own_glyph_from_a_gpu_atlas_of_up_to_256() {
+    assert_own_glyphs(64, 256);
+}
+
+#[test]
+fn instances_sample_their_own_glyph_from_a_gpu_atlas_of_up_to_512() {
+    assert_own_glyphs(128, 512);
+}
+
+#[test]
+fn instances_sample_their_own_glyph_from_a_gpu_atlas_of_up_to_1024() {
+    assert_own_glyphs(256, 1024);
 }
