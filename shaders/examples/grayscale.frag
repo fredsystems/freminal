@@ -2,7 +2,7 @@
 //
 // Available uniforms:
 //   uniform sampler2D u_terminal  — the terminal framebuffer texture
-//   uniform vec2      u_resolution — viewport size in pixels (x=width, y=height)
+//   uniform vec2      u_resolution — window size in pixels (x=width, y=height)
 //   uniform float     u_time       — elapsed time in seconds
 //
 // UV (0,0) = bottom-left, (1,1) = top-right (OpenGL convention).

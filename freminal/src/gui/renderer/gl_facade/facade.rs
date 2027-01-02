@@ -1010,6 +1010,17 @@ impl Gl<'_> {
             }),
         }
     }
+
+    pub(crate) unsafe fn viewport(&self, x: i32, y: i32, width: i32, height: i32) {
+        match &self.inner {
+            GlTarget::Real(gl) => unsafe { gl.viewport(x, y, width, height) },
+            #[cfg(feature = "gl-recording")]
+            GlTarget::Recording(state) => state.record(GlCall {
+                method: "viewport",
+                payload: GlCallPayload::None,
+            }),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1064,7 +1075,7 @@ mod tests {
     /// observable consequence of that layout guarantee, and this test pins
     /// both.
     ///
-    /// The same single-variant fact makes every one of the 56 methods'
+    /// The same single-variant fact makes every one of the 57 methods'
     /// `match &self.inner { .. }` *irrefutable*: with one variant there is
     /// nothing to discriminate. A single-arm match over a single-variant
     /// enum has no condition to test, so there is no branch for the

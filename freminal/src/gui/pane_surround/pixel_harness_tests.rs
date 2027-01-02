@@ -5,183 +5,23 @@
 
 //! The pixels around the panes, as a window paints them.
 //!
-//! Each frame is drawn through the real panel, pane widget and damage decision
-//! and painted by the real frame painter into an offscreen framebuffer, which
-//! is then read back. `App::update` itself needs an event loop, so the order of
-//! the calls it makes is repeated here (by [`draw_panes`]); what it passes them
-//! is not covered.
-//!
 //! The window has no menu bar or tab bar, so its panel is the whole frame.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors};
 use freminal_common::config::PaneTitleBar;
-use freminal_common::gui_theme::GuiTheme;
 use freminal_common::themes::{CATPPUCCIN_MOCHA, DRACULA, NORD, ThemePalette};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
-use freminal_windowing::frame_paint_harness::{
-    HarnessDriver, HarnessError, HarnessFrameResult, PartialPresentDecision, PartialPresentSupport,
-};
-use freminal_windowing::{FrameDamage, FrameSignals, PresentRegion};
+use freminal_windowing::frame_paint_harness::{HarnessFrameResult, PartialPresentDecision};
 
-use crate::gui::app_impl::{FrameDamageInputs, stage_frame_damage};
-use crate::gui::geometry_interop;
-use crate::gui::live_window::{Live, PaneStage, draw_panes};
-use crate::gui::pane_grid::{PaneGridMetrics, tab_pane_layout};
-use crate::gui::panes::{PaneId, SplitDirection};
-use crate::gui::renderer::gpu::WindowFill;
-use crate::gui::rendering::update_egui_theme;
-use crate::gui::terminal::FreminalTerminalWidget;
+use crate::gui::live_window::Live;
+use crate::gui::painted_window::{HEIGHT, MARGIN, Painted, Present, WIDTH};
+use crate::gui::panes::SplitDirection;
 use crate::gui::test_support::ShowHarness;
-use crate::gui::window_overlay::{KeyboardOwner, TerminalHold};
-
-const WIDTH: u32 = 640;
-const HEIGHT: u32 = 400;
-/// The margin egui's panel leaves around the panes.
-const MARGIN: u32 = 8;
-/// The command-block gutter, left of each pane's cells.
-const GUTTER: f32 = 8.0;
-
-/// Whether the frame is the window's first, which presents everything.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Present {
-    Everything,
-    WhatChanged,
-}
-
-/// One window in the Mocha theme, painted frame by frame.
-struct Painted {
-    live: Live,
-    driver: HarnessDriver,
-    present_region: Arc<Mutex<PresentRegion>>,
-    opacity: f32,
-    title_bars: PaneTitleBar,
-}
-
-impl Painted {
-    /// `None` when there is no GL context to paint with, unless the
-    /// environment has promised one.
-    fn new(mut live: Live, opacity: f32) -> Option<Self> {
-        let mut driver =
-            match HarnessDriver::new(WIDTH, HEIGHT, PartialPresentSupport::Supported, 1) {
-                Ok(driver) => driver,
-                Err(HarnessError::NoContext(e)) => {
-                    let promised = std::env::var("FREMINAL_REQUIRE_GL")
-                        .is_ok_and(|value| value != "0" && !value.is_empty());
-                    assert!(!promised, "FREMINAL_REQUIRE_GL is set, but: {e}");
-                    eprintln!("SKIP: no GL context ({e})");
-                    return None;
-                }
-                Err(e) => panic!("{e}"),
-            };
-        let present_region = Arc::default();
-        driver.publish_present_region_to(Arc::clone(&present_region));
-        if opacity < 1.0 {
-            driver.set_clear_color([0.0; 4]);
-        }
-        // The fonts a widget draws with belong to the context it was made in.
-        live.win.terminal_widget = FreminalTerminalWidget::new_for_tests(
-            driver.context(),
-            &live.gui.config,
-            crate::gui::font_fallback_index::FallbackIndexHandle::empty(),
-        )
-        .expect("the bundled fonts load");
-        update_egui_theme(
-            driver.context(),
-            &CATPPUCCIN_MOCHA,
-            opacity,
-            &GuiTheme::default(),
-        );
-        Some(Self {
-            live,
-            driver,
-            present_region,
-            opacity,
-            title_bars: PaneTitleBar::Never,
-        })
-    }
-
-    fn panes(&self) -> Vec<PaneId> {
-        let area = geometry_interop::rect_from_egui(egui::Rect::EVERYTHING);
-        tab_pane_layout(self.live.win.tabs.active_tab(), area)
-            .panes
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect()
-    }
-
-    fn publish(&mut self, pane: PaneId, snapshot: TerminalSnapshot) {
-        self.live.pane_mut(pane).arc_swap.store(Arc::new(snapshot));
-    }
-
-    fn frame(&mut self, present: Present) -> HarnessFrameResult {
-        let Self {
-            live,
-            driver,
-            present_region,
-            opacity,
-            title_bars,
-        } = self;
-        let window_fill = WindowFill {
-            color: CATPPUCCIN_MOCHA.background,
-            opacity: *opacity,
-        };
-        let Live { gui, win, .. } = live;
-        let (cell_width, cell_height) = win.terminal_widget.cell_size();
-        let active = win.tabs.active_tab().active_pane;
-        let mut results = driver.run_frames(vec![Box::new(|ctx, _gl| {
-            let mut root = egui::Ui::new(
-                ctx.clone(),
-                egui::Id::unique("root"),
-                egui::UiBuilder::default(),
-            );
-            let stage = PaneStage {
-                panel: root.available_rect_before_wrap(),
-                window_fill,
-                metrics: PaneGridMetrics {
-                    logical_char_w: f32::from(u16::try_from(cell_width).unwrap()),
-                    logical_char_h: f32::from(u16::try_from(cell_height).unwrap()),
-                    gutter_inset_logical: GUTTER,
-                    pane_title_bar: *title_bars,
-                },
-                present: Arc::clone(present_region),
-            };
-            let mut central = egui::Rect::NOTHING;
-            egui::CentralPanel::default().show(&mut root, |ui| {
-                central = ui.available_rect_before_wrap();
-                let keyboard = KeyboardOwner::Terminal(active);
-                draw_panes(ui, gui, win, keyboard, TerminalHold::Free, &stage);
-            });
-            let layout: Vec<_> = tab_pane_layout(
-                win.tabs.active_tab(),
-                geometry_interop::rect_from_egui(central),
-            )
-            .panes
-            .into_iter()
-            .map(|(id, rect)| (id, geometry_interop::rect_to_egui(rect)))
-            .collect();
-            let inputs = FrameDamageInputs {
-                ui_overlay_open: false,
-                active_pane_changed: false,
-                border_drag_active: false,
-            };
-            let (damage, _) = stage_frame_damage(win, ctx, &layout, active, &inputs, &gui.toasts);
-            FrameSignals {
-                frame_damage: match present {
-                    Present::Everything => FrameDamage::Full,
-                    Present::WhatChanged => damage,
-                },
-                band_range: 0..0,
-                terminal_requested_delay: None,
-            }
-        })]);
-        results.remove(0)
-    }
-}
 
 /// An empty screen whose program printed `output`.
 fn screen(output: &[u8]) -> TerminalSnapshot {

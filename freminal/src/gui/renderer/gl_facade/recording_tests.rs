@@ -25,7 +25,7 @@ use super::Gl;
 use super::recording::{GlCall, GlCallPayload};
 use super::surface::GL_CALL_SURFACE;
 
-/// Call every one of the 56 [`GL_CALL_SURFACE`] methods exactly once, in
+/// Call every one of the 57 [`GL_CALL_SURFACE`] methods exactly once, in
 /// the surface's own order, against a recording [`Gl`], then check the
 /// resulting log against the surface itself.
 ///
@@ -43,7 +43,7 @@ fn every_method_records_itself_under_its_own_name() {
     // already exist. This instance's own log is never inspected.
     let setup_handles = fabricate_setup_handles();
 
-    // The 56-call sequence is split across four helpers, each covering a
+    // The 57-call sequence is split across four helpers, each covering a
     // contiguous slice of `GL_CALL_SURFACE`'s alphabetical order, purely
     // to keep any one function under the line-count lint — the split
     // point carries no other significance and the overall call order
@@ -60,8 +60,8 @@ fn every_method_records_itself_under_its_own_name() {
     let calls = recording.calls();
     assert_eq!(
         calls.len(),
-        56,
-        "expected exactly 56 recorded calls (one per GL_CALL_SURFACE entry \
+        57,
+        "expected exactly 57 recorded calls (one per GL_CALL_SURFACE entry \
          — every method called exactly once), got {}",
         calls.len()
     );
@@ -174,7 +174,7 @@ unsafe fn call_create_and_delete_lifecycle(gl: &Gl<'_>) {
 /// Returns the fabricated uniform location so the next batch's
 /// `uniform_*` calls can use it — `get_uniform_location` lives in this
 /// batch, alphabetically, and must be called exactly once for the overall
-/// 56-call total to hold.
+/// 57-call total to hold.
 unsafe fn call_disable_through_link_program(
     gl: &Gl<'_>,
     handles: &SetupHandles,
@@ -205,11 +205,11 @@ unsafe fn call_disable_through_link_program(
     }
 }
 
-/// `GL_CALL_SURFACE`, `pixel_store_i32` through `vertex_attrib_pointer_f32`
-/// (14 calls, including `query_counter` and `supported_extensions`).
+/// `GL_CALL_SURFACE`, `pixel_store_i32` through `viewport`
+/// (15 calls, including `query_counter` and `supported_extensions`).
 /// `location` is the one fabricated by the previous batch's
 /// `get_uniform_location` call — this batch must not call
-/// `get_uniform_location` again, or the overall total would be 57, not 56.
+/// `get_uniform_location` again, or the overall total would be 58, not 57.
 unsafe fn call_pixel_store_through_vertex_attrib_pointer(
     gl: &Gl<'_>,
     handles: &SetupHandles,
@@ -254,6 +254,7 @@ unsafe fn call_pixel_store_through_vertex_attrib_pointer(
         gl.use_program(Some(handles.program));
         gl.vertex_attrib_divisor(0, 1);
         gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 0, 0);
+        gl.viewport(0, 0, 10, 10);
     }
 }
 

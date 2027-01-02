@@ -712,8 +712,10 @@ in
             Path to a custom GLSL fragment shader for post-processing.
             The shader receives these uniforms:
               uniform sampler2D u_terminal  — the terminal framebuffer texture
-              uniform vec2      u_resolution — viewport size in pixels
+              uniform vec2      u_resolution — window size in pixels
               uniform float     u_time       — elapsed time in seconds
+            The texture is the size of the window, and its 0..1 coordinates
+            span the window. Only the terminal area of the output is drawn.
             Null disables the post-processing pass (default — no FBO overhead).
           '';
         };

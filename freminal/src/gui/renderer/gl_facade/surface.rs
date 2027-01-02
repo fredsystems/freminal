@@ -26,9 +26,10 @@
 /// `get_query_parameter_u64` (non-blocking availability check and 64-bit
 /// result read), and `get_parameter_string` / `supported_extensions`
 /// (capability detection from the real desktop GL version and extension
-/// set). The current, audited figure is **56**.
+/// set). The window post pass then added `viewport`, which it sets for itself
+/// inside a paint callback. The current, audited figure is **57**.
 ///
-/// Adding a 57th entry to this array means a new GL call was introduced
+/// Adding a 58th entry to this array means a new GL call was introduced
 /// somewhere in the crate — that is a deliberate act and should be
 /// reviewed, not waved through. There is no automated check that this
 /// array itself stays exhaustive against future call sites (that guard
@@ -37,7 +38,7 @@
 /// guards the narrower, checkable invariant that no *new file* starts
 /// calling `glow::HasContext` methods outside the facade without going
 /// through `NOT_YET_MIGRATED`.
-pub const GL_CALL_SURFACE: [&str; 56] = [
+pub const GL_CALL_SURFACE: [&str; 57] = [
     "active_texture",
     "attach_shader",
     "bind_buffer",
@@ -94,6 +95,7 @@ pub const GL_CALL_SURFACE: [&str; 56] = [
     "use_program",
     "vertex_attrib_divisor",
     "vertex_attrib_pointer_f32",
+    "viewport",
 ];
 
 /// The draw-call subset of [`GL_CALL_SURFACE`].
@@ -105,11 +107,11 @@ pub const DRAW_CALL_METHODS: [&str; 2] = ["draw_arrays", "draw_arrays_instanced"
 /// The state-change subset of [`GL_CALL_SURFACE`].
 ///
 /// State changes are the `bind_*` family plus `use_program` /
-/// `enable` / `disable` / `scissor`. `active_texture` is included beyond
+/// `enable` / `disable` / `scissor` / `viewport`. `active_texture` is included beyond
 /// the obvious `bind_*` family because it is a texture-unit selector — a
 /// bind-family state change — and omitting it would undercount. Consumed
 /// by the workload assertions (state-change count per frame).
-pub const STATE_CHANGE_METHODS: [&str; 9] = [
+pub const STATE_CHANGE_METHODS: [&str; 10] = [
     "active_texture",
     "bind_buffer",
     "bind_framebuffer",
@@ -119,6 +121,7 @@ pub const STATE_CHANGE_METHODS: [&str; 9] = [
     "enable",
     "scissor",
     "use_program",
+    "viewport",
 ];
 
 /// The upload subset of [`GL_CALL_SURFACE`].
@@ -310,7 +313,7 @@ mod tests {
 
     #[test]
     fn call_surface_is_sorted_and_unique() {
-        // The length itself is enforced by the array's `[&str; 56]` type
+        // The length itself is enforced by the array's `[&str; 57]` type
         // parameter and is a compile-time constant, so it needs no
         // separate assertion here — only sortedness (and, by extension,
         // uniqueness) is a runtime property worth checking.

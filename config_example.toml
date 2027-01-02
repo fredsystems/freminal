@@ -280,8 +280,12 @@ limit = 10000
 #
 # The shader receives these uniforms:
 #   uniform sampler2D u_terminal   — the terminal framebuffer texture
-#   uniform vec2      u_resolution — viewport size in pixels
+#   uniform vec2      u_resolution — window size in pixels
 #   uniform float     u_time       — elapsed time in seconds (for animations)
+#
+# The texture is the size of the window, and its 0..1 coordinates span the
+# window. Only the terminal area of the shader's output is drawn: the menu bar,
+# the tab bar and the margin around the panes stay as they are.
 #
 # Bundled examples can be found in shaders/examples/:
 #   crt.frag         — CRT scanlines + vignette + chromatic aberration

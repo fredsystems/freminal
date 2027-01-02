@@ -562,8 +562,15 @@ sees a complete terminal frame; it cannot see individual cells.
 Every user shader receives:
 
 - `u_terminal: sampler2D` — the rendered terminal texture
-- `u_resolution: vec2` — framebuffer size in pixels
+- `u_resolution: vec2` — framebuffer size in pixels, which is the window's size
 - `u_time: float` — seconds since startup (monotonic)
+
+The FBO is the size of the window, so its 0..1 texture coordinates span the
+window. The panes draw into it with the viewport and scissor egui sets for the
+screen, which count from the window's corner; a buffer the size of the terminal
+area would apply the margin around the panes twice. The composite is clipped to
+the terminal area, so a shader cannot paint over the menu bar, the tab bar or
+the margin.
 
 Additional uniforms can be declared by the shader; Freminal ignores uniforms
 it does not know about.
