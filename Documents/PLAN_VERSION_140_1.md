@@ -3,6 +3,8 @@
 > **STATUS: ENRICHED STUB.** What is decided is below. The subtasks are written when the version is
 > activated, in a session of their own, against the code as it then is (see the
 > `freminal-version-activation` skill). Do not invent them early.
+>
+> Tasks 301 and 334 went ahead of that: 301 is complete and 334 is in progress. Everything else here waits for activation.
 
 ## Goal
 
@@ -13,7 +15,7 @@ Patch versions repeat until the defects waiting from v0.14.0 are gone, and only 
 (`freminal-version-cadence`). The items keep their `FUTURE_PLANS.md` entry numbers here. An item gets a task number when the
 version is activated.
 
-**The version is over the usual size by count:** ten items, where the budget is about three planned tasks. All but
+**The version is over the usual size by count:** ten items besides Tasks 301 and 334, where the budget is about three planned tasks. All but
 Task 295 and B.175 have a known place in the code, and most are Small. Activation decides whether they fit in 2–3 days. If they do not,
 **B.167 and B.169 go to v0.14.2 first** (maintainer, 2027-01-02): B.169 is cosmetic and older than v0.14.0, and B.167 limits a
 cost and corrects nothing.
@@ -25,18 +27,36 @@ decides the size of v0.16.0.
 
 ## Task Summary
 
-| #     | Item                                          | Scope           | Status | Depends On |
-| ----- | --------------------------------------------- | --------------- | ------ | ---------- |
-| B.111 | Environment values in the Windows log         | Small           | Stub   | None       |
-| B.107 | Loading a layout ends running commands        | Small to Medium | Stub   | None       |
-| 295   | Settings controls behind the close prompt     | Unknown         | Stub   | None       |
-| B.139 | The keypad does nothing in text fields        | Small to Medium | Stub   | None       |
-| B.157 | With a shader, the terminal is 8 points off   | Small           | Stub   | None       |
-| B.158 | Translucent pane blended twice under a shader | Small           | Stub   | B.157      |
-| B.168 | A cut-off wrapped URL links elsewhere         | Small           | Stub   | None       |
-| B.167 | A link's tooltip shows the whole address      | Small           | Stub   | None       |
-| B.169 | `CSI 3 J` leaves part of a sized-text block   | Small           | Stub   | None       |
-| B.175 | A menu test fails sometimes on macOS          | Small to Medium | Stub   | None       |
+| #     | Item                                          | Scope           | Status      | Depends On |
+| ----- | --------------------------------------------- | --------------- | ----------- | ---------- |
+| 301   | Block compression on captured output          | —               | Complete    | Task 280   |
+| 334   | Compressed scrollback uses less memory        | —               | In progress | Task 301   |
+| B.111 | Environment values in the Windows log         | Small           | Stub        | None       |
+| B.107 | Loading a layout ends running commands        | Small to Medium | Stub        | None       |
+| 295   | Settings controls behind the close prompt     | Unknown         | Stub        | None       |
+| B.139 | The keypad does nothing in text fields        | Small to Medium | Stub        | None       |
+| B.157 | With a shader, the terminal is 8 points off   | Small           | Stub        | None       |
+| B.158 | Translucent pane blended twice under a shader | Small           | Stub        | B.157      |
+| B.168 | A cut-off wrapped URL links elsewhere         | Small           | Stub        | None       |
+| B.167 | A link's tooltip shows the whole address      | Small           | Stub        | None       |
+| B.169 | `CSI 3 J` leaves part of a sized-text block   | Small           | Stub        | None       |
+| B.175 | A menu test fails sometimes on macOS          | Small to Medium | Stub        | None       |
+
+---
+
+## Task 301 — Block Compression on Captured Output
+
+Complete. The benchmark of block compression measures captured terminal output, and says which range of block sizes it measured.
+What it found is in `DESIGN_DECISIONS.md`, "Block-compression benchmarks measure captured output (Task 301)". The benchmarks it
+found with wrong counts and did not fix are `FUTURE_PLANS.md` B.186.
+
+---
+
+## Task 334 — Compressed Scrollback Uses Less Memory
+
+Take `lz4_flex` 1.0.1. On captured output it compresses and decompresses faster than the version held, and full blocks come out
+about 20% smaller. Smaller blocks save less. This reverses the decision of #815, which rested on the measurement that Task 301
+corrected. The change rewrites the section "`lz4_flex` 1.0 declined (#815)" in `DESIGN_DECISIONS.md`.
 
 ---
 

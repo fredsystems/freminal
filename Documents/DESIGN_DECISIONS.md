@@ -2105,6 +2105,35 @@ resize). So:
   the idle tick compresses it again later. A decompressed-block LRU was planned and not built.
 - The visible rows and the compact rows near the viewport are never compressed.
 
+### Block-compression benchmarks measure captured output (Task 301)
+
+- **The test data was denser than real output, and that changed the answer.** Every corpus filled every row to the full width, so
+  each block came to 72 KB or more. Below 65,535 bytes `lz4_flex` uses a different hash table, and real blocks of 256 rows are
+  often below it. So every measurement was taken in the one range where two versions of the library write identical bytes. A
+  decision about the dependency rested on those numbers and had to be reversed.
+- **The benchmark says which range it measures.** It prints the serialised size of each corpus, and tests pin the side of 65,535
+  bytes on which every block it compresses falls. The sizes and times behind the reversed decision were right for the blocks that
+  were measured. What nobody could see was which range they came from.
+- **One unit for the whole group, and it is rows.** Compression works in rows: a block is up to 256 of them, and the idle budgets
+  count them. Two benchmarks had declared cells and the rest rows, all as `Throughput::Elements`, so their figures could not be
+  compared. Each count is read from its fixture and set directly before its benchmark, on every pass of a loop. A count inherited
+  from the benchmark before it had made two visible-window rates 42.67 times too high.
+- **The dense corpora are kept, and they are not a worst case.** More colour changes or a wider terminal make a larger block. They
+  are the largest that were measured, and not a bound.
+- **256 rows is a maximum, not a typical block.** Output that arrives with pauses makes smaller blocks, and the saving shrinks with
+  them. The blocks of `lz4_flex` 1.0.1, against those of the version before it:
+
+  | Rows in a block | Size          |
+  | --------------- | ------------- |
+  | 256             | 20.7% smaller |
+  | 64              | 13.3% smaller |
+  | 16              | 7.5% smaller  |
+  | 1               | 2.1% larger   |
+
+  The first row is over 903 full blocks.
+- **No test can notice `lz4_flex` moving its boundary of 65,535 bytes.** It was read from the source of both versions. A comment
+  beside the tests says to check it again with every update.
+
 ### Resize: coalesce, do not window
 
 Measured 2026-10-08: a full-scrollback reflow was ~100-190 ms at the 10k default and ~1-1.5 s at the
@@ -9581,7 +9610,7 @@ invariants (`FUTURE_PLANS.md` C.9). Three of those invariants bind the agent wor
 ## What Each Outside Surface Promises
 
 Eight surfaces are used by something outside this repository: a user's file, a script, a package or the website. For each, this is
-what it promises and for how long, and what nobody has decided.
+what it promises and for how long, and what nobody has decided. Each row stands on its own, and the list schedules no work.
 
 **"Promised today" was checked** on 2027-01-02 against the code or the document it names, except the packaging formats, which were
 checked against `docs/install.md` and not against a release. **"Not decided" is a judgement:** it says that no rule was found, by a
