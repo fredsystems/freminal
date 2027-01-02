@@ -35,24 +35,101 @@ may still need a ruling, and for B.191 so does one question of kind** — see it
 
 ## Task Summary
 
-| #      | Item                                               | Scope     | Status | Depends On |
-| ------ | -------------------------------------------------- | --------- | ------ | ---------- |
-| B.161  | Faint and warning text outside the Settings tabs   | Not sized | Stub   | None       |
-| B.166  | Settings text over a see-through background        | Not sized | Stub   | None       |
-| B.164  | The cost of a cut label's tooltip                  | Not sized | Stub   | None       |
-| B.165  | A Retro text field grows when focused              | Not sized | Stub   | None       |
-| B.163  | A long description hides a layout's Delete button  | Not sized | Stub   | None       |
-| B.162  | Two footer buttons overlap in a narrow window      | Not sized | Stub   | None       |
-| B.159  | No background image in a pane from a layout        | Small     | Stub   | None       |
-| B.160  | A line of theme colour beside a divider            | Small     | Stub   | None       |
-| B.171  | The nightly fuzz job's build time                  | Small     | Stub   | None       |
-| B.190  | The queue of withheld raw keys has no bound        | Small     | Stub   | None       |
-| B.191  | A reply queue bounds how many, not how large       | Small     | Stub   | None       |
-| B.192  | The documented default log level is the wrong one  | Small     | Stub   | None       |
-| B.193  | A failed start may hang the pane on older Windows  | Small     | Stub   | None       |
-| B.194  | An answer can outlive the tabs it was about        | Small     | Stub   | None       |
-| 295.C1 | The per-control checks the cover made redundant    | Small     | Stub   | None       |
-| 295.C2 | Cancel leaves nothing focused after a Presets list | Small     | Stub   | None       |
+| #      | Item                                               | Scope     | Status  | Depends On |
+| ------ | -------------------------------------------------- | --------- | ------- | ---------- |
+| 351    | A program can keep a consent prompt covered        | Small     | Planned | None       |
+| 352    | A prompt answered before it is visible             | Small     | Planned | None       |
+| 353    | A held key confirms two prompts in a row           | Small     | Planned | Task 352   |
+| B.161  | Faint and warning text outside the Settings tabs   | Not sized | Stub    | None       |
+| B.166  | Settings text over a see-through background        | Not sized | Stub    | None       |
+| B.164  | The cost of a cut label's tooltip                  | Not sized | Stub    | None       |
+| B.163  | A long description hides a layout's Delete button  | Not sized | Stub    | None       |
+| B.159  | No background image in a pane from a layout        | Small     | Stub    | None       |
+| B.160  | A line of theme colour beside a divider            | Small     | Stub    | None       |
+| B.171  | The nightly fuzz job's build time                  | Small     | Stub    | None       |
+| B.190  | The queue of withheld raw keys has no bound        | Small     | Stub    | None       |
+| B.191  | A reply queue bounds how many, not how large       | Small     | Stub    | None       |
+| B.192  | The documented default log level is the wrong one  | Small     | Stub    | None       |
+| B.193  | A failed start may hang the pane on older Windows  | Small     | Stub    | None       |
+| B.194  | An answer can outlive the tabs it was about        | Small     | Stub    | None       |
+| 295.C1 | The per-control checks the cover made redundant    | Small     | Stub    | None       |
+| 295.C2 | Cancel leaves nothing focused after a Presets list | Small     | Stub    | None       |
+
+---
+
+## Task 351 (B.115) — A Program Can Keep a Consent Prompt Covered
+
+**Severity: Medium** | **Reference: `78.C22`, `R78.39`; older than Task 78, found by reading, not tried**
+
+**A program in the terminal can hide the text and the buttons of a consent prompt for as long as it likes, in a window of any
+size and with the default settings.** Every OSC 52 clipboard write from the active pane — allowed by default — raises a toast
+in the middle of the window (`route_osc52_toasts`, `WINDOW_CENTERED`), which is where the prompts are. No limit on how often
+was found, and `notifications.enabled` does not govern it. Up to five toasts stack; a click closes one while the next arrives.
+
+**What is lost is the user's ability to read what they are allowing.** What limits the harm: the keyboard goes on working,
+Escape always declines, and a prompt guarding something a program asked for is confirmed by Ctrl+Enter. **One case is not ruled
+out:** a toast that disappears just before the click leaves the prompt's button under the pointer, and a program can both
+evict a toast with a newer one and withdraw its own notification.
+
+**Why it is a task and not a backlog entry** (maintainer, 2027-01-02): untrusted terminal output defeating a consent gate is a
+trust-boundary matter, which `freminal-trust-boundary` treats as one, and it is reachable with default settings. It is placed
+at the front of this version, ahead of the cosmetic work.
+
+**Approach:** a toast raised by terminal output must not be allowed to cover a prompt. Decide between keeping prompts above
+toasts in the draw order and refusing the centred placement while a prompt is open; prefer whichever also closes the
+pointer case, since a prompt the user can read but mis-clicks is not fixed. The two-tier routing in `freminal-toast-options` is
+the model: an OSC-sourced notification is not a freminal toast and need not share its placement.
+
+**Verification:** a headless test that raises OSC 52 toasts at the highest rate the code permits while a consent prompt is
+open, and asserts the prompt's text and both buttons are readable and hittable throughout. **Reproduce it first** — the entry
+was written from reading, and says so. **Whether this carries an advisory is the maintainer's** (its text is already public in
+`main`'s history, so withholding it conceals nothing; cf. the 2026-10-18 disclosure decision). **Scope:** Small to Medium.
+
+---
+
+## Task 352 (B.109) — A Prompt Answered Before It Is Visible
+
+**Severity: Low to Medium** | **Reference: `78.C16`, `R78.27`, `R78.28`, `R78.40`; found by reading**
+
+**A key already on its way can answer a prompt before it has ever been drawn**, once for each kind of prompt in a session.
+Which key matters: plain Enter confirms the broadcast prompt, and what is typed next then goes to every pane of the tab; a
+close prompt is confirmed by Ctrl+Enter or the force-close key. The user answers a question they have not seen.
+
+**And an old fault a louder one used to hide.** The prompt asking before a tab or pane with a running command is closed has
+always stayed open when that tab or pane closed by itself. Confirming used to close a *different* one; since `R78.27` it does
+nothing, so only the lingering is left — the user is asked about something that no longer exists.
+
+**Two related cases,** both older than Task 78 and both when the target has become the last in the window while the prompt was
+open: confirming a **tab** close does nothing, because `close_tabs_by_id` refuses to close every tab; confirming a **pane**
+close asks a second time, because closing the window goes through its own check. **Treat both as a window close the user has
+confirmed.**
+
+**Approach:** a prompt ignores a key that was already down when it appeared — the same rule Task 267 applied to lists and
+dialogs, and the rule Task 353 needs. Close a prompt whose subject is gone. **Verification:** a test that holds each
+confirming key as each kind of prompt opens and shows it unanswered; and a test that closes the subject under an open prompt.
+**Scope:** Small to Medium.
+
+---
+
+## Task 353 (B.135) — A Held Key Confirms Two Prompts in a Row
+
+**Severity: Medium** | **Reference: Task 267, `267.C3`; reproduced by probe. Already ruled: `R267.2`**
+
+Hold Ctrl+Enter on a close prompt with a paste prompt queued behind it, and the first press confirms the close while a repeat
+a few frames later **confirms the paste, which the user may not have read.** The close and paste prompts count repeats on
+purpose; the permission prompts wait a moment before they can be confirmed.
+
+**`R267.2` (already ruled): every prompt needs a press of its own.** Clearing a queue by holding the key is a convenience;
+confirming a paste the user has not read is the hazard the paste guard exists to prevent.
+
+**Approach:** in `freminal/src/gui/consent/`, count only first presses. This shares its rule with Task 352 — a prompt ignores a
+key that was already down when it appeared — so Task 352 lands first and this builds on it rather than implementing the rule
+twice. **With it, a smaller case of a prompt's key acting twice:** with the Close button of About focused, one Ctrl+Enter
+confirms a close prompt *and* closes About. Reproduced by probe; nothing is lost. Draw About and Welcome disabled under a
+prompt, as Task 267's dialogs are.
+
+**Verification:** a held key confirms the first of two queued prompts and not the second; a new press confirms that one.
+**Scope:** Small.
 
 ---
 
@@ -120,20 +197,6 @@ Found by the review of
 
 ---
 
-## B.165 — In Retro a Text Field Grows by a Point When It Takes the Focus
-
-**Severity: Low** | **Reference: Task 262, `262.C15`, 2027-01-01**
-
-Measured for 262.7: 22.125 points tall
-at rest and 23.125 focused, so what is below it moves. Old.
-
-- **Cause:** egui keeps the border's width as a whole number of points in its padding. Retro's border is 1.5 points and
-  the focused one is 1. Modern's are both 1, and it does not move.
-- **Fix:** give the focused border the profile's width.
-- **Verified by:** a test that a field is as tall focused as at rest, in both profiles.
-
----
-
 ## B.163 — A Saved Layout's Long Description Hides Its Delete Button
 
 **Severity: Low** | **Reference: Task 262, `262.C13`, 2027-01-01**
@@ -145,19 +208,6 @@ tab, in Retro at 600 points, the button is pushed out of sight to the right. Old
 - **Fix:** lay the button out first, from the right, and the name and description in the room it leaves, cut with an
   ellipsis (`show_layout_library_group`). Tried here and it works; taken out again, because this task did not cause it.
 - **Verified by:** a test that name, description and button are all in sight and apart, in both profiles at 600 points.
-
----
-
-## B.162 — Two Footer Buttons of Settings Overlap in a Very Narrow Window
-
-**Severity: Low** | **Reference: Task 262, `262.C12`, 2027-01-01**
-
-Found by 262.6: in Retro at 300 points
-"Reset to Defaults" and "Cancel" are painted over each other. At 400 they are not. Old.
-
-- **Impact:** cosmetic, in a window no one has reason to make. The window has no minimum size.
-- **Fix:** a minimum size, or a footer that wraps.
-- **Verified by:** the overlap test of 262.6 at 300 points.
 
 ---
 

@@ -31,7 +31,7 @@ and plan document maintenance rules.
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                            | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
 | v0.14.0 | Power-User Toolkit                       | (retired — see DESIGN_DECISIONS.md)                                            | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298, 300                                       | Complete    |
 | v0.14.1 | Patch                                    | `PLAN_VERSION_140_1.md`                                                        | 295, 301, 334–343, 350                                                                        | In progress |
-| v0.14.2 | Patch                                    | `PLAN_VERSION_140_2.md`                                                        | B.159–B.166, B.171, B.190–B.192                                                               | Stub        |
+| v0.14.2 | Patch                                    | `PLAN_VERSION_140_2.md`                                                        | B.159–B.161, B.163, B.164, B.166, B.171, B.190–B.194, 295.C1, 295.C2, Tasks 351–353           | Stub        |
 | v0.15.0 | Charters and Hubs                        | `PLAN_CHARTERS_AND_HUBS.md`                                                    | 344–346                                                                                       | Stub        |
 | v0.16.0 | Crate Boundaries                         | `PLAN_CRATE_BOUNDARIES.md`                                                     | 347–349                                                                                       | Stub        |
 | v0.17.0 | Control Surface                          | `PLAN_CONTROL_SURFACE.md`                                                      | 302–304                                                                                       | Stub        |
@@ -88,7 +88,10 @@ marks as the maintainer's ruling is settled before then. The rule and the test a
 
 **Worked out from the same budget on the same day:**
 
-- **v0.14.2 holds twelve items, which is over budget by count.** If it overflows, B.162 and B.165 move to the next patch first. Both
+- **v0.14.2 grew to nineteen items, and is seventeen after relief — still well over budget.** **The relief was taken on 2027-01-02:** B.162 and B.165 move
+  to the next patch, as decided in advance, because three consent-gate defects (Tasks 351–353) were placed at the front of
+  the version ahead of the cosmetic work. Both are old and cosmetic. If it overflows again, B.163 and B.164 go next, on the
+  same reasoning.
   are old and cosmetic. It held nine when this was worked out; **B.190, B.191 and B.192 were added on 2027-01-02** — two missing
   bounds found by the restructuring audits, placed in a patch because a bound adds no user-facing surface, and one wrong documented
   default found in Task 335's sweep.
@@ -207,7 +210,7 @@ a version and which were deleted. Split panes were subsumed by Task 58. Task 56 
 
 ## Task Summary
 
-**Next free task number: 351.** This line is the only source for it. Do not work it out from the table: another lane may hold a
+**Next free task number: 354.** This line is the only source for it. Do not work it out from the table: another lane may hold a
 number that the table here does not show yet.
 
 - **The orchestrator allocates a number before it starts a lane,** and raises this line in the same change. **A lane never picks
@@ -544,6 +547,9 @@ number that the table here does not show yet.
 | 347 | PTY and Session Lifecycle Out of Emulator   | `PLAN_CRATE_BOUNDARIES.md` (Task 347)                  | Stub        | Task 345                      |
 | 348 | Config and Persistence Out of Common        | `PLAN_CRATE_BOUNDARIES.md` (Task 348)                  | Stub        | Tasks 344, 345                |
 | 349 | One Rule for Bounded Hand-Offs              | `PLAN_CRATE_BOUNDARIES.md` (Task 349)                  | Stub        | Tasks 345, 346                |
+| 351 | A Program Can Keep a Prompt Covered         | `PLAN_VERSION_140_2.md` (Task 351)                     | Planned     | None (was B.115)              |
+| 352 | A Prompt Answered Before It Is Visible      | `PLAN_VERSION_140_2.md` (Task 352)                     | Planned     | None (was B.109)              |
+| 353 | A Held Key Confirms Two Prompts             | `PLAN_VERSION_140_2.md` (Task 353)                     | Planned     | Task 352 (was B.135)          |
 | 350 | The Backlog Says Where Each Entry Stands    | `PLAN_VERSION_140_1.md` (Task 350)                     | Planned     | None (maintainer, 2027-01-02) |
 
 ---
