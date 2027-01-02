@@ -25,13 +25,13 @@ Older defects, grouped by the code they touch. After each minor version, and aft
 **one slot is worked through, until none is left.** A patch runs by itself only when a defect of Medium severity or higher is
 waiting. Slot 4 holds none, so its entries fill spare room in other patches.
 
-| Slot | Theme                     | Entries                                 | Highest severity    |
-| ---- | ------------------------- | --------------------------------------- | ------------------- |
-| 1    | Prompts                   | B.115, B.135, B.109, B.114, B.119       | Medium              |
-| 2    | Keyboard, focus and paste | B.108, B.116, B.110, B.132, B.133       | Medium              |
-| 3    | Settings                  | B.102, B.75, B.86, B.94, B.97, B.155    | Medium              |
-| 4    | Layouts and windows       | B.120, B.91, B.101, B.112, B.148, B.154 | Low to Medium       |
-| 5    | Output and the rest       | B.96, B.62, B.118, B.121, B.130, B.151  | Medium if confirmed |
+| Slot | Theme                     | Entries                                        | Highest severity    |
+| ---- | ------------------------- | ---------------------------------------------- | ------------------- |
+| 1    | Prompts                   | B.115, B.135, B.109, B.114, B.119              | Medium              |
+| 2    | Keyboard, focus and paste | B.108, B.116, B.110, B.132, B.133              | Medium              |
+| 3    | Settings                  | B.102, B.75, B.86, B.94, B.97, B.155           | Medium              |
+| 4    | Layouts and windows       | B.120, B.91, B.101, B.112, B.148, B.154, B.187 | Low to Medium       |
+| 5    | Output and the rest       | B.96, B.62, B.118, B.121, B.130, B.151         | Medium if confirmed |
 
 B.96 has to be reproduced before anything is changed. B.118 is due by its own count, in about the middle of January 2027, and
 does not wait for its slot.
@@ -1613,6 +1613,27 @@ that the declared count is the real one.
 a change of its own, with a capture before and after.
 
 **Trigger:** the next work that needs new baselines for `buffer_row_bench.rs`, before they are taken. **Scope:** Small.
+
+---
+
+### B.187 — No Test Holds Layouts to Their Compatibility Promise
+
+**Severity: Low** | **Reference: the surfaces list in `DESIGN_DECISIONS.md`, 2027-01-02**
+
+`LAYOUT_FORMAT.md`, "Compatibility", tells users that a freminal from before tab groups ignores the keys it does not know, and so
+loads a grouped layout without its groups. **The behaviour is right. Nothing keeps it so.** It is what serde does by default, and
+no test was found that looks for it: one `#[serde(deny_unknown_fields)]` on a layout type, added for tidiness, would break the
+promise for every later format change, and nothing would say so.
+
+Presets and custom themes have such a test, in the same crate (`an_unknown_key_in_a_preset_is_ignored`,
+`an_unknown_key_in_a_theme_is_ignored`). So do the protocols that promise the same (`unknown_keys_are_ignored` in
+`kitty_graphics.rs`, `empty_value_for_unknown_key_is_ignored` in `osc_notify_99.rs`).
+
+**Approach:** a test in `freminal-common/src/layout.rs` that loads a layout with an unknown key in each of its tables (the
+metadata, a window, a tab, a tab group, a pane) and an unknown table, and finds every known part intact.
+**Verification:** with `deny_unknown_fields` on any one of the layout types, the test fails.
+
+**Trigger:** the next change to the layout format, before it is made, or spare room in a patch (slot 4). **Scope:** Small.
 
 ---
 

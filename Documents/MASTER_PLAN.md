@@ -175,6 +175,15 @@ a version and which were deleted. Split panes were subsumed by Task 58. Task 56 
 
 ## Task Summary
 
+**Next free task number: 335.** This line is the only source for it. Do not work it out from the table: another lane may hold a
+number that the table here does not show yet.
+
+- **The orchestrator allocates a number before it starts a lane,** and raises this line in the same change. **A lane never picks
+  its own.** A lane that needs one stops and asks.
+- **A number belongs to the task and stays with it** when the task moves to another version. Tasks move often, so numbers counted
+  per version would turn every move into a rename, and subtasks, cleanup entries and published commits all carry the number
+  (maintainer, 2027-01-02).
+
 | #   | Task                                        | Plan Document                                 | Status      | Dependencies                  |
 | --- | ------------------------------------------- | --------------------------------------------- | ----------- | ----------------------------- |
 | 1   | Custom Terminal Renderer                    | (retired; in git history)                     | Complete    | None                          |
@@ -213,6 +222,8 @@ a version and which were deleted. Split panes were subsumed by Task 58. Task 56 
 | 34  | Window Background Opacity                   | (retired; in git history)                     | Complete    | None                          |
 | 35  | Kitty Keyboard Protocol                     | (retired; in git history)                     | Complete    | None                          |
 | 53  | Multiple Windows                            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 36 (Tabs)                |
+| 54  | Background Images                           | (retired; in git history)                     | Complete    | Task 34                       |
+| 55  | Custom Shaders                              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 1                        |
 | 58  | Built-in Multiplexer (Split Panes)          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 36 (Tabs)                |
 | 59  | FREC v2: Recording Overhaul                 | See `FREC_FORMAT.md`, `DESIGN_DECISIONS.md`   | Complete    | Task 58                       |
 | 61  | Saved Layouts (Session Templates)           | See `LAYOUT_FORMAT.md`, `DESIGN_DECISIONS.md` | Complete    | Tasks 36, 58                  |
