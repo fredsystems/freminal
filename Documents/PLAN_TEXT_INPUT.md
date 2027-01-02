@@ -48,12 +48,18 @@ pure-text path (`CSI 0;;<cps>u` under kitty flags 8 and 16, raw UTF-8 under flag
 legacy); this task routes IME commits to it and adds the vectors U11–U15 on the real IME path
 (`Event::Ime`; Task 137 cleanup entry 137.C7).
 
-**Also absorbs `295.C3`** (from Task 295's review, 2027-01-02). Text still being composed when the Settings window's
-"Unsaved changes" prompt appears stays in the draft, so answering Save writes it. **Task 295's invariant holds and the outcome
-is still wrong:** nothing acts behind the prompt, and the composing text was already on screen before the question was asked,
-so there is nothing for the cover to stop. It belongs here because the fix has to decide what a half-composed sequence means
-when the surface holding it is taken away, which is an input-method question and not a Settings one. **Verification:** compose
-text, close the window, answer Save, and show the composing text is not in the file.
+**Also absorbs `295.C3`** (from Task 295's review, 2027-01-02). **Task 295's invariant holds and the outcome is still wrong:**
+nothing acts behind the "Unsaved changes" prompt, but text already being composed was on screen *before* the question was
+asked, so there is nothing for the cover to stop.
+
+**Reproduced** by closing Settings with `ka` half-composed in a preset name. **It fails twice, in opposite directions:** the
+draft kept `workka`, the raw keystrokes rather than a character, and the later commit of the composed text was then dropped.
+So a fix that only discards the leftover text would lose the user's input, and one that only delivers the commit would leave
+the raw keystrokes behind it.
+
+It belongs here because the fix has to decide what a half-composed sequence *means* when the surface holding it is taken
+away, which is an input-method question and not a Settings one. **Verification:** compose text, close the window, answer Save,
+and check the file holds either the composed character or nothing — never the raw keystrokes. **Scope:** Small.
 
 ---
 
