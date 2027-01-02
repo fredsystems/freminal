@@ -1,5 +1,5 @@
 use super::WinChild;
-use crate::cmdbuilder::CommandBuilder;
+use crate::cmdbuilder::{CommandBuilder, spawn_failure_message};
 use crate::win::procthreadattr::ProcThreadAttributeList;
 use anyhow::{Error, bail, ensure};
 use conv2::ValueFrom;
@@ -154,9 +154,10 @@ impl PseudoCon {
         let mut pi: PROCESS_INFORMATION = unsafe { mem::zeroed() };
 
         let (mut exe, mut cmdline) = cmd.cmdline()?;
-        let cmd_os = OsString::from_wide(&cmdline);
-
         let cwd = cmd.current_directory();
+        // Bound here rather than built in the call, so that it is not freed
+        // between the call and reading its error.
+        let mut environment = cmd.environment_block();
 
         // SAFETY: the command line and environment block are NUL-terminated
         // UTF-16 buffers that outlive the call; `si` carries the attribute
@@ -169,20 +170,22 @@ impl PseudoCon {
                 ptr::null_mut(),
                 0,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                cmd.environment_block().as_mut_slice().as_mut_ptr().cast(),
+                environment.as_mut_slice().as_mut_ptr().cast(),
                 cwd.as_ref().map_or(ptr::null(), |c| c.as_slice().as_ptr()),
                 &raw mut si.StartupInfo,
                 &raw mut pi,
             )
         };
         if res == 0 {
+            // Read first, before any other call can overwrite it.
             let err = IoError::last_os_error();
-            let msg = format!(
-                "CreateProcessW `{}` in cwd `{:?}` failed: {}",
-                cmd_os.display(),
-                cwd.as_ref().map(|c| OsString::from_wide(c)),
-                err
-            );
+            // `CreateProcessW` may modify the command line buffer, but not the
+            // application name, so `exe` still names the program.
+            let without_nul =
+                |units: &[u16]| OsString::from_wide(units.strip_suffix(&[0]).unwrap_or(units));
+            let program = without_nul(&exe);
+            let cwd = cwd.as_deref().map(without_nul);
+            let msg = spawn_failure_message(&program, cwd.as_deref(), &err);
             log::error!("{msg}");
             bail!("{msg}");
         }

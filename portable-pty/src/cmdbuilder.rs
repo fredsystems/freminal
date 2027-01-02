@@ -179,6 +179,39 @@ fn reg_value_to_string(value: &winreg::RegValue) -> anyhow::Result<OsString> {
     }
 }
 
+/// Which registry environment a variable was read from.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug)]
+enum RegistryScope {
+    /// The machine-wide settings.
+    System,
+    /// The current user's settings.
+    User,
+}
+
+/// Adds a variable read from the registry to `env`.
+///
+/// Only the scope and the name are logged, never the value: people keep tokens
+/// and passwords in these settings, and a trace log is what gets attached to a
+/// bug report.
+#[cfg(any(windows, test))]
+fn insert_registry_variable(
+    env: &mut BTreeMap<OsString, EnvEntry>,
+    scope: RegistryScope,
+    name: String,
+    value: OsString,
+) {
+    log::trace!("adding {scope:?} env: {name:?}");
+    env.insert(
+        EnvEntry::map_key(name.clone().into()),
+        EnvEntry {
+            source: EnvSource::BaseEnv,
+            preferred_key: name.into(),
+            value,
+        },
+    );
+}
+
 /// Merge the system and user environment from the registry into `env`,
 /// so a spawned shell sees variables set since this process started.
 #[cfg(windows)]
@@ -207,15 +240,7 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
                         registry_path = Some(merge_path_units(None, &to_units(&value)));
                         continue;
                     }
-                    log::trace!("adding SYS env: {name:?} {}", value.display());
-                    env.insert(
-                        EnvEntry::map_key(name.clone().into()),
-                        EnvEntry {
-                            source: EnvSource::BaseEnv,
-                            preferred_key: name.into(),
-                            value,
-                        },
-                    );
+                    insert_registry_variable(env, RegistryScope::System, name, value);
                 }
             }
         }
@@ -234,15 +259,7 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
                         continue;
                     }
 
-                    log::trace!("adding USER env: {name:?} {}", value.display());
-                    env.insert(
-                        EnvEntry::map_key(name.clone().into()),
-                        EnvEntry {
-                            source: EnvSource::BaseEnv,
-                            preferred_key: name.into(),
-                            value,
-                        },
-                    );
+                    insert_registry_variable(env, RegistryScope::User, name, value);
                 }
             }
         }
@@ -359,6 +376,46 @@ fn merge_path_units(first: Option<&[u16]>, second: &[u16]) -> Vec<u16> {
         }
     }
     result
+}
+
+/// The text reported when `CreateProcessW` fails to start `program`.
+///
+/// The arguments are deliberately not taken: they can hold tokens and
+/// passwords, and this text is both logged and shown to the user. The program
+/// and the working directory stay because they are what explains a failed
+/// start.
+#[cfg(any(windows, test))]
+pub(crate) fn spawn_failure_message(
+    program: &OsStr,
+    cwd: Option<&OsStr>,
+    error: &std::io::Error,
+) -> String {
+    let program = program.display();
+    cwd.map_or_else(
+        || format!("CreateProcessW `{program}` failed: {error}"),
+        |cwd| {
+            format!(
+                "CreateProcessW `{program}` in cwd `{}` failed: {error}",
+                cwd.display()
+            )
+        },
+    )
+}
+
+/// Rejects an argument after the program (`args[0]`) that holds a NUL, which a
+/// NUL-terminated command line cannot carry.
+///
+/// The error names the argument by its index in `args`, so 1 is the first one
+/// after the program, and never quotes it: it can be a token or a password.
+#[cfg(any(windows, test))]
+fn reject_nul_arguments(args: &[OsString]) -> anyhow::Result<()> {
+    for (index, arg) in args.iter().enumerate().skip(1) {
+        anyhow::ensure!(
+            !arg.as_encoded_bytes().contains(&0),
+            "command line argument {index} contains a NUL character"
+        );
+    }
+    Ok(())
 }
 
 /// `CommandBuilder` is used to prepare a command to be spawned into a pty.
@@ -760,8 +817,8 @@ impl CommandBuilder {
             match access(shell, AccessFlags::X_OK) {
                 Ok(()) => return shell.into(),
                 Err(err) => log::warn!(
-                    "$SHELL -> {shell:?} which is \
-                     not executable ({err:#}), falling back to password db lookup"
+                    "$SHELL does not name an executable file ({err:#}), \
+                     falling back to password db lookup"
                 ),
             }
         }
@@ -964,13 +1021,9 @@ impl CommandBuilder {
         let mut exe: Vec<u16> = exe.encode_wide().collect();
         exe.push(0);
 
+        reject_nul_arguments(&self.args)?;
         for arg in self.args.iter().skip(1) {
             cmdline.push(u16::from(b' '));
-            anyhow::ensure!(
-                !arg.encode_wide().any(|c| c == 0),
-                "invalid encoding for command line argument {}",
-                arg.display()
-            );
             Self::append_quoted(arg, &mut cmdline);
         }
         // Ensure that the command line is nul terminated too!
@@ -1038,6 +1091,170 @@ fn is_cwd_relative_path<P: AsRef<Path>>(p: P) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log_capture::capture;
+
+    #[test]
+    fn a_registry_variable_is_logged_by_name_and_not_by_value() {
+        let marker = "marker-secret-value";
+        for scope in [RegistryScope::System, RegistryScope::User] {
+            let mut env = BTreeMap::new();
+            let messages = capture(|| {
+                insert_registry_variable(&mut env, scope, "Api_Token".into(), marker.into());
+            });
+            assert!(
+                messages.iter().any(|message| message.contains("Api_Token")),
+                "{scope:?}: {messages:?}"
+            );
+            assert!(
+                messages.iter().all(|message| !message.contains(marker)),
+                "{scope:?}: {messages:?}"
+            );
+            assert_eq!(
+                env.get(&EnvEntry::map_key("Api_Token".into())),
+                Some(&EnvEntry {
+                    source: EnvSource::BaseEnv,
+                    preferred_key: "Api_Token".into(),
+                    value: marker.into(),
+                }),
+                "{scope:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_spawn_failure_names_the_program_the_directory_and_the_os_error() {
+        let error = std::io::Error::from_raw_os_error(2);
+        let message = spawn_failure_message(
+            OsStr::new("tool-name"),
+            Some(OsStr::new("work-dir")),
+            &error,
+        );
+        assert!(
+            message.starts_with("CreateProcessW `tool-name` in cwd `work-dir` failed: "),
+            "{message}"
+        );
+        assert!(message.contains("os error 2"), "{message}");
+    }
+
+    #[test]
+    fn a_spawn_failure_without_a_directory_names_none() {
+        let error = std::io::Error::from_raw_os_error(2);
+        let message = spawn_failure_message(OsStr::new("tool-name"), None, &error);
+        assert!(
+            message.starts_with("CreateProcessW `tool-name` failed: "),
+            "{message}"
+        );
+        assert!(message.contains("os error 2"), "{message}");
+    }
+
+    #[test]
+    fn an_argument_with_a_nul_is_rejected_by_index_and_not_quoted() {
+        let args = ["tool", "fine", "marker-secret-value\0tail"].map(OsString::from);
+        let message = format!("{:#}", reject_nul_arguments(&args).unwrap_err());
+        assert!(message.contains("argument 2 "), "{message}");
+        assert!(!message.contains("marker-secret-value"), "{message}");
+    }
+
+    #[test]
+    fn arguments_without_a_nul_are_accepted() {
+        let args = ["tool", "fine", ""].map(OsString::from);
+        assert!(reject_nul_arguments(&args).is_ok());
+    }
+
+    // Starts nothing: the program does not exist.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_spawn_reports_the_program_and_directory_and_not_the_arguments() {
+        let program = "freminal-nonexistent-program-for-test";
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let pair = crate::native_pty_system()
+            .openpty(crate::PtySize::default())
+            .unwrap();
+        // Before Windows 11 24H2, closing a pseudo console waits for its last
+        // output to be read, and one that inherits the cursor waits for the
+        // reply to its position request. Answer and read, so that dropping
+        // `pair` cannot hang.
+        let mut writer = pair.master.take_writer().unwrap();
+        std::io::Write::write_all(&mut writer, b"\x1b[1;1R").unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        std::thread::spawn(move || std::io::copy(&mut reader, &mut std::io::sink()));
+
+        let mut cmd = CommandBuilder::new(program);
+        cmd.arg("--token=marker-secret-value").unwrap();
+        cmd.cwd(dir.path());
+
+        let mut error = None;
+        let messages = capture(|| {
+            error = pair
+                .slave
+                .spawn_command(cmd)
+                .err()
+                .map(|e| format!("{e:#}"));
+        });
+        let error = error.expect("a nonexistent program must fail to start");
+
+        assert!(error.contains(program), "{error}");
+        assert!(error.contains(&dir.path().display().to_string()), "{error}");
+        assert!(!error.contains("marker-secret-value"), "{error}");
+        assert!(
+            messages.iter().any(|message| message.contains(program)),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .all(|message| !message.contains("marker-secret-value")),
+            "an argument reached the log"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unusable_shell_variable_is_reported_without_its_value() {
+        let unusable = "/nonexistent/marker-secret-value";
+        let mut cmd = CommandBuilder::new("dummy");
+        cmd.env("SHELL", unusable);
+        let mut shell = String::new();
+        let messages = capture(|| shell = cmd.get_shell());
+        assert_ne!(shell, unusable);
+        assert!(
+            messages.iter().any(|message| message.contains("SHELL")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .all(|message| !message.contains("marker-secret-value")),
+            "{messages:?}"
+        );
+    }
+
+    // Reads the real registry without writing to it. Every message must be
+    // exactly a scope and the name of a variable, so nothing else can be in it.
+    // Compared in lower case: a user setting replaces a system one whose name
+    // may be cased differently. The failure texts print no message, since a
+    // message that fails here may hold a secret.
+    #[cfg(windows)]
+    #[test]
+    fn reading_the_registry_environment_logs_names_and_not_values() {
+        let mut env = BTreeMap::new();
+        let messages = capture(|| env = get_base_env());
+        let allowed: std::collections::HashSet<String> = env
+            .values()
+            .flat_map(|entry| {
+                let name = entry.preferred_key.to_string_lossy();
+                [RegistryScope::System, RegistryScope::User]
+                    .map(|scope| format!("TRACE adding {scope:?} env: {name:?}").to_lowercase())
+            })
+            .collect();
+        assert!(!messages.is_empty(), "no registry variable was logged");
+        assert!(
+            messages
+                .iter()
+                .all(|message| allowed.contains(&message.to_lowercase())),
+            "a message holds more than a scope and a variable name"
+        );
+    }
 
     #[cfg(unix)]
     #[test]
