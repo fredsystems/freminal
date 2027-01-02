@@ -10,7 +10,7 @@ Settings that work where the config file cannot be written, the example shaders 
 people who build freminal.
 
 **Four tasks, which is the most a version may plan:** three, and a fourth because Task 290 is Small (`freminal-version-cadence`).
-**If it overflows, Task 330 comes out first.** No user sees it, nothing depends on it, and it is six separate fixes that can fill
+**If it overflows, Task 330 comes out first.** No user sees it, nothing depends on it, and it is seven separate fixes that can fill
 spare room in patches.
 
 ---
@@ -182,7 +182,7 @@ not match should fail a check rather than wait for someone to notice.
 
 ## Task 330 — Gates That Miss Things
 
-Six small gaps in the checks around the code. None is worth a version, so they are one task.
+Seven small gaps in the checks around the code. None is worth a version, so they are one task.
 
 ### Local Gates Miss What CI Builds
 
@@ -277,6 +277,36 @@ dev shell, where CI runs them, so the cost is a command that looks useful and al
 **Approach, not ruled:** leave the cargo hooks out of the sandboxed check, or give it vendored crates as the package build
 has. The check comes from the shared `pre-commit-checks` flake, so the first choice may belong there. **Verification:**
 `nix flake check` exits 0. **Scope:** Small.
+
+---
+
+### Test Code Is Scanned Like Production Code
+
+**Severity: Low** | **Reference: the code-scanning triage of 2027-01-02**
+
+freminal has no CodeQL configuration, so code scanning runs GitHub's default setup over the whole tree.
+**96 of the first 100 alerts were dismissed "used in tests"** — a hard-coded password or a logged secret in a
+test is what a test is for — and every one had to be read and dismissed by hand. By rule:
+`rust/hard-coded-cryptographic-value` 88, `rust/cleartext-logging` 11, `rust/weak-sensitive-data-hashing` 1.
+
+**`paths-ignore` is not enough on its own.** Of those 96, 53 are in a `tests/` path and **43 are inline in a
+production file**, and freminal's tests are mostly inline (`terminal/input.rs` is 79% tests, `widget.rs` 47%).
+A path filter works per file and cannot reach an inline `#[cfg(test)]` module. That the 43 exist at all shows
+the extractor is building test targets, so the likelier lever is moving from default setup to advanced setup,
+where the build command is ours. Measure before choosing.
+
+**There is a precedent for narrowing what is scanned.** Python was configured until mid-2026, produced analyses
+from 2025-12-03 to 2026-04-15 and **found nothing in its whole life**. It was removed, and its 140 stale
+analyses on `main` were deleted on 2027-01-02 to clear the "results may be out of date" banner, which had been
+advising a reader to check a workflow that does not exist. No `.py` file ships: the flake pulls `msgpack` and
+`fonttools` into the dev shell only.
+
+**Do not exclude a rule globally.** `rust/hard-coded-cryptographic-value` covers real code — `Sha256` password
+digests compared through `subtle::ConstantTimeEq` in `file_transfer/bypass.rs` and `kitty_clipboard_read.rs`.
+The two alerts dismissed as false positives on 2027-01-02 were egui widget-ID seeds, which egui itself calls
+"salts" (`egui::AsIdSalt`); renaming away from that name was declined.
+
+**Scope:** Small.
 
 ---
 
