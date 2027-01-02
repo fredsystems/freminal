@@ -295,15 +295,19 @@ not match should fail a check rather than wait for someone to notice.
 
 ## Task 295 — Settings Controls Behind the Close Prompt
 
-When the Settings window is closed with unsaved changes, it asks what to do with them. On the Presets tab, the Add,
-Duplicate and Delete buttons still act while it asks.
+When the Settings window is closed with unsaved changes, it asks what to do with them. Most of the window's controls
+still act while it asks, and what they change is saved if the answer is Save. This task is the audit: which controls a
+prompt should stop, and how all of them are stopped in one place.
 
 What is known:
 
-- Delete really removes the preset from the unsaved draft, so choosing Save in the prompt then persists the removal.
-- No released version has it: presets are new in v0.14.0, which will be the first to ship it. This entry said the
-  opposite until Task 262's close-out review. Task 262 found the fault (subtask 262.5) and did not cause it. That subtask
-  made the preset list itself hold still behind the prompt, as the theme lists do.
+- **The Presets buttons are fixed, in v0.14.0** (subtask 262.9, `R262.17`). Delete behind the prompt, then Save, removed
+  a preset for good. Presets are new in v0.14.0, so that version would have been the first to ship it. An earlier text
+  here said that released versions had the fault, which was false. The boxes and lists of a preset still take changes.
+- **On the Theme tab, Duplicate, Delete and the two Copy buttons of the custom themes still act.** Delete then Save removes
+  a custom theme for good: seen in a test, 2027-01-01. Custom themes are new in v0.14.0 too. Whether this waits for the
+  audit is an open question, put to the orchestrator by 262.9.
+- The lists of both tabs hold still behind the prompt already.
 - It is the same family as Tasks 266 and 267 (v0.14.0): input reaching something a dialog is in front of.
 
 **Not checked:** whether other Settings controls do the same. The task is therefore an audit of the whole window and

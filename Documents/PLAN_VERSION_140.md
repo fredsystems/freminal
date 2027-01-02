@@ -5789,7 +5789,12 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
   (`262.C7`): every sample visible without scrolling sideways from 800 points up. Content lost in narrower
   windows is accepted.
 - **`R262.12` (maintainer, 2027-01-01) — Add, Duplicate and Delete acting behind the unsaved-changes prompt is
-  Task 295, v0.15.0**, an audit of the whole Settings window. It is not fixed in 262.5.
+  Task 295, v0.15.0**, an audit of the whole Settings window. It is not fixed in 262.5. **Reversed for the Presets
+  buttons by `R262.17`:** it rested on the fault being in released versions, and it is in none.
+- **`R262.17` (maintainer, 2027-01-01) — the Presets buttons are fixed here, as 262.9; the audit stays Task 295.** No
+  released version has presets, so v0.14.0 would be the first with the fault, and it destroys what the user made: Delete
+  behind the prompt, then Save. A defect in work the version created is in scope for that version. Which controls a
+  prompt should stop in general is an audit, and stays later work.
 - **`R262.13` (orchestrator, 2027-01-01) — the hovered tab's text colour is fixed, in both tab strips.** This amends
   `R262.5` from "a move, not a rewrite" to "a move, except the hover colour". 262.6 had made that colour worse in
   Settings, so it is this task's to fix, and both strips share the one rule.
@@ -5957,8 +5962,8 @@ theme. Open the command palette once first: it is what the lists should look lik
 - **Damage:** none new. The buttons are inside the rectangle the bar already reports, and a pointer on any of the
   three still reports that a tooltip may reach outside it.
 - **Tests mutated:** 15 deliberate breakages. 13 were caught at first, and the other two after the tests were sharpened:
-  - _the cross drawn in the colour of the window._ The test compared the theme's text colour with the window's fill. It
-    never looked at what was painted, so it tested the theme and not the button. It now reads the colour of the
+  - _the cross drawn in the colour of the window._ The test compared the theme's text colour with the window's background
+    and never looked at what was painted. It was testing the theme, not the button. It now reads the colour of the
     painted cross;
   - _the command history's button without its tooltip._ The test found the button by its accessible name and clicked it.
     The search bar's tooltips had a test, and this one was taken to be covered by it. It now rests the pointer there.
@@ -6164,8 +6169,29 @@ looks like.
   changelog and the time tests take. It broke the code in 20 places, and every one was caught. Put right: two fragments
   that reported changes to unreleased lists; a fragment and this plan promising legible text at any opacity; `276.C1` left
   without an outcome; slow tests; and help text choosing its colour against the wrong ground in a see-through window.
-- **For the maintainer: does `R262.12` still stand?** It sent the Presets buttons that act behind the close prompt to
-  v0.15.0 (Task 295) when that entry said released versions have the fault. They do not: v0.14.0 would be the first.
+- **It also found a release blocker.** `R262.12` had sent the Presets buttons that act behind the close prompt to v0.15.0,
+  because released versions were said to have the fault. None has: v0.14.0 would have been the first. `R262.17` reversed
+  it, and 262.9 is the fix.
+
+#### 262.9 — The Presets buttons behind the close prompt
+
+- **What:** Add, Duplicate and Delete do nothing while the prompt about unsaved changes is up (`R262.17`). So do Remove
+  and Add variable, which add and remove a preset's environment variables: they are the other two buttons of the tab that
+  change a preset, and Remove lost one in the same way.
+- **The fault:** Delete behind the prompt took the preset out of the draft, and the prompt's Save wrote that.
+- **Status: built (2027-01-01).** The five buttons are drawn by one function, `is_pressed`, which reports no press while the
+  list is `Held`. They look as before, like the list: nothing else behind the prompt is faded either.
+- **Tests:** each button is pressed behind the prompt, with the pointer and with Enter, the prompt is answered with Save,
+  and the saved file is read: the preset is there, with its variables. Before the fix it failed on that file. Another
+  test sees the buttons act again after Cancel.
+- **Tests mutated:** 6 deliberate breakages, 5 caught at first. Add variable could be let through: its new row has no name
+  yet and is not saved, so the file did not show it. The test now also checks that nothing on the screen changes, and
+  catches it.
+- **Not fixed, and for the orchestrator:** the custom themes on the Theme tab have the same fault. Delete behind the prompt,
+  then Save, removes a custom theme for good, and custom themes are new in v0.14.0 as well. It is in Task 295 until it is
+  ruled on.
+- **Hand check.** On the Presets tab change something, close the window, and with the prompt up click Delete, then Save.
+  **Fails if** the preset is gone when Settings is opened again.
 
 ### 262.1 — The Settings window's chrome font
 

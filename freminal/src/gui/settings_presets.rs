@@ -52,7 +52,7 @@ pub(super) enum PresetsAccess {
     /// The config is managed or read-only: the presets are only listed.
     ReadOnly,
     /// A prompt is asking about the unsaved changes: the list is
-    /// [`Listening::Held`].
+    /// [`Listening::Held`], and the buttons add and remove nothing.
     BehindPrompt,
 }
 
@@ -442,7 +442,7 @@ impl PresetsEditor {
         ui.add_space(8.0);
         if let Some(name) = self.selected.clone() {
             ui.separator();
-            self.show_selected(ui, presets, custom_themes, &name);
+            self.show_selected(ui, presets, custom_themes, &name, listening);
         }
         self.settle(presets);
     }
@@ -511,14 +511,14 @@ impl PresetsEditor {
         ui.add_space(4.0);
 
         ui.horizontal(|ui| {
-            if keep_in_view(ui.button("Add")).clicked() {
+            if is_pressed(ui, "Add", listening) {
                 self.add(presets);
             }
             if let Some(name) = self.selected.clone() {
-                if keep_in_view(ui.button("Duplicate")).clicked() {
+                if is_pressed(ui, "Duplicate", listening) {
                     self.duplicate(presets, &name);
                 }
-                if keep_in_view(ui.button("Delete")).clicked() {
+                if is_pressed(ui, "Delete", listening) {
                     self.delete(presets, &name);
                 }
             }
@@ -613,6 +613,7 @@ impl PresetsEditor {
         presets: &mut PresetsConfig,
         custom_themes: &CustomThemesConfig,
         name: &str,
+        listening: Listening,
     ) {
         self.fill_boxes(presets, name);
         self.show_name(ui, presets, name);
@@ -631,7 +632,7 @@ impl PresetsEditor {
         show_optional_text(ui, "Shell:", ("preset_shell", id), &mut boxes.shell);
         show_optional_text(ui, "Command:", ("preset_command", id), &mut boxes.command);
         ui.add_space(8.0);
-        self.show_env(ui, &name);
+        self.show_env(ui, &name, listening);
     }
 
     fn show_name(&mut self, ui: &mut Ui, presets: &mut PresetsConfig, name: &str) {
@@ -673,7 +674,7 @@ impl PresetsEditor {
     }
 
     /// The environment variables of the preset `name`, one row each.
-    fn show_env(&mut self, ui: &mut Ui, name: &str) {
+    fn show_env(&mut self, ui: &mut Ui, name: &str, listening: Listening) {
         ui.label("Environment variables:");
         let Some(boxes) = self.boxes.get_mut(name) else {
             return;
@@ -707,7 +708,7 @@ impl PresetsEditor {
                     ),
                 )
                 .labelled_by(label.id);
-                if keep_in_view(ui.button("Remove")).clicked() {
+                if is_pressed(ui, "Remove", listening) {
                     removed = Some(index);
                 }
             });
@@ -722,7 +723,7 @@ impl PresetsEditor {
         let has_rows = !boxes.env.is_empty();
         let mut add = false;
         ui.horizontal(|ui| {
-            add = keep_in_view(ui.button("Add variable")).clicked();
+            add = is_pressed(ui, "Add variable", listening);
             if has_rows {
                 let (label, next) = match self.env_values {
                     EnvValues::Hidden => ("Show values", EnvValues::Shown),
@@ -750,6 +751,15 @@ impl PresetsEditor {
 
 fn name_box_id(boxes: u64) -> egui::Id {
     egui::Id::unique(("preset_name", boxes))
+}
+
+/// Draw a button that adds or removes something, and say whether it is pressed.
+///
+/// Behind the prompt about unsaved changes it never is: the prompt's Save would
+/// write what it did, without the user having seen it.
+fn is_pressed(ui: &mut Ui, label: &str, listening: Listening) -> bool {
+    let clicked = keep_in_view(ui.button(label)).clicked();
+    clicked && listening == Listening::Choosing
 }
 
 /// The status line for a box that stops the config being saved.
@@ -1632,6 +1642,62 @@ mod tests {
         assert_eq!(window.selected(LIST), ["a"]);
         assert_eq!(window.focused_name(), "a");
         assert_eq!(window.edited(), "a");
+    }
+
+    /// What the prompt's Save writes is what was there when it began to ask,
+    /// whatever was pressed behind it.
+    #[test]
+    fn nothing_pressed_behind_the_close_prompt_is_in_what_its_save_writes() {
+        #[derive(Debug, Clone, Copy)]
+        enum By {
+            Pointer,
+            Key,
+        }
+        let before = "[presets.a]\n[presets.b]\nshell = \"/bin/b\"\n\
+                      [presets.b.env]\nEDITOR = \"vi\"\n[presets.c]\n";
+        for button in ["Add", "Duplicate", "Delete", "Remove", "Add variable"] {
+            for by in [By::Pointer, By::Key] {
+                let case = format!("{button} by {by:?}");
+                let mut window = Window::open(before);
+                window.size = egui::vec2(1400.0, 1400.0);
+                window.pick("b");
+                window.set("Shell:", "/bin/changed");
+                window.tab_to(button);
+                assert!(!window.modal.request_close(), "closing asks");
+                window.settle();
+                assert!(window.shows("Discard"), "{case}: the prompt is up");
+
+                let shown = window.painted.clone();
+                match by {
+                    By::Pointer => window.click(button),
+                    By::Key => window.key(Key::Enter),
+                }
+                // A new row with no name yet is on the screen only.
+                assert_eq!(window.painted, shown, "{case}: nothing changes");
+                window.press("Save");
+
+                assert!(!window.modal.is_open, "{case}: it was saved");
+                assert_eq!(window.names(), ["a", "b", "c"], "{case}");
+                let presets = window.presets();
+                let preset = presets.get("b").expect("the preset is still there");
+                assert_eq!(preset.shell.as_deref(), Some("/bin/changed"), "{case}");
+                assert_eq!(preset.env, env(&[("EDITOR", "vi")]), "{case}");
+            }
+        }
+    }
+
+    /// Cancelling the prompt gives the buttons back.
+    #[test]
+    fn the_buttons_act_again_once_the_close_prompt_is_gone() {
+        let mut window = Window::open(ABC);
+        window.set("Shell:", "/bin/changed");
+        assert!(!window.modal.request_close(), "closing asks");
+        window.settle();
+        window.press("Cancel");
+
+        window.press("Delete");
+        window.apply();
+        assert_eq!(window.names(), ["b", "c"]);
     }
 
     #[test]
