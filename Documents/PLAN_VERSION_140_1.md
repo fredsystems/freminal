@@ -48,6 +48,7 @@ the reference appears in earlier cleanup entries and rulings.
 | 341 | B.167 | A link's tooltip shows the whole address      | Small           | Planned  | None       |
 | 342 | B.169 | `CSI 3 J` leaves part of a sized-text block   | Small           | Planned  | None       |
 | 343 | B.175 | A menu test fails sometimes on macOS          | Small to Medium | Planned  | None       |
+| 350 | —     | The backlog says where each entry stands      | Small to Medium | Planned  | None       |
 
 ---
 
@@ -329,6 +330,49 @@ fail the same way and has not yet.
 
 ---
 
+## Task 350 — The Backlog Says Where Each Entry Stands
+
+**Severity: not a defect** | **Reference:** the maintainer, 2027-01-02: "one thing I find distracting is future plans having so
+many entries. I have no idea what is realistically scoped in to a task, how many aren't."
+
+`FUTURE_PLANS.md` holds **83 entries of five different kinds under one heading**, and nothing in the document says which kind an
+entry is. Counted on 2027-01-02:
+
+| Kind                                                     | Count | Has a home?                                  |
+| -------------------------------------------------------- | ----- | -------------------------------------------- |
+| Opportunistic — "the next change to *X*"                 | 32    | No. Only if someone touches that code        |
+| Waiting for a user to hit it — "a report", "a complaint" | 10    | No                                           |
+| In a patch slot                                          | 28    | A queue position, but no version             |
+| Category C                                               | 6     | Yes, a task number; blocked outside the repo |
+| Waiting on a ruling                                      | 4     | No; blocked on the maintainer                |
+| Tied to a named version, or "spare room in a patch"      | 3     | Effectively scheduled                        |
+
+**Two things make it unreadable, and both are format, not content.** `**Severity:**` is at the top of every entry while
+`**Trigger:**` — the field that says whether the entry will ever happen — is at the **bottom**, so its status is learned only by
+reading the whole entry. And the ten report-driven entries read as pending work when they are not: **freminal has two users**, so
+"wait until someone reports it" means "wait indefinitely". The one section the maintainer named as useful, "Entries That Left", is
+useful because it is the only part of the document that reports *state* rather than content.
+
+**Approach:**
+
+- **A closed, small vocabulary of homes**, one value per entry, stated in a status line **at the top** beside the severity. Propose
+  the vocabulary before applying it; it is the whole design.
+- **The report-driven entries move to a section of their own**, named for what they are: known, recorded, and not scheduled.
+- **The index is generated, not written.** `cargo xtask` regenerates the table in place and CI fails when the file is stale, in the
+  manner of `cargo xtask changelog check` and `vt check`. **A hand-maintained index is this repository's own recurring fault
+  class** — about twenty-five recorded instances of a check that reports success without examining what it claims to cover — and an
+  83-row table maintained by hand is the next one.
+
+**Why this is in a patch, when it is not a defect** (maintainer, 2027-01-02): it is self-contained, it touches only `Documents/`
+and `xtask/`, so it conflicts with no other lane, and the irritation is live. It does not change the version's risk, which is
+Task 295.
+
+**Verification:** the generator is shown to fail on a stale file and on an entry whose home is not in the vocabulary — a generator
+never seen to fail is the fault class again. Every one of the 83 entries has a home after the change, and the count per kind is
+reproduced from the document rather than from this table. **Scope:** Small to Medium.
+
+---
+
 ## Order
 
 - **Task 338 before Task 339**: Task 338 decides where the rectangle is that Task 339 clears, and under `R157.1` it is what makes
@@ -341,16 +385,16 @@ fail the same way and has not yet.
 
 Grouped so that no two concurrent lanes edit the same file (`parallel-work-isolation`). Each lead writes its own subtasks.
 
-| Lane | Tasks    | Region it owns                                                      |
-| ---- | -------- | ------------------------------------------------------------------- |
-| A    | 335      | `portable-pty/`, `filedescriptor/` (vendored)                       |
-| B    | 342      | `freminal-buffer/` erase paths                                      |
-| C    | 338, 339 | `freminal/src/gui/renderer/`, the shader and window-FBO path        |
-| D    | 336      | `layout_ops.rs`, `close_guard.rs`, `docs/layouts.md`                |
-| E    | 343      | `live_window.rs` tests, and whatever the cause proves to be         |
-| F    | 295      | `settings.rs` and the Settings dispatch (audit first)               |
-| G    | 340, 341 | `buffer/flatten.rs`, the tooltip in `widget.rs`                     |
-| H    | 337      | `event_loop.rs`, `input.rs`, `widget.rs`, `live_window.rs`          |
+| Lane | Tasks    | Region it owns                                               |
+| ---- | -------- | ------------------------------------------------------------ |
+| A    | 335      | `portable-pty/`, `filedescriptor/` (vendored)                |
+| B    | 342      | `freminal-buffer/` erase paths                               |
+| C    | 338, 339 | `freminal/src/gui/renderer/`, the shader and window-FBO path |
+| D    | 336      | `layout_ops.rs`, `close_guard.rs`, `docs/layouts.md`         |
+| E    | 343      | `live_window.rs` tests, and whatever the cause proves to be  |
+| F    | 295      | `settings.rs` and the Settings dispatch (audit first)        |
+| G    | 340, 341 | `buffer/flatten.rs`, the tooltip in `widget.rs`              |
+| H    | 337      | `event_loop.rs`, `input.rs`, `widget.rs`, `live_window.rs`   |
 
 **Lanes A–F may run together.** **Lane G waits for nothing but shares `widget.rs` with Lane H**, and **Lane H shares
 `live_window.rs` with Lane E**, so H runs after E and G. Lane B and Lane G both touch `freminal-buffer`, but different files
