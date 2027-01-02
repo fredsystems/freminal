@@ -754,12 +754,8 @@ fn name_box_id(boxes: u64) -> egui::Id {
 }
 
 /// Draw a button that adds or removes something, and say whether it is pressed.
-///
-/// Behind the prompt about unsaved changes it never is: the prompt's Save would
-/// write what it did, without the user having seen it.
 fn is_pressed(ui: &mut Ui, label: &str, listening: Listening) -> bool {
-    let clicked = keep_in_view(ui.button(label)).clicked();
-    clicked && listening == Listening::Choosing
+    listening.clicked(&keep_in_view(ui.button(label)))
 }
 
 /// The status line for a box that stops the config being saved.

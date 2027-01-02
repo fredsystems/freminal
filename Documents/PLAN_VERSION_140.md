@@ -5796,6 +5796,10 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
   released version has presets, so v0.14.0 would be the first with the fault, and it destroys what the user made: Delete
   behind the prompt, then Save. A defect in work the version created is in scope for that version. Which controls a
   prompt should stop in general is an audit, and stays later work.
+- **`R262.18` (orchestrator, 2027-01-01, not the maintainer, who can overrule it) — the same fault is fixed wherever
+  else in the Settings window something the user made is lost**, as 262.10. It extends `R262.17` on the maintainer's own
+  reason: custom themes are new in v0.14.0 as well, and Delete behind the prompt, then Save, lost one. If another tab
+  has the same pattern it is fixed there too. Task 295 keeps the controls that act and lose nothing.
 - **`R262.13` (orchestrator, 2027-01-01) — the hovered tab's text colour is fixed, in both tab strips.** This amends
   `R262.5` from "a move, not a rewrite" to "a move, except the hover colour". 262.6 had made that colour worse in
   Settings, so it is this task's to fix, and both strips share the one rule.
@@ -6189,11 +6193,43 @@ looks like.
 - **Tests mutated:** 6 deliberate breakages, 5 caught at first. Add variable could be let through: its new row has no name
   yet and is not saved, so the file did not show it. The test now also checks that nothing on the screen changes, and
   catches it.
-- **Not fixed, and for the orchestrator:** the custom themes on the Theme tab have the same fault. Delete behind the prompt,
-  then Save, removes a custom theme for good, and custom themes are new in v0.14.0 as well. It is in Task 295 until it is
-  ruled on.
+- **The lesson of that one:** the test passed for the wrong reason. What it asserted about the file was true while the
+  button still acted.
+- **Found on the way:** the custom themes on the Theme tab had the same fault. Fixed by 262.10.
 - **Hand check.** On the Presets tab change something, close the window, and with the prompt up click Delete, then Save.
   **Fails if** the preset is gone when Settings is opened again.
+
+#### 262.10 — Nothing else is lost behind the close prompt
+
+- **What** (`R262.18`): while the prompt about unsaved changes is up, these do nothing:
+  - Theme tab: Delete, Duplicate, "Copy the light theme" and "Copy the dark theme", and everything that edits a custom
+    theme: its name, "Choose automatically", the hex box, and the sliders and number boxes;
+  - **every tab:** Reset to Defaults in the bottom row. It took every preset and custom theme out of the draft in one
+    press, so it was the widest way to lose them, and neither 262.5 nor 262.9 had seen it;
+  - Keybindings: the X that unbinds a shortcut;
+  - Security: the button that removes a paste guard pattern;
+  - Startup: Delete in the Layout Library. This one is worse than the rest: the layout's file is deleted at once, whatever
+    the prompt is answered.
+- **Old or new:** the custom themes are new in v0.14.0. The last three, and Reset to Defaults, act behind the prompt in
+  v0.13.4 as well. They are fixed here because `R262.18` says so, and have a changelog fragment.
+- **How:** `Listening::clicked` and `Listening::changed` count nothing while the prompt is up. The controls look as before
+  and keep the focus.
+- **Tests:** 30 cases in `settings/close_prompt_tests.rs`, by pointer and by key. Each is run three times and the saved
+  files are compared: untouched, done behind the prompt, and done before it. The last shows that the deed does something,
+  so that no case passes for nothing. What the window paints must not change either. **All 30 failed on the unfixed
+  code**, "Copy the dark theme" among them, which 262.9 had only read in the code. Another test deletes a theme after
+  the prompt was cancelled.
+- **Tests mutated:** 14 deliberate breakages, each gate removed in turn and two in the shared rule. All 14 were caught.
+- **How far this was checked: for things removed or reset, the whole window; for the rest, no.** Every button of every tab
+  and of the bottom row was read in the code, and every statement there that removes, clears or resets. What was found is
+  the list above, and only that is tested. **Not checked:** controls that put one value in place of another. Outside the
+  custom themes, text boxes, lists, checkboxes and sliders still act behind the prompt, the boxes of a preset among
+  them, and Save keeps what they did. So do the button that adds a
+  paste guard pattern, and Accept in the dialog that assigns a shortcut, which can take the shortcut from
+  another action: that dialog is drawn over the prompt and asks first. All of it is Task 295's.
+- **Hand check.** On the Theme tab, with a custom theme that is in use nowhere, change something and close the window. With
+  the prompt up, click that theme's Delete, then Save. **Fails if** the theme is gone when Settings is opened again. Do
+  the same with Reset to Defaults: **fails if** anything but your own change is different.
 
 ### 262.1 — The Settings window's chrome font
 

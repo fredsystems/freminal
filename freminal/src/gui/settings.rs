@@ -11,6 +11,7 @@ use super::effective_theme::EffectiveTheme;
 use super::font_manager;
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
+use super::one_stop_list::Listening;
 use super::osc99::Osc99Filter;
 use super::settings_presets::{PresetsAccess, PresetsEditor};
 use super::settings_scroll::keep_in_view;
@@ -1015,6 +1016,15 @@ impl SettingsModal {
         &self.draft.paste_guard
     }
 
+    /// Whether the controls that remove what the user made act. They do not
+    /// while the prompt about unsaved changes is up.
+    const fn listening(&self) -> Listening {
+        match self.pending_close {
+            PendingClose::None => Listening::Choosing,
+            PendingClose::Asking => Listening::Held,
+        }
+    }
+
     // -------------------------------------------------------------------------
     //  Tab dispatch
     // -------------------------------------------------------------------------
@@ -1876,11 +1886,10 @@ impl SettingsModal {
     fn show_action_row(&mut self, ui: &mut Ui, is_read_only: bool, action: &mut SettingsAction) {
         ui.horizontal(|ui| {
             let reset_btn = egui::Button::new("Reset to Defaults");
-            if ui
+            let reset = ui
                 .add_enabled(!is_read_only, reset_btn)
-                .clickable_when(!is_read_only)
-                .clicked()
-            {
+                .clickable_when(!is_read_only);
+            if self.listening().clicked(&reset) {
                 self.reset_draft_to_defaults();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3088,13 +3097,13 @@ impl SettingsModal {
                 // Index of a row to delete, applied after the loop so we do
                 // not mutate the Vec while iterating it.
                 let mut remove_index: Option<usize> = None;
+                let listening = self.listening();
                 for (idx, pattern) in self.draft.paste_guard.pattern_list.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        if ui
+                        let remove = ui
                             .button(ChromeIcon::Minus.rich_text())
-                            .on_hover_text("Remove")
-                            .clicked()
-                        {
+                            .on_hover_text("Remove");
+                        if listening.clicked(&remove) {
                             remove_index = Some(idx);
                         }
                         let valid = regex::Regex::new(pattern).is_ok();
@@ -3495,7 +3504,8 @@ impl SettingsModal {
         }
 
         // Clear button to unbind this action.
-        if ui.small_button("X").on_hover_text("Unbind").clicked() {
+        let unbind = ui.small_button("X").on_hover_text("Unbind");
+        if self.listening().clicked(&unbind) {
             self.draft.keybindings.set(action, &[]);
             self.key_recording = KeyRecordingState::Idle;
         }
@@ -3815,6 +3825,7 @@ impl SettingsModal {
                          Use Layouts → Save Current Layout… to create one.",
                 );
             } else {
+                let listening = self.listening();
                 egui::ScrollArea::vertical()
                     .max_height(200.0)
                     .show(ui, |ui| {
@@ -3829,17 +3840,12 @@ impl SettingsModal {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    egui::RichText::new("Delete")
-                                                        .color(delete_color),
-                                                )
-                                                .small(),
-                                            )
-                                            .on_hover_text("Delete this layout file")
-                                            .clicked()
-                                        {
+                                        let label =
+                                            egui::RichText::new("Delete").color(delete_color);
+                                        let delete = ui
+                                            .add(egui::Button::new(label).small())
+                                            .on_hover_text("Delete this layout file");
+                                        if listening.clicked(&delete) {
                                             self.pending_delete_layout = Some(layout.path.clone());
                                         }
                                     },
@@ -4024,6 +4030,8 @@ fn startup_layout_is_missing(
         .is_some_and(|name| freminal_common::layout::named_layout_index(discovered, name).is_none())
 }
 
+#[cfg(test)]
+mod close_prompt_tests;
 #[cfg(test)]
 mod look_tests;
 

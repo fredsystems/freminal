@@ -22,7 +22,7 @@ use super::chrome_paint::prose::{help_text, section_heading};
 use super::chrome_paint::row::{RowLabel, RowState, item_row_with_stop};
 use super::chrome_paint::surface::ChromeShape;
 use super::hover_cursor::HoverAffordance;
-use super::one_stop_list::{ListInput, one_stop_list};
+use super::one_stop_list::{ListInput, Listening, one_stop_list};
 use super::settings_scroll::keep_in_view;
 use super::theme_editor::{
     AnsiColor, AnsiIntensity, Brightness, ColorSlot, ColorSource, EditorFocus, Hsv, Hue,
@@ -99,6 +99,7 @@ pub(super) fn show(
     editor: &mut ThemeEditor,
     shape: ChromeShape,
     lists: [ListInput; 2],
+    listening: Listening,
 ) {
     let [theme_list, color_list] = lists;
     ui.add_space(8.0);
@@ -107,7 +108,7 @@ pub(super) fn show(
     help_text(ui, PURPOSE);
     ui.add_space(4.0);
     let copy_dark = stable(ui, "custom_theme_copy", |ui| {
-        show_copy_buttons(ui, draft, editor)
+        show_copy_buttons(ui, draft, editor, listening)
     });
 
     let Some(selected) = editor.ensure_selected(draft.custom_themes) else {
@@ -120,13 +121,13 @@ pub(super) fn show(
     ui.add_space(8.0);
     show_theme_list(ui, draft, editor, shape, theme_list, &selected);
     stable(ui, "custom_theme_buttons", |ui| {
-        show_theme_buttons(ui, draft, editor, &copy_dark);
+        show_theme_buttons(ui, draft, editor, &copy_dark, listening);
     });
     ui.add_space(8.0);
 
     // Asked once, after the buttons that can ask for a box.
     let focus = editor.take_focus();
-    show_name(ui, draft, editor, focus);
+    show_name(ui, draft, editor, focus, listening);
     // The name box may just have renamed the theme.
     let Some(name) = editor.ensure_selected(draft.custom_themes) else {
         return;
@@ -139,7 +140,7 @@ pub(super) fn show(
     ui.add_space(8.0);
     show_color_list(ui, draft, editor, shape, color_list, &name, &palette);
     ui.add_space(8.0);
-    show_controls(ui, draft, editor, &name, focus);
+    show_controls(ui, draft, editor, &name, focus, listening);
 }
 
 /// Draw `add` with ids that follow `salt` alone. egui otherwise numbers a
@@ -156,6 +157,7 @@ fn show_copy_buttons(
     ui: &mut Ui,
     draft: &mut ThemeDraft<'_>,
     editor: &mut ThemeEditor,
+    listening: Listening,
 ) -> Response {
     let (dark, light) = ui
         .horizontal_wrapped(|ui| {
@@ -166,9 +168,9 @@ fn show_copy_buttons(
             )
         })
         .inner;
-    if dark.clicked() {
+    if listening.clicked(&dark) {
         copy_in_use(draft, editor, CopyOf::Dark);
-    } else if light.clicked() {
+    } else if listening.clicked(&light) {
         copy_in_use(draft, editor, CopyOf::Light);
     }
     dark
@@ -232,15 +234,16 @@ fn show_theme_buttons(
     draft: &mut ThemeDraft<'_>,
     editor: &mut ThemeEditor,
     left_over: &Response,
+    listening: Listening,
 ) {
     let Some(selected) = editor.ensure_selected(draft.custom_themes) else {
         return;
     };
     ui.horizontal(|ui| {
-        if keep_in_view(ui.button("Duplicate")).clickable().clicked() {
+        if listening.clicked(&keep_in_view(ui.button("Duplicate")).clickable()) {
             editor.duplicate(draft, &selected);
         }
-        if keep_in_view(ui.button("Delete")).clickable().clicked() {
+        if listening.clicked(&keep_in_view(ui.button("Delete")).clickable()) {
             // A refusal is kept by the editor, and shown below.
             if editor.delete(draft, &selected).is_ok() && draft.custom_themes.is_empty() {
                 left_over.request_focus();
@@ -290,6 +293,7 @@ fn show_name(
     draft: &mut ThemeDraft<'_>,
     editor: &mut ThemeEditor,
     focus: EditorFocus,
+    listening: Listening,
 ) {
     let Some(selected) = editor.ensure_selected(draft.custom_themes) else {
         return;
@@ -300,7 +304,7 @@ fn show_name(
         ui.label("Name:");
         let response = text_box(ui, id, &mut text, (ThemeBox::Name, focus));
         set_name(ui, &response, "Theme name".to_owned());
-        if response.changed() {
+        if listening.changed(&response) {
             editor.type_name(draft, &selected, &text);
         }
     });
@@ -464,6 +468,7 @@ fn show_controls(
     editor: &mut ThemeEditor,
     name: &str,
     focus: EditorFocus,
+    listening: Listening,
 ) {
     let slot = editor.slot();
     let color_name = slot.display_name();
@@ -482,7 +487,7 @@ fn show_controls(
             keep_in_view(ui.checkbox(&mut automatic, "Choose automatically")).clickable()
         });
         set_name(ui, &response, format!("{color_name}, choose automatically"));
-        if response.changed() {
+        if listening.changed(&response) {
             if automatic {
                 editor.set_automatic(draft.custom_themes, name, slot);
             } else {
@@ -502,7 +507,7 @@ fn show_controls(
             let hex_id = Id::unique(("custom_theme_hex", id, slot));
             let response = text_box(ui, hex_id, &mut text, (ThemeBox::Color(slot), focus));
             set_name(ui, &response, format!("{color_name}, hex colour"));
-            if response.changed() {
+            if listening.changed(&response) {
                 editor.type_color(draft.custom_themes, name, slot, &text);
             }
         });
@@ -512,7 +517,7 @@ fn show_controls(
         for component in [Component::Hue, Component::Saturation, Component::Value] {
             let row = ("custom_theme_number", id, slot, component.label());
             stable(ui, row, |ui| {
-                show_component(ui, draft, editor, name, component);
+                show_component(ui, draft, editor, name, component, listening);
             });
         }
     });
@@ -525,6 +530,7 @@ fn show_component(
     editor: &mut ThemeEditor,
     name: &str,
     component: Component,
+    listening: Listening,
 ) {
     let slot = editor.slot();
     let Some(hsv) = editor.hsv(draft.custom_themes, name, slot) else {
@@ -552,7 +558,7 @@ fn show_component(
         let response = keep_in_view(ui.add(number));
         set_name(ui, &response, called);
     });
-    if shown.to_bits() != before.to_bits() {
+    if listening == Listening::Choosing && shown.to_bits() != before.to_bits() {
         let changed = component.set(hsv, shown.round());
         editor.set_hsv(draft.custom_themes, name, slot, changed);
     }

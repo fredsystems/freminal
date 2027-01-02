@@ -62,12 +62,27 @@ impl<'a, T> ListUse<'a, T> {
     }
 }
 
-/// Whether the lists act on keys and clicks.
+/// Whether the lists, and the controls that change or remove something the user
+/// made, act on keys and clicks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Listening {
     Choosing,
-    /// A prompt is asking: the focus stays where it is and nothing is chosen.
+    /// A prompt is asking: the focus stays where it is, and nothing is chosen,
+    /// changed or removed. The prompt's Save would write what was, without the
+    /// user having seen it.
     Held,
+}
+
+impl Listening {
+    /// Whether a click on `response` counts.
+    pub(super) fn clicked(self, response: &Response) -> bool {
+        self == Self::Choosing && response.clicked()
+    }
+
+    /// Whether a change made through `response` counts.
+    pub(super) fn changed(self, response: &Response) -> bool {
+        self == Self::Choosing && response.changed()
+    }
 }
 
 /// Where a row was drawn last.

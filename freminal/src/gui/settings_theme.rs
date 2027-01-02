@@ -51,7 +51,8 @@ pub(super) enum ThemeAccess {
     Editable,
     /// The config is managed or read-only: the caller has disabled the tab.
     ReadOnly,
-    /// A prompt is asking about the unsaved changes: the lists are [`Listening::Held`].
+    /// A prompt is asking about the unsaved changes: the lists and the editor are
+    /// [`Listening::Held`].
     BehindPrompt,
 }
 
@@ -510,7 +511,8 @@ pub(super) fn show(
     );
 
     if access != ThemeAccess::ReadOnly {
-        theme_editor_panel::show(ui, draft, editor, shape, [edit_keys, color_keys]);
+        let lists = [edit_keys, color_keys];
+        theme_editor_panel::show(ui, draft, editor, shape, lists, listening);
     }
 }
 
@@ -642,6 +644,7 @@ pub(in crate::gui) mod tests {
     const DARK: usize = 0;
     const LIGHT: usize = 1;
 
+    #[derive(Debug, Clone, PartialEq)]
     pub(in crate::gui) struct Painted {
         pub(in crate::gui) text: String,
         pub(in crate::gui) place: egui::Rect,
