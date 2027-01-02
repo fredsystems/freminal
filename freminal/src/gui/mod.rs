@@ -95,6 +95,8 @@ mod notifications;
 mod notify_wake;
 mod one_stop_list;
 mod osc99;
+#[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
+mod painted_window;
 mod pane_grid;
 mod pane_ligatures;
 pub mod pane_preset;
@@ -147,6 +149,7 @@ mod welcome;
 pub(crate) mod window;
 mod window_lifecycle;
 mod window_overlay;
+mod window_post_pass;
 
 use layout_ops::{PendingLayoutWindow, SourcedLayout};
 use tracing::error;

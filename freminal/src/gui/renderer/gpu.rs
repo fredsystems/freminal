@@ -3029,6 +3029,10 @@ enum PostProgram {
 /// (registered after the pane loop) then draws the FBO texture through the
 /// user shader to egui's framebuffer.
 ///
+/// The FBO is the size of the window, not of the area the panes occupy: the
+/// panes draw into it with the viewport and scissor egui set for the screen,
+/// which count from the window's corner.
+///
 /// When no shader is configured the window FBO is `None` and panes render
 /// directly to egui's framebuffer (unchanged behaviour).
 pub struct WindowPostRenderer {
@@ -3050,7 +3054,7 @@ pub struct WindowPostRenderer {
     u_time: Option<glow::UniformLocation>,
 
     // ---- window FBO (created on demand; None = no active shader) ----
-    /// Offscreen framebuffer for the full window area; `None` when inactive.
+    /// Offscreen framebuffer the size of the window; `None` when inactive.
     fbo: Option<glow::Framebuffer>,
     /// Color attachment texture for the FBO.
     fbo_texture: Option<glow::Texture>,
@@ -3419,9 +3423,10 @@ impl WindowPostRenderer {
     /// initialised first, so that `init` cannot delete an FBO the panes have
     /// already drawn into. If they cannot be initialised the pending compile is
     /// dropped and no FBO is created: the post pass would not composite it. The
-    /// FBO is then created or resized to `(w, h)` physical pixels, cleared to
-    /// transparent, and `restore_fbo` (egui's framebuffer) is bound again for
-    /// the panes.
+    /// FBO is then created or resized to `(w, h)`, the window's size in
+    /// physical pixels, cleared to transparent as a whole, and `restore_fbo`
+    /// (egui's framebuffer) is bound again for the panes. The scissor test is
+    /// left enabled, as egui has it during a paint callback.
     pub fn prepare_for_pane_draws(
         &mut self,
         gl: &Gl<'_>,
@@ -3450,8 +3455,12 @@ impl WindowPostRenderer {
         if let Some(fbo) = self.fbo {
             unsafe {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                // `glClear` obeys the scissor, which egui leaves at this
+                // callback's clip rectangle.
+                gl.disable(glow::SCISSOR_TEST);
                 gl.clear_color(0.0, 0.0, 0.0, 0.0);
                 gl.clear(glow::COLOR_BUFFER_BIT);
+                gl.enable(glow::SCISSOR_TEST);
                 // Restore egui's FBO.
                 gl.bind_framebuffer(glow::FRAMEBUFFER, restore_fbo);
             }
@@ -3461,6 +3470,9 @@ impl WindowPostRenderer {
     /// The window-level post pass, run after the panes have drawn: apply any
     /// pending shader change, then composite the window FBO to egui's
     /// framebuffer (`restore_fbo`) through the program.
+    ///
+    /// `(w, h)` is the window's size in physical pixels. The quad covers all
+    /// of it, so the caller's scissor decides which part changes.
     ///
     /// The lazy init here is a no-op in the normal frame, where
     /// [`Self::prepare_for_pane_draws`] already ran it. It stays because this
@@ -3488,9 +3500,12 @@ impl WindowPostRenderer {
 
         if self.is_active() {
             self.ensure_fbo(gl, w, h);
-            // Bind egui's framebuffer as the render target.
+            // Bind egui's framebuffer as the render target. egui's viewport
+            // for this callback is the callback's rectangle; the quad must
+            // map the whole FBO onto the whole window.
             unsafe {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, restore_fbo);
+                gl.viewport(0, 0, w, h);
             }
             let vp_w = w.approx_as::<f32>().unwrap_or(0.0);
             let vp_h = h.approx_as::<f32>().unwrap_or(0.0);
@@ -3532,7 +3547,7 @@ impl WindowPostRenderer {
     /// Compile and install a user fragment shader.
     ///
     /// On success, replaces the current program and ensures the FBO is created
-    /// for the given viewport dimensions.  On failure, keeps the existing
+    /// for a window of `vp_w` by `vp_h` pixels.  On failure, keeps the existing
     /// program and returns an error.
     ///
     /// # Errors
@@ -5378,6 +5393,65 @@ mod window_post_prepare_tests {
         assert!(wpr.is_active());
         assert_eq!(framebuffers_created(&gl), 1, "same size: the FBO is reused");
         assert_eq!(calls_of(&gl, "clear"), 1);
+    }
+
+    fn methods(gl: &Gl<'_>) -> Vec<&'static str> {
+        gl.recorded()
+            .expect("a recording Gl always has state")
+            .calls()
+            .iter()
+            .map(|call| call.method)
+            .collect()
+    }
+
+    #[test]
+    fn the_whole_fbo_is_cleared_with_the_scissor_test_off() {
+        let gl = Gl::recording();
+        let mut wpr = active_renderer(&gl);
+        let before = methods(&gl).len();
+
+        wpr.prepare_for_pane_draws(&gl, 64, 32, None);
+
+        assert_eq!(
+            methods(&gl)[before..],
+            [
+                "bind_framebuffer",
+                "disable",
+                "clear_color",
+                "clear",
+                "enable",
+                "bind_framebuffer",
+            ],
+            "egui's scissor would clip the clear, and must be back for the panes"
+        );
+    }
+
+    #[test]
+    fn a_window_of_another_size_gets_a_buffer_of_that_size() {
+        let gl = Gl::recording();
+        let mut wpr = active_renderer(&gl);
+
+        wpr.prepare_for_pane_draws(&gl, 128, 96, None);
+
+        assert_eq!(framebuffers_created(&gl), 2);
+        assert_eq!(calls_of(&gl, "delete_framebuffer"), 1, "the old one goes");
+    }
+
+    #[test]
+    fn the_post_pass_sets_its_own_viewport_before_it_draws() {
+        let gl = Gl::recording();
+        let mut wpr = active_renderer(&gl);
+        let before = methods(&gl).len();
+
+        wpr.post_pass(&gl, 64, 32, 0.016, None);
+
+        let calls = methods(&gl).split_off(before);
+        let viewport = calls.iter().position(|&m| m == "viewport");
+        let draw = calls.iter().position(|&m| m == "draw_arrays");
+        assert!(
+            viewport.is_some() && viewport < draw,
+            "the callback's viewport is not the window: {calls:?}"
+        );
     }
 
     /// Fail the next compile-status query, as a driver rejecting the shader.

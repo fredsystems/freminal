@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "rendering"
+summary = "A custom shader no longer shifts the terminal up and to the right or cuts off its top and right edges."
+details = """
+With a shader set, `u_resolution` is now the size of the window rather than of the terminal area,
+and texture coordinates from 0 to 1 span the window. Only the terminal area of the output is drawn.
+Effects placed by these coordinates are now centred on the window, such as the vignette in the
+`crt.frag` example. A custom shader that assumed the terminal area may need adjusting.
+"""
+prs = [940]

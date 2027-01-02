@@ -29,7 +29,7 @@ use super::surface::{DRAW_CALL_METHODS, STATE_CHANGE_METHODS, UPLOAD_METHODS};
 /// A single record type plus an opcode is used rather than one enum variant
 /// per method, and it carries no fields the workload assertions do not need.
 /// Those assertions need draw-call count, state-change count, upload count **and
-/// byte volume**; this payload carries exactly that without 56 variants of
+/// byte volume**; this payload carries exactly that without 57 variants of
 /// mostly-unused arguments. It also avoids sentinel-zero fields on
 /// non-upload, non-draw calls — per the `state-representation` skill, a
 /// variant that is simply absent beats a `bytes: 0` / `vertices: 0` field
@@ -37,7 +37,7 @@ use super::surface::{DRAW_CALL_METHODS, STATE_CHANGE_METHODS, UPLOAD_METHODS};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlCallPayload {
     /// Neither an upload nor a draw — the overwhelming majority of the
-    /// 56-method surface (binds, enables, shader/program lifecycle,
+    /// 57-method surface (binds, enables, shader/program lifecycle,
     /// uniforms, queries).
     None,
     /// An upload; `bytes` is the payload size actually handed to the

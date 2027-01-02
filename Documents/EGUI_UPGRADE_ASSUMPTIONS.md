@@ -94,7 +94,11 @@ for restoring that.
   `paint_primitives` calls in `run_frame`, head/band/tail), and
   `freminal/src/gui/pane_surround.rs`, whose callback leaves its own scissor
   and clear colour set. It also relies on the callback being handed the clip
-  rectangle we narrowed to the presented region.
+  rectangle we narrowed to the presented region. The post-processing pass
+  (`freminal/src/gui/window_post_pass.rs`, `WindowPostRenderer` in
+  `freminal/src/gui/renderer/gpu.rs`) leaves its own viewport set, and relies on
+  the scissor test being on, at the callback's clip rectangle, while a callback
+  runs: that is what keeps a shader's output inside the terminal area.
 - **Upstream (0.36.2):** `egui_glow/src/painter.rs` — `prepare_painting`
   (`~300-349`), called at `paint_primitives` entry (`~405`) and after each
   callback (`~450`). No `bind_framebuffer` anywhere in `prepare_painting`.

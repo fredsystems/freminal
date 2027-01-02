@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use conv2::{ApproxFrom, ConvUtil, ValueFrom};
 use egui::{self, CentralPanel, Panel, ViewportCommand};
-use egui_glow::CallbackFn;
 use freminal_common::buffer_states::buffer_type::BufferType;
 use freminal_common::buffer_states::modes::theme::ColorScheme;
 use freminal_common::config::CommandBlocksConfig;
@@ -47,7 +46,7 @@ use super::osc99::WindowMinimized;
 use super::pane_grid;
 use super::pane_preset::previewing;
 use super::pane_spawn_site::{PaneSpawnChoice, PaneSpawnSite, pane_spawn_choice};
-use super::pane_surround::PaneSurrounds;
+use super::pane_surround::{PaneSurrounds, visible_cells};
 use super::pane_visibility;
 use super::panes;
 use super::panes::reflow_anchors::{follow_reflow, follow_reflows_in_tabs};
@@ -88,6 +87,7 @@ use super::window_overlay::{
     KeyboardSamples, OverlayPresence, PaneSurface, PointerReach, TabDrag, TerminalHold,
     focus_pressed_surface, pointer_reach,
 };
+use super::window_post_pass::{self, ShaderActivity};
 use super::{FreminalGui, PaneBorderDrag};
 
 #[doc(hidden)]
@@ -3551,48 +3551,8 @@ impl FreminalGui {
                     .map_or(0, |list| list.all_entries().len())
             });
 
-            // ── Prepare the window post-processing FBO ────────────
-            //
-            // When a user GLSL shader is active (or about to become active),
-            // all panes render into a shared window FBO.  We clear it once
-            // per frame here, before any pane draws into it, so stale content
-            // from the previous frame does not bleed through.
-            //
-            // We also schedule this callback when `pending_shader` is set so
-            // that the very first frame after a shader is enabled already has
-            // the FBO ready for pane callbacks.  A pending shader *clear* is
-            // applied here too, before the panes draw: the FBO is gone by the
-            // time they run, so they render to egui's framebuffer on that
-            // frame instead of into an FBO that nothing would composite.
-            {
-                let wpr_guard = win
-                    .window_post
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let wpr_active = wpr_guard.is_active();
-                let shader_activation_pending = wpr_guard.pending_shader.is_some();
-                drop(wpr_guard);
-
-                if wpr_active || shader_activation_pending {
-                    let wpr_for_clear = Arc::clone(&win.window_post);
-                    ui.painter().add(egui::PaintCallback {
-                        rect: available_rect,
-                        callback: Arc::new(CallbackFn::new(move |info, painter| {
-                            let gl = &Gl::real(painter.gl());
-                            let vp = info.viewport_in_pixels();
-                            let mut wpr = wpr_for_clear
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            wpr.prepare_for_pane_draws(
-                                gl,
-                                vp.width_px,
-                                vp.height_px,
-                                painter.intermediate_fbo(),
-                            );
-                        })),
-                    });
-                }
-            }
+            // The window post-processing buffer, before any pane draws into it.
+            window_post_pass::before_panes(ui.painter(), available_rect, &win.window_post);
 
             // Clone the per-window partial-present flag once, before the pane
             // loop, so each pane's `show()` can pass it into its PaintCallback
@@ -4236,6 +4196,11 @@ impl FreminalGui {
             }
 
             win.pane_surrounds.finish();
+            win.pane_surrounds.clear_cells_under_shader(
+                ui.painter(),
+                &win.window_post,
+                visible_cells(win.tabs.active_tab(), &pane_layout),
+            );
 
             // A pane the loop above did not run (a tab that is not shown, a pane
             // a zoom hides) takes none of the frame's input, so the release of
@@ -4460,59 +4425,32 @@ impl FreminalGui {
 
             // ── Window-level post-processing pass ────────────────────
             //
-            // When a user GLSL shader is active, the window FBO now contains
-            // the composited terminal content from all panes.  We draw it
-            // through the user shader back to egui's framebuffer.
-            //
-            // A pending shader clear should never be seen here: the pre-pane
-            // callback consumes it before the panes draw, and nothing queues
-            // one between that callback and this one. If one does arrive,
-            // `post_pass` still applies it, but the panes have already drawn
-            // into the FBO it destroys, so that frame's grid would be lost.
-            //
-            // This callback is registered BEFORE pane borders so the borders
-            // are painted on top of the shader output.
+            // Registered BEFORE pane borders so the borders are painted on top
+            // of the shader output.
             {
-                let wpr_check = win
-                    .window_post
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let shader_active = wpr_check.is_active();
-                let pending = wpr_check.pending_shader.is_some();
                 // The paint callback below consumes `pending_shader` after
                 // `update()` returns and stores a compile or init failure for
                 // the next frame to drain; make sure that frame runs.
-                win.follow_up.request_for_shader_hand_off(&wpr_check);
-                drop(wpr_check);
-                if shader_active || pending {
-                    let frame_dt = ui.input(|i| i.stable_dt);
-                    let wpr_for_post = Arc::clone(&win.window_post);
-                    ui.painter().add(egui::PaintCallback {
-                        rect: available_rect,
-                        callback: Arc::new(CallbackFn::new(move |info, painter| {
-                            let gl = &Gl::real(painter.gl());
-                            let vp = info.viewport_in_pixels();
-                            let mut wpr = wpr_for_post
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            wpr.post_pass(
-                                gl,
-                                vp.width_px,
-                                vp.height_px,
-                                frame_dt,
-                                painter.intermediate_fbo(),
-                            );
-                        })),
-                    });
+                win.follow_up.request_for_shader_hand_off(
+                    &win.window_post
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                let frame_dt = ui.input(|i| i.stable_dt);
+                let shader = window_post_pass::after_panes(
+                    ui.painter(),
+                    available_rect,
+                    &win.window_post,
+                    frame_dt,
+                );
 
-                    // When the shader is active, request continuous repaints so
-                    // the `u_time` uniform advances smoothly (~60 fps).
-                    if shader_active {
-                        let anim_delay = std::time::Duration::from_millis(16);
-                        shortest_repaint_delay = Some(
-                            shortest_repaint_delay.map_or(anim_delay, |prev| prev.min(anim_delay)),
-                        );
-                    }
+                // When the shader is active, request continuous repaints so
+                // the `u_time` uniform advances smoothly (~60 fps).
+                if shader == ShaderActivity::Active {
+                    let anim_delay = std::time::Duration::from_millis(16);
+                    shortest_repaint_delay = Some(
+                        shortest_repaint_delay.map_or(anim_delay, |prev| prev.min(anim_delay)),
+                    );
                 }
             }
 

@@ -1833,7 +1833,7 @@ impl SettingsModal {
         );
         help_text(
             ui,
-            "Uniforms: sampler2D u_terminal, vec2 u_resolution, float u_time.",
+            "Uniforms: sampler2D u_terminal, vec2 u_resolution (the window's size in pixels), float u_time.",
         );
 
         ui.add_space(8.0);
