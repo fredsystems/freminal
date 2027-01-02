@@ -1747,10 +1747,32 @@ enum Compression {
     Done,
 }
 
+/// The rows a flatten of `buf`'s whole scrollback returns.
+fn scrollback_rows(buf: &Buffer) -> Throughput {
+    Throughput::Elements(u64::try_from(buf.max_scroll_offset()).unwrap())
+}
+
+/// The rows a flatten of the window scrolled all the way back in `buf` returns.
+fn oldest_window_rows(buf: &Buffer) -> Throughput {
+    let window = buf.visible_rows(buf.max_scroll_offset());
+    Throughput::Elements(u64::try_from(window.len()).unwrap())
+}
+
+// Throughput in this group is always rows returned, read from the fixture and
+// set just before each benchmark, because Criterion keeps the last value set for
+// every benchmark after it. Rows, not cells: compression works in rows (a block
+// is 256 of them, the idle budgets count them), and the round-trip and idle-tick
+// groups use rows too. A row of one fixture holds more text than a row of
+// another, so compare rates between fixtures with that in mind.
+//
+// The window benchmarks return one screen but must decompress every block the
+// window touches, so their rate is far below that of a whole-scrollback flatten.
+// That is the real price of a first scroll, not a slower flatten.
 fn bench_scroll_into_compressed_region(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_scroll_into_compressed_region");
-    group.throughput(Throughput::Elements(1024 * 80));
 
+    let dense = build_compressed_scrollback_buffer();
+    group.throughput(scrollback_rows(&dense));
     group.bench_function("scrollback_flatten_1024_compressed_rows", |b| {
         b.iter_batched(
             build_compressed_scrollback_buffer,
@@ -1765,6 +1787,7 @@ fn bench_scroll_into_compressed_region(c: &mut Criterion) {
     // window flatten (the path `scrolled_visible_window_flatten_decompresses_compressed_rows`
     // in `buffer/compression.rs` regression-tests for correctness) reaching
     // all the way into the compressed region.
+    group.throughput(oldest_window_rows(&dense));
     group.bench_function("visible_flatten_scrolled_into_compressed", |b| {
         b.iter_batched(
             build_compressed_scrollback_buffer,
@@ -1780,8 +1803,10 @@ fn bench_scroll_into_compressed_region(c: &mut Criterion) {
     // almost nothing. These scroll over captured terminal output, so they are
     // the ones to judge a decompression change on. They return the buffer, so its
     // drop is not timed; the two above include it.
-    group.throughput(Throughput::Elements(1024));
     for transcript in Transcript::ALL {
+        let fixture = build_transcript_scrollback_buffer(transcript, 1024, Compression::Done);
+
+        group.throughput(scrollback_rows(&fixture));
         group.bench_function(
             format!("scrollback_flatten_representative_{}", transcript.label()),
             |b| {
@@ -1795,6 +1820,7 @@ fn bench_scroll_into_compressed_region(c: &mut Criterion) {
                 );
             },
         );
+        group.throughput(oldest_window_rows(&fixture));
         group.bench_function(
             format!("visible_flatten_representative_{}", transcript.label()),
             |b| {
