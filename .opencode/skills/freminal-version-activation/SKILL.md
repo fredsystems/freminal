@@ -13,11 +13,16 @@ Read that first. This skill only carries what is specific to freminal.
 
 ## The premise gate: before any decomposition
 
-**A version is not activated by decomposing it. It is activated by
+**A minor is not activated by decomposing it. It is activated by
 agreeing with the maintainer what it is for.** Do the recon below first,
 far enough to know what the current code makes cheap and what it makes
 expensive -- then stop and have this conversation. Decompose nothing,
 and spawn no lane, until it has happened.
+
+**This gate is for a minor.** A patch carries work with no new surface
+and no unsettled design, so asking what each item is for and who
+reaches for it is ceremony. A patch needs only the rulings its items
+still owe.
 
 This exists because of a structural fact about this project, recorded in
 `DESIGN_DECISIONS.md` ("When a Feature Turns Out to Be More"): there is
@@ -142,11 +147,18 @@ completion trigger, the merge barrier, no forward dependencies).
 The generic stop conditions are in `plan-decomposition`. Freminal
 additions:
 
-- **The premise gate above has not happened in this session.** If you
-  are decomposing a version whose premise the maintainer has not
-  confirmed here and now, stop -- a stub agreed months ago is not
-  confirmation, because a stub settles nothing. This is the one stop
-  condition that fires before any work, not during it.
+- **The premise gate above has not happened for this activation.** If
+  you are decomposing a minor whose premise the maintainer has not
+  agreed, stop -- a stub agreed months ago is not agreement, because a
+  stub settles nothing. This is the one stop condition that fires
+  before any work, not during it.
+
+  A session cut off mid-decomposition does not restart the gate: what
+  carries over is the **record**, not the session. But the record has
+  to be one -- the premise per task in the maintainer's terms, and the
+  absorb-or-shift call with its reasoning, written into the version's
+  plan. A line saying the premise was agreed is not a record of
+  agreeing it, and a new session that finds only that asks again.
 - The external spec the version targets is unstable or under active
   revision. Do not decompose against a moving target; keep the version
   a stub and note the instability.
