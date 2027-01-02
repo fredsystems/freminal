@@ -649,10 +649,10 @@ impl super::FreminalGui {
     }
 
     /// Render the "Layouts" dropdown menu contents.
-    fn show_layouts_menu(
+    pub(super) fn show_layouts_menu(
         &mut self,
         ui: &mut egui::Ui,
-        _win: &mut PerWindowState,
+        win: &mut PerWindowState,
         _window_id: super::WindowId,
     ) {
         if ui
@@ -674,7 +674,7 @@ impl super::FreminalGui {
                 // Named after the file, as two layouts may share a name.
                 let id = list.with(("layout_entry", &summary.path));
                 if named_entry(ui, id, |ui| ui.button(&summary.name)).clicked() {
-                    self.queue_layout_load(summary);
+                    self.queue_layout_load(win, summary);
                     ui.close();
                 }
             }

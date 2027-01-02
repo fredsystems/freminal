@@ -1192,7 +1192,8 @@ impl PasteGuardConfig {
 /// When the user attempts to close a pane, tab, or window while one or more
 /// shells in the affected scope have a running foreground command — as
 /// reported by OSC 133 command markers — a confirmation dialog lists what is
-/// running and lets the user cancel or force-close.
+/// running and lets the user cancel or force-close. Loading a layout into a
+/// window replaces every tab of it, so it is guarded in the same way.
 ///
 /// "Running" means a [`crate::buffer_states::command_block::CommandStatus::Running`]
 /// command block: an `OSC 133 C` marker was emitted with no matching
@@ -1207,13 +1208,16 @@ impl PasteGuardConfig {
 // `[close_guard]` key; collapsing them into an enum would distort the schema.
 #[allow(clippy::struct_excessive_bools)]
 pub struct CloseGuardConfig {
-    /// Master switch. When `false`, no close-guard checks run and every close
+    /// Master switch. When `true`, closing a pane, tab or window that has a
+    /// running command asks for confirmation first, and so does loading a
+    /// layout into a window that has one, since the layout replaces every tab.
+    /// When `false`, no close-guard checks run and every close and layout load
     /// proceeds immediately.
     ///
     /// Default: `true`.
     pub enabled: bool,
 
-    /// When `true`, also block close for panes whose command status is unknown
+    /// When `true`, also ask about panes whose command status is unknown
     /// (no OSC 133 markers ever received — e.g. a raw `sh` without shell
     /// integration, or a directly-launched `vim`).
     ///

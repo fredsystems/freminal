@@ -166,16 +166,20 @@ impl FreminalGui {
             &self.discovered_layouts,
             self.layout_library_dir.as_deref(),
         );
-        self.handle_layout_picker_outcome(outcome);
+        self.handle_layout_picker_outcome(win, outcome);
     }
 
-    /// Act on what the layout picker decided this frame: a chosen layout is
-    /// queued to replace the updating window's tabs, exactly as the Layouts
+    /// Act on what the layout picker of `win` decided this frame: a chosen
+    /// layout is loaded to replace the window's tabs, exactly as the Layouts
     /// menu does it. The picker has already closed itself for a choice or a
     /// dismissal, so nothing else is left to do.
-    pub(super) fn handle_layout_picker_outcome(&mut self, outcome: LayoutPickerOutcome) {
+    pub(super) fn handle_layout_picker_outcome(
+        &mut self,
+        win: &mut PerWindowState,
+        outcome: LayoutPickerOutcome,
+    ) {
         match outcome {
-            LayoutPickerOutcome::Load(summary) => self.queue_layout_load(&summary),
+            LayoutPickerOutcome::Load(summary) => self.queue_layout_load(win, &summary),
             LayoutPickerOutcome::Idle | LayoutPickerOutcome::Closed => {}
         }
     }
@@ -459,12 +463,20 @@ mod tests {
         }
     }
 
+    /// The window a picker belongs to, out of the app as during its frame.
+    fn take_window(gui: &mut FreminalGui) -> PerWindowState {
+        gui.windows
+            .remove(&freminal_windowing::WindowId::for_test(1))
+            .expect("window 1 exists")
+    }
+
     #[test]
     fn a_chosen_layout_goes_through_the_menu_load_path() {
         let (mut gui, _panes, dir) = gui_with_layout_library(&Config::default(), &[1]);
         let summary = library_file(dir.path());
+        let mut win = take_window(&mut gui);
 
-        gui.handle_layout_picker_outcome(LayoutPickerOutcome::Load(summary));
+        gui.handle_layout_picker_outcome(&mut win, LayoutPickerOutcome::Load(summary));
 
         let queued = gui
             .pending_load_layout
@@ -477,8 +489,9 @@ mod tests {
     fn a_dismissed_or_idle_picker_queues_nothing() {
         let (mut gui, _panes, _dir) = gui_with_layout_library(&Config::default(), &[1]);
 
-        gui.handle_layout_picker_outcome(LayoutPickerOutcome::Closed);
-        gui.handle_layout_picker_outcome(LayoutPickerOutcome::Idle);
+        let mut win = take_window(&mut gui);
+        gui.handle_layout_picker_outcome(&mut win, LayoutPickerOutcome::Closed);
+        gui.handle_layout_picker_outcome(&mut win, LayoutPickerOutcome::Idle);
 
         assert!(gui.pending_load_layout.is_none());
         assert!(gui.toasts.borrow().is_empty());
@@ -492,7 +505,8 @@ mod tests {
         picker.open();
 
         let outcome = frame_with_key(&mut picker, &layouts, Some(Key::Enter));
-        gui.handle_layout_picker_outcome(outcome);
+        let mut win = take_window(&mut gui);
+        gui.handle_layout_picker_outcome(&mut win, outcome);
 
         assert!(!picker.is_open());
         assert!(gui.pending_load_layout.is_some());

@@ -45,6 +45,7 @@ use freminal_common::buffer_states::consent::{ConsentId, ConsentNotAsked};
 
 use crate::gui::close_guard::CloseScope;
 use crate::gui::panes::PaneId;
+use crate::gui::restored_session::LayoutSource;
 
 pub(in crate::gui) use broadcast::BroadcastPrompt;
 pub(in crate::gui) use close::ClosePrompt;
@@ -84,8 +85,8 @@ impl ConsentPromptId {
 pub(in crate::gui) enum ConsentRequest {
     /// Confirm enabling broadcast input on a tab.
     Broadcast(BroadcastPrompt),
-    /// Confirm a close that would end a running command or discard unsaved
-    /// settings.
+    /// Confirm a close, or a layout load, that would end a running command,
+    /// or a close that would discard unsaved settings.
     Close(ClosePrompt),
     /// Confirm pasting a payload the paste guard flagged.
     Paste(PastePrompt),
@@ -144,7 +145,7 @@ impl ConsentRequest {
     const fn confirm_label(&self) -> &'static str {
         match self {
             Self::Broadcast(_) => broadcast::CONFIRM_LABEL,
-            Self::Close(_) => close::CONFIRM_LABEL,
+            Self::Close(prompt) => prompt.confirm_label(),
             Self::Paste(_) => paste::CONFIRM_LABEL,
             Self::Protocol(_) => protocol::CONFIRM_LABEL,
         }
@@ -238,7 +239,7 @@ impl ConsentRequest {
     fn footer(&self, ui: &mut egui::Ui) {
         match self {
             Self::Broadcast(_) | Self::Paste(_) => {}
-            Self::Close(_) => ClosePrompt::footer(ui),
+            Self::Close(prompt) => prompt.footer(ui),
             Self::Protocol(_) => ProtocolPrompt::footer(ui),
         }
     }
@@ -460,7 +461,8 @@ impl ConsentQueue {
         self.open_in_slot(ConsentRequest::Broadcast(prompt));
     }
 
-    /// Ask for confirmation before closing a pane, tab or window.
+    /// Ask for confirmation before closing a pane, tab or window, or loading a
+    /// layout over a window's tabs.
     ///
     /// A close is urgent and cannot wait behind a question about something
     /// else, so the close prompt jumps the queue: it goes to the head under a
@@ -483,6 +485,20 @@ impl ConsentQueue {
         self.entries.iter().any(|entry| match &entry.request {
             ConsentRequest::Close(prompt) => prompt.scope.closes_window(),
             ConsentRequest::Broadcast(_)
+            | ConsentRequest::Paste(_)
+            | ConsentRequest::Protocol(_) => false,
+        })
+    }
+
+    /// Whether a question waits that holds a layout read from the session file.
+    pub(in crate::gui) fn holds_session_layout(&self) -> bool {
+        self.entries.iter().any(|entry| match &entry.request {
+            ConsentRequest::Close(ClosePrompt {
+                scope: CloseScope::LoadLayout(request),
+                ..
+            }) => request.layout.source == LayoutSource::LastSession,
+            ConsentRequest::Close(_)
+            | ConsentRequest::Broadcast(_)
             | ConsentRequest::Paste(_)
             | ConsentRequest::Protocol(_) => false,
         })
@@ -826,6 +842,7 @@ pub(in crate::gui) fn headless_frame_at(
 mod tests {
     use super::*;
     use crate::gui::close_guard::RunningCommandInfo;
+    use crate::gui::layout_ops::RequestedLayout;
     use crate::gui::panes::PaneIdGenerator;
     use crate::gui::tabs::TabId;
     use crate::gui::test_support::tap;
@@ -1095,6 +1112,10 @@ mod tests {
             (CloseScope::WindowUnsavedSettings, true),
             (CloseScope::Pane(PaneId::first()), false),
             (CloseScope::Tab(TabId::first()), false),
+            (
+                CloseScope::LoadLayout(RequestedLayout::for_test("Dev")),
+                false,
+            ),
         ] {
             let mut queue = ConsentQueue::default();
             assert!(!queue.has_window_close(), "nothing is asked yet");

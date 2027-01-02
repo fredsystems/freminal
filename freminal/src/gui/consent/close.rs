@@ -1,10 +1,11 @@
 //! The close-guard prompt.
 //!
 //! Closing a pane, tab or window while a shell in it has a running foreground
-//! command, or closing a window that owns a Settings modal with unsaved
-//! edits, asks first. The prompt lists what is running and offers Cancel or
-//! Force Close. `Escape` cancels; `Ctrl+Enter` force-closes (a deliberately
-//! awkward chord so it is not pressed by reflex).
+//! command, loading a layout over a window's tabs while one does, or closing a
+//! window that owns a Settings modal with unsaved edits, asks first. The
+//! prompt lists what is running and offers Cancel or to go ahead. `Escape`
+//! cancels; `Ctrl+Enter` confirms (a deliberately awkward chord so it is not
+//! pressed by reflex).
 
 use std::time::Duration;
 
@@ -12,9 +13,6 @@ use crate::gui::close_guard::{CloseScope, RunningCommandInfo};
 
 /// The widest the prompt body may grow.
 pub(super) const MAX_WIDTH: f32 = 480.0;
-
-/// The label of the confirm button.
-pub(super) const CONFIRM_LABEL: &str = "Force Close";
 
 /// A close action suspended while the prompt is open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +27,11 @@ impl ClosePrompt {
     /// The window title, specific to the scope.
     pub(super) const fn title(&self) -> &'static str {
         title(&self.scope)
+    }
+
+    /// The label of the confirm button, specific to the scope.
+    pub(super) const fn confirm_label(&self) -> &'static str {
+        confirm_label(&self.scope)
     }
 
     /// Draw the prompt's body: the banner and the list of running entries.
@@ -46,12 +49,9 @@ impl ClosePrompt {
     }
 
     /// Draw the key hint below the button row.
-    pub(super) fn footer(ui: &mut egui::Ui) {
+    pub(super) fn footer(&self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "Esc to cancel · Ctrl+Enter to force close",
-        );
+        ui.colored_label(ui.visuals().weak_text_color(), key_hint(&self.scope));
     }
 }
 
@@ -63,32 +63,64 @@ const fn title(scope: &CloseScope) -> &'static str {
         | CloseScope::Tab(_)
         | CloseScope::Group { .. }
         | CloseScope::Window => "Close — Running Commands",
+        CloseScope::LoadLayout(_) => "Load Layout — Running Commands",
+    }
+}
+
+/// The label of the confirm button for `scope`.
+const fn confirm_label(scope: &CloseScope) -> &'static str {
+    match scope {
+        CloseScope::Pane(_)
+        | CloseScope::Tab(_)
+        | CloseScope::Group { .. }
+        | CloseScope::Window
+        | CloseScope::WindowUnsavedSettings => "Force Close",
+        CloseScope::LoadLayout(_) => "Load Anyway",
+    }
+}
+
+/// The key hint for `scope`.
+const fn key_hint(scope: &CloseScope) -> &'static str {
+    match scope {
+        CloseScope::Pane(_)
+        | CloseScope::Tab(_)
+        | CloseScope::Group { .. }
+        | CloseScope::Window
+        | CloseScope::WindowUnsavedSettings => "Esc to cancel · Ctrl+Enter to force close",
+        CloseScope::LoadLayout(_) => "Esc to cancel · Ctrl+Enter to load the layout",
     }
 }
 
 /// The banner message for the close-guard prompt, specific to `scope`.
 ///
-/// `running_count` is only meaningful for the running-command scopes
-/// (`Pane` / `Tab` / `Window`); `WindowUnsavedSettings` ignores it — that
-/// guard has nothing to list, just the unsaved-edits warning.
+/// `running_count` is only meaningful for the running-command scopes, which
+/// are all but `WindowUnsavedSettings` — that guard has nothing to list, just
+/// the unsaved-edits warning.
 fn banner(scope: &CloseScope, running_count: usize) -> String {
     if matches!(scope, CloseScope::WindowUnsavedSettings) {
         return "Closing this window also closes Settings and discards any unsaved changes."
             .to_owned();
     }
     let running = format!(
-        "{running_count} pane{} {} a running command. Close anyway?",
+        "{running_count} pane{} {} a running command.",
         if running_count == 1 { "" } else { "s" },
         if running_count == 1 { "has" } else { "have" },
     );
+    if let CloseScope::LoadLayout(request) = scope {
+        return format!(
+            "Loading the layout “{}” closes every tab in this window. {running} Load it anyway?",
+            request.name
+        );
+    }
+    let question = format!("{running} Close anyway?");
     if let CloseScope::Group { tabs, .. } = scope {
         let tab_count = tabs.len();
         return format!(
-            "Closing this group closes {tab_count} tab{}. {running}",
+            "Closing this group closes {tab_count} tab{}. {question}",
             if tab_count == 1 { "" } else { "s" },
         );
     }
-    running
+    question
 }
 
 /// Format one running-command entry for the prompt's list:
@@ -197,6 +229,53 @@ mod tests {
             banner(&CloseScope::WindowUnsavedSettings, 0),
             "Closing this window also closes Settings and discards any unsaved changes."
         );
+    }
+
+    fn load_layout(name: &str) -> CloseScope {
+        CloseScope::LoadLayout(crate::gui::layout_ops::RequestedLayout::for_test(name))
+    }
+
+    #[test]
+    fn a_layout_load_prompt_says_what_loading_ends() {
+        let scope = load_layout("Dev");
+
+        assert_eq!(title(&scope), "Load Layout — Running Commands");
+        assert_eq!(
+            banner(&scope, 1),
+            "Loading the layout “Dev” closes every tab in this window. \
+             1 pane has a running command. Load it anyway?"
+        );
+        assert_eq!(
+            banner(&scope, 2),
+            "Loading the layout “Dev” closes every tab in this window. \
+             2 panes have a running command. Load it anyway?"
+        );
+        assert_eq!(confirm_label(&scope), "Load Anyway");
+        assert_eq!(
+            key_hint(&scope),
+            "Esc to cancel · Ctrl+Enter to load the layout"
+        );
+    }
+
+    #[test]
+    fn every_close_keeps_the_force_close_wording() {
+        for scope in [
+            CloseScope::Pane(PaneId::first()),
+            CloseScope::Tab(TabId::first()),
+            CloseScope::Group {
+                id: crate::gui::tab_groups::TabGroupId::first(),
+                tabs: vec![TabId::first()],
+            },
+            CloseScope::Window,
+            CloseScope::WindowUnsavedSettings,
+        ] {
+            assert_eq!(confirm_label(&scope), "Force Close", "{scope:?}");
+            assert_eq!(
+                key_hint(&scope),
+                "Esc to cancel · Ctrl+Enter to force close",
+                "{scope:?}"
+            );
+        }
     }
 
     #[test]

@@ -22,6 +22,7 @@ use super::{
 };
 use crate::gui::chrome_style::{apply_chrome_spacing, build_visuals};
 use crate::gui::close_guard::{CloseScope, RunningCommandInfo};
+use crate::gui::layout_ops::RequestedLayout;
 use crate::gui::panes::PaneId;
 use crate::gui::tabs::TabId;
 
@@ -154,6 +155,10 @@ fn assert_what_a_prompt_says_is_legible(profile: StyleProfile) {
         let noted = [visuals.weak_text_color(), visuals.warn_fg_color];
         for (mut queue, says) in [
             (close(CloseScope::Window), ["has a running command", "make"]),
+            (
+                close(CloseScope::LoadLayout(RequestedLayout::for_test("Dev"))),
+                ["closes every tab in this window", "make"],
+            ),
             (
                 close(CloseScope::WindowUnsavedSettings),
                 ["unsaved changes"; 2],

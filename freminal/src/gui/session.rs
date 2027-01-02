@@ -374,7 +374,22 @@ impl FreminalGui {
     /// If the background timer has requested it, re-evaluate and auto-save the
     /// session.  Called once near the top of each `update()`; cheap when the
     /// flag is clear.
+    ///
+    /// While the user is being asked about loading a layout read from the
+    /// session file, a due save waits, and runs on the first call after the
+    /// answer. Should a pane of that layout then fail to start, the file is
+    /// copied before a save replaces it; a save made while the question waits
+    /// would already have replaced what the user chose to load, and the copy
+    /// would be of the wrong session. The saves made on quit and window close
+    /// do not wait.
     pub(super) fn poll_session_autosave(&mut self) {
+        if self
+            .windows
+            .values()
+            .any(|win| win.consent.holds_session_layout())
+        {
+            return;
+        }
         if self
             .session_save_due
             .swap(false, std::sync::atomic::Ordering::Relaxed)
@@ -1093,11 +1108,14 @@ mod protection_tests {
     fn an_unreadable_session_opened_from_the_menu_is_copied() {
         let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
         std::fs::write(session_in(&dir), SAVED).expect("write the session");
-        gui.queue_layout_load(&LayoutSummary {
-            path: session_in(&dir),
-            name: "Last Session".to_owned(),
-            description: None,
-        });
+        gui.queue_layout_load_in(
+            WindowId::for_test(1),
+            &LayoutSummary {
+                path: session_in(&dir),
+                name: "Last Session".to_owned(),
+                description: None,
+            },
+        );
         gui.maybe_auto_save_session(None);
         assert_eq!(copies(&dir).len(), 1);
         assert_eq!(read(&copies(&dir)[0]), SAVED);
@@ -1440,11 +1458,14 @@ shell = "{shell}"
             let (mut gui, _, dir) = gui_with_layout_library(&work_preset(&shell), &[1]);
             std::fs::write(session_in(&dir), PRESET_SESSION).expect("write the session");
 
-            gui.queue_layout_load(&LayoutSummary {
-                path: session_in(&dir),
-                name: "Last Session".to_owned(),
-                description: None,
-            });
+            gui.queue_layout_load_in(
+                WindowId::for_test(1),
+                &LayoutSummary {
+                    path: session_in(&dir),
+                    name: "Last Session".to_owned(),
+                    description: None,
+                },
+            );
             let queued = gui.pending_load_layout.take().expect("it is queued");
             assert_eq!(queued.source, LayoutSource::LastSession);
             let commands = gui.apply_layout_to_window(
@@ -1519,11 +1540,14 @@ shell = "{shell}"
             for (shell, expected) in [("/nonexistent/freminal-test-shell", 1), ("/bin/sh", 0)] {
                 let (mut gui, _, dir) = gui_with_layout_library(&Config::default(), &[1]);
                 std::fs::write(session_in(&dir), two_panes(shell)).expect("write the session");
-                gui.queue_layout_load(&LayoutSummary {
-                    path: session_in(&dir),
-                    name: "Last Session".to_owned(),
-                    description: None,
-                });
+                gui.queue_layout_load_in(
+                    WindowId::for_test(1),
+                    &LayoutSummary {
+                        path: session_in(&dir),
+                        name: "Last Session".to_owned(),
+                        description: None,
+                    },
+                );
                 let queued = gui.pending_load_layout.take().expect("it is queued");
                 gui.apply_layout_to_window(
                     &queued.layout.windows[0],

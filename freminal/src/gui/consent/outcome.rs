@@ -162,6 +162,11 @@ impl FreminalGui {
                 self.force_close_windows.insert(window_id);
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            CloseScope::LoadLayout(request) => {
+                // `update()` applies it at the end of this frame.
+                self.load_requested_layout(request.clone());
+                win.follow_up.request();
+            }
             CloseScope::WindowUnsavedSettings => {
                 // User chose to discard the unsaved settings edits.
                 // Clearing `settings_owner` here (rather than a separate
@@ -223,11 +228,13 @@ mod tests {
     use super::*;
     use crate::gui::close_guard::RunningCommandInfo;
     use crate::gui::consent::ClosePrompt;
+    use crate::gui::layout_ops::RequestedLayout;
     use crate::gui::panes::PaneId;
     use crate::gui::tabs::TabId;
     use crate::gui::test_support::gui_with_windows;
     use freminal_common::config::Config;
     use freminal_windowing::WindowId;
+    use std::sync::Arc;
 
     fn window_id() -> WindowId {
         WindowId::for_test(1)
@@ -364,6 +371,7 @@ mod tests {
             CloseScope::Tab(TabId::offset(1)),
             CloseScope::Window,
             CloseScope::WindowUnsavedSettings,
+            CloseScope::LoadLayout(RequestedLayout::for_test("Dev")),
         ] {
             let outcome =
                 ConsentOutcome::Cancelled(ConsentRequest::Close(close_prompt(scope.clone())));
@@ -376,6 +384,7 @@ mod tests {
         }
         assert_eq!(win.tabs.tab_count(), 2);
         assert!(gui.force_close_windows.is_empty());
+        assert!(gui.pending_load_layout.is_none());
     }
 
     #[test]
@@ -469,6 +478,31 @@ mod tests {
             win.consent.take_shown_close(),
             None,
             "the close prompt is gone"
+        );
+    }
+
+    #[test]
+    fn the_force_close_key_confirms_a_layout_load() {
+        let (mut gui, mut win) = app_with_two_tabs();
+        let request = RequestedLayout::for_test("Dev");
+        win.consent
+            .open_close(close_prompt(CloseScope::LoadLayout(request.clone())));
+        super::super::headless_frame(&mut win.consent, &egui::Context::default(), Vec::new());
+        win.pending_force_close = true;
+
+        let outcome = forced_close_outcome(&mut win);
+        apply(&mut gui, &mut win, &outcome);
+
+        assert!(!win.consent.is_open());
+        assert!(
+            gui.pending_load_layout
+                .as_ref()
+                .is_some_and(|queued| Arc::ptr_eq(queued, &request.layout)),
+            "the layout the prompt held is the one queued"
+        );
+        assert_eq!(
+            win.follow_up,
+            crate::gui::follow_up_frame::FollowUpFrame::Needed
         );
     }
 

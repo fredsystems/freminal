@@ -1032,7 +1032,8 @@ in
           description = ''
             Master switch for the close-on-running-command guard. When true,
             closing a pane / tab / window that contains a running foreground
-            command (per OSC 133 markers) shows a confirmation dialog.
+            command (per OSC 133 markers) shows a confirmation dialog, and so
+            does loading a layout into a window that contains one.
             Null uses the default (true).
           '';
         };
@@ -1041,8 +1042,8 @@ in
           type = types.nullOr types.bool;
           default = null;
           description = ''
-            When true, also block close for panes whose command status is
-            unknown (no OSC 133 markers ever received).
+            When true, also ask about panes whose command status is unknown
+            (no OSC 133 markers ever received).
             Null uses the default (false).
           '';
         };
