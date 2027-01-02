@@ -1,0 +1,10 @@
+kind = "fixed"
+area = "layouts"
+summary = "Loading a layout into a window where a command is still running now asks first instead of ending the command."
+details = """
+This covers the Layouts menu and the layout picker. The prompt lists what is running. Declining it
+leaves every tab as it was, and a window with nothing running loads the layout straight away.
+
+The `[close_guard]` options apply as they do to closing a window: `enabled = false` turns the question
+off, and `unknown_blocks = true` also asks about panes without shell integration.
+"""

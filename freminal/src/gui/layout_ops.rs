@@ -98,10 +98,66 @@ fn first_leaf(
 }
 
 /// A layout to open, where it was read from and who asked for it.
+#[derive(Debug)]
 pub(super) struct SourcedLayout {
     pub(super) layout: freminal_common::layout::ResolvedLayout,
     pub(super) source: LayoutSource,
     pub(super) opening: LayoutOpening,
+}
+
+/// A layout the user asked to load from the library, already read and
+/// resolved, so that what is loaded is what was there when they asked.
+///
+/// Equal only to itself and its clones, under the same name. Two reads of one
+/// file are two different layouts: the file may have changed between them, and
+/// the parsed layout is not compared.
+#[derive(Debug, Clone)]
+pub(super) struct RequestedLayout {
+    pub(super) layout: Arc<SourcedLayout>,
+    /// The name of the library entry the user chose.
+    pub(super) name: String,
+}
+
+impl PartialEq for RequestedLayout {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.layout, &other.layout) && self.name == other.name
+    }
+}
+
+impl Eq for RequestedLayout {}
+
+#[cfg(test)]
+impl RequestedLayout {
+    /// A request for an empty layout under `name`, for tests of code that only
+    /// shows or carries one.
+    pub(super) fn for_test(name: &str) -> Self {
+        Self {
+            layout: Arc::new(SourcedLayout {
+                layout: freminal_common::layout::ResolvedLayout {
+                    name: name.to_owned(),
+                    windows: Vec::new(),
+                },
+                source: LayoutSource::Library,
+                opening: LayoutOpening::Requested,
+            }),
+            name: name.to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl FreminalGui {
+    /// [`Self::queue_layout_load`] for the window `window_id`, taken out of
+    /// the app for the call as it is during its frame.
+    pub(super) fn queue_layout_load_in(
+        &mut self,
+        window_id: WindowId,
+        summary: &freminal_common::layout::LayoutSummary,
+    ) {
+        let mut win = self.windows.remove(&window_id).expect("the window exists");
+        self.queue_layout_load(&mut win, summary);
+        self.windows.insert(window_id, win);
+    }
 }
 
 /// A layout window waiting for its OS window, where its layout was read from
@@ -439,32 +495,37 @@ impl FreminalGui {
         crate::gui::platform::resolve_spawn_cwd(pane.arc_swap.load().cwd.as_deref(), pane.child_pid)
     }
 
-    /// Read and resolve the library layout `summary` and queue it to replace
-    /// the tabs of the window being updated, the way the Layouts menu and the
+    /// Read and resolve the library layout `summary` to replace the tabs of
+    /// `win`, the window being updated, the way the Layouts menu and the
     /// layout picker load one.
     ///
-    /// On success the resolved layout goes into `pending_load_layout`, which
-    /// `update()` applies to its window once the frame has the window handle,
-    /// and an info toast names the layout. A file that cannot be read, parsed
-    /// or resolved queues nothing and raises an error toast instead. A library
-    /// layout loads with no positional arguments and no variable overrides.
-    pub(super) fn queue_layout_load(&mut self, summary: &freminal_common::layout::LayoutSummary) {
+    /// On success the resolved layout goes to the close guard (see
+    /// [`Self::guarded_load_layout`]), which loads it at once or, when that
+    /// would end a running command, asks first. A file that cannot be read,
+    /// parsed or resolved loads nothing, asks nothing and raises an error
+    /// toast. A library layout loads with no positional arguments and no
+    /// variable overrides.
+    pub(super) fn queue_layout_load(
+        &mut self,
+        win: &mut PerWindowState,
+        summary: &freminal_common::layout::LayoutSummary,
+    ) {
         match freminal_common::layout::Layout::from_file(&summary.path).and_then(|l| {
             l.apply_variables(&[], &std::collections::HashMap::new())
                 .resolve()
         }) {
             Ok(resolved) => {
-                self.pending_load_layout = Some(SourcedLayout {
+                let layout = Arc::new(SourcedLayout {
                     layout: resolved,
                     source: self.layout_source(&summary.path),
                     opening: LayoutOpening::Requested,
                 });
-                self.route_freminal_toast(
-                    freminal_common::config::FreminalToastCategory::Layout,
-                    super::toast::ToastKind::Info,
-                    "Layout loaded",
-                    Some(summary.name.clone()),
-                    super::toast::ToastPlacement::WINDOW_CENTERED,
+                self.guarded_load_layout(
+                    win,
+                    RequestedLayout {
+                        layout,
+                        name: summary.name.clone(),
+                    },
                 );
             }
             Err(e) => {
@@ -476,6 +537,23 @@ impl FreminalGui {
                 );
             }
         }
+    }
+
+    /// Queue `request` to replace the tabs of the window being updated.
+    ///
+    /// The layout goes into `pending_load_layout`, which `update()` applies to
+    /// its window once the frame has the window handle, and an info toast
+    /// names it. Nothing is checked here: a request from the user goes through
+    /// [`Self::guarded_load_layout`] first.
+    pub(super) fn load_requested_layout(&mut self, request: RequestedLayout) {
+        self.pending_load_layout = Some(request.layout);
+        self.route_freminal_toast(
+            freminal_common::config::FreminalToastCategory::Layout,
+            super::toast::ToastKind::Info,
+            "Layout loaded",
+            Some(request.name),
+            super::toast::ToastPlacement::WINDOW_CENTERED,
+        );
     }
 
     /// Serialise the current window/tab/pane topology as a [`freminal_common::layout::Layout`]
@@ -765,7 +843,9 @@ impl FreminalGui {
     /// What matters is that a layout's panes do not start at an arbitrary
     /// default grid and reflow on first show.
     ///
-    /// Does nothing when the window is gone. The panes are ordinary layout
+    /// Does nothing when the window is gone. It asks about no running command:
+    /// a caller replacing tabs the user has open does that first (see
+    /// [`Self::guarded_load_layout`]). The panes are ordinary layout
     /// panes ([`PaneSpawnSite::LayoutPane`]): a layout loaded at runtime is
     /// never the startup layout, so none of its panes is held. Returns the
     /// `(pane_id, command)` pairs to inject after shell startup.
@@ -1197,6 +1277,14 @@ mod tests {
         }
     }
 
+    /// A window for a load to be asked of.
+    fn gui_window() -> crate::gui::window::PerWindowState {
+        let (mut gui, _) = gui_with_windows(&Config::default(), &[1]);
+        gui.windows
+            .remove(&freminal_windowing::WindowId::for_test(1))
+            .expect("window 1 exists")
+    }
+
     #[test]
     fn queue_layout_load_queues_the_resolved_layout_and_toasts() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1208,7 +1296,8 @@ mod tests {
         .expect("write layout");
         let (mut gui, _) = gui_with_windows(&Config::default(), &[]);
 
-        gui.queue_layout_load(&summary(path, "Dev"));
+        let mut win = gui_window();
+        gui.queue_layout_load(&mut win, &summary(path, "Dev"));
 
         let queued = gui
             .pending_load_layout
@@ -1230,11 +1319,15 @@ mod tests {
         std::fs::write(&path, "this is not = = toml").expect("write layout");
         let (mut gui, _) = gui_with_windows(&Config::default(), &[]);
 
-        gui.queue_layout_load(&summary(path, "Broken"));
+        // Even over a pane that would have to be asked about.
+        gui.config.close_guard.unknown_blocks = true;
+        let mut win = gui_window();
+        gui.queue_layout_load(&mut win, &summary(path, "Broken"));
         // A file that vanished since discovery fails the same way.
-        gui.queue_layout_load(&summary(dir.path().join("gone.toml"), "Gone"));
+        gui.queue_layout_load(&mut win, &summary(dir.path().join("gone.toml"), "Gone"));
 
         assert!(gui.pending_load_layout.is_none());
+        assert!(!win.consent.is_open(), "there is nothing to ask about");
         let toasts = gui.toasts.borrow();
         assert_eq!(toasts.len(), 2);
         assert_eq!(
@@ -3016,11 +3109,14 @@ mod spawn_site_tests {
             assert!(!text.contains(part), "{part}: {text}");
         }
 
-        gui.queue_layout_load(&freminal_common::layout::LayoutSummary {
-            path,
-            name: "Dev".to_owned(),
-            description: None,
-        });
+        gui.queue_layout_load_in(
+            WindowId::for_test(1),
+            &freminal_common::layout::LayoutSummary {
+                path,
+                name: "Dev".to_owned(),
+                description: None,
+            },
+        );
         let queued = gui.pending_load_layout.take().expect("it is queued");
         let commands = gui.apply_layout_to_window(
             &queued.layout.windows[0],

@@ -1,9 +1,10 @@
 //! Close-on-running-command guard.
 //!
-//! When the user attempts to close a pane, tab, or window — or quit the
-//! application — while a shell in the affected scope has a running foreground
-//! command (per OSC 133 markers), a confirmation prompt lists what is running
-//! and lets the user cancel or force-close.
+//! When the user attempts to close a pane, tab, or window, to quit the
+//! application, or to load a layout over a window's tabs, while a shell in the
+//! affected scope has a running foreground command (per OSC 133 markers), a
+//! confirmation prompt lists what is running and lets the user cancel or go
+//! ahead.
 //!
 //! This module provides:
 //!
@@ -33,6 +34,7 @@ use freminal_common::buffer_states::command_block::{CommandBlock, CommandStatus}
 use freminal_windowing::App as _;
 
 use super::consent::ClosePrompt;
+use super::layout_ops::RequestedLayout;
 use super::panes::{Pane, PaneId};
 use super::tab_groups::TabGroupId;
 use super::tabs::TabId;
@@ -225,6 +227,10 @@ pub(in crate::gui) enum CloseScope {
     /// unsaved config edits rather than a running foreground command, and
     /// resolving it also tears down the settings OS window.
     WindowUnsavedSettings,
+    /// Replace every tab of this window with this layout, held as it was read
+    /// when the prompt opened: confirming loads that, whatever has become of
+    /// its file since.
+    LoadLayout(RequestedLayout),
 }
 
 impl CloseScope {
@@ -232,7 +238,7 @@ impl CloseScope {
     pub(in crate::gui) const fn closes_window(&self) -> bool {
         match self {
             Self::Window | Self::WindowUnsavedSettings => true,
-            Self::Pane(_) | Self::Tab(_) | Self::Group { .. } => false,
+            Self::Pane(_) | Self::Tab(_) | Self::Group { .. } | Self::LoadLayout(_) => false,
         }
     }
 }
@@ -396,6 +402,37 @@ impl super::FreminalGui {
         } else {
             win.consent.open_close(ClosePrompt {
                 scope: CloseScope::Group { id, tabs },
+                running,
+            });
+        }
+    }
+
+    /// Load a layout the user asked for into `win`, guarding on running
+    /// commands: a layout replaces every tab of the window.
+    ///
+    /// A layout whose first window has no tabs replaces none, so it is loaded
+    /// without asking.
+    pub(in crate::gui) fn guarded_load_layout(
+        &mut self,
+        win: &mut super::window::PerWindowState,
+        request: RequestedLayout,
+    ) {
+        let replaces_tabs = request
+            .layout
+            .layout
+            .windows
+            .first()
+            .is_some_and(|window| !window.tabs.is_empty());
+        let running = if replaces_tabs {
+            self.gather_running_for_window(win)
+        } else {
+            Vec::new()
+        };
+        if running.is_empty() {
+            self.load_requested_layout(request);
+        } else {
+            win.consent.open_close(ClosePrompt {
+                scope: CloseScope::LoadLayout(request),
                 running,
             });
         }

@@ -79,6 +79,8 @@ mod hover_cursor;
 mod hover_focus;
 pub(crate) mod icons;
 mod kitty_clipboard;
+#[cfg(test)]
+mod layout_load_tests;
 mod layout_ops;
 mod layout_picker;
 mod layout_recorder;
@@ -528,11 +530,12 @@ struct FreminalGui {
     /// file.  Used to populate the Layouts menu.
     discovered_layouts: Vec<freminal_common::layout::LayoutSummary>,
 
-    /// A layout that has been selected from the menu and is waiting to be
-    /// applied once `update()` has access to `WindowHandle`.
+    /// A layout the user chose from the menu or the picker, waiting to be
+    /// applied once `update()` has access to `WindowHandle`. One that would
+    /// end a running command gets here only after the user confirms it.
     ///
     /// `None` when no layout application is pending.
-    pending_load_layout: Option<SourcedLayout>,
+    pending_load_layout: Option<std::sync::Arc<SourcedLayout>>,
 
     /// When `Some`, the Layouts menu is showing an inline name-entry prompt.
     /// The string holds the name being typed; an empty string is a valid
