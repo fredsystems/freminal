@@ -13,11 +13,12 @@
 
 use freminal_buffer::{compact_row::CompactRow, compressed_block::CompressedBlock};
 
+pub mod non_ascii_text;
 pub mod representative;
 pub mod worst_case;
 
+use non_ascii_text::NonAsciiCorpus;
 use representative::Transcript;
-use worst_case::NonAsciiCorpus;
 
 /// Rows in one block: the most `Buffer::compress_idle_scrollback` puts in one.
 pub const BLOCK_ROWS: usize = 256;
@@ -30,6 +31,11 @@ pub const HEIGHT: usize = 24;
 
 /// The input length from which `lz4_flex`'s block compressor uses its table for
 /// large inputs; shorter inputs use another one.
+///
+/// Read from the library's source, in `compress_into_sink_with_dict`: the small
+/// table is used while dictionary plus input is shorter than `u16::MAX`. That
+/// holds for 0.14.2 and 1.0.1. Nothing here can notice the library moving it, so
+/// check it again when upgrading.
 pub const LZ4_TABLE_SWITCH_BYTES: usize = 65_535;
 
 /// Which of `lz4_flex`'s match tables a block is compressed with.

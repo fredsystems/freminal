@@ -11,6 +11,10 @@
 //! them decide how large a block is and how well it compresses. The transcripts
 //! are committed files, so every run and every commit measures the same bytes.
 //!
+//! The commands' output is captured; the prompts between them were written in, and
+//! the user, host, home directory and commit author were replaced. Replace them
+//! in any transcript added here too.
+//!
 //! Three were chosen because they differ in what fills a serialised row:
 //!
 //! - **Shell session**: prompts, listings, `git`, `rg`, source text, a mistyped
@@ -46,6 +50,9 @@ use super::{HEIGHT, WIDTH};
 const SGR_OPEN: char = '⟦';
 const SGR_CLOSE: char = '⟧';
 
+/// The scrollback limit of a new [`Buffer`].
+const DEFAULT_SCROLLBACK_ROWS: usize = 10_000;
+
 /// A captured piece of terminal output, at least one full block long.
 #[derive(Clone, Copy, Debug)]
 pub enum Transcript {
@@ -76,7 +83,15 @@ impl Transcript {
 
     /// A buffer with this transcript printed into it, over and over, until it
     /// holds at least `rows` rows.
+    ///
+    /// # Panics
+    ///
+    /// If `rows` is more than a buffer keeps, which printing could never reach.
     pub fn buffer_of_rows(self, rows: usize) -> Buffer {
+        assert!(
+            rows <= DEFAULT_SCROLLBACK_ROWS + HEIGHT,
+            "a buffer never holds {rows} rows"
+        );
         let mut buf = Buffer::new(WIDTH, HEIGHT);
         for line in self.text().lines().cycle() {
             if buf.rows().len() >= rows {

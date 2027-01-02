@@ -7,7 +7,7 @@
 //! suite runs: a benchmark target has no tests of its own.
 //!
 //! The library that compresses a block changes its method at 65,535 bytes of
-//! input. Corpora that had all drifted past it once measured a method that usual
+//! input. Corpora that were all past it once measured a method that usual
 //! scrollback does not use, and nothing said so.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -16,8 +16,8 @@
 mod block_corpora;
 
 use block_corpora::{
-    BLOCK_ROWS, BlockCorpus, LZ4_TABLE_SWITCH_BYTES, SizeRegime, WIDTH, representative::Transcript,
-    serialised_bytes, size_report,
+    BLOCK_ROWS, BlockCorpus, HEIGHT, LZ4_TABLE_SWITCH_BYTES, SizeRegime, WIDTH,
+    representative::Transcript, serialised_bytes, size_report,
 };
 use freminal_buffer::{compact_row::CompactRow, row::RowJoin};
 
@@ -37,6 +37,31 @@ fn representative_blocks_are_below_the_table_switch_and_worst_cases_are_not() {
             "{} is {bytes} bytes",
             corpus.label()
         );
+    }
+}
+
+/// The scroll and idle-tick benchmarks compress several blocks of a repeated
+/// transcript, cut at other rows than the one block a corpus is.
+#[test]
+fn every_block_of_a_repeated_transcript_is_below_the_table_switch() {
+    /// Twice the 4096 rows one idle tick compresses: the deepest fixture.
+    const SCROLLBACK_ROWS: usize = 8192;
+
+    for transcript in Transcript::ALL {
+        let buf = transcript.buffer_of_rows(SCROLLBACK_ROWS + HEIGHT);
+        let rows: Vec<CompactRow> = buf.rows()[..SCROLLBACK_ROWS]
+            .iter()
+            .map(CompactRow::from_row)
+            .collect();
+        for (i, block) in rows.chunks(BLOCK_ROWS).enumerate() {
+            let bytes = serialised_bytes(block);
+            assert_eq!(
+                SizeRegime::of(bytes),
+                SizeRegime::SmallTable,
+                "{} block {i} is {bytes} bytes",
+                transcript.label()
+            );
+        }
     }
 }
 

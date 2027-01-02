@@ -37,8 +37,8 @@ mod block_corpora;
 
 use block_corpora::{
     BLOCK_ROWS, BlockCorpus,
+    non_ascii_text::{NonAsciiCorpus, non_ascii_tchars},
     representative::Transcript,
-    worst_case::{NonAsciiCorpus, non_ascii_tchars},
 };
 
 // ---------------------------------------------------------------
@@ -1655,8 +1655,8 @@ fn bench_image_store_teardown(c: &mut Criterion) {
 // The ids say which kind of corpus a number belongs to:
 // - `*_representative_*`: captured terminal output. Judge a change to
 //   compression, or to the LZ4 library, on these.
-// - `*_worst_case_*`: every cell of every row filled, for the largest block
-//   of each kind of text. They say nothing about a usual one.
+// - `*_worst_case_*`: every cell of every row filled, which puts the block past the
+//   size named below. They say nothing about a usual one.
 //
 // `lz4_flex` uses a different match table below 65,535 bytes of input, so a
 // number only speaks for blocks on the same side of that size. Each corpus's
@@ -1778,7 +1778,8 @@ fn bench_scroll_into_compressed_region(c: &mut Criterion) {
 
     // The two above scroll over 80 identical letters per row, which LZ4 packs to
     // almost nothing. These scroll over captured terminal output, so they are
-    // the ones to judge a decompression change on.
+    // the ones to judge a decompression change on. They return the buffer, so its
+    // drop is not timed; the two above include it.
     group.throughput(Throughput::Elements(1024));
     for transcript in Transcript::ALL {
         group.bench_function(
@@ -1916,6 +1917,8 @@ fn bench_idle_compression_tick(c: &mut Criterion) {
             );
         },
     );
+    // Captured output. These return the buffer, so its drop is not timed; the one
+    // above includes it.
     for transcript in Transcript::ALL {
         group.bench_function(
             BenchmarkId::new(
