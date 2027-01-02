@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use egui::{ComboBox, Key, Response, TextEdit, TextStyle, TextWrapMode, Ui, WidgetText};
 use freminal_common::config::BellMode;
 use freminal_common::custom_theme::CustomThemesConfig;
+use freminal_common::keybindings::{BindingMap, KeyAction, KeyCombo};
 use freminal_common::preset::{EnvFault, Preset, PresetEnv, PresetsConfig};
 
 use super::hover_cursor::HoverAffordance;
@@ -33,9 +34,10 @@ const GLOBAL_CHOICE: &str = "Use the global setting";
 /// What a value shows as where it cannot be revealed.
 const MASKED_VALUE: &str = "••••••";
 
-/// What a preset is for, shown where there are none.
+/// What a preset is for.
 const PURPOSE: &str = "A preset is a named set of settings, such as a theme, a shell or \
-                       environment variables, that a new tab can be opened with.";
+                       environment variables, for the tabs and panes you choose. It does not \
+                       change the global settings.";
 
 /// Whether the presets may be changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,17 +319,20 @@ impl PresetsEditor {
         status.clone_from(&self.reported);
     }
 
-    /// Draw the tab.
+    /// Draw the tab. `bindings` are the shortcuts it names.
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         presets: &mut PresetsConfig,
         custom_themes: &CustomThemesConfig,
         access: PresetsAccess,
+        bindings: &BindingMap,
     ) {
+        ui.label(PURPOSE);
+        ui.add_space(4.0);
         match access {
-            PresetsAccess::Editable => self.show_editable(ui, presets, custom_themes),
-            PresetsAccess::ReadOnly => show_read_only(ui, presets, custom_themes),
+            PresetsAccess::Editable => self.show_editable(ui, presets, custom_themes, bindings),
+            PresetsAccess::ReadOnly => show_read_only(ui, presets, custom_themes, bindings),
         }
     }
 
@@ -417,10 +422,15 @@ impl PresetsEditor {
         ui: &mut Ui,
         presets: &mut PresetsConfig,
         custom_themes: &CustomThemesConfig,
+        bindings: &BindingMap,
     ) {
         show_notes(ui);
         ui.add_space(8.0);
         self.show_list(ui, presets);
+        ui.add_space(8.0);
+        // Just above the name box, which Add scrolls to, so that it is in view
+        // for whoever has just added a preset.
+        show_usage(ui, PresetsAccess::Editable, bindings);
         ui.add_space(8.0);
         if let Some(name) = self.selected.clone() {
             ui.separator();
@@ -440,9 +450,6 @@ impl PresetsEditor {
             None => self.selected = None,
         }
 
-        if presets.is_empty() {
-            ui.label(PURPOSE);
-        }
         self.arrange(ui, presets);
         let mut picked = None;
         for name in &self.order {
@@ -716,15 +723,51 @@ fn free_name(presets: &PresetsConfig, base: &str) -> String {
     name
 }
 
+/// The ways to use a preset, each with its shortcuts if it has any.
+fn show_usage(ui: &mut Ui, access: PresetsAccess, bindings: &BindingMap) {
+    ui.label(match access {
+        PresetsAccess::Editable => {
+            "To use a preset, click Apply to save it, then in a terminal window choose one of:"
+        }
+        PresetsAccess::ReadOnly => "To use a preset, in a terminal window choose one of:",
+    });
+    for (menu, action, effect) in [
+        (
+            "Tab",
+            KeyAction::NewTabWithPreset,
+            "opens a new tab with everything the preset sets.",
+        ),
+        (
+            "Pane",
+            KeyAction::SwitchPreset,
+            "gives the window's focused pane the preset's theme, bell and ligatures. Its program \
+             keeps running.",
+        ),
+    ] {
+        let combos: Vec<String> = bindings
+            .all_combos_for(action)
+            .iter()
+            .map(KeyCombo::display_platform)
+            .collect();
+        let keys = if combos.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", combos.join(", "))
+        };
+        let name = action.display_label();
+        ui.label(format!("• {menu} menu, {name}{keys}: {effect}"));
+    }
+}
+
 /// When a change is felt, and where values end up.
 fn show_notes(ui: &mut Ui) {
     let weak = ui.visuals().weak_text_color();
     ui.colored_label(
         weak,
-        "Changes take effect on Apply. An open pane takes a changed theme, bell or ligatures \
-         setting at once; shell, command and environment apply to panes opened afterwards. The \
-         command is typed into new tabs and saved layouts, not into splits or a restored \
-         session.",
+        "Apply saves your changes but does not put a preset on any pane. Only panes that already \
+         use a preset take its changed theme, bell or ligatures setting at once; shell, command \
+         and environment apply to panes opened with it afterwards. The command is typed into new \
+         tabs and saved layouts, not into splits or a restored session.",
     );
     ui.colored_label(
         weak,
@@ -917,13 +960,16 @@ fn show_optional_text(ui: &mut Ui, label: &str, salt: (&str, u64), value: &mut O
 }
 
 /// Every preset and what it sets, for a config that cannot be changed.
-fn show_read_only(ui: &mut Ui, presets: &PresetsConfig, custom_themes: &CustomThemesConfig) {
-    if presets.is_empty() {
-        ui.label(PURPOSE);
-    } else {
-        ui.label(SCROLL_HINT);
-        scroll_by_keys(ui);
-    }
+fn show_read_only(
+    ui: &mut Ui,
+    presets: &PresetsConfig,
+    custom_themes: &CustomThemesConfig,
+    bindings: &BindingMap,
+) {
+    show_usage(ui, PresetsAccess::ReadOnly, bindings);
+    ui.add_space(8.0);
+    ui.label(SCROLL_HINT);
+    scroll_by_keys(ui);
     for (name, preset) in presets.iter() {
         ui.strong(name);
         ui.indent(("preset_read_only", name), |ui| {
@@ -974,6 +1020,8 @@ mod tests {
         painted: Vec<String>,
         /// Where each of `painted` was drawn.
         places: Vec<egui::Rect>,
+        /// Whether each of `painted` was inside what its area shows.
+        in_full: Vec<bool>,
         size: egui::Vec2,
         _dir: tempfile::TempDir,
     }
@@ -1008,6 +1056,7 @@ mod tests {
                 tree: None,
                 painted: Vec::new(),
                 places: Vec::new(),
+                in_full: Vec::new(),
                 size: egui::vec2(900.0, 3000.0),
                 _dir: dir,
             };
@@ -1042,8 +1091,16 @@ mod tests {
                 let _ = modal.show_standalone(ui.ctx());
             });
             let mut texts = Vec::new();
+            self.in_full.clear();
             for clipped in &output.shapes {
+                let already = texts.len();
                 collect_text(&clipped.shape, &mut texts);
+                self.in_full.extend(
+                    texts
+                        .iter()
+                        .skip(already)
+                        .map(|(_, place)| clipped.clip_rect.contains_rect(*place)),
+                );
             }
             (self.painted, self.places) = texts.into_iter().unzip();
             if let Some(tree) = output.platform_output.accesskit_update.take() {
@@ -1192,6 +1249,14 @@ mod tests {
             self.painted.iter().any(|painted| painted.contains(text))
         }
 
+        /// Whether a text holding `text` is drawn and no part of it is cut off.
+        fn in_view(&self, text: &str) -> bool {
+            self.painted
+                .iter()
+                .zip(&self.in_full)
+                .any(|(painted, in_full)| *in_full && painted.contains(text))
+        }
+
         fn presets(&self) -> PresetsConfig {
             self.load().presets
         }
@@ -1267,6 +1332,123 @@ mod tests {
         "env = { TOKEN = \"SECRET-ENV\" }\n",
     );
 
+    /// A combination as the tab writes it, from the config's spelling.
+    fn keys(combo: &str) -> String {
+        let combo: KeyCombo = combo.parse().expect("a combination");
+        combo.display_platform()
+    }
+
+    /// The lines that name the two ways to use a preset, as drawn.
+    fn ways(window: &Window) -> Vec<&str> {
+        window
+            .painted
+            .iter()
+            .filter(|text| text.starts_with('•'))
+            .map(|text| text.split(':').next().unwrap_or_default())
+            .collect()
+    }
+
+    #[test]
+    fn how_to_use_a_preset_is_always_shown_with_the_default_shortcuts() {
+        let expected = [
+            format!(
+                "• Tab menu, New Tab with Preset ({})",
+                keys("Ctrl+Shift+Alt+T")
+            ),
+            format!("• Pane menu, Switch Preset ({})", keys("Ctrl+Shift+Alt+P")),
+        ];
+        for managed in ["", "managed_by = \"Home Manager\"\n"] {
+            for presets in ["", TWO] {
+                let window = Window::open(&format!("{managed}{presets}"));
+                let what = format!("{managed:?} {presets:?}: {:?}", window.painted);
+                assert!(window.shows(PURPOSE), "{what}");
+                assert_eq!(ways(&window), expected, "{what}");
+                assert_eq!(window.shows("click Apply"), managed.is_empty(), "{what}");
+                assert!(window.shows("in a terminal window"), "{what}");
+                assert_eq!(
+                    window.shows("does not put a preset on any pane"),
+                    managed.is_empty(),
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    /// Settings opens at this size the first time.
+    #[test]
+    fn how_to_use_a_preset_is_in_view_right_after_adding_one() {
+        for count in [0, 1, 30] {
+            let presets = (0..count)
+                .map(|number| format!("[presets.entry{number:02}]\n"))
+                .collect::<Vec<_>>()
+                .concat();
+            let mut window = Window::open(&presets);
+            window.size = egui::vec2(600.0, 500.0);
+            window.settle();
+
+            window.press("Add");
+            // Scrolling to the name box is animated.
+            for _ in 0..60 {
+                window.frame(Vec::new());
+            }
+
+            assert_eq!(window.focused_name(), "Name:");
+            for expected in ["Name:", "To use a preset", "• Tab menu", "• Pane menu"] {
+                assert!(
+                    window.in_view(expected),
+                    "{count}: {expected}: {:?}",
+                    window.painted
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_managed_config_without_presets_scrolls_by_keys_too() {
+        let mut window = Window::open("managed_by = \"Home Manager\"\n");
+        window.size = egui::vec2(400.0, 260.0);
+        window.settle();
+        assert!(!window.in_view("• Pane menu"), "the window is too short");
+
+        for _ in 0..10 {
+            window.key(Key::PageDown);
+        }
+
+        assert!(window.in_view("• Pane menu"), "{:?}", window.painted);
+    }
+
+    #[test]
+    fn the_shortcuts_shown_are_the_ones_the_window_would_apply() {
+        let mut window = Window::open(
+            "[keybindings]\nnew_tab_with_preset = \"none\"\n\
+             switch_preset = [\"Ctrl+Shift+F9\", \"Ctrl+Shift+F8\"]\n",
+        );
+        assert_eq!(
+            ways(&window),
+            [
+                "• Tab menu, New Tab with Preset".to_owned(),
+                format!(
+                    "• Pane menu, Switch Preset ({}, {})",
+                    keys("Ctrl+Shift+F8"),
+                    keys("Ctrl+Shift+F9")
+                ),
+            ]
+        );
+
+        window.press("Reset to Defaults");
+        assert_eq!(
+            ways(&window),
+            [
+                format!(
+                    "• Tab menu, New Tab with Preset ({})",
+                    keys("Ctrl+Shift+Alt+T")
+                ),
+                format!("• Pane menu, Switch Preset ({})", keys("Ctrl+Shift+Alt+P")),
+            ],
+            "drafted and not yet applied"
+        );
+    }
+
     const TWO: &str = "[presets.home]\n[presets.work]\nshell = \"/bin/sh\"\n";
 
     #[test]
@@ -1276,7 +1458,6 @@ mod tests {
         window.settle();
 
         window.press("Presets");
-        assert!(window.shows(PURPOSE), "there is nothing to list yet");
         window.press("Add");
         assert_eq!(window.focused_name(), "Name:");
         window.type_text("build");
@@ -1674,7 +1855,7 @@ mod tests {
 
         window.press("Delete");
         window.press("Delete");
-        assert!(window.shows(PURPOSE));
+        assert!(!window.shows("Delete"), "there is nothing left to delete");
         window.apply();
 
         assert!(window.presets().is_empty());
@@ -1953,7 +2134,7 @@ mod tests {
         window.type_text("BAD=NAME");
         window.press("Reset to Defaults");
         assert!(!window.shows("It is still called"));
-        assert!(window.shows(PURPOSE), "the defaults have no presets");
+        assert!(!window.shows("Delete"), "the defaults have no presets");
         // Nothing left over from the old presets stands in the way of saving.
         window.apply();
         assert!(window.shows("Settings applied."), "{:?}", window.painted);

@@ -129,6 +129,7 @@ in this version is withheld pending the maintainer's approval.
 | 294 | A Dead Last Pane Strands Its Window  | Medium | Complete      | None (265.C7)         |
 | 296 | A Held Pane Behaves Like a Held Pane | Small  | In progress   | Task 294 (294.C3)     |
 | 297 | The Band Around a Coloured Pane      | Small  | In progress   | None (maintainer)     |
+| 298 | A Preset Can Be Found and Used       | Small  | In progress   | Task 78               |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -12158,6 +12159,219 @@ An independent review found no fault in the painting or the damage. Nine finding
 - **R5** the pixel tests do not gate a pull request: stated above.
 - **R6** American spelling in the changelog, **R7** two comments that left out opacity, **R8** a rectangle reported twice,
   **R9** the egui upgrade checklist: fixed.
+
+---
+
+## Task 298 — A Preset Can Be Found and Used
+
+**In v0.14.0** (2027-01-01). The maintainer had three correct presets saved and could not use them. They took the Presets
+tab of Settings to set application-level settings, which is what its text suggests. The task is done when someone who has
+just added a preset can tell, from the place they added it, how to use it.
+
+The feature itself works. A read-only investigation switched a pane to each preset and opened tabs with them, and the
+right palettes were drawn; both default shortcuts reach their actions. Two things hid that:
+
+- With no preset on the pane, Switch Preset opened with "No preset" highlighted. The shortcut and then Enter chose it, and
+  nothing happened.
+- The Presets tab said how to use a preset only while there were none, and its note about Apply reads as if Apply changed
+  the open terminal.
+
+The band of the wrong colour the maintainer saw afterwards is a separate defect, with a task of its own.
+
+### Task 298 rulings
+
+- **`R298.1`** (maintainer) Switch Preset highlights the first preset for a pane without one, as New Tab with Preset does.
+  "No preset" stays in the list. A pane that has a preset still opens on its own.
+- **`R298.2`** (maintainer) The Presets tab gets wording only, and no "Use in current pane" button: a button would have to
+  decide which pane it means across windows, and what becomes of unsaved edits. The tab always names both ways to use a
+  preset with their current key combinations, and the note about Apply is corrected.
+- **`R298.3`** (task lead) A filter also passes over "No preset" while a preset matches. Settings calls a new preset
+  "preset", which "No preset" contains, so typing `pre` and Enter would have hit the same dead end, and so would clearing
+  the filter. "No preset" keeps its place as the first row, one press of Up away, and is highlighted when nothing else
+  matches.
+- **`R298.4`** (orchestrator) A filter may land on a pane's own preset that is no longer configured, and Enter then changes
+  nothing. That is accepted behaviour and not a defect (298.C1). The row is marked "no longer configured" and it is the
+  preset the pane has. Passing over it would hide the pane's own state, which is worse than an Enter that changes nothing.
+- **`R298.5`** (orchestrator) **An exception under `freminal-version-cadence`.** A row that arrives in a list could be
+  highlighted out of view. This task found that fault in the shared list and did not cause it, which makes it patch
+  material. It is fixed here all the same, because this task's own rule depends on it: highlighting the preset that just
+  arrived is wrong if the row can be off screen, and that is the case the rule exists for. The boundary has not moved:
+  another old fault found here would still go to a patch.
+- **`R298.6`** (orchestrator) The "Changelog fragment" check is fixed in this task (298.7), though this task only found the
+  fault. It blocks this pull request and every later branch that follows the documented rule for a change to an unreleased
+  feature, and the fix is a few lines and a test. This is an in-scope ruling and not an exception.
+
+### Task 298 subtasks
+
+- **298.1 — The switch list opens on a preset.** **Done** (2027-01-01): `PresetPicker::open_switch`, and
+  `FilterHighlight::ReturnsToFirst` in `select_list.rs`. The command palette, the other list that uses it, has no row of
+  its own kind, so it behaves as before.
+- **298.2 — Tests that look at what is drawn.** **Done** (2027-01-01, with 298.1). Two tests start from the default
+  shortcut, with a real shell in the pane, and end at the background colour the pane is filled with: one for each
+  shortcut. The other key-driven tests rebind the action. The new-tab test now expects `"Dracula"` literally; it took the
+  expected theme from the preset itself, so a theme that failed to resolve passed. What the two do not cover: they hand the
+  choice to `apply_preset_choice` themselves, so the call in `App::update` is untested, and they read the background the
+  last rebuild left for the paint callback, which does not run.
+- **298.3 — The Presets tab says how a preset is used.** **Done** (2027-01-01) in `settings_presets.rs`, and the
+  call in `settings.rs`.
+  - Always shown, also in the read-only view: what a preset is for; that a new one must be applied first; and the two ways
+    to use it, the Tab menu's New Tab with Preset and the Pane menu's Switch Preset, each with its key combination. A way
+    with no shortcut is named without one.
+  - The combinations come from `build_binding_map` on the draft config, as in the Tabs section: they are what the keys do
+    once the window is applied, and so is the preset.
+  - The Apply note says that saving a preset puts it on no pane, and that only panes already using it change at once.
+  - Tests: the text is there with and without presets and in the read-only view; a rebound shortcut is the one shown and
+    the default is not; an unbound one shows no combination.
+  - Two older tests took the text about what a preset is for as the sign that there are none. It is always there now, so
+    they check that Delete is gone instead. A third checked that the text was there before the first preset was added, and
+    no longer does.
+  - **Reviewed separately** (2027-01-01): nothing blocking, three should-fix and five nits, all fixed.
+    - The text did not say that the menus and shortcuts are a terminal window's. Settings is a window of its own, without a
+      menu bar.
+    - With 30 presets, at the size Settings first opens in, Add scrolled the text out of view. It is now just above the
+      name box, which Add scrolls to, and a test at that size checks it.
+    - The fix for the first preset ever added went by position. With a filter typed and two presets arriving, it took the
+      second. The list now lands on the first preset whenever it has no row highlighted yet, which is one rule for
+      opening, filtering and presets that arrive, in `FilterHighlight::ReturnsToFirst`.
+    - Every shortcut of an action is shown and not only one; "the preset's theme" and not "its"; and the read-only view
+      scrolls by keys also without presets.
+    - If the highlighted row is a preset that goes and comes back while the list is open, nothing is highlighted until the
+      user moves or types. That is the list's rule for a highlighted row that is removed. The row of a pane's own preset
+      stays when the preset goes, as "no longer configured", and keeps the highlight.
+- **298.4 — Branch review of 298.1 and 298.2.** **Done** (2027-01-01): nothing blocking, two should-fix and seven nits.
+  - **The first preset ever added was not highlighted.** With no presets, the list stays open and says how to add one. When
+    it arrived, "No preset" was highlighted: drawing a list with no rows pulls the highlight to the top. Fixed in the
+    picker, with a test that failed before; 298.5 is the rule as it stands. It is `R298.1`'s defect again, in a list opened before any preset existed: the
+    first fix covered presets that exist, which was the case in mind, and not presets that have just come to exist.
+  - Hand check 3 could not fail, because step 2 chose the first preset. Step 2 now chooses the second.
+  - The reopening tests also press Enter, so the row in view is the one it chooses, and the switch list's checks that
+    "No preset" is in view the first time.
+  - Corrected here: the break-checks came from a filtered run, one changed test was not listed, a task number did not
+    resolve on this branch, and the limits of the end-to-end tests were not said. A comment in `widget.rs` claimed too much.
+  - The pull request's number, 840, is in `changelog.d/presets.toml`.
+
+- **298.5 — The highlight rule, reviewed once more.** **Done** (2027-01-01). The rule had been fixed three times, and each
+  fix was wrong in a case its author had not pictured: presets that come to exist while the list is open, then a filter
+  typed before they do. A fresh reviewer was given that history and the states to go through, and found two more:
+  - **"No preset" kept the highlight when a matching preset arrived.** With `pre` typed and only "No preset" matching, it
+    was highlighted for want of anything else, and the list then treated it as chosen. It now gives way to the first
+    preset that matches, as `R298.3` says, unless the user moved to it by key. Someone who typed "no preset" on purpose
+    loses the highlight if a preset with that in its name arrives at that moment, which is accepted.
+  - **A preset that arrived could be highlighted out of view.** egui keeps the place a list was scrolled to while it has no
+    rows, so Enter could choose a row nobody saw. The fix is in the shared list, since New Tab with Preset had it too. It
+    was there before this task and is fixed here as an exception (`R298.5`).
+  - **Why there is a model test, and what it does not reach.** Each of the five fixes to this rule was written by hand, with
+    tests for the cases its author had pictured, and the next fault was always in a case nobody had.
+    `whatever_changes_while_it_is_open_enter_in_the_switch_list_takes_the_expected_row` does not depend on anyone picturing
+    a case. It runs every sequence of up to three changes to the filter and the presets, for a pane with and without a
+    preset of its own, and compares what Enter chooses with a model of the rule. It found the first of these two by another
+    route than the reviewer's. **It does not cover** the arrow keys, scrolling, or sequences of more than three changes.
+    The first two have tests of their own, written by hand: a break that ignored Up in the same frame as typed text went
+    unnoticed until that case was added. Extend the model before adding another case by hand.
+  - Hand check 7 could seem to fail, since a preset just added sets nothing. It now gives the preset a theme.
+- **298.6 — The shared list and everything that uses it, reviewed.** **Done** (2027-01-01): no defects. The model test covers
+  the preset rule and not the other lists, so this pass read only 298.5's change to `select_list.rs` and its users.
+  - **The command palette behaves as before**, worked out again from the changed code. Each of its rows is an entry, and its
+    rows come and go only through typing.
+  - **The layout picker and the command history get the scroll too.** After a filter that matched nothing, they go to the
+    highlighted row, where they used to keep the old place. They run the code that New Tab with Preset is tested on, and
+    have no test of their own for it.
+  - An empty list does not repaint while idle, and the scroll does not act against the user's own. Both were read in the
+    code and not measured.
+  - This holds while no list has a second row of its own or one that is unavailable, and the palette's rows do not come and
+    go by themselves. **Checked again on the rebase over Task 293**, which changed how wide lists are and not their rows:
+    "No preset" is the only row that is a list's own, the preset rows are always available, and the palette lists a fixed
+    set of actions.
+- **298.C2 — Two doc comments in `select_list.rs` leave out a case.** Found by the review of 298.6. No behaviour is wrong.
+  `FilterHighlight::ReturnsToFirst` does not say that nothing is highlighted after the highlighted row was removed, and
+  `Anchor::Position` does not say that it also holds while a row of the list's own is highlighted only because nothing
+  else matches. **Fixed** (2027-01-01), after the rebase over Task 293, which was editing the file.
+- **298.C1 — A filter can land on a preset that is no longer configured.** Found by the review of 298.5. A pane uses "preset",
+  which is renamed "preset work" in Settings. Typing `pre` in Switch Preset highlights "preset", marked as no longer
+  configured, and Enter changes nothing. **Closed as accepted behaviour** (`R298.4`): nothing is to be fixed.
+
+- **298.7 — The changelog check accepts an edited fragment.** **Done** (2027-01-01), under `R298.6`. The `freminal-changelog`
+  skill says that a fix to an unreleased feature edits that feature's fragment and adds none. This branch did that, and
+  `cargo xtask changelog require-fragment` refused it: only an added file counted, while the message said that the change
+  "adds no changelog fragment". An added or an edited fragment now counts, a deleted one still does not, and the message
+  names both ways.
+  - **The old behaviour was deliberate**, and not only untested: a doc comment gave the reason that editing an old fragment
+    "records nothing about this change", and `a_modified_fragment_does_not_satisfy` held it. That test is now
+    `product_change_with_an_edited_fragment_is_satisfied`.
+  - **What the check can no longer see:** a branch that edits some unrelated fragment passes. It cannot tell what an edit is
+    about, as it never could for an added one. That is for the review, and the check prints whether the fragment it found
+    was added or edited.
+  - **Reviewed:** nothing blocking, one should-fix and four nits, all fixed. The should-fix: `agents.md` still said that a
+    change must add a fragment.
+
+**Tests changed on purpose.** These held the old landing row, and `R298.1` replaces it:
+
+- `a_pane_without_a_preset_has_the_first_row_marked_and_highlighted` is now
+  `a_pane_without_a_preset_is_marked_so_and_the_first_preset_is_highlighted`. It still checks that "No preset" is marked as
+  current.
+- `the_enter_that_opens_the_switch_preset_list_chooses_nothing_while_held` expects the preset from the fresh press.
+- `a_preset_called_no_preset_is_not_the_row_that_takes_one_away` and
+  `removing_the_highlighted_preset_does_not_switch_to_a_neighbour` start one row further down.
+- `a_reopened_switch_list_shows_its_highlighted_row` checks that the highlighted preset is in view and no longer that the
+  whole list looks as it did. In a list too long for its window that was scrolled to the end, "No preset" can be just above
+  the first row shown when it opens again. The looser assertion still does its job: with the scroll to the highlighted row
+  taken out, it is the line that fails, with `preset-044` to `preset-059` in view. The new-tab test shares the helper and
+  still compares the whole list.
+- `the_chosen_tab_is_the_presets_and_its_command_is_typed_once` expects `"Dracula"` literally (298.2).
+
+### Task 298 break-checks
+
+Each was made by itself, against every test of the `freminal` crate, about 7,300:
+
+| Broken on purpose                                | Tests that fail                                     |
+| ------------------------------------------------ | --------------------------------------------------- |
+| The switch list opens on its first row           | 10, the switch shortcut's among them                |
+| "No preset" counts as a preset to land on        | 12, the switch shortcut's among them                |
+| Switch Preset has another default shortcut       | 2: the switch shortcut's, and the menu's            |
+| New Tab with Preset has another default shortcut | 2: the new-tab shortcut's, and the menu's           |
+| Switching sends the pane no theme                | 7, the switch shortcut's among them                 |
+| A preset's dark theme does not resolve           | 29, the literal `"Dracula"` and both shortcuts' too |
+| A pane does not fill its own background          | 4: both shortcuts', and two of the fill itself      |
+| A list does not scroll to its highlight on open  | 6, in the three files with such a list              |
+| The switch list holds on to the first preset     | 1, a preset added before the list is drawn          |
+| "No preset" counts as chosen for want of others  | 1, every sequence of changes                        |
+| Arriving rows are not scrolled to the highlight  | 1, that they are in view                            |
+| A list highlights a neighbour of a removed row   | 7, every sequence of changes among them             |
+| Up with typed text does not count as a move      | 1, a highlight moved to "No preset" by key          |
+
+For 298.3, against the 370 tests of the crate with `settings` in their name:
+
+| Broken on purpose (298.3)                         | Tests that fail                 |
+| ------------------------------------------------- | ------------------------------- |
+| The text is shown only while there are no presets | 2, always shown and in view     |
+| The text is missing from the read-only view       | 2, always shown and scrolling   |
+| The default shortcuts are shown whatever is set   | 1, about changed shortcuts      |
+| The saved shortcuts are shown, not the drafted    | 1, about changed shortcuts      |
+| A way shows the other way's name and shortcut     | 2, both of these                |
+| The note on Apply loses its correction            | 1, that it is always shown      |
+| The read-only view says to click Apply            | 1, that it is always shown      |
+| The last preset cannot be deleted                 | 1, about deleting the last one  |
+| Reset to Defaults keeps the presets               | 1, about what a reset drops     |
+| The text is above the list and its notes          | 1, that it is in view after Add |
+| Only one of several shortcuts is shown            | 1, about changed shortcuts      |
+| The text does not say where the menus are         | 1, that it is always shown      |
+| Keys scroll the read-only view only with presets  | 1, about scrolling it           |
+
+### Task 298 hand checks
+
+Use the default shortcuts, or your own if you have changed them. Have at least two presets with dark themes that differ from
+the global one.
+
+1. In a pane with no preset, press `Ctrl+Shift+Alt+P`. **Fails if** the highlighted row is "No preset" and not the first
+   preset.
+2. Press Down, then Enter, to choose the second preset. **Fails if** the pane keeps its colours.
+3. Press `Ctrl+Shift+Alt+P` again. **Fails if** the highlighted row is not the second preset, which the pane now has.
+4. Press Up until "No preset" is highlighted, then Enter. **Fails if** the pane does not return to the global theme.
+5. Press `Ctrl+Shift+Alt+P`, type `pre`, with a preset called "preset". **Fails if** "No preset" is highlighted.
+6. Press `Ctrl+Shift+Alt+T`, then Enter. **Fails if** no tab opens, or it opens in the global theme.
+7. Open Settings, Presets, and press Add. Do not resize the window, and give the preset a dark theme. **Fails if** the text that says how to use a preset is
+   not in view, if it shows a shortcut that is not the one you have set, or if following it does not put the new preset on
+   a pane.
 
 ---
 

@@ -11596,10 +11596,10 @@ mod tests {
         );
         let expected = match entry {
             PresetEntry::NewTab => PresetPickerOutcome::Open("dim".to_owned()),
-            // The pane has no preset, so that row is highlighted.
+            // The pane has no preset, so the first one is highlighted.
             PresetEntry::Switch => PresetPickerOutcome::Switch {
                 pane,
-                to: PresetSelection::NoPreset,
+                to: PresetSelection::Named("dim".to_owned()),
             },
         };
         assert_eq!(outcome, expected);

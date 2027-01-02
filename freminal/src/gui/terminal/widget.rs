@@ -1668,6 +1668,14 @@ impl RenderState {
             .collect()
     }
 
+    /// The background the last full rebuild left for the paint callback to fill
+    /// the pane with, or `None` when the window's own is to show. For tests that
+    /// run a real shell, which there are on Unix only.
+    #[cfg(all(test, unix))]
+    pub(in crate::gui) const fn background_fill(&self) -> Option<[f32; 3]> {
+        self.base_fill
+    }
+
     /// Schedule a background image load on the next `PaintCallback`.
     ///
     /// `path = Some(p)` → load the image at `p`.
