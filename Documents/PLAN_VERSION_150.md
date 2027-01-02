@@ -252,7 +252,8 @@ The maintainer's `nixos` repository already does this for upstream fixes, and th
 
 ### The manifest starts with these entries
 
-From Task 280. Each was checked on 2027-01-01 by raising the pin: all four put two versions in the graph.
+Four of the five come from Task 280. Each was checked on 2027-01-01 by raising the pin: all four put two versions in the
+graph. The fifth, `lz4_flex`, is held for another reason; see "Two kinds of hold" below.
 
 | Held crate               | Pin       | Blocked by              | Clears when the blocker declares |
 | ------------------------ | --------- | ----------------------- | -------------------------------- |
@@ -260,6 +261,24 @@ From Task 280. Each was checked on 2027-01-01 by raising the pin: all four put t
 | `harfrust`               | `=0.15.0` | `epaint`                | `harfrust` 0.16                  |
 | `smithay-client-toolkit` | `=0.19.2` | `winit`, `sctk-adwaita` | 0.20 or later, in **both**       |
 | `x11rb`                  | `=0.13.2` | `winit`, `arboard`      | `x11rb` 0.14, in **both**        |
+
+### Two kinds of hold
+
+**`R280.7`** (maintainer, 2027-01-02): a dependency can also be held because the update brings no gain and a cost, not
+because it would put two versions in the graph. It gets the same four parts (pin, comment, clearing test, Renovate rule),
+and **every entry must say which kind it is**, because the two clear differently. `R299.1`'s check, a declared requirement,
+can only answer for the first kind.
+
+| Held crate  | Kind                 | Clears when                                                  |
+| ----------- | -------------------- | ------------------------------------------------------------ |
+| `lz4_flex`  | No gain and a cost   | A security advisory, or a fix that lands only in 1.x         |
+
+`lz4_flex` 1.0.1 was declined in #815; the reasons are in `DESIGN_DECISIONS.md`, "Dependencies Held Back". **Its four parts do
+not exist yet:** `Cargo.toml` still says `lz4_flex = "0.14.2"` without a pin. They are scheduled for v0.14.1 and can be
+done before the rest of this task. The pin and its rule go together, or Renovate proposes the update again.
+
+So the manifest needs a check type for an event (an advisory against the held version, or a changelog to read), and the
+comparison of pin, rule and entry has to accept an entry with no blocker.
 
 ### Required field: does the upstream reason bind this repository
 

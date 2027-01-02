@@ -1696,6 +1696,14 @@ pane that never saw a prompt marker is "unknown" and blocks only if `unknown_blo
 a confirmed force close is remembered per window so the `ViewportCommand::Close` round trip is not
 re-prompted. The dialog shows the pane title, because `CommandBlock` carries no command text.
 
+- **A pane whose program has ended runs nothing** (Task 294), whatever its last block says. bash and
+  zsh report a command as finished only from the next prompt, and after `exit`, `exec` or a kill there
+  is none, so that block stays running for good.
+- **Whatever refuses a close must leave the user able to answer it.** The window of a dead last pane
+  once refused to close without drawing the frame that showed the question, and could not be closed
+  at all. A question whose reason has gone is withdrawn. Settings being open with nothing unsaved is
+  not such a reason: a slider dragged past its saved value would close the window in mid-drag.
+
 ## Tab Titles, Focus and the Active-Pane Highlight (Tasks 94, 109, 110)
 
 - **Tab title precedence.** The default policy is `prefix` (`"{custom}: {osc}"`). The old behaviour
@@ -1955,7 +1963,8 @@ scope.
   bundled IBM Plex Sans) and `Monospace` in Retro (the user's terminal font, or the bundled one).
   `apply_chrome_spacing` maps it onto the text styles. A user's terminal font is never used for
   proportional text. Plex was chosen over Inter because its average advance matches the face it
-  replaced, so no tab-width bound moved; Retro has wider bounds of its own.
+  replaced (5.99 against 5.98 points at 13), so no tab-width bound moved; Retro has wider bounds of
+  its own.
 - **Proportional text takes its icons from the Propo variant of the bundled face.** The terminal variant
   advances every icon by one cell but draws most of them wider, so in proportional text an icon covers
   the narrower space after it. Correct metrics in the font fix that everywhere a title is drawn; spacing
@@ -1966,6 +1975,30 @@ scope.
   on every theme. Plain roles differ by as little as 1.15:1. The cost is a smaller difference than the
   former fixed colours gave on some themes (Gruvbox Dark, 3.00:1 to 1.76:1), accepted by the maintainer.
   Broadcast yellows stay fixed, because no theme role is known to stand out as a warning.
+
+### Text on cards and accents (Task 262)
+
+- **The drop prompt is an opaque card over a light scrim.** Text straight on a scrim needs 93 to 96% opacity to reach
+  4.5:1 in three bundled themes, which hides the terminal the drop is aimed at. On the card the lowest of the 27 themes
+  is 4.99:1. The resize readout uses the same painter.
+- **The menu bar and context menus were left alone.** A height change there resizes every terminal and reflows its text.
+- **Do not use `.strong()` for a label in the chrome.** egui draws it in the colour meant for text on the accent, which is
+  the window's own colour in most dark themes: 1.33:1 or less in 19 of the 27. What is still wrong outside the prompts is `FUTURE_PLANS.md`
+  B.161 to B.166.
+- **No custom field margin.** egui already gives a text field the theme's padding. Setting it again shrank Modern's fields
+  and made them jump 4 points on hover, so the setting was deleted and not kept unused.
+- **A painter that replaces a label sets `widget_info`.** Without it the text leaves the accessibility tree and nothing
+  else shows it.
+
+### A popup is not always where egui says (Task 284)
+
+Two facts about the pinned egui, both found as a border left behind by the search bar:
+
+- **`Shadow::margin` is negative on the sides the shadow is offset away from**, so adding it to a rectangle can shrink it.
+  A damage rectangle is the union of the two, never the expanded one alone.
+- **An `Area` whose pivot is not its top left is reported one frame early when it resizes.** egui paints it with the old
+  size's position and reports the new one. Damage bounded to the reported rectangle misses it, so a resize asks for one
+  more frame. The comparison has a small tolerance, or rounding would ask forever.
 
 ### Action glyphs are an icon font, not emoji, SVG or a PNG atlas
 
@@ -7963,6 +7996,13 @@ by unsetting `__NIXOS_SET_ENVIRONMENT_DONE` and its siblings. zsh reads `/etc/zs
 - **Host files that still run in tests are accepted** where nothing depends on them: a login
   bash's `SYS_BASH_LOGOUT` at exit, zsh's global `zshenv`.
 
+### Tests do not wait for a named pipe to end (Task 273)
+
+Six recording tests hung on macOS, each joined to a thread reading a named pipe to its end. macOS can lose
+that end: if the last writer closes while a read has briefly let go of the lock, nothing wakes the reader
+again. This was read from Apple's published source, and the hang was reproduced on Linux by forcing that
+outcome; it was not run on a Mac. The tests hold the writer back in memory instead.
+
 ### Typos gate in CI (Task 242)
 
 `typos` had stopped `cargo xtask ci` on `main` with nobody noticing: the pre-commit bundle runs
@@ -8266,8 +8306,16 @@ block never leaves a remnant in the history. This covers line moves (SD, RI, SU/
 below row 0, IL, DL, unscroll's fallback, the splice seam), cell edits (ICH, DCH, ECH, EL, ED
 0/1/2, IRM), DECDWL/DECDHL, the take-apart before ordinary text or a widened pair, and the
 restore of saved screen rows. That last path is driven only by Reset Terminal putting the open
-prompt back at the top of the cleared screen. Not erasers: ED 3 (drops history), ED 22 (moves the
-screen into it whole) and the resize paths.
+prompt back at the top of the cleared screen. Not erasers: ED 22 (moves the screen into the history
+whole) and the resize paths.
+
+**ED 3 was on that second list and has been taken off it** (R276.8, maintainer, 2027-01-02). R246 and
+R249 left it out because it only drops history. But a block that straddles the history and the
+screen then loses its upper rows and keeps the lower ones, which is the remnant those same rulings
+forbid. Where the two statements meet, "a block never leaves a remnant" wins, so the earlier ruling
+is narrowed and ED 3 erases the whole block. kitty's page does not settle it: it speaks of the erased
+region of the screen and says nothing of the history. **The code does not do this yet**
+(`FUTURE_PLANS.md` B.169).
 
 - **One blanking path.** Every eraser goes through `blank_tall_block_from`, which starts at the
   block's top row (or a caller's first row) and decompresses each row as it goes;
@@ -8480,6 +8528,10 @@ and cutting the text to search paused the terminal thread (0.21 s there).
 - **The bar** keeps what it showed for 0.2 s after an edit before it says "Searching…", so it does not flicker on
   every key. A refresh that finds the same matches shows nothing.
 
+**Refuted: allocation as the cause of the uneven cutting times.** If it were, the reader that allocates far
+less would have narrowed the relative spread. The time fell sharply and the spread did not; at 100,000 rows
+it split into two groups, unexplained. Do not reopen the question without explaining the two groups.
+
 Not done: matches across lines, and searching a whole tab or window.
 
 ---
@@ -8496,6 +8548,10 @@ The font belongs to the window, but ligatures belong to a pane: they change whic
 and not the size of a cell. Each pane's render cache records the mode its rows were shaped in and
 clears itself when it is asked to draw in another, so no place that changes a setting has to
 remember to invalidate anything.
+
+The mode sets `liga`, `calt` and `clig` together (Task 80). `clig` has to be named, because `harfrust`
+turns it on by default and "off" would otherwise leave some ligatures. `harfrust` turns it back on for
+Khmer, whose spelling needs it, and `rlig`, the feature for required forms, is never touched.
 
 A pane's mode can also be toggled by hand. One rule covers when that ends: an explicit choice about
 the pane's configuration clears it. Three things are such a choice: a Settings Apply or a config
@@ -8563,7 +8619,8 @@ values that loaded, and quotes some on purpose (an unknown theme name). Because 
 can also be read from a list, `[presets]` and each preset are required to be tables: otherwise a
 misplaced `env = ["..."]` would load as a theme name and be quoted. A new section that holds
 secrets beside a value that validation quotes needs the same check. `Debug` is separate: a type
-holding secrets needs its own.
+holding secrets needs its own. The rule for both, in any section: **names yes, values no**, for a field
+such as `env` or `command`, whether or not today's example looks like a secret.
 
 ### A Settings editor refuses text it cannot accept
 
@@ -8636,6 +8693,167 @@ An inline list is one Tab stop with the arrow keys moving inside it. The 22 colo
 controls for the same reason: a set for each would be about 150 stops. Rows in several lists have accessible
 names that say which list they are in, which a screen reader can use once Task 89 connects egui's
 accessibility tree to the platform.
+
+---
+
+## One Keyboard Owner per Frame (Tasks 78, 83, 260, 266, 267)
+
+"Does the search bar have focus" and "does the history list have focus" used to be separate yes/no checks. Each was
+right alone; together they could leave nobody with the keyboard, or two surfaces acting on one key.
+
+- **One enum answers who has the keyboard** (`KeyboardOwner` in `gui/window_overlay.rs`), in a fixed order: dialogs, menus
+  and drags; what is closing in this frame; a surface of the focused pane; a filterable list; the terminal. Of one
+  pane's surfaces the one opened or clicked last wins, because typed text must go to what the user just opened.
+- **The owner is drawn on top and gets the clicks.** Who gets keys, what is painted on top and what a click hits are
+  moved together. A change to one must check the other two.
+- **Overlays have one priority order, not pairs that yield to each other.** Two that yielded to one another would both
+  hide and both still hold the keyboard. A `WindowOverlay` variant registers input suppression, chrome damage and
+  covering in one place, and the compiler asks for every arm. **A surface of a pane has no such forcing**; it is
+  registered by convention, so a new one is where this can still go wrong.
+- **Dialogs do not ask for the owner.** They read keys while open; the owner is computed to agree with them.
+- **Losing the keyboard is as delicate as gaining it.** A field is given up before it is drawn in the frame that
+  loses it, or that frame's text still goes into it.
+
+### A covered dialog answers nothing
+
+A prompt opened over Save Layout let the dialog beneath still read keys: the Ctrl+Enter that confirmed the prompt also
+saved the layout, over an existing file of that name, without asking. A covered dialog therefore reads no keys and
+ignores clicks. It does **not** count as having lost the focus: the first wording said so, and tab rename, which treats
+lost focus as cancel, threw the typed name away.
+
+### Keys still held when a surface closes
+
+The Enter that closes a list goes on repeating, and its repeats ran commands in the shell. One record per window
+(`HeldKeys`) remembers presses that arrived while the terminal was held back, and drops their repeats and releases.
+Dropping every repeat whose press the terminal never saw was rejected: that also drops a key already held when the
+window gains the focus. For the same reason a repeat never chooses a list entry: a held Enter on "Load Layout…" would
+load the first layout over every open tab. Close and paste prompts do not follow this yet (`FUTURE_PLANS.md` B.135).
+
+A shortcut, text typed after it and Enter can arrive in one slow frame, before the surface the shortcut opens exists.
+The text is passed on to that surface. **Enter, and everything after it, is dropped**, so nothing is confirmed on the
+user's behalf. A new window cannot be handed text, so there the text is dropped too.
+
+### One way to invoke an action
+
+Scroll, fold, clear-scrollback and copy-output did nothing from a menu, because only the key path prepared the pane first
+(newest snapshot, reflow followed). Menus, the palette and keys now share one path, and anything that invokes an action
+by name later must use it. `ActionApplicability` is one-sided on purpose: `DoesNothing` is certain, while `Applies` may
+still turn out to change nothing. `OnlyExplains` is an action that only says why it cannot act.
+
+---
+
+## Command Palette and Filterable Lists (Tasks 83, 293, 298)
+
+- **The palette finds actions, not everything.** Layouts and presets keep their own lists.
+- **An action that does not apply is greyed in place** and takes no highlight, click or Enter. Enter never moves on to the
+  next match that does apply: that would run something other than what is shown.
+- **One list is exhaustive and the other is not, on purpose.** `action_applicability` matches every `KeyAction`, so a new action
+  has to answer. The palette's exclusions do not, so a new action appears there without an edit. Do not make them alike.
+- **The palette closes when it loses the keyboard or the focused pane changes**; the other lists hide and return. Its rows
+  mean the pane it was opened over, and a palette that is visible but does not react looks available and is not.
+- **No history and no frecency.** They need storage and a decay rule, which nothing here has decided.
+- **In a narrow window the shortcut is cut, not the label.** The label is what tells two actions apart.
+- **The highlight rule is tested against a model.** Which row is highlighted as rows come, go or are filtered was fixed by
+  hand five times, each fix right for the case its author had in mind. The test that settled it runs every sequence of
+  up to three changes against a written model of the rule, and found a case five reviews had missed. Extend the
+  model before adding one more example.
+- **A test must not take one platform's text as the answer.** A width that cuts "Ctrl+Shift+T" does not cut macOS's
+  "⌘⇧T", so the test searches for a width that cuts the shortcut instead of fixing one.
+
+---
+
+## Hints Mode (Task 82)
+
+- **A link is never opened by its tag alone.** The address is always shown and Enter opens it, even when the text on
+  screen equals the address. The first design opened those in one step. Review found three ways for the text to look
+  right and be wrong: trailing characters concealed or in the background colour, a look-alike letter, and a row
+  folded away. This is the same kind of cost as a consent prompt.
+- **Detectors are written by hand, not with `regex`.** Iterating over all matches can cost the square of the length with
+  that crate, by its own documentation, which is the fault just removed from URL detection.
+- **Detectors are a registry**, so that a new kind is one variant and one entry. File paths are left out for the reasons
+  in "Expanded Auto-Detection Declined".
+- **New kinds are detected once, as the mode opens, on the GUI thread.** They serve hints alone, so detecting them as rows
+  are flattened would charge every user for every changed row.
+- **Tags never move.** Targets are held by `RowNumber` and tagged once. A tag that changes meaning under the user's
+  fingers is worse than one that disappears.
+- **Output does not close the mode.** The next key would otherwise go into the shell. This can be reversed if it proves
+  wrong in use.
+- **The text belongs to the program**, so the bytes searched, the targets and the link addresses compared each have a
+  limit, and the footer says when one was reached. A target that runs past the window's edge gets no tag.
+
+---
+
+## Per-Pane Title Bars (Task 96)
+
+- **Shown only in a tab with more than one pane on screen** (`PaneTitleBar::Split`, the default, or `Never`). A lone or
+  zoomed pane has none, and neither has a pane too short to lose a row.
+- **It takes a whole terminal row**, so every place that works out a pane's size has to agree: the render loop, the sizing of
+  shown and hidden tabs, and the two estimates made when a pane is spawned. An estimate that forgets it costs each new
+  pane a second resize.
+- **No PID.** It is missing on some platforms and for a held pane.
+- **The title's cost is bounded, because a program can send a new one every frame.** Cleaning reads about twice the
+  characters that fit, and a folder path is searched again only when its first byte or its last 4,096 change.
+- **Damage is bounded**: a changed title repaints that bar's old and new rectangle, never the window.
+
+---
+
+## Moving Panes From the Keyboard (Task 265)
+
+- **Four directional moves cannot reach every arrangement.** They were chosen because they seemed to. A search over every
+  arrangement gives all 4 of two panes, all 36 of three, and 480 of the 528 of four; the 48 missed are the 2x2 grids,
+  because a move never splits a lone pane to make a new pair. A fifth action, "stack with neighbor", reaches all 528.
+  i3 and sway have the same gap and fill it with `split`.
+- **A move climbs to the nearest split on its own axis and enters the next item one level deep.** Ties go down or right,
+  compared exactly: a tolerance would only move the places where ties occur.
+- **Hover takes the focus only for a movement made over the panes as they now are.** That the pointer moved in this frame is
+  not enough. A movement can arrive with something that changes the panes or the focus (a closed pane, a notification
+  clicked, a layout), and judging it against what was there before undoes that change at once.
+
+### The saved session is copied before something less replaces it
+
+Auto-save writes to the file the last session is restored from. When that file could not be read, or some panes did not
+start, the next save replaced the only record of the arrangement. It is now copied first, beside the original, and the
+newest five copies are kept. The save as the last window closes is skipped only when a session was restored and the
+programs of every restored pane, and of every pane still open, ended by themselves without ever receiving input. Skipping wrongly costs the changes since the last timed save;
+saving wrongly costs the session.
+
+---
+
+## A Configured Shortcut Replaces the Default (Task 281)
+
+A shortcut under `[keybindings]` used to be added to the default, so a combination the user believed free never reached
+the program. What is bound now depends only on what is configured, never on the order it is read in:
+
+1. A listed action has the combinations listed for it and none of its defaults.
+2. A listed combination beats another action's default. That action keeps its other defaults.
+3. If two listed actions name one combination, the action first in the alphabet gets it, and the other does not fall back
+   to a default.
+
+The alphabet, because it takes one line to explain and can be checked by reading the file. The order of lines is not
+kept by the map and could not decide between two files. An action also takes a list, without which a user could not
+keep a default beside a key of their own. Settings shows what the binding map holds, not what the file says.
+
+---
+
+## One Font Zoom per Tab (Task 282)
+
+Zooming in any pane zooms its tab. Each pane used to hold its own zoom, but a window has one font manager and draws
+all its panes at one size, the focused pane's. So moving the focus between two panes of different zoom resized and
+reflowed the whole tab, and splitting a zoomed tab reset it. A zoom per pane needs a font size per pane, which is a
+change to the renderer and not a fix; an option would cost the same and the option on top. Switching between tabs of
+different zoom still rebuilds the glyphs.
+
+---
+
+## A Repeated Toast Refreshes the One Showing (Task 292)
+
+One copy in some programs sends three OSC 52 writes, which showed three toasts. Toasts are the same when their kind,
+title, detail, placement and originating pane are equal. A repeat restarts the lifetime of the one showing and makes it the
+newest. OSC 99 notifications are left out: they belong to the program and have their own replacement rules. The pane is
+part of the identity so that the same words from two panes do not silence one of them.
+
+**The toast for a write to PRIMARY says "clipboard", and that is known and kept.** With the right word, the two writes of
+one copy would differ and be two toasts again. `FUTURE_PLANS.md` B.153 is the way out.
 
 ---
 
@@ -8937,6 +9155,144 @@ pins it. That input fell from 515 G to 29.8 G instructions. Release code is unch
 
 ---
 
+## Nix Binary Cache (Task 208)
+
+`https://freminal.cachix.org` serves the three systems the flake supports.
+
+- **The Rust toolchain must not be a runtime dependency.** Panic locations put its store path into the binary, and Nix
+  treats any store path in an output as a dependency. Stripping it took the closure from 2,516 MB to 145 MB. Any flag or
+  `env!` that embeds a build input's path brings this back without a word, so `disallowedReferences` fails the build.
+- **The token belongs to an environment, not the repository.** A branch controls the workflows it runs, so anyone who can
+  push one can read a repository secret. `nix-cache` admits only `main` and `v*`. A called workflow that names the same
+  environment still gets an **empty string** unless its caller passes the secret, and no error says so.
+- **The flake's own `nixConfig` reaches few users**: Nix ignores it for untrusted users and when freminal is an input of
+  another flake. The documented `nix.settings` is the real route.
+- **Retention is the account's, not the cache's.** Cachix collects the least recently used paths against one limit for the
+  whole account, which this cache shares with `fredsystems`, so each can push the other's paths out. Pinned paths and
+  their runtime closure are exempt. Releases are pinned, three revisions for each package and system; nightlies are
+  not, so the oldest of them go first. A pin's newest revision is whichever was pinned last, so a failed push is
+  repeated before the next release is tagged.
+
+---
+
+## What the Build Script Watches (Task 278)
+
+A build script cannot skip a rebuild by comparing its answer with one saved earlier. Cargo decides from the timestamps of
+the watched paths before the script runs, so an identical answer rebuilds as well. The only lever is what is watched.
+
+The set is `HEAD`, this worktree's `logs/HEAD`, the branch's own ref file and `refs/tags`. `packed-refs` and the rest of
+`refs/` are shared by every worktree, and watching them rebuilt everything after any fetch. **Accepted:** a new tag, or a
+fetch that brings one, rebuilds each worktree once. Not watching tags would leave a wrong version instead. `-dirty` is
+worked out only when the script runs. `vergen` was removed, since nothing read what it produced.
+
+---
+
+## Dependencies Held Back (Task 280)
+
+**Every held dependency has four parts**: an exact pin, a comment naming what blocks it, a test that shows when that has
+cleared, and an `allowedVersions` rule in `renovate.json`. The pin alone is not enough, because Renovate proposes updates
+to exact pins too. There are two kinds of hold, and each entry must say which it is:
+
+- **Two versions in the graph.** Taking the update would compile a second copy beside the one a dependency needs
+  (`glow`, `harfrust`, `smithay-client-toolkit`, `x11rb`). It clears when the blocker declares the newer version, and
+  `cargo tree -i` shows that.
+- **No gain and a cost** (maintainer, 2027-01-02). The update resolves, and is declined on what it does. `cargo tree` can
+  never clear such a hold, so the entry names the event that would: for `lz4_flex`, a security advisory, or a fix that
+  lands only in 1.x. Its pin and rule are still to be added, with Task 299.
+
+An entry also says whether upstream's reason binds freminal. egui cannot move `glow` because of its wgpu backend, which
+freminal does not use; what binds freminal is that `egui_glow` takes the `glow` context by type.
+
+### `lz4_flex` 1.0 declined (#815)
+
+**The timing this rests on was taken in the wrong size regime, and is being re-measured.** Every corpus in
+`bench_compressed_block_round_trip` serialises to 72 KB or more, which is at or above the 65,535-byte boundary where
+both versions emit identical bytes; real blocks of the same 256 rows are frequently below it. The corpora are
+uniformly dense — every row filled to the full width, no blank cells and no blank lines — which is what puts them
+there. Until that is fixed the time and size figures below describe blocks freminal rarely compresses, and the 24%
+is from one unverified run.
+
+- **Time.** Decompression is the interactive path: a scrolled-back view, a copy and a search all wait for it, and it
+  measured slower with 1.0.1. Compression runs on the idle tick, where being faster is worth little. Instruction
+  counts had pointed the other way (1.5% to 9% fewer to decompress), so a count does not replace a timing here.
+- **Size.** No gain worth having, though there is one. Both versions give the same bytes for an input of 65,535 bytes or
+  more and nearly always different ones below that, where `lz4_flex` uses its small hash table. Most of freminal's blocks
+  are below it. 637 blocks of 256 rows of source code, 120 columns wide, came out 18% to 31% smaller with 1.0.1, 24% in
+  all. That is 39 bytes a row down to 30: about 90 KB for 10,000 rows, and 0.9 MB for 100,000.
+- **Safety.** None gained: the safe encoder and decoder are already the defaults in use.
+- **API.** None gained: freminal calls three `block` functions and no frame API.
+
+Each version reads the other's output, and blocks live in memory only, so nothing stored stands in the way later.
+
+---
+
+## Patched Versions on Security Advisories (Task 285)
+
+A published advisory tells users of an older version where the fix is only if its patched version is set. Deploy sets it
+after the release, from the changelog's version files, which are the only list of what a release fixes. While a release
+is being prepared `cargo xtask advisories check` compares the two, and it fails on an advisory nobody accounted for.
+
+- **The job never changes which versions are affected.** That is a claim about who is vulnerable, and a person's to make. It
+  stops instead, and the message says what to correct.
+- **It sends the whole `vulnerabilities` array back** with one field changed, because GitHub replaces the array and a part
+  of it would delete the rest.
+- **A draft advisory is named by its id**, which exists from the start. `no_advisory` is for an entry that has none at all.
+
+### What the GitHub App must be
+
+The default token cannot write advisories. This is the requirement to audit the App against. It stays beside the reasons
+for it, and the `freminal-release` skill points here for the day the job fails.
+
+| Item                   | Must be                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------- |
+| Installed on           | `fredsystems/freminal` only ("Only select repositories", one entry)                         |
+| Repository permissions | "Repository security advisories": read and write. GitHub adds "Metadata": read to every App |
+| Other permissions      | None: no other repository permission, no organization or account permission                 |
+| Webhook                | Off                                                                                         |
+| Environment            | `security-advisories` on `fredsystems/freminal`, deployments limited to tags matching `v*`  |
+| Environment variable   | `SECURITY_ADVISORIES_CLIENT_ID`, the App's client ID                                        |
+| Environment secret     | `SECURITY_ADVISORIES_APP_PRIVATE_KEY`. Never a repository or organization secret            |
+
+- **The token holds everything the App holds.** The pinned action has no input for this permission, so it cannot be
+  narrowed when it is made. The App's own list is the limit, which is why it must hold nothing else. The token lasts an
+  hour at most.
+- **Check the `v*` rule; do not assume it.** A run that names a missing environment creates it, open to every branch.
+- **Do not reuse the `site-sync` App.** Every token made from it would gain this permission, and its key is available to
+  `main` as well as to tags.
+- **The job must not be given `id-token: write`.** Without it an empty key stops the action with an error.
+
+---
+
+## Pruning Superseded Build Units (Task 286)
+
+`cargo xtask prune-target` deletes only what is provably superseded: a first-party unit, when Cargo named another unit of
+the same kind in the same run.
+
+- **What is live is asked of Cargo, never guessed from timestamps.** A wrong guess there destroys work, where a wrong
+  deletion here costs a rebuild. Stable Cargo reports units only by building them, so the report without `--delete` runs
+  the builds too.
+- **Never "delete whatever Cargo did not name".** Its output leaves live units out: 13 of 676 on a clean tree.
+- **The same crate and name is not the same kind.** Clippy makes a unit under a real binary's name, and on that test alone
+  three live binaries looked superseded. What the unit holds, its features, profile, target and path count too, and
+  binaries are matched by hard link.
+
+---
+
+## Which Checks a Documentation Change Skips (Tasks 277, 279, 288)
+
+- **Lists name what to skip, not what to run on.** A file nobody thought of still runs everything. The skipped documents are
+  named one by one, because tests read others (`docs/*.md`, `CHANGELOG.md`, the escape-sequence documents) and one
+  README is compiled into the binary.
+- **Only clippy is skipped in CI's hooks run, and a later step proves the skip was right.** The cheap hooks were left
+  alone: each would need its own proof. "If we get in to having edge cases on edge cases then we just leave it how it is
+  since it is the safe default" (maintainer).
+- **CI lints Markdown with this repository's config**, in freminal's own workflow. The shared config serves other
+  repositories and is looser.
+- **Accepted:** a commit that only deletes files does not run the whole-workspace hook, because no filter on file names can
+  see a deletion. CI's path filter does.
+
+---
+
 ## Counted Work in the Fuzz Crate (Task 269)
 
 A cost assertion needs a number that does not depend on the machine's load. The fuzz crate sums the
@@ -8974,7 +9330,21 @@ build feature, not a variable, and such a binary panics if started for counting.
 changes the profile layout therefore stops the check loudly, and `VERSION` in that module is then
 updated from LLVM's `InstrProfData.inc`.
 
-The fuzz crate cannot ship: the root workspace excludes it, it sets `publish = false`, no workspace
+### A green run is not coverage
+
+- **A seed is not evidence until something asserts that it took effect.** A seed the decoder refuses returns
+  early and passes. Twenty-five committed seeds in five targets had been dead for 8 to 78 days.
+- **The nightly judges its own log** (Task 276). A target that was never fuzzed, or a report that cannot be
+  made, fails the job: that state used to pass. Lost coverage, an early end or a run spent loading only tells
+  the tracking issue, because a grown corpus can cause them, and red nights that mean nothing stop being read.
+- **The two cargo lock files must agree** on the versions they share. An `xtask` test holds them to it, on
+  Renovate's pull requests too. Otherwise the fuzzers test other versions than the ones shipped.
+- **The GUI crate is an optional dependency** of the fuzz crate, only for targets that need it (shaping,
+  matching search text). It takes a clean build from 63 s to 160 s and the binary from 144 MB to 401 MB.
+
+### The crate cannot ship
+
+The root workspace excludes it, it sets `publish = false`, no workspace
 crate depends on it, and the Nix package's source list holds none of its code.
 
 ---
@@ -9028,6 +9398,121 @@ snapshot still holds the local directory, so a relative path would resolve on th
 `ls --hyperlink` emits `file://<hostname>/...` and `classify_link` refuses it as a remote file host,
 although OSC 7 already accepts the local hostname. Exact, program-declared file links work by
 construction where detection guesses.
+
+---
+
+## Links in Untrusted Output: Detection, Comparison and Memory (Tasks 268, 270, 272)
+
+A program chooses how many links it sends and how long they are, so no step may do work over a link's whole text for each
+cell, run or row. Several did: 411 KB of output froze a pane for over 40 seconds, and one 1 MB link styled cell by cell
+made a 300x120 window hash 36 GB to draw once.
+
+- **Limits, not a cache.** A link's address may be 8,192 bytes (`MAX_URL_BYTES`, for detected and declared links alike), an
+  OSC 8 `id` 250, the text searched 8,192 in one row and 65,536 in one wrapped line. Over a limit there is no link.
+  **An address is never shortened**, because a shortened address is a different one.
+- **Detection stays eager**, as rows are flattened. With the limits its cost is bounded, detecting on hover would move the
+  cost into the moment a user waits, and hints mode needs every link anyway. The accepted cost is that a ligature never
+  forms across a link's edge (`FUTURE_PLANS.md` B.140).
+- **A `Url` is digested once.** Hashing uses only the digest, and text is compared only when digests are equal. The key is
+  **random for each process on purpose**: with a fixed one a sender could make different links share a digest and bring
+  the full comparison back. Equal links sent as separate objects are still compared whole; the limit bounds that.
+
+### One copy of a link in compressed history
+
+The limit alone did not bound memory. Two simpler designs failed by measurement: one copy for each block multiplies the
+text when a program pauses after every line (682 KB sent, 32.5 MB held), and never compressing a link has no bound on
+their number (547 MB for 100,000 rows of `ls --hyperlink`, now 28 MB). A block therefore refers to links by number beside
+its compressed rows, and a link is freed when nothing refers to it.
+
+**Accepted cost (maintainer), over the 5% gate:** +14.1% to store and +11.0% to resize text with many different short
+links. The alternative is memory without a bound.
+
+---
+
+## Scrolling Between Left/Right Margins Moves Cells (Task 271)
+
+A line feed at the bottom of a DECLRMM region copied every cell between the margins. At 300x120 that was about 0.57 ms
+for each one, and a flood of them kept Ctrl-C from a pane for over two minutes. Rows now swap cells, and swap whichever
+side is cheaper: those inside the margins, or whole rows and then those outside. Wide margins cost about 90 times fewer
+instructions; half-width margins, 11 to 12 times fewer, are the new worst case.
+
+A link must move with its cells. The test for that first missed a deliberate fault when scrolling down, because the row
+left wrong is overwritten next, so check that such a test fails in both directions.
+
+It was not an advisory: the stall was one pane's, and each batch of output was finite. The missing limit on a batch is
+the next section.
+
+---
+
+## A Time Limit on a Batch of Output, and One Drain at Exit (Tasks 274, 275)
+
+The PTY thread applies queued reads in batches, then publishes a snapshot and serves input.
+
+- **A batch is limited by time, not by bytes or a count of work.** One 4,096-byte read costs from under 0.1 ms to 137 ms.
+  A byte limit safe for the worst would publish after every ordinary read, and a counter would be needed in every slow
+  operation, where the next one added could leave it out. A batch can overrun by one read.
+- **16 ms.** 8 and 16 behaved alike for all output measured; 33 doubled the wait of a key during a flood of line feeds.
+- **One waiting input event is served after each batch**, before the thread waits on its channels again. That is what helps
+  ordinary output, where the limit never fires, and one at a time cannot starve output or the program's exit.
+
+**The same loop runs after the program ends.** A second drain used to apply everything queued in one go, and a pane closing
+after a flood froze for 33 s; now the longest wait is 0.13 s. No output is dropped, since the last lines are what a held
+pane is for. Two rounds of reads have no time limit: those queued at the exit, and those waiting when that round is done.
+Only after them do 200 ms without output, or 1 s in all, end the drain. Output held behind a prompt is released **before**
+the limits start; the other order loses the program's last lines.
+
+---
+
+## The History May Have Several Widths (Task 276)
+
+Each switch between 80 and 132 columns wrapped the whole history, and 4 KiB of switches over 10,000 rows took 34 s. A
+switch now gives the screen the new width and leaves the history at the widths its rows have. It is wrapped once, after
+100 ms without output, as a resize does at once.
+
+- **Nothing that reads the history may cause the wrap.** A program could pair a switch with such a read and pay nothing for
+  the work.
+- **So every reader must cope with rows of other widths**, and with a wrap still due. Two reviews passed a list of
+  readers that was short; a third found eight faults, and the list was then made from the compiler's own (263
+  functions). Copy, search and selection use the row's own end, not the pane's edge.
+- **Accepted:** a wider row brought back onto the screen is cut there, as xterm does. One wrap costs 34 ms for 10,000 rows
+  and 309 ms for 100,000, once for each pause.
+- **A reader keeps its last two decompressed blocks.** With one, rows that refer across a block's edge decompress the same
+  two blocks for every row.
+
+---
+
+## Reported Directories Are Limited and Shared (Task 289)
+
+A directory reported by OSC 7 or OSC 9;9 may be 4,096 bytes. A longer one is refused and **clears** the stored directory; a
+shortened path names another directory, which is worse than none. Consecutive command blocks with the same directory share
+one copy. Before, each block held its own and each snapshot copied them all: one report of 1,048,000 bytes and 1,000
+prompt marks held 2.69 GiB, now 9.6 MiB.
+
+---
+
+## Printed Text Is Traced as a Length (Task 300)
+
+The parser logs its recent input at `debug` when a sequence is malformed. OSC, DCS, APC, SOS and PM bodies were replaced
+there by a length, but text was not. VT52 mode has no OSC, so a whole clipboard request is text there and reached the
+log; in the default mode any text before a malformed sequence did. Text is now counted and **never written to the trace**,
+in both modes. A string body has to be written first and replaced, because whether it is redacted is known only at its
+end. For text that is known at once, and no later mistake can show what was never stored.
+
+**An exception to the 5% benchmark gate (`R300.3`).** The orchestrator granted it, and it is open to the maintainer's
+review. Five rows are over: `bench_parse_sgr_heavy` +14.7%, `bench_parse_insert_mode` mid-row ASCII +9.7%,
+`bench_parse_sgr_indexed` +8.3%, `bench_parse_cursor_back` reverse wrap +8.1% and `bench_handle_sgr_indexed` +5.4%. The
+condition was set before measuring: accept only if a change that does nothing makes the unfixed code equally slow.
+
+- **For it: the time is not added work.** The fix runs 0.1% more instructions. The same unfixed binary takes 43 or 52 µs for
+  `sgr_heavy`, decided at each start, and built in another directory it was slow in 30 of 40 starts. In the slow state the
+  processor runs fewer instructions per cycle (4.3 falls to about 3.6) and loads held up by earlier stores about double,
+  which depends on where memory lands.
+- **Against it: the fixed build was never fast in 40 starts**, and the unfixed one was in 23 of 80. So on average
+  `sgr_heavy` costs about 7% more. Why the fix never reaches the fast state is not known. An attempt
+  to make writing the label cheaper did not help: the row measured worse afterwards, though the two measurements were
+  taken under different conditions and cannot be compared directly.
+
+---
 
 ## Supported Platforms, and Why Intel macOS Is Not One (2026-12-31)
 

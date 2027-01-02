@@ -79,34 +79,13 @@ wire protocol. These are very large scope and deferred until core features are s
 
 ### B.2 — Command Palette
 
-**Severity: Low** | **Reference: WezTerm**
-
-A searchable command palette (Ctrl+Shift+P or similar) listing all available actions. Useful
-for discoverability and for users who prefer keyboard-driven workflows.
-
-**Scope:** Medium. Requires:
-
-- Action registry (all keybinding-able actions as an enum)
-- Fuzzy search UI (text input + filtered list)
-- Action dispatch
-
-**Primary files:** `freminal/src/gui/mod.rs`, new `freminal/src/gui/command_palette.rs`
+**Status: delivered by Task 83 (v0.14.0).** See `DESIGN_DECISIONS.md`, "Command Palette and Filterable Lists".
 
 ---
 
 ### B.3 — Quick-Select / Hints Mode
 
-**Severity: Low** | **Reference: WezTerm, Kitty**
-
-A mode where detected patterns (URLs, file paths, git hashes, IP addresses) are highlighted
-with letter labels. Typing the label copies or opens the target. Eliminates mouse usage for
-common selection tasks.
-
-**Scope:** Medium. Requires:
-
-- Pattern detection engine (regex-based, configurable)
-- Overlay rendering with labels
-- Label dispatch (copy to clipboard, open URL, etc.)
+**Status: delivered by Task 82 (v0.14.0).** See `DESIGN_DECISIONS.md`, "Hints Mode".
 
 ---
 
@@ -516,7 +495,7 @@ is needed. **Scope:** Small, in both repositories.
 
 ### B.28 — Windows Manual Verification Backlog
 
-**Severity: Low** | **Reference: Tasks 148, 149**
+**Severity: Low** | **Reference: Tasks 148, 149, 281 (`281.C4`)**
 
 Behaviour that compiles and passes `cargo xtask check-windows` but has never been run on
 Windows, because no Windows machine was available to those tasks and no CI job exercises it:
@@ -526,7 +505,9 @@ Windows, because no Windows machine was available to those tasks and no CI job e
 - the refusal of Windows UNC and device paths before any filesystem call
   (`freminal_common::windows_path`: kitty file transmission, `HISTFILE`);
 - the Windows notification toast (OSC 9 and the Settings "Test Notification" button): title,
-  body, silent, short, the PowerShell app id, and an `Error` toast that is no longer a reminder.
+  body, silent, short, the PowerShell app id, and an `Error` toast that is no longer a reminder;
+- shortcuts on paste keys: with an action set to Shift+Insert, or to it with another key held, the
+  action runs and nothing is pasted, and Settings can record the combination.
 
 **Trigger:** the first Windows manual run, which Task 88 (v0.16.0) needs for 137.C16 anyway; run
 this list in the same session and file any failure as a fix. **Scope:** Small (a manual run).
@@ -652,8 +633,8 @@ correct the two data entries in the same change. **Trigger:** the next parser-co
 
 **Severity: Low** | **Reference: Task 170**
 
-**Status: promoted to Task 259 (v0.14.0, 2026-12-26).** The source of truth is now
-`PLAN_VERSION_140.md`; this entry is kept for its history.
+**Status: delivered by Task 259 (v0.14.0).** See `DESIGN_DECISIONS.md`, "Recording Layout Changes".
+This entry is kept for its history.
 
 Reset Terminal and Clear Scrollback change emulator state on the PTY thread with no FREC event, so
 a recording that spans either no longer explains the screen that follows. **Approach:** a FREC event
@@ -1200,8 +1181,8 @@ Windows. **Scope:** Small (the separator in the injection and the restore script
 
 **Severity: Low** | **Reference: Task 145 (cleanup entry 145.C2, ruling R145.1)**
 
-**Status: promoted to Task 258 (v0.14.0, 2026-12-26), which removed the form.** The source of truth
-is now `PLAN_VERSION_140.md`; this entry is kept for its history and describes the code before that
+**Status: delivered by Task 258 (v0.14.0), which removed the form.** See `DESIGN_DECISIONS.md`, "The
+OSC 133 marker convention". This entry is kept for its history and describes the code before that
 task.
 
 Since Task 145 freminal's shell scripts mark their OSC 133 sequences with `aid=freminal-<pid>`.
@@ -1312,7 +1293,7 @@ References to the retired plans:
 - **`freminal-plan-status-lifecycle`, lines 88–99:** drop the overview-table and Milestone-row
   clauses; no v0.13.x plan remains.
 - **`freminal-changelog`, line 115:** the example plan name `PLAN_VERSION_130_4` becomes
-  `PLAN_VERSION_140`.
+  one that does not go stale when a plan is retired.
 - **`freminal-retire-plan`, line 29:** the example `PLAN_VERSION_130_N.md` becomes
   `PLAN_VERSION_NNN_N.md`.
 
@@ -1907,7 +1888,7 @@ registry reading apart from what is logged, or a test on the Windows CI job.
 In a layout pane, `directory = ""` logs a warning and also stops `--working-directory` from applying to the
 pane, and `title = ""` gives a blank title in place of "Terminal". Both are older than Task 78. Task 78 made an
 empty `shell`, `TERM` and `preset` count as not set. (`preset` had the same fault, and was fixed there because
-Task 78 had introduced it.) An empty `command` is a separate question, see `R78.31`.
+Task 78 had introduced it.) An empty `command` is a separate question: B.174.
 
 **Approach:** treat both as not set, and say so in `docs/layouts.md` and `Documents/LAYOUT_FORMAT.md`. Decide it
 where the leaf is resolved, so that a variable that turns out empty is covered too.
@@ -2631,8 +2612,8 @@ Before Task 265 one side was named, for the same purpose.
 
 **Measured cost.** Callgrind, `280ae43a` against `a0d66c7d`: freminal's own code runs 13 more instructions per
 call with 2 panes, 48 with 4, 127 with 8 and 294 with 16, whichever pane is active. For the whole call that is
-+5.7% with 4 panes and up to +9.9% with 16, over the +5% at which a change is fixed or escalated. The full table
-is in Task 265's plan section, under "Task 265 per-frame cost".
++5.7% with 4 panes and up to +9.9% with 16, over the +5% at which a change is fixed or escalated. The full
+table was in Task 265's plan, now in git history.
 
 **Approach:** leave the names out of `SplitBorder`, and find the dragged split when the drag starts, by its place
 in that frame's list of dividers. That should cost less than before Task 265, since neither side would be walked.
@@ -3045,8 +3026,8 @@ use them, and convert `show_list` from `selectable_label`. Decide whether moving
 
 ### B.147 — A Configured Shortcut Adds to the Default Instead of Replacing It
 
-**Status: closed by Task 281 (v0.14.0, PR #800).** Found as `82.C5`. The task's section in the plan has what was wrong,
-which was more than `82.C5` found, and what a configured shortcut does now.
+**Status: closed by Task 281 (v0.14.0, PR #800).** Found as `82.C5`. What a configured shortcut does now is in
+`DESIGN_DECISIONS.md`, "A Configured Shortcut Replaces the Default".
 
 ---
 
@@ -3313,9 +3294,15 @@ measured.**
 The pickers themselves are still cut at the top and bottom by a short window, since their rows take up to 360 pt
 whatever its height. In a window 140 pt wide and 300 tall, Switch Preset hangs 21 pt over each end (measured).
 
-Two smaller faults of the pickers, both measured: at a fractional scale the right border can be up to 1.67 pt outside the
-window, and while a window is made wider the right end of a centred picker is blank for one frame. `293.C4` and `293.C5`
-in `PLAN_VERSION_140.md` say why, and how each could be fixed.
+Two smaller faults of the pickers, both measured:
+
+- **`293.C4`:** at a fractional scale the right border can be up to 1.67 pt outside the window, which in the Retro profile
+  can hide most of a border 1.5 pt wide. No test checks placement at such a scale. **Fix:** round the room down to whole
+  pixels in `room_for`, and run the placement tests at several scales.
+- **`293.C5`:** while a window is made wider, the right end of a centred picker is blank for one frame, because egui cuts a
+  window's content to the size it had in the last frame. The history list is not an egui window and does not do this.
+  **Fix,** if it is worth that: draw the list as an area in `show_list_window`, as the history list is. The resize test
+  then passes without its extra frame.
 
 **No window has a least size.** `window_attributes` in `freminal-windowing/src/event_loop.rs` sets none, for terminal
 windows or for Settings. So freminal keeps no window out of the range where a picker cannot fit: in a window 40 pt wide
@@ -3329,6 +3316,157 @@ room there is, as `set_list_width` does. The search bar also feeds its rect to t
 `freminal-damage-model`. **Verification:** a test of the window attributes, tests like those in `picker_width_tests.rs`, and
 one drag by hand. **Trigger:** the next change to window creation or to any of these surfaces, or a report.
 **Scope:** Small.
+
+---
+
+### B.167 — A Link's Tooltip Shows the Whole Address
+
+**Severity: Low** | **Reference: Task 268, `268.C3`, 2026-12-30** | **Scheduled: v0.14.1**
+
+Confirmed in the code. Hovering a link, detected or declared, shows its address in a tooltip that lays out all of it. The
+8,192-byte limit on addresses (`MAX_URL_BYTES`) bounds the cost: before it, a 410 KB address took 71 to 86 ms to lay out.
+What is left is a tooltip of up to 8 KB that can fill the window.
+
+**Where:** the tooltip with the id `freminal_url_hover_tooltip` in `freminal/src/gui/terminal/widget.rs`.
+**Approach:** shorten only the text shown, with a visible ellipsis, never the address that opens. Keep the host in view, since
+that is what a user checks. **Verification:** a test that a long address is shown shortened and opened whole.
+**Scope:** Small.
+
+---
+
+### B.168 — A Wrapped URL Cut Off by the Window's Bottom Edge Links to a Shorter Address
+
+**Severity: Medium** | **Reference: Task 268, `268.C4`, 2026-12-30** | **Scheduled: v0.14.1**
+
+**Found by reading only. Reproduce it before fixing it.** Older than Task 268.
+
+URL detection joins the rows of a wrapped line, but sees only the rows in the window. When the view is scrolled back so that
+the last rows of a URL are below the window, the part in view should be a link of its own, which opens the wrong address.
+The address opened is the text in view. A URL over the 8,192-byte limit, which has no link at the bottom, can gain such a
+link when scrolled back.
+
+**Where:** `redetect_urls_for_group` in `freminal-buffer/src/buffer/flatten.rs`. **Approach:** give no link to a match that
+reaches the window's end when the next row continues the line, or join the rows below. Hints mode already leaves such a
+target out. **Verification:** a test that scrolls a wrapped URL partly out of view. **Scope:** Small; it changes when links
+appear.
+
+---
+
+### B.169 — `CSI 3 J` Can Leave the Lower Rows of a Sized-Text Block on Screen
+
+**Severity: Low (cosmetic)** | **Reference: Task 276, `276.C3`, ruling `R276.8`** | **Scheduled: v0.14.1**
+
+**Ruled (maintainer, 2027-01-02): ED 3 erases the whole block.** When a block straddles the history and the screen, ED 3
+drops its upper rows with the history and leaves the lower ones: at most six rows of text that cannot be copied, until they are
+written over. Older than v0.14.0. No panic.
+
+The ruling narrows an earlier one that listed ED 3 among the controls that do not erase blocks. Why is in
+`DESIGN_DECISIONS.md`, "Erasing a Text-Sizing Block Erases It Whole, History Included".
+
+**Approach:** erase a straddling block through the one path every other eraser uses (`blank_tall_block_from`) before the history
+is dropped. **Verification:** a test with a straddling block; the fuzz oracle for straddlers (`straddling_tear.rs`) covers ED 3
+as well; the `ED 3` entry under `docs/vt/` says what it does to blocks. **Scope:** Small.
+
+---
+
+### B.170 — The Settings Window Has Many Tabs
+
+**Severity: Low (navigation)** | **Reference: raised by the maintainer during v0.14.0. Ideas, not a plan**
+
+Settings has 15 tabs (`SettingsTab::ALL`), each drawn by one method behind `draw_active_tab`. Three ideas, cheapest first:
+
+1. **A filter box over the tabs as they are. Best value for the effort.** `OPTION_REFERENCES`
+   (`freminal-common/src/config_reference.rs`) already maps every option to its tab and heading, since the website's reference is
+   made from it, and `open_to_tab` exists. Filtering options across all tabs and jumping to one is mostly wiring. Nothing
+   moves, and the number of tabs matters much less.
+2. **Two levels:** a sidebar of about six groups (Appearance, Terminal, Behaviour, Security, Keys, Startup and Advanced) with the
+   tabs beneath. Largely presentation, but it changes `SettingsTab`, which most Settings work touches.
+3. **Fewer tabs,** by merging thin ones (Scrollback, Logging) into others. The most disruptive: the `OPTION_REFERENCES` row of
+   every moved option is edited by hand, and the website's reference moves with it.
+
+**Constraint on all three:** a tab may not draw a heading from a string literal. A heading is a `SettingsGroup`, and a test
+across the tabs checks it.
+
+**Trigger:** the next complaint about finding an option, or the next new tab. **Scope:** Small (1) to Large (3).
+
+---
+
+### B.171 — The Nightly Fuzz Job's Build Time Is an Old Figure
+
+**Severity: Low** | **Reference: Tasks 269 and 276, `269.C6` and 276.6** | **Scheduled: v0.14.1**
+
+The time budget in `fuzz-nightly.yml` rests on builds of about 5 minutes, measured before some targets had counted builds of
+their own, one of which links the GUI crate. The comment there says so. It has to be measured: take the figure from a nightly
+run that has those targets, with `fuzz-report`, and compare it with the 50 minutes allowed for work around the fuzzing, and
+with the time `consumer_work` spends loading its corpus. A run that starts late is scaled down; its log says by how much.
+
+That same run is the first live check of the step that judges the night's own log (targets never fuzzed, lost coverage),
+which was tested on made-up logs only. **Verification:** the run's log. **Scope:** Small.
+
+---
+
+### B.172 — The `xtask-check` Hook Is Overridden Locally
+
+**Severity: Low** | **Reference: Task 277, `277.C1`**
+
+`flake.nix` replaces the shared `xtask-check` hook with its own copy, only to skip documents that no test reads. It builds the
+bundle's Rust hooks a second time and repeats the hook's arguments, so a change to those has to be made twice.
+**Approach:** when `pre-commit-checks` can take a list of files to skip for this hook, pass the list there and delete the
+override. **Verification:** the generated hook configuration does not change. **Trigger:** the `flake.lock` update that brings
+such an option. **Scope:** Small.
+
+---
+
+### B.173 — The Exit-Drain Probe Can Lose a Run
+
+**Severity: Low (measurement tool)** | **Reference: Task 275, `275.C2`**
+
+`probe_exit` (`assets/profiling/exit-drain/`, applied as a diff) panics when a pane closes between its check for the end and its
+next question, because it unwraps the failed send. Seen in 1 run of 82. It loses that run and cannot change a figure.
+**Approach:** take a failed send as the end of the pane. **Trigger:** the next use of the probe. **Scope:** Small.
+
+---
+
+### B.174 — An Empty `command` in a Layout Pane Presses Enter
+
+**Severity: Low** | **Reference: Task 78, `R78.31`, 2026-12-29** | **Needs a maintainer ruling**
+
+`command = ""` in a layout pane replaces its preset's command and presses Enter once in the shell. That is documented in
+`docs/layouts.md`. **Proposed, not ruled:** it types nothing at all and still replaces the preset's command, so that a pane
+can use a preset without its command. **Trigger:** the ruling, or the next work on layouts, with B.112.
+**Scope:** Small.
+
+---
+
+### B.175 — A Menu Test Fails Sometimes on macOS
+
+**Severity: Medium (it stops a release job)** | **Reference: the v0.14.0 tag's Deploy run, 2027-01-02** | **Scheduled: v0.14.1**
+
+`covered_dialogs::a_key_that_answers_a_prompt_over_a_menu_leaves_the_menu` (`freminal/src/gui/live_window.rs`) failed in the
+package build of the job "Nix cache / Push aarch64-darwin", in an assertion that checks its own setup. The nightly passed the
+same job on the same test code, so the test is flaky. The package's tests run before the push, so the failure also kept
+v0.14.0 for macOS out of the cache (C.7).
+
+**The cause is not known.** The setup opens a menu with simulated clicks, then a prompt over it, and expects the menu to be open
+still. The place to start is which setup assertion it was, and for which menu: the job's log has the message.
+**Approach:** find the cause and fix that. Not a retry, a longer wait or an ignored test. **Verification:** the failure is
+made to happen on demand first, and then no longer happens. **Scope:** Small to Medium.
+
+---
+
+### B.176 — `DESIGN_DECISIONS.md` Is Too Large
+
+**Severity: Low** | **Reference: the v0.14.0 plan's retirement, 2027-01-02** | **Needs scoping**
+
+The file is about 650 KB, over the 600 KB limit of the `check-added-large-files` hook. The hook looks only at newly added
+files, so edits pass and nothing was bypassed. It does mean that the file could not be added again under another name, and
+every retired plan makes it larger.
+
+**The risk is in the references.** More than 50 files name it, among them skills, `agents.md`, source comments, shell
+scripts and `docs/vt/`, and many quote a section's title. Every one has to point to the right part after a split.
+**Approach, to be scoped first:** decide the parts (by subject, not by version), whether the old name stays as an index, and how
+a broken reference is caught, for example by a check that each quoted title exists. **Trigger:** the next plan retirement.
+**Scope:** Medium.
 
 ---
 
@@ -3505,62 +3643,19 @@ Changes to protocols that already have a task are recorded on that task's stub, 
 
 ### C.7 — Task 208: Nix Binary Cache (Cachix)
 
-**Status:** **Delivered** in v0.14.0 as Task 208 (merged 2026-12-31, PRs #784 and #786). The
-cache is live at `https://freminal.cachix.org`, the first push succeeded on all three systems,
-and installing both packages from an empty store takes 12 s with no compilation.
+**Status: delivered in v0.14.0** (PRs #784 and #786). The cache, its retention and its token are described in
+`DESIGN_DECISIONS.md`, "Nix Binary Cache (Task 208)".
 
-**No design question here is open.** Three verification items remain, and they are tracked in
-Task 208's plan section rather than here: the install and launch on Apple Silicon, which is the
-**maintainer's** to run; the nightly's own run of the push; and pinning, which a dispatch does
-not exercise and which is settled at the v0.14.0 tag.
+**One check is open, and it is the maintainer's:** install freminal from the cache on an Apple Silicon Mac and start it. The
+push and CI's check of what the cache serves say nothing about whether the program runs there.
 
-The one design point that changed in execution: the token is **not** a repository secret. A
-repository secret is readable by anyone who can push a branch, because a branch controls the
-workflows it runs, so it lives in a restricted `nix-cache` environment whose deployment branch
-policy admits only `main` and `v*`. That also shuts out merge-queue runs, whose ref matches
-neither.
+- **How:** add the substituter and key as `docs/install.md` says, install from the flake, confirm that nothing is compiled,
+  then open a window.
+- **If it does not start,** that is a new defect with its own entry, not a reopening of Task 208.
 
-**The retention facts below are still the reference** — Task 208's plan section cites them
-rather than repeating them. They move to `DESIGN_DECISIONS.md` when v0.14.0's plan is retired;
-until then this entry stays for that reason alone, not as outstanding work. The goal and
-rulings that follow are recorded as delivered, not as decisions still to take.
-
-**Goal.** Users who install freminal from the flake download prebuilt binaries instead of
-building it. Added on 2026-12-21 (maintainer) from issue #677.
-
-**Ruled (maintainer, 2026-12-21).**
-
-- A dedicated `freminal` Cachix cache, separate from the `fredsystems` cache the repositories
-  use today (`ci-workflow-setup`).
-- The task runs in a dedicated session with the maintainer, who creates the cache and adds
-  the `CACHIX_DEPLOY` repository secret. An agent does neither.
-
-**Facts to design against (Cachix retention).**
-
-- Garbage collection works against the **account's** storage limit, not a per-cache one, and
-  removes the least recently used paths first.
-- Pinned paths are exempt. A pin keeps its root and the root's runtime closure, and pins are
-  kept by age or by revision count.
-- A dedicated cache under the same account shares that storage limit with `fredsystems`, so
-  freminal's pushes can push `fredsystems` paths out and the reverse.
-
-**Recommendation.** Pin release builds; leave nightly builds unpinned, so least-recently-used
-collection takes old nightlies first.
-
-**Seams known now.**
-
-- The flake's package output, and the release and nightly workflows that would push to the
-  cache (`ci-workflow-setup`: SHA-pinned actions, builds through the flake).
-- The user docs that describe installing from the flake (`freminal-user-docs`), and the
-  substituter and trusted public key users add.
-
-**Open questions (decide in the session).**
-
-- Whether aarch64-linux is built and pushed, and on which runner.
-- Retention numbers: how many release pins, and for how long.
-- The secret's name and scope (the maintainer adds it).
-
-Decomposed at activation, in the session with the maintainer.
+**v0.14.0 itself may not be in the cache for macOS.** The tag's push and pin ran for both Linux systems, but its
+`aarch64-darwin` job failed on a test (B.175), before the push. Until that job is run again for the tag, a Mac compiles
+v0.14.0, and "nothing is compiled" can only be checked with a build that was pushed.
 
 ---
 
@@ -3602,6 +3697,9 @@ Notification" button show a system notification; an OSC 99 notification with a t
 a transmitted icon (`p=icon`) shows it; and a standard icon name shows its glyph tile. The known
 platform limits (no activation or close reports on macOS) are in `docs/kitty-protocols.md`.
 
+Also in the same session (281.C4): set `paste` to another shortcut and press Cmd+Shift+V, which must
+no longer paste; then set another action to Cmd+Shift+V, which must run. Only tests have covered this.
+
 Also in the same session (210.C16): start freminal with `--recording-path`, quit with Cmd+Q, and
 check that `sequence_decoder.py --summary` reports a complete file (a footer, no truncation).
 Then do the same with a recording started from the toggle.
@@ -3623,7 +3721,7 @@ Decomposed after the run, from its result.
 ## Notes
 
 - B.1 (Remote Mux) remains deferred — local muxing is Task 58 (v0.5.0); remote mux is Task 86.
-- B.2, B.3, B.7, and B.8 are deferred pending design decisions — not rejected.
+- B.2 and B.3 shipped in v0.14.0. B.7 and B.8 are scheduled, as Tasks 86 (v0.15.0) and 88 (v0.16.0).
 - B.9 (Logging Hygiene) was added 2026-05-17 from a `bugs.txt` audit item.
 - A.2 (Split Panes) is subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.
 - Task 56 (Session Restore) is subsumed by Task 61 (Saved Layouts) in v0.7.0.
