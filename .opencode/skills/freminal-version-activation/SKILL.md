@@ -1,6 +1,6 @@
 ---
 name: freminal-version-activation
-description: Use ONLY in the freminal repository when activating a version from MASTER_PLAN.md whose plan document is a stub (no per-subtask breakdown), when fleshing out / decomposing any version's tasks into implementable subtasks, or when the maintainer refines what a planned feature should be. Carries the mandatory premise gate -- agree with the maintainer what the version is for, and rule absorb-or-shift, before decomposing anything or spawning any lane -- plus the freminal-specific reading list for activation recon, the decomposition heuristics peculiar to this codebase (types-before-behaviour-before-render, reverse-PTY-write paths, config-option wiring, escape-sequence data updates, benchmark capture), and which skill owns each downstream step. The generic just-in-time planning policy and subtask contract live in the shared plan-decomposition skill.
+description: Use ONLY in the freminal repository when activating a version from MASTER_PLAN.md whose plan document is a stub (no per-subtask breakdown), when fleshing out / decomposing any version's tasks into implementable subtasks, or when the maintainer refines what a planned feature should be. Carries the premise gate that is mandatory for a minor and does not apply to a patch -- agree with the maintainer what the minor is for, and rule absorb-or-shift, before decomposing anything or spawning any lane -- plus the freminal-specific reading list for activation recon, the decomposition heuristics peculiar to this codebase (types-before-behaviour-before-render, reverse-PTY-write paths, config-option wiring, escape-sequence data updates, benchmark capture), and which skill owns each downstream step. The generic just-in-time planning policy and subtask contract live in the shared plan-decomposition skill.
 ---
 
 # Freminal: version activation specifics
@@ -49,8 +49,10 @@ arriving late and more expensively.
 Expect the shape of the feature to change. That is the mechanism working,
 not a planning failure.
 
-**Then the orchestrator rules absorb-or-shift, and writes the reasoning
-down.** The test is in `freminal-version-cadence`, "When a feature turns
+**Then the orchestrator rules absorb-or-shift, and writes two things into
+the version's plan:** the premise of each task, in the maintainer's terms,
+and the absorb-or-shift call with its reasoning. The gate is not passed
+until both are there, and a later session resumes from them. The test is in `freminal-version-cadence`, "When a feature turns
 out to be more". The maintainer has delegated this call, so the only
 thing that keeps it honest is that the reasoning is recorded and can be
 found wrong later.
@@ -155,9 +157,9 @@ additions:
 
   A session cut off mid-decomposition does not restart the gate: what
   carries over is the **record**, not the session. But the record has
-  to be one -- the premise per task in the maintainer's terms, and the
-  absorb-or-shift call with its reasoning, written into the version's
-  plan. A line saying the premise was agreed is not a record of
+  to be one: both things the gate has written into the version's plan,
+  the premise of each task and the absorb-or-shift call with its
+  reasoning. A line saying the premise was agreed is not a record of
   agreeing it, and a new session that finds only that asks again.
 - The external spec the version targets is unstable or under active
   revision. Do not decompose against a moving target; keep the version

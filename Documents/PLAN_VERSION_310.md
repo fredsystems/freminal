@@ -28,15 +28,19 @@ Was B.54. **Severity: Low** | **Reference: Task 143 (cleanup entry 143.C1)**
 
 DA1 feature 28 ("rectangular editing" in xterm's control sequences) means the whole VT420
 rectangle set: DECCRA (`CSI … $ v`), DECERA (`$ z`), DECFRA (`$ x`), DECSERA (`$ {`), DECCARA,
-DECRARA (`$ t`) and DECSACE. freminal implements DECCARA and DECSACE only, and DECRARA is not
-planned, so 28 is not advertised; a capability answer must be truthful.
+DECRARA (`$ t`) and DECSACE. freminal implements DECCARA and DECSACE only, so 28 is not advertised; a capability answer must be
+truthful.
+
+**28 stays unadvertised until the whole set is implemented, DECRARA included.** DECRARA is not in this task as it stands.
 
 **Approach:** reuse DECCARA's rectangle resolution (origin mode, margins, clamping) and its
 extent walker. DECFRA and DECERA follow xterm's `ScrnFillRectangle` / `ScrnWipeRectangle`,
-including the wide-glyph repair at the rectangle's edges; DECSERA honours DECSCA. Then add 28
-to the DA1 reply and its pinned tests. **Scope:** Medium (buffer, parser, docs, fuzzing).
+including the wide-glyph repair at the rectangle's edges; DECSERA honours DECSCA. Add 28 to the
+DA1 reply and its pinned tests only if DECRARA is taken in and every command of the set works. **Scope:** Medium (buffer, parser, docs, fuzzing).
 
-**To settle first:** DECSERA is meant to honour DECSCA, which is not planned, because a cell has no bit for protected text. One of
+**To settle first: is DECRARA taken in?** If not, the other commands can still be added, and the DA1 reply does not change.
+
+**Also to settle first:** DECSERA is meant to honour DECSCA, which is not planned, because a cell has no bit for protected text. One of
 the two has to change. The notes under `docs/vt/` for both say so.
 
 ---

@@ -157,3 +157,15 @@ PTY threads and snapshot handles move with their `Tab`; hidden-tab sizing and th
 samples must pick them up on the target's next frame. Dragging a tab out of the strip is a second
 step: it needs a cross-window drag the windowing layer does not offer today. **Scope:** Medium (the menu
 path); Large with drag-out.
+
+**Open question, for activation** (CodeRabbit's review of #848, on handing the `Tab` over unchanged): what in a `Tab` still belongs
+to the window it came from? The review names two things:
+
+- **The renderer's state** (`freminal/src/gui/terminal/widget.rs:1588-1629`). A pane would go on drawing with the GPU state of the
+  old window.
+- **Where the PTY thread sends a repaint** (`freminal/src/gui/pty.rs:2556` and `2693-2701`). Output would go on waking the old
+  window and not the new one.
+
+**What was checked** (2027-01-02, by reading those lines only): `RenderState` does hold the window's `window_post` and a queue for
+retired GL objects cloned from it. The repaint handle is a `OnceLock` holding one `WindowId`, which can be set only once. **What was
+not checked:** the two effects themselves, whether windows share GL objects, and whether anything else ties a pane to its window.

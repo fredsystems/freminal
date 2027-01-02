@@ -30,7 +30,7 @@ waiting. Slot 4 holds none, so its entries fill spare room in other patches.
 | 1    | Prompts                   | B.115, B.135, B.109, B.114, B.119              | Medium              |
 | 2    | Keyboard, focus and paste | B.108, B.116, B.110, B.132, B.133              | Medium              |
 | 3    | Settings                  | B.102, B.75, B.86, B.94, B.155                 | Medium              |
-| 4    | Layouts and windows       | B.120, B.91, B.101, B.112, B.148, B.154, B.187 | Low to Medium       |
+| 4    | Layouts and windows       | B.120, B.91, B.101, B.112, B.148, B.154, B.187 | Low                 |
 | 5    | Output and the rest       | B.96, B.62, B.118, B.121, B.130, B.151         | Medium if confirmed |
 
 B.96 has to be reproduced before anything is changed. B.118 is due by its own count, in about the middle of January 2027, and
@@ -923,7 +923,10 @@ prompt shown it does nothing.
 
 ### B.120 — The Save Layout Prompt Belongs to the Application, Not to a Window
 
-**Severity: Low to Medium** | **Reference: Task 83; older than Task 83, found by reading, not tried**
+**Severity: Low** | **Reference: Task 83; older than Task 83, found by reading, not tried**
+
+Low, because it needs two windows, closing the prompt in one clears both, and the text lost is what is typed within one frame. Raise
+it if trying it shows more.
 
 `pending_save_layout` is a field of `FreminalGui`, and every window draws the prompt while it is set. With two windows
 open, asking for it in one opens it in both, and each holds its terminals back. It has been so since the prompt was

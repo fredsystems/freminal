@@ -111,7 +111,7 @@ two quadratics and adds caps; Task 269 builds the fuzzing that should have found
 Task 270 fixes OSC 8 hyperlink hashing and comparison, and absorbed Task 272's
 scrollback-memory fix when the caps alone proved insufficient (`R270.5`; Task 272 keeps its number); Task 271 fixes line
 feeds inside left/right margins. Three carry security advisories, drafted and published with their
-fixes. The audit's own answer came on 2026-12-31 and **Task 83a was declined and dropped** on the strength of it. **Task 208 (the Nix binary cache) was added to v0.14.0 on 2026-12-31**, from `FUTURE_PLANS.md` C.7, once the maintainer had created the cache and added its token. Every version not yet activated (v0.14.1 onward) is an
+fixes. The audit's own answer came on 2026-12-31 and **Task 83a was declined and dropped** on the strength of it. **Task 208 (the Nix binary cache) was added to v0.14.0 on 2026-12-31**, from `FUTURE_PLANS.md` C.7, once the maintainer had created the cache and added its token. Every version not yet activated (v0.14.2 onward, and v0.14.1 apart from Tasks 301 and 334) is an
 **enriched stub**: goal, task summary, the rulings made so far and a proposed design, but **no subtask
 decomposition** — that happens in a dedicated session when the version is activated, against
 the code as it then exists. Capturing a durable decision in a far-term stub is expected;
@@ -804,8 +804,8 @@ compact form, driven by the same idle tick — LZ4-only, no zstd tier. Task 120 
 compression-aware windowed reflow stub; on 2026-10-08 measurement showed a full reflow is a
 ~100–190 ms hitch at the 10k default with compression adding only ~25–50%, and that the real
 defect is uncoalesced drag resizes. It was re-scoped to **resize coalescing and reflow
-constant-factor work** and decomposed (120.1–120.4); the windowed design is deferred as
-not built (`DESIGN_DECISIONS.md`). Task 120 merged 2026-10-08 (PR #532). The memory tasks share no seams with Task 121 (they live in `freminal-buffer`;
+constant-factor work** and decomposed (120.1–120.4); the windowed design was not
+built, and was dropped on 2027-01-02 (`DESIGN_DECISIONS.md`, "Resize: coalesce, do not window"). Task 120 merged 2026-10-08 (PR #532). The memory tasks share no seams with Task 121 (they live in `freminal-buffer`;
 Task 121 lives in the GUI and windowing frame path) and are fully parallelizable.
 
 **Task 121 (v0.12.0, performance remediation):** the umbrella for all CPU work arising from

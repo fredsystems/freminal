@@ -1,6 +1,6 @@
 ---
 name: freminal-version-cadence
-description: Use ONLY when working in the freminal repository AND deciding which release a piece of work belongs to -- scoping or activating a version, placing a defect found mid-task, judging whether something is in scope for the version you are in, deciding where a feature that has grown goes, choosing a branch to base work on or merge into, or writing plan prose about what a version is for. Codifies the minor/patch contract (a minor fixes only what it broke; a patch takes the rest), the 2-3 day budget and what it actually buys, the integration-branch model that keeps `main` at the last release, the security interrupt, and the ban on pre-1.0 framing.
+description: Use ONLY when working in the freminal repository AND deciding which release a piece of work belongs to -- scoping or activating a version, placing a defect found mid-task, judging whether something is in scope for the version you are in, deciding where a feature that has grown goes, choosing a branch to base work on or merge into, or writing plan prose about what a version is for. Codifies the minor/patch contract (a minor fixes only what it broke; a patch takes the rest, except a fix that needs an unsettled design), the 2-3 day budget and what it actually buys, the integration-branch model that keeps `main` at the last release, the security interrupt, and the ban on pre-1.0 framing.
 ---
 
 # Freminal: what goes in which release
@@ -18,8 +18,9 @@ land now** -- that is the exact pressure that produced the problem.
 
 ## The contract, in one line
 
-**A minor version fixes only the defects it created. Everything else waits for
-a patch version, which follows it and runs before the next minor.**
+**A minor version fixes only the defects it created. Every other defect waits
+for a patch version, which follows it and runs before the next minor -- or for a
+version of its own, if its fix needs a design that is not settled.**
 
 ## Which release does this work belong to?
 
@@ -30,8 +31,12 @@ Ask in this order and stop at the first match.
 2. **Is it a defect in work this version itself changed?** It is in scope for
    the version you are in. This is the only kind of defect a minor fixes.
 3. **Is it a defect in anything else** -- including something exposed by this
-   version's work but not caused by it? It is **patch material**. Record it with
-   a severity, give it a home, and do not fix it here.
+   version's work but not caused by it? Record it with a severity, give it a
+   home, and do not fix it here. The home depends on the fix:
+   - **Patch material** in the usual case.
+   - **A version**, if the fix needs a design that is not settled or adds a new
+     user-facing surface. Task 317 is the example: a Medium defect with a
+     version and no patch slot.
 4. **Is it new behaviour?** It belongs to a future version. Propose where; do
    not absorb it. If it is the maintainer changing what a planned feature is,
    see "When a feature turns out to be more".
@@ -111,7 +116,8 @@ protects the plan from additions, which is what it is for.
   v0.15.3 -- and only then does the next minor start. The backlog being drained
   is the one deferred from the minor just shipped. Older `FUTURE_PLANS.md`
   entries fill spare budget in priority order.
-- **A patch runs only when a defect of Medium severity or higher is waiting.**
+- **A patch runs only when a defect of Medium severity or higher is waiting.** One
+  that has a version is not waiting for a patch.
   Two Low defects can wait; one High cannot. A count is the wrong test, because
   a release costs the same for one fix as for twenty.
 - **A defect found during a patch is fixed in that patch if the budget allows,

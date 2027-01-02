@@ -159,6 +159,11 @@ verification step).
    screen flips; fuller step: bound damage to the rows carrying blinking text (needs a
    per-row signal; today `has_blinking_text` is one whole-snapshot bool).
 
+**Open question on item 1, for activation** (CodeRabbit's review of #848): unchanged row epochs and no input do not mean that
+nothing changed. Output from a program can change the tab's title and touch no row. The proposed check would then skip egui and
+leave the old title on screen, and item 2 names title changes as a cause of redraws. What else does a wake have to compare before
+the run can be skipped?
+
 **Not included, deliberately:** the other BOUNDABLE-WITH-WORK triggers in 124.21 (bell,
 kitty animation, scrollbar transitions, overlays, layout, focus) are one-shot, rare, or
 interactive-only, and remain `Full`.

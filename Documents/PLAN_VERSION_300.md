@@ -244,8 +244,9 @@ raising a lint to `deny` therefore passes its own hooks and fails later.
 **Why it is low:** CI runs clippy over everything, so nothing reaches `main` unlinted; the cost is a
 surprise after the commit rather than a defect in the product.
 
-**Approach:** extend the hook's `files` to include those three paths — the merge form is
-`cargo-clippy // { files = "(\\.rs|^Cargo\\.toml$|^clippy\\.toml$|^rust-toolchain\\.toml$)$"; }`.
+**Approach:** extend the hook's `files` to include those files, with the `Cargo.toml` of every crate and not only the root one. The
+merge form is `cargo-clippy // { files = "(\\.rs|(^|/)Cargo\\.toml|^clippy\\.toml|^rust-toolchain\\.toml)$"; }`.
+**Verification:** a commit that changes only `freminal/Cargo.toml` runs the hook.
 Note this widens rather than narrows, so nothing can slip past that does not already.
 **Scope:** Small.
 
@@ -295,7 +296,8 @@ more shaders has no natural end, so it is a separate entry (`FUTURE_PLANS.md` B.
 They are not bundled. The four files (`bloom.frag`, `crt.frag`, `grayscale.frag`,
 `retro_amber.frag`) live in the repository, and `shaders/` appears nowhere in `flake.nix` or
 `nix/`, so **no installed build has them at all** — a packaged user reading that line finds
-nothing. This task makes the sentence true. Any patch may correct the comment before then.
+nothing. Embedding the shaders does not make the sentence true, because it installs no such directory. This task replaces it with
+one that says to choose a bundled shader in the picker. Any patch may correct the comment before then.
 
 ### Embed in the binary, not install as files
 

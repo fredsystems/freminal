@@ -68,6 +68,11 @@ function that needs neither a GL context nor a window handle, and have the app a
 worked: move one sample below the draws in that function, and a palette test fails.
 **Scope:** Medium.
 
+**Open question, for activation** (CodeRabbit's review of #848, on the approach above): does the new function hold the samples? As
+written it starts after them and ends with the drawing of the panes. `App::update` would then still take the samples itself, and the
+harnesses would still copy that step. So `App::update` could take a sample too late and no test would fail, which is the first of
+the faults listed above. The proof has the same gap: it moves a sample inside a function that holds none.
+
 ---
 
 ## Task 307 — Rewind Overlay
