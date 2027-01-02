@@ -1,0 +1,7 @@
+kind = "fixed"
+area = "rendering"
+summary = "With a custom shader, a translucent pane with its own background color is no longer more opaque than the window opacity asks."
+details = """
+This affected panes with a preset theme, a background color set by a program, or reverse video.
+At an opacity of 0.5 their text area showed as about 0.75.
+"""

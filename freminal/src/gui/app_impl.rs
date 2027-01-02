@@ -46,7 +46,7 @@ use super::osc99::WindowMinimized;
 use super::pane_grid;
 use super::pane_preset::previewing;
 use super::pane_spawn_site::{PaneSpawnChoice, PaneSpawnSite, pane_spawn_choice};
-use super::pane_surround::PaneSurrounds;
+use super::pane_surround::{PaneSurrounds, visible_cells};
 use super::pane_visibility;
 use super::panes;
 use super::panes::reflow_anchors::{follow_reflow, follow_reflows_in_tabs};
@@ -4196,6 +4196,11 @@ impl FreminalGui {
             }
 
             win.pane_surrounds.finish();
+            win.pane_surrounds.clear_cells_under_shader(
+                ui.painter(),
+                &win.window_post,
+                visible_cells(win.tabs.active_tab(), &pane_layout),
+            );
 
             // A pane the loop above did not run (a tab that is not shown, a pane
             // a zoom hides) takes none of the frame's input, so the release of

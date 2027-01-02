@@ -23,21 +23,32 @@
 //! base fill does. Blended, it would mix with the window's fill and be more
 //! opaque than the pane beside it.
 //!
+//! Under a user shader the cells are not drawn into the window but into the
+//! shader's buffer, which is blended over the window afterwards. The surround
+//! would then lie beneath the pane's own translucent background and add to its
+//! opacity, so the surround's callback also clears the cells to transparent.
+//! It does so beneath the pane, so that what egui paints over the cells before
+//! the shader is composited is not cleared with them.
+//!
 //! # Damage
 //!
 //! Classification: **bounded, with both extents known when the damage is
 //! decided**. A pane's own damage stops at the pane, which the margin is
 //! outside of. What the surrounds paint is a list of rectangles and colours, so
 //! only an entry that is in one frame's list and not in the other's can have
-//! changed a pixel, and its rectangle bounds the change.
+//! changed a pixel, and its rectangle bounds the change. Clearing the cells
+//! under a shader adds no trigger: a window with a shader presents in full.
 //!
 //! [`pane_grid::pane_surround`]: super::pane_grid::pane_surround
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::renderer::PaneBackground;
+use super::panes::PaneId;
 use super::renderer::gl_facade::Gl;
+use super::renderer::{PaneBackground, WindowPostRenderer};
+use super::tabs::Tab;
 use super::terminal::RenderState;
+use super::window_post_pass::ShaderPass;
 use egui_glow::CallbackFn;
 
 /// The colour of one surround, and where it is.
@@ -73,35 +84,67 @@ impl SurroundFill {
         })
     }
 
+    /// [`Self::shape`] for a pane drawn through `post`'s shader: `cells`,
+    /// where the pane draws, are left transparent in the window.
+    fn shape_under_shader(
+        self,
+        cells: egui::Rect,
+        post: Arc<Mutex<WindowPostRenderer>>,
+    ) -> egui::Shape {
+        egui::Shape::Callback(egui::PaintCallback {
+            rect: self.rect,
+            callback: Arc::new(CallbackFn::new(move |info, painter| {
+                let gl = Gl::real(painter.gl());
+                self.paint(&info, &gl);
+                // Asked here, not when the shape was made: the callback before
+                // the panes' may since have created the shader's buffer or
+                // removed it, and without one the pane draws on this fill.
+                let buffered = post
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_active();
+                if buffered {
+                    clear_redrawn(&info, cells, [0.0; 4], &gl);
+                }
+            })),
+        })
+    }
+
     /// Replace the pixels of the surround that this frame redraws.
-    ///
-    /// egui narrows the clip rectangle to the part of the window the frame
-    /// redraws, so what is left of the surround inside it is all there is to
-    /// paint.
     fn paint(self, info: &egui::PaintCallbackInfo, gl: &Gl<'_>) {
-        let visible = egui::PaintCallbackInfo {
-            viewport: info.viewport.intersect(info.clip_rect),
-            ..*info
-        }
-        .viewport_in_pixels();
-        if visible.width_px <= 0 || visible.height_px <= 0 {
-            return;
-        }
         let [r, g, b] = self.color.map(|channel| channel * self.opacity);
-        // SAFETY: plain state calls on the context egui is painting with. It
-        // sets its own scissor and blending again after a callback, and
-        // whoever clears the window sets the clear colour each time.
-        unsafe {
-            gl.enable(glow::SCISSOR_TEST);
-            gl.scissor(
-                visible.left_px,
-                visible.from_bottom_px,
-                visible.width_px,
-                visible.height_px,
-            );
-            gl.clear_color(r, g, b, self.opacity);
-            gl.clear(glow::COLOR_BUFFER_BIT);
-        }
+        clear_redrawn(info, self.rect, [r, g, b, self.opacity], gl);
+    }
+}
+
+/// Set the pixels of `rect` that this frame redraws to `rgba`.
+///
+/// egui narrows the clip rectangle to the part of the window the frame
+/// redraws, so what is left of `rect` inside it is all there is to paint. The
+/// pixels are rounded as a paint callback's viewport is.
+fn clear_redrawn(info: &egui::PaintCallbackInfo, rect: egui::Rect, rgba: [f32; 4], gl: &Gl<'_>) {
+    let visible = egui::PaintCallbackInfo {
+        viewport: rect.intersect(info.clip_rect),
+        ..*info
+    }
+    .viewport_in_pixels();
+    if visible.width_px <= 0 || visible.height_px <= 0 {
+        return;
+    }
+    let [r, g, b, a] = rgba;
+    // SAFETY: plain state calls on the context egui is painting with. It
+    // sets its own scissor and blending again after a callback, and
+    // whoever clears the window sets the clear colour each time.
+    unsafe {
+        gl.enable(glow::SCISSOR_TEST);
+        gl.scissor(
+            visible.left_px,
+            visible.from_bottom_px,
+            visible.width_px,
+            visible.height_px,
+        );
+        gl.clear_color(r, g, b, a);
+        gl.clear(glow::COLOR_BUFFER_BIT);
     }
 }
 
@@ -126,6 +169,8 @@ pub(super) struct PaneSurrounds {
     previous: Vec<SurroundFill>,
     /// Where the two differ, in logical points.
     damaged: Vec<egui::Rect>,
+    /// Where this frame's fills are in the painting order.
+    places: Vec<(egui::layers::ShapeIdx, SurroundFill)>,
 }
 
 impl PaneSurrounds {
@@ -134,6 +179,7 @@ impl PaneSurrounds {
         std::mem::swap(&mut self.previous, &mut self.drawn);
         self.drawn.clear();
         self.damaged.clear();
+        self.places.clear();
     }
 
     /// Take the place of the surround at `rect`, beneath everything `painter`
@@ -160,6 +206,7 @@ impl PaneSurrounds {
         if let Some(fill) = SurroundFill::of(reserved.rect, background) {
             painter.set(reserved.shape, fill.shape());
             self.drawn.push(fill);
+            self.places.push((reserved.shape, fill));
         }
     }
 
@@ -170,6 +217,7 @@ impl PaneSurrounds {
             drawn,
             previous,
             damaged,
+            places: _,
         } = self;
         for (these, those) in [(&*drawn, &*previous), (&*previous, &*drawn)] {
             for fill in these {
@@ -180,11 +228,50 @@ impl PaneSurrounds {
         }
     }
 
+    /// Under a user shader, have each surround leave the cells inside it
+    /// transparent. Call after [`Self::finish`], with the painter the
+    /// surrounds were reserved on.
+    ///
+    /// `cells` are where the panes on screen draw, as [`visible_cells`] gives
+    /// them, and are not looked at without a shader.
+    pub(super) fn clear_cells_under_shader(
+        &self,
+        painter: &egui::Painter,
+        post: &Arc<Mutex<WindowPostRenderer>>,
+        cells: impl IntoIterator<Item = egui::Rect>,
+    ) {
+        let pass = ShaderPass::of(&post.lock().unwrap_or_else(PoisonError::into_inner));
+        if pass == ShaderPass::Absent {
+            return;
+        }
+        let cells: Vec<egui::Rect> = cells.into_iter().collect();
+        for &(shape, fill) in &self.places {
+            if let Some(&inside) = cells.iter().find(|&&cells| fill.rect.contains_rect(cells)) {
+                painter.set(shape, fill.shape_under_shader(inside, Arc::clone(post)));
+            }
+        }
+    }
+
     /// The rectangles, in logical points, whose pixels the last
     /// [`Self::finish`] found to have changed.
     pub(super) fn damaged(&self) -> &[egui::Rect] {
         &self.damaged
     }
+}
+
+/// Where each pane of `layout` drew its cells in the frame just shown, which is
+/// the viewport of its paint callback.
+///
+/// `layout` is the frame's: a pane it leaves out, as a zoom does, still holds
+/// the rectangle of the last frame it was shown in.
+pub(super) fn visible_cells<'a>(
+    tab: &'a Tab,
+    layout: &'a [(PaneId, egui::Rect)],
+) -> impl Iterator<Item = egui::Rect> + 'a {
+    layout
+        .iter()
+        .filter_map(|&(id, _)| tab.pane_tree.find(id))
+        .map(|pane| pane.render_cache.pointer_report_inputs.terminal_rect)
 }
 
 #[cfg(all(test, target_os = "linux", feature = "gl-pixel"))]
@@ -260,6 +347,68 @@ mod tests {
         let damaged = frame(&mut surrounds, &[(below_a_bar, Some(NORD))]);
 
         assert_eq!(damaged, [below_a_bar, LEFT]);
+    }
+
+    /// The shapes of the background layer.
+    fn shapes(ctx: &egui::Context) -> Vec<egui::Shape> {
+        ctx.graphics(|graphics| {
+            graphics
+                .get(egui::LayerId::background())
+                .map(|list| {
+                    list.all_entries()
+                        .map(|entry| entry.shape.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    #[test]
+    fn only_the_surround_holding_the_cells_is_repainted_and_damage_is_unchanged() {
+        let post = Arc::new(Mutex::new(WindowPostRenderer::new()));
+        let ctx = egui::Context::default();
+        let cells = RIGHT.shrink(8.0);
+        let mut surrounds = PaneSurrounds::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.ctx().layer_painter(egui::LayerId::background());
+            surrounds.begin();
+            for rect in [LEFT, RIGHT] {
+                let reserved = PaneSurrounds::reserve(&painter, rect);
+                let fill = SurroundFill::of(
+                    rect,
+                    PaneBackground {
+                        opacity: 0.5,
+                        base_fill: Some(NORD),
+                    },
+                )
+                .expect("a base fill");
+                painter.set(reserved.shape, fill.shape());
+                surrounds.drawn.push(fill);
+                surrounds.places.push((reserved.shape, fill));
+            }
+            surrounds.finish();
+            let (before, damaged) = (shapes(ui.ctx()), surrounds.damaged().to_vec());
+
+            surrounds.clear_cells_under_shader(&painter, &post, [cells]);
+            assert_eq!(shapes(ui.ctx()), before, "no shader, nothing to do");
+
+            post.lock().expect("unpoisoned").pending_shader = Some(Some(String::new()));
+            surrounds.clear_cells_under_shader(&painter, &post, [cells]);
+
+            let after = shapes(ui.ctx());
+            let changed: Vec<usize> = (0..after.len())
+                .filter(|&i| after[i] != before[i])
+                .collect();
+            assert_eq!(changed, [1], "the right pane's surround");
+            assert_eq!(surrounds.damaged(), damaged);
+        });
+        output.textures_delta.clear();
+
+        // The next frame's fills are the same, so nothing is damaged.
+        surrounds.begin();
+        surrounds.drawn.clone_from(&surrounds.previous);
+        surrounds.finish();
+        assert_eq!(surrounds.damaged(), [] as [egui::Rect; 0]);
     }
 
     #[test]

@@ -30,6 +30,27 @@ pub(super) enum ShaderActivity {
     Inactive,
 }
 
+/// Whether a frame goes through the post-processing pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShaderPass {
+    /// A user shader is running, or a change to it is waiting to be applied.
+    Wanted,
+    /// The panes draw straight to the window.
+    Absent,
+}
+
+impl ShaderPass {
+    /// What `post` calls for when a frame is registered. A paint callback may
+    /// still activate or remove the shader before the panes draw.
+    pub(super) const fn of(post: &WindowPostRenderer) -> Self {
+        if post.is_active() || post.pending_shader.is_some() {
+            Self::Wanted
+        } else {
+            Self::Absent
+        }
+    }
+}
+
 /// The window's size in physical pixels, as the GL calls take it.
 fn window_size_px(info: &egui::PaintCallbackInfo) -> (i32, i32) {
     let [width, height] = info.screen_size_px;
@@ -57,12 +78,9 @@ pub(super) fn before_panes(
     terminal_area: egui::Rect,
     post: &Arc<Mutex<WindowPostRenderer>>,
 ) {
-    let wpr_guard = post.lock().unwrap_or_else(PoisonError::into_inner);
-    let wpr_active = wpr_guard.is_active();
-    let shader_activation_pending = wpr_guard.pending_shader.is_some();
-    drop(wpr_guard);
+    let pass = ShaderPass::of(&post.lock().unwrap_or_else(PoisonError::into_inner));
 
-    if wpr_active || shader_activation_pending {
+    if pass == ShaderPass::Wanted {
         let wpr_for_clear = Arc::clone(post);
         painter.add(egui::PaintCallback {
             rect: terminal_area,
@@ -97,10 +115,10 @@ pub(super) fn after_panes(
 ) -> ShaderActivity {
     let wpr_check = post.lock().unwrap_or_else(PoisonError::into_inner);
     let shader_active = wpr_check.is_active();
-    let pending = wpr_check.pending_shader.is_some();
+    let pass = ShaderPass::of(&wpr_check);
     drop(wpr_check);
 
-    if shader_active || pending {
+    if pass == ShaderPass::Wanted {
         let wpr_for_post = Arc::clone(post);
         // The quad the shader draws covers the window; only the terminal area
         // may change, whatever the shader outputs.

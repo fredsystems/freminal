@@ -11,49 +11,15 @@
 
 use std::sync::Arc;
 
-use freminal_common::buffer_states::tchar::TChar;
-use freminal_common::colors::{ColorPalette, DynamicColorOverrides, ResolvedColors};
 use freminal_common::config::PaneTitleBar;
-use freminal_common::themes::{CATPPUCCIN_MOCHA, DRACULA, NORD, ThemePalette};
+use freminal_common::themes::{CATPPUCCIN_MOCHA, DRACULA, NORD};
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::frame_paint_harness::{HarnessFrameResult, PartialPresentDecision};
 
 use crate::gui::live_window::Live;
-use crate::gui::painted_window::{HEIGHT, MARGIN, Painted, Present, WIDTH};
+use crate::gui::painted_window::{HEIGHT, MARGIN, Painted, Present, WIDTH, preset, screen, themed};
 use crate::gui::panes::SplitDirection;
 use crate::gui::test_support::ShowHarness;
-
-/// An empty screen whose program printed `output`.
-fn screen(output: &[u8]) -> TerminalSnapshot {
-    // The cursor is hidden so that the pane is one colour.
-    let mut bytes = b"\x1b[?25l".to_vec();
-    bytes.extend_from_slice(output);
-    let snapshot = ShowHarness::new().feed(&bytes);
-    assert!(
-        snapshot
-            .visible_chars
-            .iter()
-            .all(|c| matches!(c, TChar::Space | TChar::NewLine)),
-        "premise: nothing is drawn but the background"
-    );
-    snapshot
-}
-
-/// `snapshot` as a pane whose preset gives it `theme` publishes it.
-fn themed(mut snapshot: TerminalSnapshot, theme: &'static ThemePalette) -> TerminalSnapshot {
-    snapshot.theme = theme.into();
-    snapshot.resolved_colors = Arc::new(ResolvedColors::resolve(
-        theme,
-        &ColorPalette::default(),
-        &DynamicColorOverrides::default(),
-    ));
-    snapshot
-}
-
-/// An empty screen of a pane whose preset gives it `theme`.
-fn preset(theme: &'static ThemePalette) -> TerminalSnapshot {
-    themed(screen(b""), theme)
-}
 
 const fn opaque((r, g, b): (u8, u8, u8)) -> [u8; 4] {
     [r, g, b, 255]

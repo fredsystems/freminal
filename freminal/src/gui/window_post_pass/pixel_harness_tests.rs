@@ -12,13 +12,13 @@ use std::fmt::Write as _;
 
 use conv2::{ApproxFrom, ConvUtil, RoundToZero};
 use freminal_common::config::TabBarPosition;
-use freminal_common::themes::CATPPUCCIN_MOCHA;
+use freminal_common::themes::{CATPPUCCIN_MOCHA, DRACULA, NORD};
 use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
 use freminal_windowing::frame_paint_harness::Readback;
 
 use crate::gui::live_window::Live;
-use crate::gui::painted_window::{GUTTER, HEIGHT, MARGIN, Painted, Present, WIDTH};
+use crate::gui::painted_window::{GUTTER, HEIGHT, MARGIN, Painted, Present, WIDTH, preset, screen};
 
 /// A shader that changes nothing.
 const NO_OP: &str = "#version 330 core
@@ -278,4 +278,153 @@ fn an_opaque_shader_paints_the_terminal_area_and_nothing_else() {
             }
         }
     }
+}
+
+/// A plain window and one with a shader that changes nothing, split or not, at
+/// `opacity`.
+fn twins(opacity: f32, live: fn() -> Live) -> Option<(Painted, Painted)> {
+    let plain = Painted::new(live(), opacity)?;
+    let mut shaded = Painted::new(live(), opacity)?;
+    shaded.set_shader(NO_OP);
+    Some((plain, shaded))
+}
+
+fn lone() -> Live {
+    Live::new(1)
+}
+
+/// Publish `snapshots` to the window's panes, in order.
+fn show(window: &mut Painted, snapshots: &[TerminalSnapshot]) {
+    let panes = window.panes();
+    assert_eq!(panes.len(), snapshots.len(), "premise: one each");
+    for (pane, snapshot) in panes.into_iter().zip(snapshots) {
+        window.publish(pane, snapshot.clone());
+    }
+}
+
+/// Paint a frame of each and assert them equal, returning it.
+#[track_caller]
+fn assert_twin_frames(plain: &mut Painted, shaded: &mut Painted, what: &str) -> Readback {
+    let expected = plain.frame(Present::Everything).readback;
+    let got = shaded.frame(Present::Everything).readback;
+    assert_same(&expected, &got, what);
+    got
+}
+
+#[test]
+fn a_translucent_pane_of_its_own_colour_is_no_more_opaque_under_a_shader() {
+    let backgrounds = [
+        ("a preset", preset(&NORD)),
+        ("OSC 11", screen(b"\x1b]11;#102030\x07")),
+        ("a reversed screen", screen(b"\x1b[?5h")),
+    ];
+    for (what, snapshot) in backgrounds {
+        let Some((mut plain, mut shaded)) = twins(0.5, lone) else {
+            return;
+        };
+        show(&mut plain, std::slice::from_ref(&snapshot));
+        show(&mut shaded, std::slice::from_ref(&snapshot));
+
+        for frame in ["the first frame", "the second frame"] {
+            let got = assert_twin_frames(&mut plain, &mut shaded, &format!("{what}, {frame}"));
+
+            assert_shader_runs(&shaded);
+            let value = got.pixel(WIDTH / 2, HEIGHT / 2).unwrap();
+            assert!(
+                value[3].abs_diff(127) <= 1,
+                "premise: half opaque: {value:?}"
+            );
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    assert_eq!(got.pixel(x, y), Some(value), "{what}: ({x}, {y})");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pane_of_the_windows_colour_keeps_its_fill_beside_one_that_is_cleared() {
+    let Some((mut plain, mut shaded)) = twins(0.5, Live::split) else {
+        return;
+    };
+    let snapshots = [preset(&NORD), screen(b"")];
+    show(&mut plain, &snapshots);
+    show(&mut shaded, &snapshots);
+
+    let got = assert_twin_frames(&mut plain, &mut shaded, "split");
+
+    assert_shader_runs(&shaded);
+    assert_ne!(
+        got.pixel(WIDTH / 4, HEIGHT / 2),
+        got.pixel(3 * WIDTH / 4, HEIGHT / 2),
+        "premise: the panes differ"
+    );
+}
+
+#[test]
+fn a_pane_hidden_by_a_zoom_clears_nothing() {
+    let Some((mut plain, mut shaded)) = twins(0.5, Live::split) else {
+        return;
+    };
+    let snapshots = [preset(&DRACULA), preset(&NORD)];
+    show(&mut plain, &snapshots);
+    show(&mut shaded, &snapshots);
+    assert_twin_frames(&mut plain, &mut shaded, "before the zoom");
+    // The second, so that the hidden pane comes first in the tree.
+    let panes = shaded.panes();
+    for window in [&mut plain, &mut shaded] {
+        let second = window.panes()[1];
+        window.live.win.tabs.active_tab_mut().zoomed_pane = Some(second);
+    }
+
+    assert_twin_frames(&mut plain, &mut shaded, "zoomed");
+
+    assert_shader_runs(&shaded);
+    let stale = shaded
+        .live
+        .pane(panes[0])
+        .render_cache
+        .pointer_report_inputs;
+    assert!(
+        shaded.terminal_area().contains_rect(stale.terminal_rect)
+            && stale.terminal_rect.width() < shaded.terminal_area().width() / 2.0,
+        "premise: the hidden pane still holds its old rectangle: {stale:?}"
+    );
+}
+
+#[test]
+fn removing_the_shader_restores_the_fill_on_the_frame_that_removes_it() {
+    let Some((mut plain, mut shaded)) = twins(0.5, lone) else {
+        return;
+    };
+    show(&mut plain, &[preset(&NORD)]);
+    show(&mut shaded, &[preset(&NORD)]);
+    assert_twin_frames(&mut plain, &mut shaded, "with the shader");
+    assert_shader_runs(&shaded);
+
+    shaded
+        .live
+        .win
+        .window_post
+        .lock()
+        .unwrap()
+        .request_shader_clear();
+
+    assert_twin_frames(&mut plain, &mut shaded, "the frame that removes it");
+    let active = shaded.live.win.window_post.lock().unwrap().is_active();
+    assert!(!active, "premise: the shader is gone");
+}
+
+#[test]
+fn an_opaque_pane_of_its_own_colour_looks_the_same_under_a_shader() {
+    let Some((mut plain, mut shaded)) = twins(1.0, lone) else {
+        return;
+    };
+    show(&mut plain, &[preset(&NORD)]);
+    show(&mut shaded, &[preset(&NORD)]);
+
+    assert_twin_frames(&mut plain, &mut shaded, "opaque");
+
+    assert_shader_runs(&shaded);
 }
