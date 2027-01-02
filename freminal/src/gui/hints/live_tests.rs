@@ -861,7 +861,9 @@ fn in_every_state_of_the_question_enter_is_offered_exactly_when_it_works() {
 fn the_clear_side_is_judged_by_where_the_question_would_be() {
     // Three toasts reach the question at the bottom of this pane, but stop
     // well above where the shorter notice would be there.
-    let (mut live, _) = asking_at_the_top(short(), false);
+    let mut live = stacked();
+    resize(&mut live, -0.16);
+    let (mut live, _) = asking_at_the_top(live, false);
     live.settle();
     raise_toasts(&live, 3);
     live.settle();

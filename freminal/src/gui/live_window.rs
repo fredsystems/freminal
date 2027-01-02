@@ -483,7 +483,6 @@ impl Live {
             paste_requests,
             menu: forced_menu,
             tab_popup: forced_popup,
-            screen,
             ..
         } = self;
         let mut queued = Vec::new();
@@ -546,7 +545,7 @@ impl Live {
             if let Some(name) = confirmed_layout_name {
                 gui.save_layout_to_library(&name, win);
             }
-            apply_after_panels(ui, gui, win, std::mem::take(&mut deferred), area, *screen);
+            apply_after_panels(ui, gui, win, std::mem::take(&mut deferred), area);
             gui.raise_keyboard_owner(ui.ctx(), win, menu, popup, drag.drawn);
         });
         *paste_requests += output
@@ -769,7 +768,6 @@ fn apply_after_panels(
     win: &mut PerWindowState,
     deferred: Vec<KeyAction>,
     area: Rect,
-    screen: Rect,
 ) {
     for action in deferred {
         gui.apply_deferred_action(action, win, window_id());
@@ -780,7 +778,7 @@ fn apply_after_panels(
     if let Some(direction) = win.take_pending_focus_direction() {
         FreminalGui::focus_pane_in_direction(direction, area, win);
     }
-    draw_toasts(ui.ctx(), gui, win, screen);
+    draw_toasts(ui.ctx(), gui, win, area);
 }
 
 /// What a frame's output shows of it.
@@ -1011,8 +1009,9 @@ fn draw_history_list(ui: &egui::Ui, pane: &mut Pane, rect: Rect, input: ListInpu
     }
 }
 
-/// The toast stack, as `App::update` draws it after the panes.
-fn draw_toasts(ctx: &egui::Context, gui: &FreminalGui, win: &mut PerWindowState, screen: Rect) {
+/// The toast stack, as `App::update` draws it after the panes: in `area`, which
+/// the panes fill, so that no toast covers the menu bar or the tab bar.
+fn draw_toasts(ctx: &egui::Context, gui: &FreminalGui, win: &mut PerWindowState, area: Rect) {
     win.published.clear_chrome_toast_rects();
     let mut stack = gui.toasts.borrow_mut();
     if stack.is_empty() {
@@ -1022,7 +1021,7 @@ fn draw_toasts(ctx: &egui::Context, gui: &FreminalGui, win: &mut PerWindowState,
         render_state: &win.toast_render_state,
         font_manager: win.terminal_widget.font_manager_mut(),
     };
-    let outcome = stack.show(ctx, screen, window_id(), |_| None, resources, 1.0);
+    let outcome = stack.show(ctx, area, window_id(), |_| None, resources, 1.0);
     win.published.publish_chrome_toast_rects(outcome.rects);
 }
 
@@ -4330,6 +4329,30 @@ mod tests {
                     .count();
                 assert_eq!(started, 0, "programs started");
             }
+        }
+
+        // A toast takes the clicks on what it covers. It slides in by the
+        // clock, so where it is compared with the button, and not clicked.
+        #[test]
+        fn an_error_toast_is_drawn_clear_of_the_overflow_button() {
+            let mut live = window_for(Menu::Overflow);
+            live.gui
+                .push_error_toast("Failed to open new tab", Some("No files left".to_owned()));
+            let shown = live.settle();
+            let chevron = ChromeIcon::ChevronDown.rich_text().text().to_owned();
+            let button = shown
+                .painted
+                .iter()
+                .find(|painted| painted.text == chevron)
+                .expect("the overflow button is painted");
+            let toasts = live.win.published.chrome_toast_rects();
+            assert_eq!(toasts.len(), 1, "setup: the toast is shown");
+            assert!(
+                toasts[0].top() > button.rect.bottom(),
+                "the toast at {:?} reaches the button at {:?}",
+                toasts[0],
+                button.rect
+            );
         }
 
         /// The Save Layout prompt with `menu` open over it, and an entry the
