@@ -91,7 +91,10 @@ is the bound framebuffer — the terminal band's own callbacks are responsible
 for restoring that.
 
 - **Our code:** `freminal-windowing/src/egui_integration.rs` (the three
-  `paint_primitives` calls in `run_frame`, head/band/tail).
+  `paint_primitives` calls in `run_frame`, head/band/tail), and
+  `freminal/src/gui/pane_surround.rs`, whose callback leaves its own scissor
+  and clear colour set. It also relies on the callback being handed the clip
+  rectangle we narrowed to the presented region.
 - **Upstream (0.36.2):** `egui_glow/src/painter.rs` — `prepare_painting`
   (`~300-349`), called at `paint_primitives` entry (`~405`) and after each
   callback (`~450`). No `bind_framebuffer` anywhere in `prepare_painting`.

@@ -5197,9 +5197,9 @@ named is still on GitHub.
 ### Gates
 
 - `cargo xtask precommit` runs `changelog check`, so the hooks and CI enforce it.
-- A PR that touches a product path adds a fragment or carries the `no-changelog` label. The product
-  paths are named constants, and the decision is a pure function over the `(status, path)` list from
-  `git diff -z`, so quoted or tabbed paths cannot slip past.
+- A PR that touches a product path adds or edits a fragment, or carries the `no-changelog` label.
+  The product paths are named constants, and the decision is a pure function over the
+  `(status, path)` list from `git diff -z`, so quoted or tabbed paths cannot slip past.
 - The `changelog` CI job is inside the required check (success or skipped; merge-group runs skip
   it). It reads labels when it runs, so after adding the label the failed job is re-run; a failing
   label lookup fails the step rather than skipping the check.
@@ -8538,6 +8538,12 @@ out.
 Two panes of one window can have different themes. The chrome is therefore drawn in the window's
 own theme, not the focused pane's, so that menus and tabs do not change colour with focus, and each
 pane is told what colour lies beneath it and paints its own background when that differs.
+
+That background reaches past the cells, over the pane's command-block gutter and the window's margin beside the pane, so
+that no band of the window's colour is left around the text. It is the pane's actual background, not its preset's theme: a
+program's OSC 11 colour counts, and a reversed screen (DECSCNM) reverses its band with it. That reversal is intended.
+Colouring the margin after the focused pane was rejected, because it would change with focus and be wrong for the other
+panes. Title bars, dividers and the margin beside them stay the window's.
 
 Every theme sent to a running pane is built by one function (`theme_event` in the GUI's window
 state), so the preset rules are applied in one place. A push that forgets them gives a preset pane

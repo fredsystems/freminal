@@ -379,9 +379,10 @@ disabling a check -- fix the condition it is reporting.
 suppressions in freminal-common`. Combining multiple subtasks into
   one commit is acceptable under specific conditions; see
   `commit-discipline`.
-- A change users can notice adds a changelog fragment in `changelog.d/`
-  (`freminal-changelog`); a PR with none fails the "Changelog fragment"
-  check unless it carries the `no-changelog` label.
+- A change users can notice adds a changelog fragment in `changelog.d/`,
+  or edits the one its unreleased feature already has
+  (`freminal-changelog`); a PR that does neither fails the "Changelog
+  fragment" check unless it carries the `no-changelog` label.
 - Each commit must leave the test suite (`cargo xtask test`) passing. No broken
   intermediate states.
 - `--no-verify` is forbidden on commits. See `precommit-fix-loop` if a

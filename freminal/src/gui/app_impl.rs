@@ -47,6 +47,7 @@ use super::osc99::WindowMinimized;
 use super::pane_grid;
 use super::pane_preset::previewing;
 use super::pane_spawn_site::{PaneSpawnChoice, PaneSpawnSite, pane_spawn_choice};
+use super::pane_surround::PaneSurrounds;
 use super::pane_visibility;
 use super::panes;
 use super::panes::reflow_anchors::{follow_reflow, follow_reflows_in_tabs};
@@ -437,15 +438,15 @@ const fn pointer_forces_full_present(
 /// bool-vs-enum rule this is the "independent simultaneous signals"
 /// exemption, not a state machine), so grouping in a struct rather than
 /// converting to enums is correct.
-struct FrameDamageInputs {
+pub(super) struct FrameDamageInputs {
     /// Whether a menu/settings/context-menu-class overlay is open this
     /// frame (forces `Full`).
-    ui_overlay_open: bool,
+    pub(super) ui_overlay_open: bool,
     /// Whether the active pane changed this frame (the border highlight
     /// moved, forces `Full`).
-    active_pane_changed: bool,
+    pub(super) active_pane_changed: bool,
     /// Whether a pane-border resize drag is currently latched.
-    border_drag_active: bool,
+    pub(super) border_drag_active: bool,
 }
 
 /// Observations [`stage_frame_damage`] computes alongside its
@@ -464,7 +465,7 @@ struct FrameDamageInputs {
 // per-field gating in `window.rs`): they are read only by the caller's
 // feature-gated counters, so a default build must not carry them at all.
 #[allow(clippy::struct_excessive_bools)]
-struct FrameDamageObservations {
+pub(super) struct FrameDamageObservations {
     /// Whether a window-post shader is recompositing the whole window this
     /// frame. Reused as `ChromeSignals::shader_active`.
     shader_recomposites: bool,
@@ -539,7 +540,7 @@ struct FrameDamageObservations {
 /// recorded by the caller under its own `#[cfg(feature = "frame-profiling")]`
 /// block, not inside this function (the contract is: return what
 /// the counter needs and gate only the recording).
-fn stage_frame_damage(
+pub(super) fn stage_frame_damage(
     win: &PerWindowState,
     ctx: &egui::Context,
     pane_layout: &[(panes::PaneId, egui::Rect)],
@@ -644,9 +645,10 @@ fn stage_frame_damage(
     let mut per_pane_damage: Vec<frame_damage::PaneDamageInput> =
         Vec::with_capacity(pane_layout.len());
     let mut pane_popups: Vec<chrome_damage::OpenPopup> = Vec::new();
-    // What the egui painter changed inside the panes. No pane's own damage
-    // covers it.
+    // What was painted in and around the panes that no pane's own damage
+    // covers.
     let mut painted_over_panes = win.pane_title_bars.damaged().to_vec();
+    painted_over_panes.extend_from_slice(win.pane_surrounds.damaged());
     for (pane_id, _) in pane_layout {
         let Some(pane) = active_tab.pane_tree.find(*pane_id) else {
             // A pane in the layout we cannot resolve -> be safe. This also
@@ -2904,6 +2906,10 @@ impl FreminalGui {
         #[cfg(feature = "frame-profiling")]
         let mut phase_panes_out = std::time::Duration::ZERO;
 
+        // What `CentralPanel` below fills, its margin included.
+        let panel_rect =
+            geometry_interop::rect_from_egui(chrome_root_ui.available_rect_before_wrap());
+
         // The terminal band + chrome dialogs/overlays: the per-pane loop,
         // borders, broadcast label, band-range capture, chrome-damage
         // signal staging, and repaint scheduling, called via
@@ -3696,6 +3702,7 @@ impl FreminalGui {
                 &grid_metrics,
             );
 
+            win.pane_surrounds.begin();
             for (pane_id, pane_rect) in &pane_layout {
                 // The interior of the pane rect once room is left for the
                 // borders and any title bar: what the terminal draws into.
@@ -3874,6 +3881,14 @@ impl FreminalGui {
                 #[cfg(feature = "frame-profiling")]
                 let pane_show_start = std::time::Instant::now();
                 let ligatures = self.pane_ligatures(pane);
+                let surround = PaneSurrounds::reserve(
+                    ui.painter(),
+                    geometry_interop::rect_to_egui(pane_grid::pane_surround(
+                        areas.content,
+                        central_rect,
+                        panel_rect,
+                    )),
+                );
                 let show_result =
                     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |pane_ui| {
                         win.terminal_widget.show(
@@ -3909,6 +3924,8 @@ impl FreminalGui {
                 {
                     phase_panes_this_frame += pane_show_start.elapsed();
                 }
+                win.pane_surrounds
+                    .paint(ui.painter(), &surround, &pane.render_state);
                 let mut outcome = show_result.inner;
                 self.handle_pane_requests(
                     window_id,
@@ -4217,6 +4234,8 @@ impl FreminalGui {
                         Some(shortest_repaint_delay.map_or(delay, |prev| prev.min(delay)));
                 }
             }
+
+            win.pane_surrounds.finish();
 
             // A pane the loop above did not run (a tab that is not shown, a pane
             // a zoom hides) takes none of the frame's input, so the release of
@@ -6095,6 +6114,7 @@ impl FreminalGui {
             frame_stats: super::window::FrameStats::default(),
             hidden_sizing: super::hidden_sizing::HiddenSizing::new(),
             pane_title_bars: super::pane_title_bar::PaneTitleBars::default(),
+            pane_surrounds: PaneSurrounds::default(),
             last_viewport_facts: None,
             pending_viewport_effects: super::viewport_effects::PendingViewportEffects::default(),
         }

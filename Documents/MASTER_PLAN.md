@@ -29,7 +29,7 @@ and plan document maintenance rules.
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–282, 284–289, 292–294, 296                                                | In progress |
+| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298                                            | In progress |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86, 290, 291, 295, 299                                                                        | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
@@ -413,7 +413,9 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 294 | A Dead Last Pane Strands Its Window         | `PLAN_VERSION_140.md` (Task 294)              | Complete    | None (265.C7 exposed it)      |
 | 295 | Settings Controls Behind the Close Prompt   | `PLAN_VERSION_150.md` (Task 295)              | Stub        | None (from Task 262)          |
 | 296 | A Held Pane Behaves Like a Held Pane        | `PLAN_VERSION_140.md` (Task 296)              | In progress | Task 294 (its 294.C3)         |
+| 297 | The Band Around a Coloured Pane             | `PLAN_VERSION_140.md` (Task 297)              | In progress | None (maintainer)             |
 | 299 | Track Held-Back Dependencies                | `PLAN_VERSION_150.md` (Task 299)              | Stub        | Task 280 (its seed list)      |
+| 298 | A Preset Can Be Found and Used              | `PLAN_VERSION_140.md` (Task 298)              | In progress | Task 78                       |
 
 ---
 
@@ -1185,8 +1187,10 @@ Update this section as tasks complete:
 | 296  | 2027-01-01 |            | a pane kept by declining a close is held as --hold holds one: exit line, scroll, search, copy; 294.C3     |
 | 276  | 2026-12-31 | 2027-01-01 | every reader of the history copes with several widths; 8 faults a fresh reviewer found; PR #826           |
 | 292  | 2027-01-01 | 2027-01-01 | a repeated toast refreshes the one showing; three pre-existing click and wake faults; PR #831             |
+| 298  | 2027-01-01 |            | the switch list opens on a preset; the Presets tab always says how to use one, with its shortcuts         |
 | 286  | 2026-12-31 | 2027-01-01 | 377 units and 28.3 GB pruned, 698 kept; five review findings, one a false guarantee; PR #829              |
 | 280  | 2027-01-01 | 2027-01-01 | ten of twelve updates taken; four crates pinned with their blocker and a clearing test; PR #835           |
+| 297  | 2027-01-01 |            | a pane colours its own gutter and the margin beside it; C1-C4 (B.157-B.160), R297.1-R297.2                |
 
 ---
 

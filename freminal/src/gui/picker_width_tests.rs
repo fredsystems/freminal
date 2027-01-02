@@ -665,7 +665,7 @@ fn label_of<'a>(shown: &'a Ran, name: &str) -> &'a PaintedText {
 const fn two_rows(picker: Picker) -> [&'static str; 2] {
     match picker {
         Picker::Palette => ["New Tab", "New Tab with Preset"],
-        Picker::SwitchPreset => ["No preset", "work"],
+        Picker::SwitchPreset => ["play", "No preset"],
         Picker::Layouts | Picker::NewTabPreset | Picker::History => ["play", "work"],
     }
 }

@@ -1631,6 +1631,14 @@ impl Drop for RenderState {
 }
 
 impl RenderState {
+    /// What the last full rebuild left the pane drawing underneath its cells.
+    pub(in crate::gui) const fn background(&self) -> PaneBackground {
+        PaneBackground {
+            opacity: self.bg_opacity,
+            base_fill: self.base_fill,
+        }
+    }
+
     /// Clear the glyph atlas, forcing all glyphs to be re-rasterised on
     /// the next frame.
     ///
@@ -1658,6 +1666,14 @@ impl RenderState {
             .iter()
             .map(|instance| [instance[0], instance[1], instance[2], instance[3]])
             .collect()
+    }
+
+    /// The background the last full rebuild left for the paint callback to fill
+    /// the pane with, or `None` when the window's own is to show. For tests that
+    /// run a real shell, which there are on Unix only.
+    #[cfg(all(test, unix))]
+    pub(in crate::gui) const fn background_fill(&self) -> Option<[f32; 3]> {
+        self.base_fill
     }
 
     /// Schedule a background image load on the next `PaintCallback`.
@@ -5675,10 +5691,7 @@ impl FreminalTerminalWidget {
 
                 let cw = rs.cell_width_px;
                 let ch = rs.cell_height_px;
-                let background = PaneBackground {
-                    opacity: rs.bg_opacity,
-                    base_fill: rs.base_fill,
-                };
+                let background = rs.background();
                 let bg_image_opacity = rs.bg_image_opacity;
                 let bg_image_mode = rs.bg_image_mode;
                 // Split borrow: renderer + atlas are disjoint from the

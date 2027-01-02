@@ -30,8 +30,9 @@ use conv2::ConvUtil;
 use crate::gl_context::GlState;
 use crate::{DamageRect, FrameDamage};
 
-/// Whether the surface can present a damaged sub-region at all. A static
-/// per-surface capability, probed once at surface creation
+/// Whether the surface can present a damaged sub-region at all.
+///
+/// A static per-surface capability, probed once at surface creation
 /// (`GlState::supports_partial_present`) and re-read every frame here —
 /// cheap, since it is a stored `Option::is_some()` check, not a driver
 /// round trip.
@@ -49,7 +50,7 @@ impl From<bool> for PartialPresentSupport {
     /// `GlState::supports_partial_present` returns a `bool` because it is a
     /// direct read of `Option::is_some()` over a probed EGL extension. It is
     /// converted to the named capability here, at the single point that
-    /// reads it, so nothing downstream — [`decide_partial_present`], its
+    /// reads it, so nothing downstream — `decide_partial_present`, its
     /// tests, and the counters — ever handles a bare bool.
     ///
     /// Widening `GlState`'s own signature instead would put a present-path

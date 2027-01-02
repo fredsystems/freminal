@@ -3118,6 +3118,58 @@ uses, so that the two cannot disagree. **Verification:** a focused pane with a s
 present nothing across a blink boundary; a blinking one still does. **Trigger:** the next change to cursor damage.
 **Scope:** Small.
 
+### B.157 — With a Shader the Terminal Is Drawn 8 Points Too Far Up and Right
+
+**Severity: Medium** | **Reference: Task 297, `297.C1`, 2027-01-01. Measured**
+
+With any `[shader] path` set, even one that changes nothing, the whole terminal is 8 points too high and too far right, and
+the last 8 points at the top and the right are cut off. Gutters, title bars and borders stay in place, so text no longer
+lines up with them, and a click lands 8 points from what it points at. The last is read from the code, not tried.
+
+**Cause, read from the code:** the shader's buffer is the size of the terminal area without the window's margin, but each
+pane keeps the viewport egui gave it, which counts from the window's corner. The margin, 8 points, is added twice. A menu
+bar or tab bar does not add to it, because OpenGL counts from the bottom, unless the tab bar is at the bottom.
+
+**Approach, not ruled:** draw each pane at its place in the buffer, or make the buffer the size of the window.
+**Verification:** pixels of a frame with a shader that changes nothing equal those of a frame with none, tab bar at the top
+and at the bottom. **Trigger:** a v0.14.x patch, before Task 290 ships shaders and a
+picker for them. **Scope:** Small.
+
+### B.158 — A Translucent Pane With Its Own Background Is Blended Twice Under a Shader
+
+**Severity: Low** | **Reference: Task 297, `297.C2`, 2027-01-01. Measured**
+
+With a shader and a window opacity below 1.0, a pane whose background is not the window's (a preset, OSC 11) is more opaque
+than asked: at 0.5 it is 0.75. The pane is drawn into the shader's buffer at its opacity, and that is blended over a fill
+that is already at that opacity. Its margin has the right opacity, so the two differ. Without a shader both are right.
+
+**Approach, not ruled:** under an active shader, clear the pane's rectangle to transparent in the window before the shader's
+buffer is drawn there. **Verification:** pixels of the cells and the margin are equal at opacity 0.5 with a shader that
+changes nothing. **Trigger:** the same v0.14.x patch as B.157, which
+decides where that rectangle is. **Scope:** Small.
+
+### B.159 — A Pane Opened From a Layout Has No Background Image
+
+**Severity: Low** | **Reference: Task 297, `297.C3`, 2027-01-01. Measured**
+
+With a background image configured, starting with `--layout` shows none, in any pane; starting without it does. The image
+is given to the first pane of a window, to a pane made by a split, and to every pane when settings are applied. No other
+place gives it. A new tab looks affected too; that was read, not tried.
+
+**Approach:** give the image wherever a pane's render state is made, not at each place that opens one. **Verification:** a
+test that every way of opening a pane leaves it with the configured image pending. **Trigger:** a v0.14.x patch. **Scope:** Small.
+
+### B.160 — At Some Fractional Scales a Line of the Theme's Colour Shows Beside a Divider
+
+**Severity: Low** | **Reference: Task 297, `297.C4`, 2027-01-01. Measured at scale 1.25**
+
+Two panes with backgrounds of their own, split side by side at scale 1.25, have one pixel of the window's colour between the
+divider and the right-hand pane. Each pane stops half a point short of the divider. That gap rounds to two or three pixels,
+and the divider, 1.25 pixels wide, does not fill it. Scales 1 and 1.5 show none. By calculation 1.1, 1.2, 1.33 and 2.25 can.
+
+**Approach, not ruled:** round the divider's width and place to whole pixels and give the panes the rest. **Verification:**
+pixels of a split at scale 1.25, across four neighbouring divider positions. **Trigger:** a v0.14.x patch. **Scope:** Small.
+
 ---
 
 ### B.155 — The Settings Window Stays Stretched After a Resize While Unfocused

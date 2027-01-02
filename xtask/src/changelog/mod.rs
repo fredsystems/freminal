@@ -113,12 +113,12 @@ pub enum ChangelogAction {
         roadmap: Vec<String>,
     },
 
-    /// Fail when the product changed and no fragment was added
+    /// Fail when the product changed and no fragment was added or edited
     ///
     /// Lists `git diff -z --name-status --no-renames <BASE>...HEAD`. Fails when a
     /// product path changed (a crate's `src/`, `res/`, `shell-integration/`,
     /// `config_example.toml` or a Nix module) and no `changelog.d/*.toml` file
-    /// was added. A fragment that was only modified or deleted does not count.
+    /// was added or edited. A fragment that was only deleted does not count.
     RequireFragment {
         /// The revision the branch is compared against, such as `origin/main`
         #[arg(long, value_name = "REV")]

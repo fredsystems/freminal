@@ -126,7 +126,9 @@ pub(super) struct RowList<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) enum Anchor {
     /// The position `selected` in the filtered list: no row has been shown
-    /// there yet, or the filter text just changed.
+    /// there yet, the filter text just changed, or the row there is one of the
+    /// list's own, highlighted only because no entry matches
+    /// ([`FilterHighlight::ReturnsToFirst`]).
     #[default]
     Position,
     /// The row of this entry, wherever it is now.
@@ -186,6 +188,19 @@ fn availability_of<T: ListItem>(items: &[T], filtered: &[usize]) -> Vec<Availabi
                 .map_or(Availability::Unavailable, ListItem::availability)
         })
         .collect()
+}
+
+/// The position in `filtered` of the first row made from a named item, or of
+/// the first row when the list's own are all there is.
+fn first_entry<T: ListItem>(items: &[T], filtered: &[usize]) -> usize {
+    filtered
+        .iter()
+        .position(|&index| {
+            items
+                .get(index)
+                .is_some_and(|item| item.key() != RowKey::Fixed)
+        })
+        .unwrap_or(0)
 }
 
 /// A one-row move of the selection.
@@ -309,7 +324,8 @@ pub(super) fn take_list_keys(input: &mut egui::InputState) -> Vec<ListKey> {
 /// that is out of view, and `Enter` would choose it unseen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Reveal {
-    /// Scroll to the highlighted row once the window has its size.
+    /// Scroll to the highlighted row once the window has its size and the list
+    /// has a row.
     #[default]
     Pending,
     /// Leave the scroll position to the keys and the user.
@@ -322,8 +338,12 @@ pub(super) enum FilterHighlight {
     /// It stays at the same position in the list.
     #[default]
     Keeps,
-    /// It goes to the first row that matches, for a list whose highlight does
-    /// not start there.
+    /// It goes to the first entry that matches, passing over the rows the list
+    /// has of its own ([`RowKey::Fixed`]) unless nothing else matches. The
+    /// list also opens there, unless it is given a row to open on. While no
+    /// entry matches, the first that arrives is highlighted, unless the user
+    /// has moved the highlight to a row of the list's own or the highlighted
+    /// entry was removed ([`Anchor::Removed`]).
     ReturnsToFirst,
 }
 
@@ -658,10 +678,6 @@ pub(super) fn show_list_content<T: ListItem>(
         // New text is the user asking for a different list, so the
         // highlight goes by position again.
         state.anchor = Anchor::Position;
-        if state.on_filter == FilterHighlight::ReturnsToFirst {
-            state.selected = 0;
-            state.reveal = Reveal::Pending;
-        }
     }
     // Derive the rows from the text as it stands now, so the keys and
     // the list drawn below agree with the field above.
@@ -669,12 +685,24 @@ pub(super) fn show_list_content<T: ListItem>(
     if let RowLimit::Capped(limit) = window.row_limit {
         filtered.truncate(limit);
     }
+    let lands_on_first = state.on_filter == FilterHighlight::ReturnsToFirst
+        && matches!(state.anchor, Anchor::Position);
+    if lands_on_first {
+        state.selected = first_entry(items, &filtered);
+        if typed {
+            state.reveal = Reveal::Pending;
+        }
+    }
     let before = state.highlighted(items, &filtered);
     // The highlighted entry may have moved because the rows did.
     let shifted = matches!(state.anchor, Anchor::Row(_)) && before != Some(state.selected);
     let available = availability_of(items, &filtered);
     let (selected, decision) = resolve_keys(&keys, before, &available);
     state.highlight(selected, items, &filtered);
+    if lands_on_first && selected == before && matches!(state.anchor, Anchor::Row(RowKey::Fixed)) {
+        // Highlighted for want of an entry, which may still arrive.
+        state.anchor = Anchor::Position;
+    }
     let selection_move = if selected == before && !shifted && state.reveal == Reveal::NotNeeded {
         SelectionMove::Unchanged
     } else {
@@ -683,7 +711,13 @@ pub(super) fn show_list_content<T: ListItem>(
     // A window is measured before it is first shown, when there is
     // nothing to scroll yet.
     if !ui.is_sizing_pass() {
-        state.reveal = Reveal::NotNeeded;
+        // egui keeps the place a list was scrolled to while it has no rows, so
+        // the highlight of those that arrive may be out of view.
+        state.reveal = if filtered.is_empty() {
+            Reveal::Pending
+        } else {
+            Reveal::NotNeeded
+        };
     }
     match decision {
         ListEffect::Choose(position) => {

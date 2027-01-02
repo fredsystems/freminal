@@ -40,7 +40,8 @@ use super::consent::ConsentOutcome;
 use super::frame_drain::WindowFocus;
 use super::geometry_interop;
 use super::menu_bar_visibility::MenuBarVisibility;
-use super::pane_grid::tab_pane_layout;
+use super::pane_grid::{PaneGridMetrics, pane_rects, pane_surround, tab_pane_layout};
+use super::pane_surround::PaneSurrounds;
 use super::panes::{Pane, PaneId, PaneIdGenerator, SplitDirection};
 use super::preset_picker::PresetPickerOutcome;
 use super::program_status_watch::{ProgramStatusLook, refresh_program_status};
@@ -390,18 +391,23 @@ impl Live {
 
     /// A window of one tab split into two panes, the first focused.
     pub(super) fn split() -> Self {
+        Self::split_as(SplitDirection::Horizontal)
+    }
+
+    /// [`Self::split`] in `direction`.
+    pub(super) fn split_as(direction: SplitDirection) -> Self {
         let mut live = Self::new(1);
-        live.split_in_two();
+        live.split_in_two(direction);
         live
     }
 
     /// Split the focused pane, which stays focused.
-    fn split_in_two(&mut self) {
+    fn split_in_two(&mut self, direction: SplitDirection) {
         let id = PaneIdGenerator::new(100).next_id();
         let (pane, rx) = pane_with_input_rx(id, TerminalSnapshot::empty());
         let tab = self.win.tabs.active_tab_mut();
         tab.pane_tree
-            .split_with_id(tab.active_pane, SplitDirection::Horizontal, pane)
+            .split_with_id(tab.active_pane, direction, pane)
             .expect("the split succeeds");
         self.panes.push((id, rx));
         self.settle();
@@ -500,6 +506,7 @@ impl Live {
             // panel.
             let mut confirmed_layout_name = None;
             let mut area = Rect::NOTHING;
+            let panel = ui.available_rect_before_wrap();
             egui::CentralPanel::default().show(ui, |ui| {
                 area = ui.available_rect_before_wrap();
                 confirmed_layout_name = gui.show_save_layout_prompt(ui.ctx(), win);
@@ -533,7 +540,8 @@ impl Live {
                     },
                 );
                 let terminal_hold = gui.ready_terminals(win, keyboard, at_start);
-                deferred.extend(draw_panes(ui, gui, win, keyboard, terminal_hold));
+                let stage = PaneStage::plain(panel);
+                deferred.extend(draw_panes(ui, gui, win, keyboard, terminal_hold, &stage));
             });
             if let Some(name) = confirmed_layout_name {
                 gui.save_layout_to_library(&name, win);
@@ -839,27 +847,64 @@ fn peers(
         .collect()
 }
 
-/// The panes of the active tab, laid out as the app lays them out but for the
-/// row a title bar takes from each pane of a split tab: each one's terminal,
-/// which draws its search bar, then its history list. Returns what the
-/// terminals deferred.
-fn draw_panes(
+/// What the window gives its panes to draw on.
+pub(super) struct PaneStage {
+    /// What the window's panel fills, its margin included.
+    pub(super) panel: Rect,
+    pub(super) window_fill: WindowFill,
+    /// The cell, the command-block gutter, and whether panes give up a row to
+    /// a title bar.
+    pub(super) metrics: PaneGridMetrics,
+    /// The part of the window the frame presents.
+    pub(super) present: Arc<std::sync::Mutex<freminal_windowing::PresentRegion>>,
+}
+
+impl PaneStage {
+    /// An opaque black `panel`, with no gutters and no title bars.
+    fn plain(panel: Rect) -> Self {
+        Self {
+            panel,
+            window_fill: WindowFill {
+                color: (0, 0, 0),
+                opacity: 1.0,
+            },
+            metrics: PaneGridMetrics {
+                logical_char_w: 10.0,
+                logical_char_h: 20.0,
+                gutter_inset_logical: 0.0,
+                pane_title_bar: freminal_common::config::PaneTitleBar::Never,
+            },
+            present: Arc::default(),
+        }
+    }
+}
+
+/// The panes of the active tab, laid out as the app lays them out: each one's
+/// terminal, which draws its search bar, then its history list. The window's
+/// own borders and title bars are not drawn, only left room for. Returns what
+/// the terminals deferred.
+pub(super) fn draw_panes(
     ui: &mut egui::Ui,
     gui: &FreminalGui,
     win: &mut PerWindowState,
     keyboard: KeyboardOwner,
     hold: TerminalHold,
+    stage: &PaneStage,
 ) -> Vec<KeyAction> {
     let active = win.tabs.active_tab().active_pane;
     let area = ui.available_rect_before_wrap();
-    let layout = tab_pane_layout(
-        win.tabs.active_tab(),
-        geometry_interop::rect_from_egui(area),
-    );
-    let present = std::sync::Arc::default();
+    let central = geometry_interop::rect_from_egui(area);
+    let panel = geometry_interop::rect_from_egui(stage.panel);
+    let layout = tab_pane_layout(win.tabs.active_tab(), central);
     let mut deferred = Vec::new();
     let broadcast = broadcast_targets(win.tabs.active_tab());
+    win.pane_surrounds.begin();
     for (id, rect) in layout.panes {
+        let rect = pane_rects(rect, central, layout.borders, &stage.metrics).content;
+        let surround = PaneSurrounds::reserve(
+            ui.painter(),
+            geometry_interop::rect_to_egui(pane_surround(rect, central, panel)),
+        );
         let rect = geometry_interop::rect_to_egui(rect);
         let pane = win
             .tabs
@@ -882,14 +927,11 @@ fn draw_panes(
                 &pane.search_buffer_rx,
                 hold,
                 false,
-                WindowFill {
-                    color: (0, 0, 0),
-                    opacity: 1.0,
-                },
+                stage.window_fill,
                 0.5,
                 freminal_common::config::BackgroundImageMode::Cover,
                 &gui.config.command_blocks,
-                0.0,
+                stage.metrics.gutter_inset_logical,
                 &gui.binding_map,
                 false,
                 id == active,
@@ -897,12 +939,14 @@ fn draw_panes(
                 id,
                 None,
                 &other_panes,
-                &present,
+                &stage.present,
                 SplitBorderHover::Clear,
                 &mut pane.life,
                 keyboard,
             )
         });
+        win.pane_surrounds
+            .paint(ui.painter(), &surround, &pane.render_state);
         let mut outcome = shown.inner;
         gui.handle_pane_requests(
             window_id(),
@@ -933,6 +977,7 @@ fn draw_panes(
         }
         focus_pressed_surface(ui.ctx(), win, id);
     }
+    win.pane_surrounds.finish();
     deferred
 }
 
@@ -2184,7 +2229,8 @@ mod tests {
                 .fold(self, |frame, c| frame.press(TestKey::letter(c)))
         }
 
-        /// `key` with Control held, and Shift when `shift` holds: no text.
+        /// `key` with Control held, and Shift and Alt as `modifiers` has them:
+        /// no text.
         fn chord(mut self, key: TestKey, stroke: KeyStroke, modifiers: Modifiers) -> Self {
             let at = EventIndex::new(self.events.len());
             let mut record = key.record(stroke, at);
@@ -2192,6 +2238,9 @@ mod tests {
             record.sides.control = freminal_windowing::ModifierSide::Left;
             if modifiers.shift {
                 record.sides.shift = freminal_windowing::ModifierSide::Left;
+            }
+            if modifiers.alt {
+                record.sides.alt = freminal_windowing::ModifierSide::Left;
             }
             record.emitted.key = Some(at);
             self.events.push(Event::Key {
@@ -5249,7 +5298,7 @@ mod tests {
     /// program that printed `program` and a link.
     fn showing_a_link(config: &Config, program: &[u8]) -> Live {
         let mut live = Live::configured(1, config);
-        live.split_in_two();
+        live.split_in_two(SplitDirection::Horizontal);
         let link = format!("\x1b]8;;{ADDRESS}\x1b\\{ADDRESS}\x1b]8;;\x1b\\");
         live.program_prints([program, link.as_bytes()].concat().as_slice());
         live.win.tabs.active_tab_mut().broadcast_input = true;
@@ -5639,7 +5688,7 @@ mod tests {
     fn a_switch_to_a_zoomed_tab_and_the_shortcut_open_its_focused_pane() {
         let mut live = two_tabs();
         live.win.tabs.switch_to(1).expect("a second tab");
-        live.split_in_two();
+        live.split_in_two(SplitDirection::Horizontal);
         let focused = live.focused();
         live.win.tabs.active_tab_mut().zoomed_pane = Some(focused);
         live.win.tabs.switch_to(0).expect("the first tab");
@@ -5648,6 +5697,98 @@ mod tests {
         pressed_and_released(frame(), 'e').run(&mut live);
         live.settle();
         assert_eq!(hinting_panes(&live), [focused]);
+    }
+
+    // ── A preset, from its default shortcut to the drawn background ──
+
+    /// Draw frames until the focused pane's background is `wanted`: its theme
+    /// comes back from the thread its program runs under. The window behind
+    /// the panes is black here, so a pane of any theme fills its own.
+    #[cfg(unix)]
+    #[track_caller]
+    fn draw_until_background_is(live: &mut Live, wanted: [u8; 3]) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let wanted = wanted.map(|channel| f32::from(channel) / 255.0);
+        loop {
+            live.frame(Vec::new());
+            let drawn = live
+                .pane(live.focused())
+                .render_state
+                .lock()
+                .expect("no frame panicked")
+                .background_fill();
+            if drawn == Some(wanted) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "drawn {drawn:?}, not {wanted:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A pane running a real shell in the global theme, in a window with the
+    /// default keybindings, where the first preset's theme is Dracula.
+    #[cfg(unix)]
+    fn a_shell_and_a_dracula_preset() -> Live {
+        use crate::gui::pane_preset::test_support::{looks, with_presets};
+
+        let presets = [
+            ("one", looks(Some("dracula"), Some("dracula"), None)),
+            ("two", looks(Some("nord"), Some("nord"), None)),
+        ];
+        let mut live = Live::configured(1, &with_presets(Config::default(), &presets));
+        live.gui.args.shell = Some("/bin/sh".to_owned());
+        live.gui.spawn_new_tab(&mut live.win);
+        // Catppuccin Mocha, the default theme.
+        draw_until_background_is(&mut live, [30, 30, 46]);
+        live
+    }
+
+    /// Press Ctrl+Shift+Alt+`letter`, then Enter in the list it opens, and do
+    /// what was chosen as the app does.
+    #[cfg(unix)]
+    fn default_chord_then_enter(live: &mut Live, letter: char) {
+        let chord = Modifiers {
+            alt: true,
+            ..CTRL_SHIFT
+        };
+        for stroke in [KeyStroke::Press, KeyStroke::Release] {
+            frame()
+                .chord(TestKey::letter(letter), stroke, chord)
+                .run(live);
+        }
+        live.settle();
+        let chosen = live.stroke(TestKey::ENTER, KeyStroke::Press).preset;
+        live.gui.apply_preset_choice(&mut live.win, chosen);
+        live.stroke(TestKey::ENTER, KeyStroke::Release);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_default_switch_shortcut_and_enter_redraw_the_pane_in_the_first_presets_theme() {
+        let mut live = a_shell_and_a_dracula_preset();
+        let (switched, tabs) = (live.focused(), live.win.tabs.tab_count());
+
+        default_chord_then_enter(&mut live, 'p');
+
+        draw_until_background_is(&mut live, [40, 42, 54]);
+        assert_eq!(live.focused(), switched, "the same pane");
+        assert_eq!(live.win.tabs.tab_count(), tabs);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_default_new_tab_shortcut_and_enter_draw_a_tab_in_the_first_presets_theme() {
+        let mut live = a_shell_and_a_dracula_preset();
+        let (before, tabs) = (live.focused(), live.win.tabs.tab_count());
+
+        default_chord_then_enter(&mut live, 't');
+
+        draw_until_background_is(&mut live, [40, 42, 54]);
+        assert_ne!(live.focused(), before, "a pane of its own");
+        assert_eq!(live.win.tabs.tab_count(), tabs + 1);
     }
 
     // ── A link that is refused only by the file itself ──────────────
