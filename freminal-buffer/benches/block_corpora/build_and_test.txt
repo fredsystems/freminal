@@ -1,0 +1,280 @@
+⟦1⟧⟦92⟧   Compiling⟦0⟧ proc-macro2 v1.0.113
+⟦1⟧⟦92⟧   Compiling⟦0⟧ quote v1.0.47
+⟦1⟧⟦92⟧   Compiling⟦0⟧ unicode-ident v1.0.27
+⟦1⟧⟦92⟧   Compiling⟦0⟧ serde_core v1.0.230
+⟦1⟧⟦92⟧   Compiling⟦0⟧ libc v0.2.192
+⟦1⟧⟦92⟧   Compiling⟦0⟧ utf8parse v0.2.2
+⟦1⟧⟦92⟧   Compiling⟦0⟧ anstyle v1.0.15
+⟦1⟧⟦92⟧   Compiling⟦0⟧ is_terminal_polyfill v1.70.2
+⟦1⟧⟦92⟧   Compiling⟦0⟧ anstyle-query v1.1.6
+⟦1⟧⟦92⟧   Compiling⟦0⟧ thiserror v1.0.69
+⟦1⟧⟦92⟧   Compiling⟦0⟧ colorchoice v1.0.6
+⟦1⟧⟦92⟧   Compiling⟦0⟧ memchr v2.8.4
+⟦1⟧⟦92⟧   Compiling⟦0⟧ regex-syntax v0.8.12
+⟦1⟧⟦92⟧   Compiling⟦0⟧ option-ext v0.2.0
+⟦1⟧⟦92⟧   Compiling⟦0⟧ strsim v0.11.1
+⟦1⟧⟦92⟧   Compiling⟦0⟧ thiserror v2.0.31
+⟦1⟧⟦92⟧   Compiling⟦0⟧ heck v0.5.0
+⟦1⟧⟦92⟧   Compiling⟦0⟧ serde v1.0.230
+⟦1⟧⟦92⟧   Compiling⟦0⟧ winnow v1.0.5
+⟦1⟧⟦92⟧   Compiling⟦0⟧ clap_lex v1.1.2
+⟦1⟧⟦92⟧   Compiling⟦0⟧ toml_writer v1.2.0+spec-1.1.0
+⟦1⟧⟦92⟧   Compiling⟦0⟧ pin-project-lite v0.2.19
+⟦1⟧⟦92⟧   Compiling⟦0⟧ tracing-core v0.1.37
+⟦1⟧⟦92⟧   Compiling⟦0⟧ twox-hash v2.1.5
+⟦1⟧⟦92⟧   Compiling⟦0⟧ unicode-segmentation v1.13.3
+⟦1⟧⟦92⟧   Compiling⟦0⟧ rustc-hash v2.1.5
+⟦1⟧⟦92⟧   Compiling⟦0⟧ anstyle-parse v1.0.1
+⟦1⟧⟦92⟧   Compiling⟦0⟧ lz4_flex v0.14.2
+⟦1⟧⟦92⟧   Compiling⟦0⟧ anstream v1.0.1
+⟦1⟧⟦92⟧   Compiling⟦0⟧ toml_parser v1.1.7+spec-1.1.0
+⟦1⟧⟦92⟧   Compiling⟦0⟧ clap_builder v4.6.10
+⟦1⟧⟦92⟧   Compiling⟦0⟧ aho-corasick v1.1.5
+⟦1⟧⟦92⟧   Compiling⟦0⟧ syn v3.0.15
+⟦1⟧⟦92⟧   Compiling⟦0⟧ syn v2.0.119
+⟦1⟧⟦92⟧   Compiling⟦0⟧ dirs-sys v0.5.0
+⟦1⟧⟦92⟧   Compiling⟦0⟧ dirs v7.0.0
+⟦1⟧⟦92⟧   Compiling⟦0⟧ regex-automata v0.4.19
+⟦1⟧⟦92⟧   Compiling⟦0⟧ toml_datetime v1.1.3+spec-1.1.0
+⟦1⟧⟦92⟧   Compiling⟦0⟧ serde_spanned v1.1.3
+⟦1⟧⟦92⟧   Compiling⟦0⟧ toml v1.2.3+spec-1.1.0
+⟦1⟧⟦92⟧   Compiling⟦0⟧ thiserror-impl v1.0.69
+⟦1⟧⟦92⟧   Compiling⟦0⟧ conv2 v0.4.2
+⟦1⟧⟦92⟧   Compiling⟦0⟧ regex v1.13.2
+⟦1⟧⟦92⟧   Compiling⟦0⟧ serde_derive v1.0.230
+⟦1⟧⟦92⟧   Compiling⟦0⟧ tracing-attributes v0.1.32
+⟦1⟧⟦92⟧   Compiling⟦0⟧ clap_derive v4.6.9
+⟦1⟧⟦92⟧   Compiling⟦0⟧ thiserror-impl v2.0.31
+⟦1⟧⟦92⟧   Compiling⟦0⟧ tracing v0.1.45
+⟦1⟧⟦92⟧   Compiling⟦0⟧ clap v4.6.10
+⟦1⟧⟦92⟧   Compiling⟦0⟧ freminal-common v0.14.1-beta.1 (/home/user/src/freminal/freminal-common)
+⟦1⟧⟦92⟧   Compiling⟦0⟧ freminal-buffer v0.14.1-beta.1 (/home/user/src/freminal/freminal-buffer)
+⟦1⟧⟦92⟧    Finished⟦0⟧ `dev` profile [unoptimized + debuginfo] target(s) in 6.55s
+────────────
+⟦32;1⟧ Nextest run⟦0⟧ ID ⟦1⟧e7850444-547d-489d-8307-385684f4cd30⟦0⟧ with nextest profile: ⟦1⟧default⟦0⟧
+⟦32;1⟧    Starting⟦0⟧ ⟦1⟧2941⟦0⟧ tests across ⟦1⟧16⟦0⟧ binaries
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (   1/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_widened_block_overwrites_the_cell_to_its_right⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (   2/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::alt_buffer_visible_rows_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧leave_alt_restores_primary_visible_rows⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (   3/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::alt_wrap_below_margin_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧wrap_on_the_last_row_below_the_margin_keeps_height_rows⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (   4/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::alt_wrap_below_margin_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧repeated_wraps_on_the_last_row_never_grow_the_screen⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (   5/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_block_row_changes_when_its_leftmost_cell_is_in_the_extent⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (   6/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::alt_wrap_below_margin_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧wrap_at_the_region_bottom_still_scrolls_the_region⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (   7/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_last_two_columns_widen_that_cannot_place_the_pair_leaves_the_images⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (   8/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_wrapping_widen_from_the_previous_row_leaves_everything_when_the_cursor_row_is_too_narrow⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (   9/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_full_screen_rectangle_on_an_empty_screen_stores_at_most_the_screen_width_per_row⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  10/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_one_row_stream_with_its_left_right_of_its_right_changes_nothing⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  11/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::alt_wrap_below_margin_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧leaving_the_alternate_screen_after_such_a_wrap_parks_height_rows⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  12/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_widen_that_cannot_place_the_pair_leaves_the_image_beside_the_cell⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  13/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_later_widening_selector_widens_an_unscaled_block_with_or_without_a_fraction⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  14/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_block_in_the_last_column_widens_by_wrapping_with_autowrap⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  15/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_block_is_cut_horizontally_by_the_rows_of_the_extent⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  16/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_memo_hit_across_the_two_default_forms_keeps_each_cells_own_span⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  17/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_rectangle_is_the_same_columns_on_every_row⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  18/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::alt_buffer_visible_rows_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧alt_buffer_visible_rows_always_height⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  19/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧widening_over_the_last_two_columns_is_ignored_when_the_row_cannot_hold_the_pair⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  20/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_wrapping_widen_still_wraps_when_the_next_row_fits⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  21/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_block_row_is_unchanged_when_only_its_other_cells_are_in_the_extent⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  22/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_block_in_the_last_column_widens_over_the_last_two_columns_without_autowrap⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  23/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧only_a_scale_above_one_counts_as_scaled_so_a_fraction_alone_still_widens⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  24/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_block_keeps_the_per_row_result_through_reflow⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  25/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_later_widening_selector_never_widens_an_explicit_width_block⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  26/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::alt_wrap_below_margin_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧wrap_below_the_margin_above_the_last_row_still_advances⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  27/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧widening_in_place_is_ignored_when_the_row_cannot_hold_the_pair⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  28/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attach::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_wrapping_widen_is_ignored_when_the_next_row_cannot_hold_the_pair⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.009s] (  29/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_change_that_alters_nothing_leaves_every_epoch_alone⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.009s] (  30/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::alt_wrap_below_margin_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧clearing_the_alternate_screen_after_such_a_wrap_leaves_the_cursor_on_it⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  31/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_rectangle_on_a_young_screen_makes_the_rows_it_needs_and_no_more⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  32/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_stream_on_a_young_screen_makes_no_rows⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  33/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_stream_on_one_row_is_the_columns_from_left_to_right⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.013s] (  34/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_change_that_alters_nothing_leaves_every_row_clean_across_memo_hits⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  35/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_rectangle_stores_blanks_where_nothing_was_drawn_and_changes_them⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  36/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_wide_glyph_cut_by_a_stream_row_boundary_follows_its_head⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  37/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_rectangle_with_its_top_below_its_bottom_changes_nothing⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  38/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_stream_over_several_rows_with_its_left_right_of_its_right_changes_nothing⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  39/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_rectangle_with_its_left_right_of_its_right_changes_nothing⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  40/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_run_of_equal_tags_costs_one_call⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  41/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_wide_glyph_cut_at_the_right_edge_changes_head_and_continuation⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  42/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧corners_past_the_screen_are_clamped_to_it⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  43/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_wide_glyph_inside_the_extent_changes_whole⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  44/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_stream_over_two_rows_is_the_end_of_the_first_and_the_start_of_the_second⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  45/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_rectangle_on_one_row_is_the_columns_from_left_to_right⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  46/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_stream_under_origin_mode_wraps_at_the_screen_edges_not_the_margins⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  47/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧coordinates_count_from_the_window_top_not_from_the_first_scrollback_row⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  48/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧margins_without_origin_mode_do_not_limit_the_rectangle⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  49/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_stream_skips_columns_where_nothing_was_drawn⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  50/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧default_corners_cover_the_whole_screen_as_a_rectangle⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  51/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧the_memo_gives_the_same_result_as_calling_the_change_for_every_cell⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  52/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧the_cursor_wrap_state_text_and_current_format_do_not_change⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] (  53/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧under_origin_mode_a_corner_too_large_for_the_origin_area_is_its_last_row_and_column⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.010s] (  54/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_rectangle_over_a_double_width_row_stays_well_formed⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  55/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧default_corners_cover_the_whole_screen_as_a_stream⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.009s] (  56/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_wide_glyph_cut_at_the_left_edge_is_unchanged⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  57/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧only_the_touched_rows_get_a_new_epoch⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.009s] (  58/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧only_rows_of_the_window_change_with_scrollback_present⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.010s] (  59/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_stream_over_several_rows_takes_the_middle_rows_whole⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.010s] (  60/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧the_alternate_screen_changes_when_active_and_the_primary_does_not⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.010s] (  61/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_zero_corner_is_the_default⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  62/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧under_origin_mode_rows_are_relative_to_the_top_margin_and_clamped_to_the_region⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  63/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧under_origin_mode_defaults_are_the_corners_of_the_scroll_region⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  64/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧backspace_from_pending_wrap_state_lands_at_width_minus_2⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  65/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧backspace_from_pending_wrap_in_one_column_buffer_stays_at_column_zero⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] (  66/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧reverse_wrap_disabled_never_wraps⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] (  67/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧cursor_screen_pos_matches_screen_row_with_no_scrollback⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  68/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧backspace_at_column_zero_in_one_column_buffer_is_noop⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  69/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::attributes_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧under_origin_mode_with_margins_columns_are_relative_to_the_left_margin⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  70/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧reverse_wrap_at_top_of_screen_with_scrollback_stays_on_screen_with_xt_rev_wrap2⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  71/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧backspace_does_not_move_up_lines⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  72/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧line_feed_in_zero_height_buffer_does_not_underflow⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] (  73/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧leaving_alt_restores_primary_rows⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  74/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧reverse_wrap_at_col0_wraps_to_previous_row⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  75/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧reverse_wrap_at_top_of_visible_no_scrollback_stays_put⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  76/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧cursor_screen_pos_is_relative_to_visible_window_with_scrollback⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  77/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧backspace_moves_left_simple⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  78/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧backspace_moves_one_column_over_wide_glyph⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  79/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧insert_text_does_not_auto_reset_scrollback⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  80/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧lf_does_not_clear_existing_content_above_screen_bottom_alt⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  81/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧alt_buffer_has_no_scrollback⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  82/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧fastfetch_cha_cuu_pattern_leaves_cursor_on_correct_row⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  83/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧alt_buffer_lf_scrolls_screen⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  84/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧no_scrollback_in_alternate_buffer⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] (  85/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧primary_insert_text_does_not_auto_reset_offset⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  86/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::backspace_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧xt_rev_wrap2_wraps_without_reverse_wrap⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  87/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧primary_lf_accumulates_scrollback⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  88/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧primary_lf_respects_scrollback_limit⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  89/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧primary_lf_adds_new_row_no_scroll_yet⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  90/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧scrollback_clamps_to_max_offset⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  91/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧set_cursor_pos_none_y_preserves_current_row⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  92/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧scroll_to_bottom_resets_offset⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] (  93/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧scroll_forward_clamps_to_zero⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  94/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧set_cursor_pos_none_x_preserves_current_column⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  95/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::basic_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧scrollback_no_effect_when_no_history⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  96/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_reused_slot_does_not_change_what_any_surviving_cell_resolves_to⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (  97/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_cluster_whose_compressed_rows_are_erased_is_freed⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  98/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_cluster_on_screen_survives_and_an_overwritten_one_is_freed⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] (  99/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_cluster_in_compacted_scrollback_survives⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 100/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧full_reset_leaves_the_old_clusters_for_the_next_sweep_and_never_reuses_an_id⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 101/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_cluster_in_live_scrollback_survives⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 102/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::block_url_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_url_that_ends_inside_a_block_with_text_after_it_is_one_link_over_the_block⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 103/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧alternate_screen_clusters_survive_while_the_primary_screen_is_active⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 104/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧text_sizing_block_text_survives_in_compressed_scrollback⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 105/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧primary_compressed_clusters_survive_while_the_alternate_screen_is_active⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 106/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::block_url_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_url_in_the_last_block_of_a_row_is_unchanged⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 107/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_cluster_in_a_compressed_block_survives_and_can_be_scrolled_back_into_view⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 108/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧text_sizing_block_text_survives_on_screen_and_is_freed_when_superseded⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 109/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧clusters_survive_a_width_changing_reflow⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 110/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧an_id_held_only_in_the_extra_roots_survives⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.009s] ( 111/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::block_url_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_url_that_ends_where_the_block_ends_is_unchanged⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 112/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧primary_scrollback_clusters_survive_while_the_alternate_screen_is_active⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 113/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_table_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_cluster_written_to_a_row_resolves_through_the_buffers_table⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 114/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧the_sweep_neither_decompacts_nor_decompresses⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.010s] ( 115/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧an_overwritten_cluster_is_freed_while_a_compacted_one_survives⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 116/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_table_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧full_reset_keeps_the_cluster_table⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 117/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_table_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧the_alternate_screen_shares_the_table_with_the_primary⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.010s] ( 118/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧clusters_survive_unscroll⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 119/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧any_visible_dirty_after_clean⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 120/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_table_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧extract_text_resolves_clusters_through_the_table⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 121/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_table_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧the_flattened_row_keeps_the_cluster_id_and_its_width⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 122/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧any_visible_dirty_after_insert⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 123/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧any_visible_dirty_empty⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 124/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧delete_chars_with_declrmm⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 125/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧delete_chars_out_of_bounds⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 126/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧insert_lines_declrmm_shifts_columns_only⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 127/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧scroll_region_up_n_basic⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 128/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧set_left_right_margins_homes_the_cursor_only_when_it_sets_them⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 129/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧insert_spaces_with_declrmm⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 130/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧insert_spaces_out_of_bounds⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 131/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧erase_chars_with_declrmm_ignores_the_right_margin⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 132/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧set_left_right_margins_clamps_a_right_past_the_width_and_keeps_the_left⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 133/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧scroll_region_down_n_basic⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 134/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧delete_lines_declrmm_shifts_columns_only⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 135/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧set_left_right_margins_zero_resets⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 136/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_clone_shares_the_generation_until_either_changes⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 137/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧open_count_follows_update_closing_and_reopening⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 138/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧erase_chars_out_of_bounds⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 139/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧open_count_follows_update_from_closing_and_reopening⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 140/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧set_left_right_margins_invalid_changes_nothing_and_does_not_home⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 141/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧clear_advances_the_generation_only_when_it_removes_something⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 142/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::column_scroll_and_misc_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧visible_rows_empty_buffer⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 143/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧tightening_drops_a_bound_a_removed_block_left_behind⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 144/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧push_back_advances_the_generation⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 145/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧open_count_follows_push_and_pop⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 146/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧open_count_is_zero_after_clear⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 147/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧pop_front_advances_the_generation_only_when_it_removes_something⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 148/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧update_from_the_start_advances_the_generation⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 149/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧update_and_update_from_advance_the_generation_and_reach_only_their_blocks⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 150/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧two_logs_never_share_a_generation_for_different_contents⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 151/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧retain_mut_always_advances_the_generation⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 152/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧reads_do_not_advance_the_generation⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 153/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::command_block_log::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧open_count_is_recounted_by_retain_mut⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 154/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_block_named_by_one_row_is_restored_to_all_its_rows_and_no_other⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 155/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_block_table_that_outlives_its_last_reference_is_reported_by_the_cheap_check⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 156/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_bisected_block_is_freed_only_when_its_last_row_goes⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 157/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_tally_that_agrees_with_itself_but_not_the_map_is_found_by_the_walk⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 158/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_range_that_names_no_block_changes_nothing⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 159/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_row_whose_block_is_missing_has_no_cells⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 160/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_forward_walk_decompresses_each_block_once⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 161/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_block_that_failed_to_decompress_reads_as_no_cells⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 162/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_block_with_rows_evicted_from_the_front_restores_the_rest⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 163/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_run_of_rows_from_one_block_is_released_in_one_call⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 164/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_row_reader_serves_every_row_of_a_compressed_block_as_a_single_read_does⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 165/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_direct_compression_recounts_the_block_map⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 166/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_block_that_cannot_be_read_copies_as_empty_rows⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 167/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compress_idle_scrollback_never_touches_the_visible_region⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 168/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compress_idle_scrollback_is_idempotent_once_fully_compressed⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 169/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_parked_screen_keeps_its_tally_while_the_alternate_is_active⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 170/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_view_of_a_row_whose_block_is_missing_holds_no_cells⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 171/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_tally_whose_totals_disagree_is_reported_by_the_cheap_check⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 172/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compress_scrollback_block_rejects_the_visible_region⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 173/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compress_idle_scrollback_on_live_rows_compresses_nothing⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.009s] ( 174/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compact_idle_scrollback_skips_rows_evicted_to_a_block⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.009s] ( 175/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧alt_screen_round_trip_preserves_compressed_primary_scrollback⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 176/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compress_scrollback_block_rejects_non_compact_rows⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 177/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compression_that_forgets_the_live_row_count_is_found_by_the_walk⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 178/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compressing_evicts_rows_and_populates_blocks⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 179/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compress_scrollback_block_zero_count_is_noop⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 180/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧decompress_then_recompress_gets_a_new_block_id_and_count⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 181/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧counts_survive_an_alternate_screen_round_trip⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.010s] ( 182/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compress_idle_scrollback_alternate_screen_is_noop⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 183/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧decompressing_through_a_partly_evicted_block_clears_every_reference⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.011s] ( 184/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compress_idle_scrollback_compresses_already_compacted_rows⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 185/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧counts_stay_exact_through_scrollback_limit_eviction⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 186/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧evicting_every_row_of_a_block_returns_the_tally_to_zero⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.010s] ( 187/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧compression_sets_live_rows_to_the_rows_it_evicted⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 188/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧extract_text_and_block_text_identical_over_compressed_scrollback⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 189/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧erase_scrollback_leaves_no_block_and_no_reference⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 190/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧evicting_a_row_whose_block_is_gone_trips_the_debug_assertion⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 191/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧ensure_decompressed_clears_eviction_flag_so_reads_no_longer_assert⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 192/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧evicting_part_of_a_block_keeps_it_with_a_reduced_count⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 193/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧evicting_every_row_of_a_block_frees_it⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 194/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧drain_bisecting_a_compressed_block_survives⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 195/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧erase_scrollback_drops_compressed_blocks⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 196/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧idle_compression_defers_the_recount_and_restores_the_default⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 197/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧erase_scrollback_keeps_a_block_that_straddles_the_visible_window⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 198/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧going_back_and_forth_between_two_blocks_decompresses_each_once⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 199/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧flatten_identical_before_and_after_compression⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 200/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧offsetting_live_row_drift_is_found_only_by_the_walk⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 201/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧releasing_more_rows_than_a_block_holds_trips_the_debug_assertion⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 202/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧releasing_rows_of_an_unstored_block_trips_the_debug_assertion⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 203/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧scroll_into_compressed_block_decompresses_and_clears_mapping⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 204/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧one_call_restores_several_blocks_wherever_their_rows_are⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 205/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧cursor_screen_y_empty_buffer_returns_zero⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.031s] ( 206/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::cluster_reclaim_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧the_buffer_reports_when_a_sweep_is_due_and_a_sweep_resets_it⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 207/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧rows_whose_offset_is_outside_their_block_are_left_blank_and_readable⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 208/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧data_and_format_for_gui_empty_buffer⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 209/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧the_block_tally_follows_compression_eviction_and_restoration⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 210/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧placement_removal_over_compressed_scrollback_does_not_panic⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 211/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧restoring_over_a_missing_block_leaves_its_rows_blank_and_readable⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 212/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧reflow_over_compressed_scrollback_matches_uncompressed_reflow⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 213/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::compression::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧the_block_used_longest_ago_is_the_one_replaced⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 214/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧column_scroll_down_with_declrmm⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 215/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧any_visible_dirty_returns_true_after_insert⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 216/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧column_scroll_up_invalid_range_is_noop⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 217/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧column_scroll_up_with_declrmm⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 218/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧enforce_scrollback_limit_clamps_cursor_to_zero⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 219/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧dch_deletes_a_sixel_in_the_deleted_range⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] ( 220/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧erase_line_to_end_with_images⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 221/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧dch_with_declrmm_deletes_within_margins⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 222/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧ech_with_declrmm_erases_past_the_right_margin⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] ( 223/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧erase_display_with_images⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.008s] ( 224/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧column_scroll_of_a_one_row_slice_clears_its_margin_columns⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.007s] ( 225/2941) ⟦35;1⟧freminal-buffer⟦0⟧ ⟦36⟧buffer::coverage_gap_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧data_and_format_for_gui_newline_separators⟦0⟧

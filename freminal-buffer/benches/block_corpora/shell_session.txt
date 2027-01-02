@@ -1,0 +1,347 @@
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ git status
+On branch task-301/representative-block-corpora
+Your branch is up to date with 'origin/task-301/representative-block-corpora'.
+
+nothing to commit, working tree clean
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ ls -l --color=always
+total 728
+-rw-r--r-- 1 user users  44353 Jan  2 13:32 agents.md
+drwxr-xr-x 7 user users   4096 Jan  2 13:32 ⟦0⟧⟦01;34⟧assets⟦0⟧
+-rw-r--r-- 1 user users  18338 Jan  2 13:32 ATTRIBUTIONS.md
+-rw-r--r-- 1 user users 134940 Jan  2 13:32 ⟦02⟧Cargo.lock⟦0⟧
+-rw-r--r-- 1 user users  17760 Jan  2 13:32 ⟦33⟧Cargo.toml⟦0⟧
+drwxr-xr-x 2 user users   4096 Jan  2 13:32 ⟦01;34⟧changelog⟦0⟧
+-rw-r--r-- 1 user users 196086 Jan  2 13:32 CHANGELOG.md
+-rw-r--r-- 1 user users    310 Jan  2 13:32 ⟦33⟧clippy.toml⟦0⟧
+-rw-r--r-- 1 user users    752 Jan  2 13:32 codecov.yml
+-rw-r--r-- 1 user users  55028 Jan  2 13:32 ⟦33⟧config_example.toml⟦0⟧
+-rw-r--r-- 1 user users    733 Jan  2 13:32 ⟦33⟧deny.toml⟦0⟧
+-rw-r--r-- 1 user users    560 Jan  2 13:32 direnv.md
+drwxr-xr-x 3 user users   4096 Jan  2 13:32 ⟦01;34⟧docs⟦0⟧
+drwxr-xr-x 2 user users   4096 Jan  2 13:32 ⟦01;34⟧Documents⟦0⟧
+drwxr-xr-x 4 user users   4096 Jan  2 13:32 ⟦01;34⟧filedescriptor⟦0⟧
+-rw-r--r-- 1 user users   5452 Jan  2 13:32 ⟦02⟧flake.lock⟦0⟧
+-rw-r--r-- 1 user users  44463 Jan  2 13:32 flake.nix
+drwxr-xr-x 6 user users   4096 Jan  2 13:32 ⟦01;34⟧freminal⟦0⟧
+drwxr-xr-x 5 user users   4096 Jan  2 13:32 ⟦01;34⟧freminal-buffer⟦0⟧
+drwxr-xr-x 4 user users   4096 Jan  2 13:32 ⟦01;34⟧freminal-clipboard⟦0⟧
+drwxr-xr-x 5 user users   4096 Jan  2 13:32 ⟦01;34⟧freminal-common⟦0⟧
+drwxr-xr-x 3 user users   4096 Jan  2 13:32 ⟦01;34⟧freminal-notify⟦0⟧
+drwxr-xr-x 6 user users   4096 Jan  2 13:32 ⟦01;34⟧freminal-terminal-emulator⟦0⟧
+drwxr-xr-x 6 user users   4096 Jan  2 13:32 ⟦01;34⟧freminal-windowing⟦0⟧
+drwxr-xr-x 8 user users   4096 Jan  2 13:32 ⟦01;34⟧fuzz⟦0⟧
+-rw-r--r-- 1 user users   1074 Jan  2 13:32 LICENSE
+-rw-r--r-- 1 user users   3038 Jan  2 13:32 ⟦33⟧Makefile.toml⟦0⟧
+drwxr-xr-x 3 user users   4096 Jan  2 13:32 ⟦01;34⟧nix⟦0⟧
+-rw-r--r-- 1 user users   1676 Jan  2 13:32 opencode.json
+drwxr-xr-x 3 user users   4096 Jan  2 13:32 ⟦01;34⟧portable-pty⟦0⟧
+-rw-r--r-- 1 user users   5992 Jan  2 13:32 README.md
+-rw-r--r-- 1 user users   7888 Jan  2 13:32 renovate.json
+drwxr-xr-x 4 user users   4096 Jan  2 13:32 ⟦01;34⟧res⟦0⟧
+-rw-r--r-- 1 user users    130 Jan  2 13:32 ⟦33⟧rust-toolchain.toml⟦0⟧
+-rwxr-xr-x 1 user users  33244 Jan  2 13:32 ⟦01;32⟧sequence_decoder.py⟦0⟧
+drwxr-xr-x 3 user users   4096 Jan  2 13:32 ⟦01;34⟧shaders⟦0⟧
+-rwxr-xr-x 1 user users   1997 Jan  2 13:32 ⟦01;32⟧shell_echo.sh⟦0⟧
+drwxr-xr-x 5 user users   4096 Jan  2 13:32 ⟦01;34⟧shell-integration⟦0⟧
+drwxr-xr-x 2 user users   4096 Jan  2 13:32 ⟦01;34⟧speed_tests⟦0⟧
+drwxr-xr-x 5 user users   4096 Jan  2 13:33 ⟦01;34⟧target⟦0⟧
+drwxr-xr-x 2 user users   4096 Jan  2 13:32 ⟦01;34⟧tests⟦0⟧
+drwxr-xr-x 2 user users   4096 Jan  2 13:32 ⟦01;34⟧test-scripts⟦0⟧
+-rwxr-xr-x 1 user users  25286 Jan  2 13:32 ⟦01;32⟧test_sequence_decoder.py⟦0⟧
+-rw-r--r-- 1 user users   3147 Jan  2 13:32 ⟦33⟧typos.toml⟦0⟧
+drwxr-xr-x 3 user users   4096 Jan  2 13:32 ⟦01;34⟧xtask⟦0⟧
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ git log --oneline --decorate -12 f2a7876a
+⟦33⟧f2a7876a⟦0⟧⟦33⟧ (⟦0⟧⟦1;31⟧origin/chore/v0141-beta⟦0⟧⟦33⟧, ⟦0⟧⟦1;32⟧chore/v0141-beta⟦0⟧⟦33⟧)⟦0⟧ chore: bump version to 0.14.1-beta.1
+⟦33⟧9485f2d3⟦0⟧⟦33⟧ (⟦0⟧⟦1;33⟧tag: ⟦0⟧⟦1;33⟧v0.14.0⟦0⟧⟦33⟧)⟦0⟧ Merge pull request #844 from fredsystems/release/v0.14.0
+⟦33⟧bba08dad⟦0⟧⟦33⟧ (⟦0⟧⟦1;31⟧origin/release/v0.14.0⟦0⟧⟦33⟧)⟦0⟧ chore: release v0.14.0
+⟦33⟧2b50387f⟦0⟧⟦33⟧ (⟦0⟧⟦1;33⟧tag: ⟦0⟧⟦1;33⟧nightly-20270102⟦0⟧⟦33⟧)⟦0⟧ Merge pull request #843 from fredsystems/task-300/clipboard-mime-in-log
+⟦33⟧15f01055⟦0⟧⟦33⟧ (⟦0⟧⟦1;31⟧origin/task-300/clipboard-mime-in-log⟦0⟧⟦33⟧)⟦0⟧ docs: Tasks 262, 296, 297 and 298 are complete in all three tables
+⟦33⟧7f81ddd2⟦0⟧ fix: 300 -- printed text stays out of the debug log
+⟦33⟧8bbcfdb2⟦0⟧⟦33⟧ (⟦0⟧⟦1;31⟧origin/gh-readonly-queue/main/pr-841-9394784b92dcf334c3066ff3cc5561b378a77baf⟦0⟧⟦33⟧)⟦0⟧ Merge pull request #841 from fredsystems/task-262/drop-overlay-readout
+⟦33⟧2bb33d3d⟦0⟧ test: 262.10 -- settle the review of the merge
+⟦33⟧b6ab8fa0⟦0⟧ Merge remote-tracking branch 'origin/main' into task-262/drop-overlay-readout
+⟦33⟧1ed62f3a⟦0⟧ fix: 262.10 -- hold the preset editor behind the close prompt, from the review
+⟦33⟧9394784b⟦0⟧ Merge pull request #840 from fredsystems/task-298/preset-discoverability
+⟦33⟧15bb02ff⟦0⟧ fix: 262.10 -- nothing is removed or reset behind the close prompt
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ cd freminal-buffers
+bash: line 1: cd: freminal-buffers: No such file or directory
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ wc -l freminal-buffer/src/*.rs
+   523 freminal-buffer/src/cell.rs
+  3238 freminal-buffer/src/compact_row.rs
+   990 freminal-buffer/src/compressed_block.rs
+   731 freminal-buffer/src/hint_detect.rs
+  2451 freminal-buffer/src/image_store.rs
+    29 freminal-buffer/src/lib.rs
+  3279 freminal-buffer/src/placement_store.rs
+    27 freminal-buffer/src/response.rs
+  5554 freminal-buffer/src/row.rs
+   615 freminal-buffer/src/url_detect.rs
+ 17437 total
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ git show --stat 7f81ddd2
+⟦33⟧commit 7f81ddd2e70ebc1bc02730ff0fcbcd7d234b606d⟦0⟧
+Author: A Developer <dev@example.com>
+Date:   Fri Jan 1 22:19:47 2027 -0700
+
+    fix: 300 -- printed text stays out of the debug log
+
+    The parser logs its recent input when a sequence is invalid, or ignored in
+    VT52 mode. String bodies were redacted there and printed text was not. VT52
+    mode has no OSC, so a whole clipboard request is printed text and its MIME
+    name, name, password and data reached the log. In ANSI mode any malformed
+    sequence logged the text printed before it.
+
+    Printed text is now counted and recorded as a length, in both modes.
+
+    The clipboard and file-transfer fuzz sessions now leave VT52 mode even when
+    raw bytes end inside a cursor address, and the clipboard session fails if a
+    log shows text it printed. The fuzz reproducer is a regression input.
+
+    Five colour-dense benchmark rows are over the 5% gate. The cause, the
+    evidence for and against, and the exception are in the plan (R300.3).
+
+ .opencode/skills/freminal-trust-boundary/SKILL.md                           |   4 ⟦32⟧+⟦0⟧⟦31⟧-⟦0⟧
+ Documents/DESIGN_DECISIONS.md                                               |  10 ⟦32⟧+⟦0⟧⟦31⟧-⟦0⟧
+ Documents/MASTER_PLAN.md                                                    |   4 ⟦32⟧+⟦0⟧⟦31⟧-⟦0⟧
+ Documents/PLAN_VERSION_140.md                                               |  92 ⟦32⟧+++++++++++⟦0⟧
+ changelog.d/printed-text-in-debug-log.toml                                  |   8 ⟦32⟧+⟦0⟧
+ freminal-terminal-emulator/src/ansi.rs                                      | 249 ⟦32⟧++++++++++++++++++++++++++⟦0⟧⟦31⟧----⟦0⟧
+ freminal-terminal-emulator/src/ansi_components/tracer.rs                    | 300 ⟦32⟧+++++++++++++++++++++++++++++++⟦0⟧⟦31⟧-----⟦0⟧
+ freminal-terminal-emulator/tests/integration_invalid.rs                     |   4 ⟦32⟧+⟦0⟧⟦31⟧-⟦0⟧
+ freminal-terminal-emulator/tests/integration_osc.rs                         |  11 ⟦32⟧+⟦0⟧⟦31⟧-⟦0⟧
+ fuzz/README.md                                                              |   2 ⟦32⟧+⟦0⟧⟦31⟧-⟦0⟧
+ .../vt52-cursor-address-swallows-the-reset-and-prints-a-request             | Bin ⟦31⟧0⟦0⟧ -> ⟦32⟧596⟦0⟧ bytes
+ fuzz/src/file_transfer_session/session.rs                                   |  37 ⟦32⟧++++⟦0⟧⟦31⟧-⟦0⟧
+ fuzz/src/kitty_clipboard_session/mod.rs                                     |   6 ⟦32⟧+⟦0⟧⟦31⟧-⟦0⟧
+ fuzz/src/kitty_clipboard_session/ops.rs                                     |   3 ⟦32⟧+⟦0⟧
+ fuzz/src/kitty_clipboard_session/oracles.rs                                 |  35 ⟦32⟧++++⟦0⟧⟦31⟧-⟦0⟧
+ fuzz/src/kitty_clipboard_session/session.rs                                 |  57 ⟦32⟧++++++⟦0⟧⟦31⟧-⟦0⟧
+ 16 files changed, 738 insertions(+), 84 deletions(-)
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ rg --color=always -n --heading "BLOCK_SIZE" freminal-buffer/src/buffer/compression.rs | head -24
+⟦0⟧⟦32⟧52⟦0⟧:const ⟦0⟧⟦1⟧⟦31⟧BLOCK_SIZE⟦0⟧: usize = 256;
+⟦0⟧⟦32⟧140⟦0⟧:    /// Each eligible run is grouped into chunks of at most `⟦0⟧⟦1⟧⟦31⟧BLOCK_SIZE⟦0⟧`
+⟦0⟧⟦32⟧190⟦0⟧:            // Compress the run in `⟦0⟧⟦1⟧⟦31⟧BLOCK_SIZE⟦0⟧` chunks, each further capped
+⟦0⟧⟦32⟧197⟦0⟧:                    .min(⟦0⟧⟦1⟧⟦31⟧BLOCK_SIZE⟦0⟧)
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ cat rust-toolchain.toml
+[toolchain]
+channel = "stable"
+components = [
+  "clippy",
+  "llvm-tools-preview",
+  "rust-analyzer",
+  "rust-src",
+  "rustfmt",
+]
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ git log -1 --stat f2a7876a
+⟦33⟧commit f2a7876a764bc08e91af604648008c87305069a2⟦0⟧
+Author: A Developer <dev@example.com>
+Date:   Fri Jan 1 23:39:30 2027 -0700
+
+    chore: bump version to 0.14.1-beta.1
+
+ Cargo.lock          | 14 ⟦32⟧+++++++⟦0⟧⟦31⟧-------⟦0⟧
+ Cargo.toml          |  2 ⟦32⟧+⟦0⟧⟦31⟧-⟦0⟧
+ flake.nix           |  6 ⟦32⟧+++⟦0⟧⟦31⟧---⟦0⟧
+ freminal/Cargo.toml |  2 ⟦32⟧+⟦0⟧⟦31⟧-⟦0⟧
+ fuzz/Cargo.lock     | 14 ⟦32⟧+++++++⟦0⟧⟦31⟧-------⟦0⟧
+ 5 files changed, 19 insertions(+), 19 deletions(-)
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ ls --color=always -C -w 120 freminal-buffer/src/buffer freminal-buffer/tests
+freminal-buffer/src/buffer:
+alternate_marks_tests.rs        image_fixed_origin_tests.rs            resize_cursor_on_screen_tests.rs
+alt_wrap_below_margin_tests.rs  image_live_screen_resolution_tests.rs  resize_drop_cap_tests.rs
+attach.rs                       images.rs                              resize_reclaim_tests.rs
+attributes.rs                   image_tall_placement_tests.rs          resize_virtual_child_tests.rs
+attributes_tests.rs             insert_run_tests.rs                    reverse_wrap_tests.rs
+block_url_tests.rs              lifecycle.rs                           row_number_tests.rs
+cluster_reclaim.rs              lines.rs                               row_restore.rs
+cluster_reclaim_tests.rs        link_work_tests.rs                     row_restore_tests.rs
+cluster_table_tests.rs          margin_scroll_move_tests.rs            row_store.rs
+command_block_log.rs            margin_scroll_wide_tests.rs            saved_cursor_resize_tests.rs
+compression.rs                  mod.rs                                 screen_switch_tests.rs
+cursor.rs                       ⟦0⟧⟦01;34⟧multicell⟦0⟧                              scroll.rs
+erase.rs                        packed_row_lookup_tests.rs             search_corpus.rs
+erase_to_scrollback_tests.rs    placeholder_runs_tests.rs              selection_unit.rs
+erase_wrap_tests.rs             placement_rescale.rs                   sixel_overwrite_tests.rs
+eviction.rs                     placement_scroll_tests.rs              splice_remap_tests.rs
+⟦01;34⟧flatten⟦0⟧                         placement_store_tests.rs               tabs.rs
+flatten.rs                      placement_window_tests.rs              test_support.rs
+history_epoch.rs                primary_wrap_below_margin_tests.rs     unscroll_tests.rs
+history_width.rs                reflow_remap.rs                        url_cap_tests.rs
+history_width_tests.rs          region_edge_join_tests.rs              url_work_tests.rs
+image_alt_screen_tests.rs       region_scrollback_tests.rs             wrap_progress_tests.rs
+image_cascade_free_tests.rs     region_wrap_join_tests.rs              wrap_state_tests.rs
+image_clip_tests.rs             resize_and_alt.rs                      wrap_state_xterm_tests.rs
+image_cursor_rule_tests.rs      resize_and_alt_tests.rs
+image_delete_tests.rs           resize_blank_row_tests.rs
+
+freminal-buffer/tests:
+absolute_cursor_placement.rs          cursor_column_bounds.rs  reverse_index_outside_region.rs
+alt_wrap_declrmm.rs                   erase_bce_tests.rs       row_tests.rs
+attach_cells.rs                       mod_decstbm_prop.rs      scroll_region_edge_cases.rs
+buffer_tests.rs                       mod_decstbm_unit.rs      stored_widths.rs
+compressed_scrollback_bookkeeping.rs  resize_minimum_width.rs  wide_glyph_wider_than_line.rs
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ cargo check -p freminal-buffer --color always
+⟦1⟧⟦92⟧    Checking⟦0⟧ freminal-buffer v0.14.1-beta.1 (/home/user/src/freminal/freminal-buffer)
+⟦1⟧⟦92⟧    Finished⟦0⟧ `dev` profile [unoptimized + debuginfo] target(s) in 0.23s
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ sed -n 30,70p freminal-buffer/src/compressed_block.rs
+
+use std::{borrow::Borrow, sync::Arc};
+
+use crate::compact_row::{CompactRow, LinkTable, decode_link_text, encode_link_text};
+
+/// A single LZ4-compressed block of serialized [`CompactRow`]s.
+///
+/// Construct via [`CompressedBlock::from_rows`] and recover the original
+/// rows via [`CompressedBlock::decompress`] (allocates a fresh scratch
+/// buffer) or [`CompressedBlock::decompress_into`] (reuses a
+/// caller-provided scratch buffer — the allocation-churn-avoiding path a
+/// `Buffer` uses on the read-on-scroll-into-view path).
+#[derive(Debug, Clone)]
+pub struct CompressedBlock {
+    /// The LZ4 block-format compressed payload.
+    compressed: Vec<u8>,
+    /// Byte length of the pre-compression buffer (the `u32` row-count
+    /// prefix, then every row's serialised form, concatenated). `lz4_flex`'s block-format API needs the exact
+    /// decompressed length up front to size its output buffer — unlike
+    /// the frame format, the block format does not self-describe its own
+    /// uncompressed size.
+    decompressed_len: u32,
+    /// Number of rows contained in this block. Stored redundantly
+    /// alongside the row-count prefix baked into the compressed payload
+    /// itself, so callers can read it via [`CompressedBlock::row_count`]
+    /// without paying for a decompress.
+    row_count: u32,
+    /// The distinct [`ClusterId`]s held by every `TChar::Cluster` in this
+    /// block's rows (text-sizing block text included), sorted ascending by
+    /// [`ClusterId::raw`]. `None` when the rows hold no cluster, which is
+    /// nearly every block, so the common case allocates nothing.
+    ///
+    /// Recorded once in [`CompressedBlock::from_rows`] and exact for the
+    /// block's whole life: a block's rows never change while compressed
+    /// (touching one decompresses it and removes it). A sweep over the cluster
+    /// table reads it to mark this block's ids without decompressing.
+    cluster_ids: Option<Box<[ClusterId]>>,
+    /// The hyperlinks of this block's rows, which the payload names by number.
+    links: BlockLinks,
+}
+
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ git branch --show-current
+task-301/representative-block-corpora
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ cargo nextest run -p freminal-common --color always 2>&1 | tail -18
+⟦32;1⟧        PASS⟦0⟧ [   0.003s] (2987/3002) ⟦35;1⟧freminal-common::window_manipulation_tests⟦0⟧ ⟦34;1⟧clone_and_debug_work⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.003s] (2988/3002) ⟦35;1⟧freminal-common::unicode_cells_conformance⟦0⟧ ⟦34;1⟧tables_are_unicode_17⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.003s] (2989/3002) ⟦35;1⟧freminal-common::window_manipulation_tests⟦0⟧ ⟦34;1⟧payload_variants_are_correct⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.003s] (2990/3002) ⟦35;1⟧freminal-common::window_manipulation_tests⟦0⟧ ⟦34;1⟧save_restore_and_title_bar_text_variants⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.003s] (2991/3002) ⟦35;1⟧freminal-common::window_manipulation_tests⟦0⟧ ⟦34;1⟧position_and_size_reports⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.004s] (2992/3002) ⟦35;1⟧freminal-common::window_manipulation_tests⟦0⟧ ⟦34;1⟧basic_variants_without_payload⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.003s] (2993/3002) ⟦35;1⟧freminal-common::window_manipulation_tests⟦0⟧ ⟦34;1⟧invalid_command_returns_error⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.005s] (2994/3002) ⟦35;1⟧freminal-common::unicode_cells_conformance⟦0⟧ ⟦34;1⟧every_grapheme_break_vector_is_reproduced⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (2995/3002) ⟦35;1⟧freminal-common::window_manipulation_tests⟦0⟧ ⟦34;1⟧codes_from_24_are_lines_resizes⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.006s] (2996/3002) ⟦35;1⟧freminal-common::window_manipulation_tests⟦0⟧ ⟦34;1⟧payload_values_preserved⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.437s] (2997/3002) ⟦35;1⟧freminal-common⟦0⟧ ⟦36⟧config::next_start_tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_save_is_refused_exactly_when_the_files_it_leaves_would_not_load⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   0.890s] (2998/3002) ⟦35;1⟧freminal-common⟦0⟧ ⟦36⟧buffer_states::sixel::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧test_sixel_pixel_cap_boundary_growth_reallocates_logarithmically⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   1.043s] (2999/3002) ⟦35;1⟧freminal-common⟦0⟧ ⟦36⟧buffer_states::sixel::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧test_sixel_one_column_growth_on_tall_image_is_amortised⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   1.444s] (3000/3002) ⟦35;1⟧freminal-common⟦0⟧ ⟦36⟧buffer_states::consent::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧a_full_request_of_maximum_length_paths_is_carried_in_full⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   1.429s] (3001/3002) ⟦35;1⟧freminal-common⟦0⟧ ⟦36⟧buffer_states::sixel::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧test_sixel_growth_sequences_reallocate_logarithmically⟦0⟧
+⟦32;1⟧        PASS⟦0⟧ [   1.498s] (3002/3002) ⟦35;1⟧freminal-common⟦0⟧ ⟦36⟧colors::wide_gamut::tests⟦0⟧⟦36⟧::⟦0⟧⟦34;1⟧fast_forward_is_bit_identical_to_the_unaccelerated_algorithm⟦0⟧
+────────────
+⟦32;1⟧     Summary⟦0⟧ [   1.922s] ⟦1⟧3002⟦0⟧ tests run: ⟦1⟧3002⟦0⟧ ⟦32;1⟧passed⟦0⟧, ⟦1⟧0⟦0⟧ ⟦33;1⟧skipped⟦0⟧
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ git remote -v
+origin	https://github.com/fredsystems/freminal.git (fetch)
+origin	https://github.com/fredsystems/freminal.git (push)
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ rg --color=always -n "fn heap_bytes" --glob "*.rs"
+⟦0⟧⟦35⟧freminal-buffer/src/compressed_block.rs⟦0⟧:⟦0⟧⟦32⟧316⟦0⟧:    pub const ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧(&self) -> usize {
+⟦0⟧⟦35⟧freminal-buffer/src/compressed_block.rs⟦0⟧:⟦0⟧⟦32⟧639⟦0⟧:    ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧_counts_packed_link_text() {
+⟦0⟧⟦35⟧freminal-buffer/src/compressed_block.rs⟦0⟧:⟦0⟧⟦32⟧787⟦0⟧:    ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧_reports_compressed_buffer_capacity() {
+⟦0⟧⟦35⟧freminal-buffer/src/compressed_block.rs⟦0⟧:⟦0⟧⟦32⟧801⟦0⟧:    ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧_counts_the_cluster_summary() {
+⟦0⟧⟦35⟧freminal-buffer/src/compressed_block.rs⟦0⟧:⟦0⟧⟦32⟧819⟦0⟧:    ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧_of_an_ascii_block_is_only_the_compressed_payload() {
+⟦0⟧⟦35⟧freminal-buffer/src/compact_row.rs⟦0⟧:⟦0⟧⟦32⟧432⟦0⟧:    pub const ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧(&self) -> usize {
+⟦0⟧⟦35⟧freminal-buffer/src/compact_row.rs⟦0⟧:⟦0⟧⟦32⟧2964⟦0⟧:    ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧_counts_the_geometry_list() {
+⟦0⟧⟦35⟧freminal-buffer/src/buffer/lines.rs⟦0⟧:⟦0⟧⟦32⟧976⟦0⟧:    ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧_counts_the_spare_vector() {
+⟦0⟧⟦35⟧freminal-buffer/src/buffer/mod.rs⟦0⟧:⟦0⟧⟦32⟧1133⟦0⟧:    pub ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧(&self) -> BufferHeapBreakdown {
+⟦0⟧⟦35⟧freminal-buffer/src/buffer/mod.rs⟦0⟧:⟦0⟧⟦32⟧11644⟦0⟧:    ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧_rows_shrink_after_idle_compaction() {
+⟦0⟧⟦35⟧freminal-buffer/src/buffer/mod.rs⟦0⟧:⟦0⟧⟦32⟧11679⟦0⟧:    ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧_counts_shared_url_once() {
+⟦0⟧⟦35⟧freminal-buffer/src/buffer/mod.rs⟦0⟧:⟦0⟧⟦32⟧11712⟦0⟧:    ⟦0⟧⟦1⟧⟦31⟧fn heap_bytes⟦0⟧_counts_each_boxed_cache_entry() {
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ git log --graph --oneline --decorate -9 f2a7876a
+* ⟦33⟧f2a7876a⟦0⟧⟦33⟧ (⟦0⟧⟦1;31⟧origin/chore/v0141-beta⟦0⟧⟦33⟧, ⟦0⟧⟦1;32⟧chore/v0141-beta⟦0⟧⟦33⟧)⟦0⟧ chore: bump version to 0.14.1-beta.1
+*   ⟦33⟧9485f2d3⟦0⟧⟦33⟧ (⟦0⟧⟦1;33⟧tag: ⟦0⟧⟦1;33⟧v0.14.0⟦0⟧⟦33⟧)⟦0⟧ Merge pull request #844 from fredsystems/release/v0.14.0
+⟦32⟧|⟦0⟧⟦33⟧\⟦0⟧
+⟦32⟧|⟦0⟧ * ⟦33⟧bba08dad⟦0⟧⟦33⟧ (⟦0⟧⟦1;31⟧origin/release/v0.14.0⟦0⟧⟦33⟧)⟦0⟧ chore: release v0.14.0
+⟦32⟧|⟦0⟧⟦32⟧/⟦0⟧
+*   ⟦33⟧2b50387f⟦0⟧⟦33⟧ (⟦0⟧⟦1;33⟧tag: ⟦0⟧⟦1;33⟧nightly-20270102⟦0⟧⟦33⟧)⟦0⟧ Merge pull request #843 from fredsystems/task-300/clipboard-mime-in-log
+⟦34⟧|⟦0⟧⟦35⟧\⟦0⟧
+⟦34⟧|⟦0⟧ * ⟦33⟧15f01055⟦0⟧⟦33⟧ (⟦0⟧⟦1;31⟧origin/task-300/clipboard-mime-in-log⟦0⟧⟦33⟧)⟦0⟧ docs: Tasks 262, 296, 297 and 298 are complete in all three tables
+⟦34⟧|⟦0⟧ * ⟦33⟧7f81ddd2⟦0⟧ fix: 300 -- printed text stays out of the debug log
+⟦34⟧|⟦0⟧⟦34⟧/⟦0⟧
+*   ⟦33⟧8bbcfdb2⟦0⟧⟦33⟧ (⟦0⟧⟦1;31⟧origin/gh-readonly-queue/main/pr-841-9394784b92dcf334c3066ff3cc5561b378a77baf⟦0⟧⟦33⟧)⟦0⟧ Merge pull request #841 from fredsystems/task-262/drop-overlay-readout
+⟦36⟧|⟦0⟧⟦1;31⟧\⟦0⟧
+⟦36⟧|⟦0⟧ * ⟦33⟧2bb33d3d⟦0⟧ test: 262.10 -- settle the review of the merge
+⟦36⟧|⟦0⟧ *   ⟦33⟧b6ab8fa0⟦0⟧ Merge remote-tracking branch 'origin/main' into task-262/drop-overlay-readout
+⟦36⟧|⟦0⟧ ⟦1;32⟧|⟦0⟧⟦36⟧\⟦0⟧
+⟦36⟧|⟦0⟧ ⟦1;32⟧|⟦0⟧⟦36⟧/⟦0⟧
+⟦36⟧|⟦0⟧⟦36⟧/⟦0⟧⟦1;32⟧|⟦0⟧
+
+⟦1;36⟧user@host⟦0⟧ ⟦34⟧~/src/freminal⟦0⟧ on ⟦1;35⟧ main⟦0⟧
+⟦1;32⟧❯⟦0⟧ sed -n 1,30p Cargo.toml
+[workspace]
+resolver = "3"
+members = ["filedescriptor", "freminal", "freminal-buffer", "freminal-clipboard", "freminal-common", "freminal-notify", "freminal-terminal-emulator", "freminal-windowing", "portable-pty", "xtask"]
+default-members = ["freminal", "freminal-buffer", "freminal-clipboard", "freminal-common", "freminal-notify", "freminal-terminal-emulator"]
+# `fuzz/` is a standalone cargo-fuzz crate (nightly + sanitizers, its own
+# `[workspace]` and `Cargo.lock`); keep it out of this workspace.
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.14.1-beta.1"
+edition = "2024"
+rust-version = "1.96.0"
+description = "A terminal emulator written in Rust"
+documentation = "https://github.com/fredsystems/freminal/README.md"
+readme = "README.md"
+repository = "https://github.com/fredsystems/freminal"
+license = "MIT"
+keywords = ["emulator", "terminal", "terminal-emulator", "tty", "vt100"]
+categories = ["command-line-utilities", "development-tools"]
+
+[workspace.dependencies]
+anyhow = "1.0.106"
+arboard = "3.7.0"
+arc-swap = "1.9.5"
+assert_cmd = "2.2.2"
+# Direct dependency for the Linux/BSD notification service: `Timer` bounds its
+# `NO_AUTO_START` calls. Its timer runs on async-io's own reactor thread, so
+# it works inside `zbus::block_on`.
+async-io = "2.7.0"
+cargo_metadata = "0.23.1"

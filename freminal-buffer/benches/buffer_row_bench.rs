@@ -13,13 +13,12 @@ use criterion::{
 
 use conv2::{ApproxFrom, RoundToZero};
 use freminal_buffer::buffer::{Buffer, ImagePlacementMode, MulticellBlock, PlaceImageRequest};
-use freminal_buffer::compact_row::CompactRow;
 use freminal_buffer::compressed_block::CompressedBlock;
 use freminal_buffer::image_store::{
     AnimationControl, ImageProtocol, ImageSizeMode, ImageStore, InlineImage,
 };
 use freminal_buffer::placement_store::PlacementSize;
-use freminal_buffer::row::{Row, RowJoin};
+use freminal_buffer::row::RowJoin;
 use freminal_buffer::url_detect::MAX_ROW_SCAN_BYTES;
 use freminal_common::buffer_states::attribute_change_extent::AttributeChangeExtent;
 use freminal_common::buffer_states::ftcs::MarkerKey;
@@ -33,6 +32,14 @@ use freminal_common::colors::TerminalColor;
 
 use std::sync::Once;
 use std::time::Duration;
+
+mod block_corpora;
+
+use block_corpora::{
+    BLOCK_ROWS, BlockCorpus,
+    non_ascii_text::{NonAsciiCorpus, non_ascii_tchars},
+    representative::Transcript,
+};
 
 // ---------------------------------------------------------------
 // Criterion configuration: FAST RUNS
@@ -101,88 +108,6 @@ fn load_tchars_for_large_bench() -> Vec<TChar> {
 /// Target size, in UTF-8 bytes, of the non-ASCII workloads. Matches the ~500 KB
 /// of the inline ASCII workload so the two read as the same amount of text.
 const NON_ASCII_CORPUS_BYTES: usize = 500_000;
-
-/// The non-ASCII text families the benchmarks exercise alongside the ASCII
-/// workload. Every grapheme cluster in every family is at most 16 UTF-8 bytes
-/// (the inline capacity of `TChar::Utf8`), so each corpus converts to `TChar`s
-/// in full. A corpus is lines of ASCII spaces and `\n` between non-ASCII words,
-/// the same shape as the ASCII workload.
-#[derive(Clone, Copy)]
-enum NonAsciiCorpus {
-    /// Wide (two-column) Han, Hiragana, Katakana and Hangul text: every
-    /// grapheme is a single wide scalar.
-    Cjk,
-    /// Latin letters followed by one or more combining marks: multi-scalar
-    /// grapheme clusters that occupy a single column.
-    Combining,
-    /// Single emoji, emoji with a variation selector, skin-tone modifiers,
-    /// ZWJ sequences, flag pairs and a keycap: wide multi-scalar clusters.
-    EmojiZwjFlags,
-    /// ASCII words interleaved with the other three families.
-    Mixed,
-}
-
-impl NonAsciiCorpus {
-    const ALL: [Self; 4] = [Self::Cjk, Self::Combining, Self::EmojiZwjFlags, Self::Mixed];
-
-    /// Benchmark-id suffix for this family.
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Cjk => "cjk",
-            Self::Combining => "combining",
-            Self::EmojiZwjFlags => "emoji_zwj_flags",
-            Self::Mixed => "mixed",
-        }
-    }
-
-    /// The fixed text a corpus repeats.
-    const fn seed(self) -> &'static str {
-        match self {
-            Self::Cjk => {
-                "日本語のテキストを表示します 漢字かなカナ\n\
-                 한국어 텍스트 렌더링 시험 입니다\n\
-                 中文字符宽度测试 全角文字混合\n\
-                 東京 大阪 京都 名古屋 札幌 福岡\n"
-            }
-            Self::Combining => {
-                "cafe\u{301} re\u{301}sume\u{301} nai\u{308}ve a\u{308}\u{304} o\u{302}\u{323} n\u{303}\n\
-                 u\u{308}\u{301}\u{300} a\u{300}\u{301}\u{302}\u{303}\u{304} e\u{301} i\u{308} o\u{308}\n\
-                 t\u{300}\u{301}h\u{302}\u{303}e\u{304}\u{305} q\u{306}u\u{307}i\u{308}c\u{309}k\u{30a}\n"
-            }
-            Self::EmojiZwjFlags => {
-                "\u{1F600} \u{1F680} \u{1F389} \u{2764}\u{FE0F} \u{2600}\u{FE0F} \u{2714}\u{FE0F}\n\
-                 \u{1F44D}\u{1F3FD} \u{1F44B}\u{1F3FB} \u{1F9D1}\u{1F3FF}\n\
-                 \u{1F468}\u{200D}\u{1F4BB} \u{1F469}\u{200D}\u{1F680} \
-                 \u{1F469}\u{1F3FD}\u{200D}\u{1F4BB} \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}\n\
-                 \u{1F1FA}\u{1F1F8} \u{1F1EF}\u{1F1F5} \u{1F1E9}\u{1F1EA} \u{1F1EB}\u{1F1F7} 1\u{FE0F}\u{20E3}\n"
-            }
-            Self::Mixed => {
-                "Build \u{2714}\u{FE0F} finished in 日本語 mode for na\u{ef}ve and nai\u{308}ve\n\
-                 deploy \u{1F680} to \u{1F1FA}\u{1F1F8} region \u{1F468}\u{200D}\u{1F4BB} on-call: 山田 さん\n\
-                 n\u{303}o\u{308} warning \u{26A0}\u{FE0F} disk 92% 한국어 ok \u{1F44D}\u{1F3FD}\n\
-                 plain ascii line with no special characters at all, only words\n"
-            }
-        }
-    }
-}
-
-/// `kind`'s seed repeated as many whole times as fit in `target_bytes` (at
-/// least once), so the corpus always ends on a line boundary.
-fn non_ascii_corpus(kind: NonAsciiCorpus, target_bytes: usize) -> String {
-    let seed = kind.seed();
-    seed.repeat((target_bytes / seed.len()).max(1))
-}
-
-/// `non_ascii_corpus` converted to `TChar`s on grapheme boundaries, the way the
-/// buffer-level benchmarks take their input. The cluster table is local to
-/// this helper: the workload is the text and its cell count, not the cluster
-/// storage.
-fn non_ascii_tchars(kind: NonAsciiCorpus, target_bytes: usize) -> Vec<TChar> {
-    TChar::from_str_lossy(
-        &non_ascii_corpus(kind, target_bytes),
-        &mut ClusterTable::new(),
-    )
-}
 
 // ---------------------------------------------------------------
 // Benchmark: inserting a large Vec<TChar> in one go
@@ -1722,125 +1647,47 @@ fn bench_image_store_teardown(c: &mut Criterion) {
 // ---------------------------------------------------------------
 // Benchmark: CompressedBlock compress/decompress round trip
 //
-// Builds a representative 256-row, ~120-col block of colored content (the
-// "shell session" style bracket from the feasibility spike — many
-// rows sharing structure with a handful of color changes) and separately
-// measures CompressedBlock::from_rows (compress) and decompress_into
-// (decompress). Used to justify the IDLE_COMPRESSION_BUDGET tuning in
-// freminal/src/gui/pty.rs: per-block decompress cost must stay well under
-// one 16.6ms frame (target: ~34µs/256-line block at LZ4 speed).
+// Measures CompressedBlock::from_rows (compress) and decompress_into
+// (decompress) on one full-size production block of 256 rows. Used to justify
+// the IDLE_COMPRESSION_BUDGET tuning in freminal/src/gui/pty.rs: per-block
+// decompress cost must stay well under one 16.6ms frame.
+//
+// The ids say which kind of corpus a number belongs to:
+// - `*_representative_*`: captured terminal output. Judge a change to
+//   compression, or to the LZ4 library, on these.
+// - `*_worst_case_*`: every cell of every row filled, which puts the block past the
+//   size named below. They say nothing about a usual one.
+//
+// `lz4_flex` uses a different match table below 65,535 bytes of input, so a
+// number only speaks for blocks on the same side of that size. Each corpus's
+// size and side are printed when this benchmark starts and pinned by
+// `tests/block_corpora_sizes.rs`. See `block_corpora/mod.rs`.
 // ---------------------------------------------------------------
-fn build_representative_compact_block(rows: usize, width: usize) -> Vec<CompactRow> {
-    let colors = [
-        TerminalColor::Custom(0, 200, 0),
-        TerminalColor::Custom(200, 200, 0),
-        TerminalColor::Default,
-    ];
-
-    (0..rows)
-        .map(|i| {
-            let mut row = Row::new(width);
-            let color = colors[i % colors.len()];
-            let tag = FormatTag {
-                start: 0,
-                end: usize::MAX,
-                colors: StateColors {
-                    color,
-                    ..StateColors::default()
-                },
-                ..FormatTag::default()
-            };
-            let text = format!("scrollback line {i:06} of representative shell output data");
-            let chars: Vec<TChar> = text.bytes().cycle().take(width).map(TChar::Ascii).collect();
-            row.insert_text(0, &chars, &tag);
-            CompactRow::from_row(&row)
-        })
-        .collect()
-}
-
-/// Like `build_representative_compact_block`, but each row holds non-ASCII
-/// text from `kind`, so the compact rows carry multi-byte `TChar::Utf8` cells
-/// and wide-glyph head/continuation runs. Row `i` starts `7 * i` graphemes into
-/// the corpus (newlines dropped) and takes as many graphemes as fit in `width`
-/// columns, so consecutive rows differ the way real scrollback lines do.
-fn build_non_ascii_compact_block(
-    kind: NonAsciiCorpus,
-    rows: usize,
-    width: usize,
-) -> Vec<CompactRow> {
-    let graphemes: Vec<TChar> = non_ascii_tchars(kind, 4096)
-        .into_iter()
-        .filter(|t| !matches!(t, TChar::NewLine))
-        .collect();
-    let tag = FormatTag::default();
-
-    (0..rows)
-        .map(|i| {
-            let mut row = Row::new(width);
-            let mut cols = 0usize;
-            let chars: Vec<TChar> = graphemes
-                .iter()
-                .cycle()
-                .skip(7 * i)
-                .take_while(|t| {
-                    cols += t.natural_width().columns();
-                    cols <= width
-                })
-                .copied()
-                .collect();
-            assert!(
-                chars.iter().any(|t| matches!(t, TChar::Utf8(..))),
-                "every non-ASCII row must hold at least one multi-byte cell"
-            );
-            row.insert_text(0, &chars, &tag);
-            CompactRow::from_row(&row)
-        })
-        .collect()
-}
-
 fn bench_compressed_block_round_trip(c: &mut Criterion) {
-    const ROWS: usize = 256;
-    const WIDTH: usize = 120;
-
-    let compact_rows = build_representative_compact_block(ROWS, WIDTH);
+    eprintln!("{}", block_corpora::size_report());
 
     let mut group = c.benchmark_group("bench_compressed_block_round_trip");
-    group.throughput(Throughput::Elements(ROWS as u64));
+    group.throughput(Throughput::Elements(BLOCK_ROWS as u64));
 
-    group.bench_function(BenchmarkId::new("compress", ROWS), |b| {
-        b.iter(|| {
-            std::hint::black_box(CompressedBlock::from_rows(&compact_rows));
-        });
-    });
-
-    let block = CompressedBlock::from_rows(&compact_rows);
-    let mut scratch = Vec::new();
-    group.bench_function(BenchmarkId::new("decompress", ROWS), |b| {
-        b.iter(|| {
-            std::hint::black_box(block.decompress_into(&mut scratch));
-        });
-    });
-
-    // Non-ASCII rows: the same compress / decompress pair over each corpus.
-    for kind in NonAsciiCorpus::ALL {
-        let non_ascii_rows = build_non_ascii_compact_block(kind, ROWS, WIDTH);
+    for corpus in BlockCorpus::all() {
+        let rows = corpus.compact_rows();
 
         group.bench_function(
-            BenchmarkId::new(format!("compress_{}", kind.label()), ROWS),
+            BenchmarkId::new(format!("compress_{}", corpus.label()), BLOCK_ROWS),
             |b| {
                 b.iter(|| {
-                    std::hint::black_box(CompressedBlock::from_rows(&non_ascii_rows));
+                    std::hint::black_box(CompressedBlock::from_rows(&rows));
                 });
             },
         );
 
-        let non_ascii_block = CompressedBlock::from_rows(&non_ascii_rows);
-        let mut non_ascii_scratch = Vec::new();
+        let block = CompressedBlock::from_rows(&rows);
+        let mut scratch = Vec::new();
         group.bench_function(
-            BenchmarkId::new(format!("decompress_{}", kind.label()), ROWS),
+            BenchmarkId::new(format!("decompress_{}", corpus.label()), BLOCK_ROWS),
             |b| {
                 b.iter(|| {
-                    std::hint::black_box(non_ascii_block.decompress_into(&mut non_ascii_scratch));
+                    std::hint::black_box(block.decompress_into(&mut scratch));
                 });
             },
         );
@@ -1877,10 +1724,55 @@ fn build_compressed_scrollback_buffer() -> Buffer {
     buf
 }
 
+/// A buffer whose scrollback is at least `scrollback_rows` rows of `transcript`,
+/// compacted and, for [`Compression::Done`], compressed as the idle tick does.
+fn build_transcript_scrollback_buffer(
+    transcript: Transcript,
+    scrollback_rows: usize,
+    compression: Compression,
+) -> Buffer {
+    let mut buf = transcript.buffer_of_rows(scrollback_rows + block_corpora::HEIGHT);
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+    if matches!(compression, Compression::Done) {
+        let _ = buf.compress_idle_scrollback(usize::MAX);
+    }
+    buf
+}
+
+/// Whether a fixture's scrollback has already been through the idle tick's
+/// compression pass.
+#[derive(Clone, Copy)]
+enum Compression {
+    Pending,
+    Done,
+}
+
+/// The rows a flatten of `buf`'s whole scrollback returns.
+fn scrollback_rows(buf: &Buffer) -> Throughput {
+    Throughput::Elements(u64::try_from(buf.max_scroll_offset()).unwrap())
+}
+
+/// The rows a flatten of the window scrolled all the way back in `buf` returns.
+fn oldest_window_rows(buf: &Buffer) -> Throughput {
+    let window = buf.visible_rows(buf.max_scroll_offset());
+    Throughput::Elements(u64::try_from(window.len()).unwrap())
+}
+
+// Throughput in this group is always rows returned, read from the fixture and
+// set just before each benchmark, because Criterion keeps the last value set for
+// every benchmark after it. Rows, not cells: compression works in rows (a block
+// is 256 of them, the idle budgets count them), and the round-trip and idle-tick
+// groups use rows too. A row of one fixture holds more text than a row of
+// another, so compare rates between fixtures with that in mind.
+//
+// The window benchmarks return one screen but must decompress every block the
+// window touches, so their rate is far below that of a whole-scrollback flatten.
+// That is the real price of a first scroll, not a slower flatten.
 fn bench_scroll_into_compressed_region(c: &mut Criterion) {
     let mut group = c.benchmark_group("bench_scroll_into_compressed_region");
-    group.throughput(Throughput::Elements(1024 * 80));
 
+    let dense = build_compressed_scrollback_buffer();
+    group.throughput(scrollback_rows(&dense));
     group.bench_function("scrollback_flatten_1024_compressed_rows", |b| {
         b.iter_batched(
             build_compressed_scrollback_buffer,
@@ -1895,6 +1787,7 @@ fn bench_scroll_into_compressed_region(c: &mut Criterion) {
     // window flatten (the path `scrolled_visible_window_flatten_decompresses_compressed_rows`
     // in `buffer/compression.rs` regression-tests for correctness) reaching
     // all the way into the compressed region.
+    group.throughput(oldest_window_rows(&dense));
     group.bench_function("visible_flatten_scrolled_into_compressed", |b| {
         b.iter_batched(
             build_compressed_scrollback_buffer,
@@ -1905,6 +1798,44 @@ fn bench_scroll_into_compressed_region(c: &mut Criterion) {
             BatchSize::LargeInput,
         );
     });
+
+    // The two above scroll over 80 identical letters per row, which LZ4 packs to
+    // almost nothing. These scroll over captured terminal output, so they are
+    // the ones to judge a decompression change on. They return the buffer, so its
+    // drop is not timed; the two above include it.
+    for transcript in Transcript::ALL {
+        let fixture = build_transcript_scrollback_buffer(transcript, 1024, Compression::Done);
+
+        group.throughput(scrollback_rows(&fixture));
+        group.bench_function(
+            format!("scrollback_flatten_representative_{}", transcript.label()),
+            |b| {
+                b.iter_batched(
+                    || build_transcript_scrollback_buffer(transcript, 1024, Compression::Done),
+                    |mut buf| {
+                        std::hint::black_box(buf.scrollback_as_tchars_and_tags(0));
+                        buf
+                    },
+                    BatchSize::LargeInput,
+                );
+            },
+        );
+        group.throughput(oldest_window_rows(&fixture));
+        group.bench_function(
+            format!("visible_flatten_representative_{}", transcript.label()),
+            |b| {
+                b.iter_batched(
+                    || build_transcript_scrollback_buffer(transcript, 1024, Compression::Done),
+                    |mut buf| {
+                        let max_offset = buf.max_scroll_offset();
+                        std::hint::black_box(buf.visible_as_tchars_and_tags(max_offset));
+                        buf
+                    },
+                    BatchSize::LargeInput,
+                );
+            },
+        );
+    }
 
     group.finish();
 }
@@ -2012,6 +1943,34 @@ fn bench_idle_compression_tick(c: &mut Criterion) {
             );
         },
     );
+    // Captured output. These return the buffer, so its drop is not timed; the one
+    // above includes it.
+    for transcript in Transcript::ALL {
+        group.bench_function(
+            BenchmarkId::new(
+                format!("compress_representative_{}", transcript.label()),
+                IDLE_COMPRESSION_BUDGET_BENCH,
+            ),
+            |b| {
+                b.iter_batched(
+                    || {
+                        build_transcript_scrollback_buffer(
+                            transcript,
+                            scrollback_rows,
+                            Compression::Pending,
+                        )
+                    },
+                    |mut buf| {
+                        std::hint::black_box(
+                            buf.compress_idle_scrollback(IDLE_COMPRESSION_BUDGET_BENCH),
+                        );
+                        buf
+                    },
+                    BatchSize::LargeInput,
+                );
+            },
+        );
+    }
     group.finish();
 }
 
