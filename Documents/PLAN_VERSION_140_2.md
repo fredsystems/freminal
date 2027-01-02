@@ -17,7 +17,7 @@ version is activated.
 holds. None of them loses work or misdirects input, and most are in the Settings window and its colours, so they can be worked on
 together.
 
-**The version is over the usual size by count:** fourteen items, where the budget is about three planned tasks. A patch collects
+**The version is over the usual size by count:** sixteen items, where the budget is about three planned tasks. A patch collects
 small defects, so it holds more items than a minor holds features. That does not give it more days: the limit is the same 2–3. Six
 of them are not sized, so the count cannot say whether they fit; activation sizes them first. **If they do not fit, B.162 and
 B.165 go to the next patch first:** both are old and cosmetic.
@@ -35,22 +35,24 @@ may still need a ruling, and for B.191 so does one question of kind** — see it
 
 ## Task Summary
 
-| #     | Item                                              | Scope     | Status | Depends On |
-| ----- | ------------------------------------------------- | --------- | ------ | ---------- |
-| B.161 | Faint and warning text outside the Settings tabs  | Not sized | Stub   | None       |
-| B.166 | Settings text over a see-through background       | Not sized | Stub   | None       |
-| B.164 | The cost of a cut label's tooltip                 | Not sized | Stub   | None       |
-| B.165 | A Retro text field grows when focused             | Not sized | Stub   | None       |
-| B.163 | A long description hides a layout's Delete button | Not sized | Stub   | None       |
-| B.162 | Two footer buttons overlap in a narrow window     | Not sized | Stub   | None       |
-| B.159 | No background image in a pane from a layout       | Small     | Stub   | None       |
-| B.160 | A line of theme colour beside a divider           | Small     | Stub   | None       |
-| B.171 | The nightly fuzz job's build time                 | Small     | Stub   | None       |
-| B.190 | The queue of withheld raw keys has no bound       | Small     | Stub   | None       |
-| B.191 | A reply queue bounds how many, not how large      | Small     | Stub   | None       |
-| B.192 | The documented default log level is the wrong one | Small     | Stub   | None       |
-| B.193 | A failed start may hang the pane on older Windows | Small     | Stub   | None       |
-| B.194 | An answer can outlive the tabs it was about       | Small     | Stub   | None       |
+| #      | Item                                               | Scope     | Status | Depends On |
+| ------ | -------------------------------------------------- | --------- | ------ | ---------- |
+| B.161  | Faint and warning text outside the Settings tabs   | Not sized | Stub   | None       |
+| B.166  | Settings text over a see-through background        | Not sized | Stub   | None       |
+| B.164  | The cost of a cut label's tooltip                  | Not sized | Stub   | None       |
+| B.165  | A Retro text field grows when focused              | Not sized | Stub   | None       |
+| B.163  | A long description hides a layout's Delete button  | Not sized | Stub   | None       |
+| B.162  | Two footer buttons overlap in a narrow window      | Not sized | Stub   | None       |
+| B.159  | No background image in a pane from a layout        | Small     | Stub   | None       |
+| B.160  | A line of theme colour beside a divider            | Small     | Stub   | None       |
+| B.171  | The nightly fuzz job's build time                  | Small     | Stub   | None       |
+| B.190  | The queue of withheld raw keys has no bound        | Small     | Stub   | None       |
+| B.191  | A reply queue bounds how many, not how large       | Small     | Stub   | None       |
+| B.192  | The documented default log level is the wrong one  | Small     | Stub   | None       |
+| B.193  | A failed start may hang the pane on older Windows  | Small     | Stub   | None       |
+| B.194  | An answer can outlive the tabs it was about        | Small     | Stub   | None       |
+| 295.C1 | The per-control checks the cover made redundant    | Small     | Stub   | None       |
+| 295.C2 | Cancel leaves nothing focused after a Presets list | Small     | Stub   | None       |
 
 ---
 
@@ -308,3 +310,32 @@ work unasked, and this is a question that was already open when the load happene
 whether any other pending answer is keyed by tab identifier** — if one is, this is a class and not an instance, and the fix
 belongs wherever that keying lives. **Verification:** a test that opens a broadcast question, loads a layout, and shows the
 question gone rather than re-aimed. **Scope:** Small.
+
+---
+
+## `295.C1` — The Per-Control Checks the Cover Made Redundant
+
+**Severity: Low, with no user-visible effect** | **Reference: Task 295, `295.C1`, 2027-01-02**
+
+Task 295 put one cover over the whole Settings window body while the "Unsaved changes" prompt is up. The handful of controls
+that behaved *before* that — the theme lists and editor, the preset editor, and the reset, remove and unbind buttons — each
+check `Listening::Held` themselves. Those checks are now dead weight.
+
+**Why it is worth removing rather than leaving:** a per-control opt-in is the shape that produced the fault in the first
+place. Task 295's audit found **198 of 331 controls acting behind the prompt**, and the reason was that nobody had carried
+the per-control check to the other tabs. Leaving the old checks in place leaves the pattern in place to be copied.
+
+**Approach:** remove them and rely on the cover. **Verification:** Task 295's every-tab tests already assert that nothing acts
+and that Save writes the untouched file, so they verify the removal directly. **Scope:** Small.
+
+---
+
+## `295.C2` — Cancel Leaves Nothing Focused After a Presets List
+
+**Severity: Low** | **Reference: Task 295's review, `295.C2`, 2027-01-02**
+
+If a Presets list is open when the "Unsaved changes" prompt appears, the list closes with the rest of the body, and answering
+Cancel returns the focus to nothing. Everywhere else Task 295 restores both the focus and the text selection.
+
+**Approach:** in `show_choice` (`settings_presets.rs`), return the focus to the list's own button. **Verification:** a test
+that opens the list, triggers the prompt, cancels, and asserts the button holds the focus. **Scope:** Small.
