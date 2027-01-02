@@ -1,4 +1,4 @@
-# PLAN_VERSION_270.md — v0.27.0 "Smoothness"
+# PLAN_SMOOTHNESS.md — v0.29.0 "Smoothness"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is

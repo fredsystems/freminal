@@ -10,7 +10,7 @@
 Fix the most serious defects that v0.14.0 left or found: running work that is lost without a question, secrets in a log, input
 that reaches or misses the wrong control, and a test that can stop a release.
 
-Patch versions repeat until the defects waiting from v0.14.0 are gone, and only then does v0.15.0 start
+Patch versions repeat until the defects waiting from v0.14.0 are gone, and only then does v0.17.0 start
 (`freminal-version-cadence`). The items keep their `FUTURE_PLANS.md` entry numbers here. An item gets a task number when the
 version is activated.
 
@@ -25,7 +25,7 @@ the set parallelises unusually well across disjoint files. **The risk is not the
 it is an audit; if anything overruns, that is what will.
 
 **Due in the same days, and not part of the patch:** the measurement of what a screen history costs in memory (Task 305), which
-decides the size of v0.16.0.
+decides the size of v0.18.0.
 
 ---
 

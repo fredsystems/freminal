@@ -1,4 +1,4 @@
-# PLAN_VERSION_160.md — v0.16.0 "Rewind"
+# PLAN_REWIND.md — v0.18.0 "Rewind"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is

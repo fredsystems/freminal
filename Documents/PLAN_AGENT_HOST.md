@@ -1,4 +1,4 @@
-# PLAN_VERSION_170.md — v0.17.0 "Agent Host"
+# PLAN_AGENT_HOST.md — v0.19.0 "Agent Host"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is
@@ -10,7 +10,7 @@ Make freminal a good place to run a coding agent: the agent can ask for what a c
 where the user looks, and a blocked program leads back to its pane.
 
 This takes the place of the AI-assist versions. Freminal does not call a model. It already supports OSC 7501 program status,
-with its blocked, working and done states, and the control surface of v0.15.0 is the way in. Tasks 87a and 87b are deferred with
+with its blocked, working and done states, and the control surface of v0.17.0 is the way in. Tasks 87a and 87b are deferred with
 their invariants (`FUTURE_PLANS.md` C.9).
 
 ---

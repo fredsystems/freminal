@@ -1,4 +1,4 @@
-# PLAN_VERSION_290.md — v0.29.0 "Small Features"
+# PLAN_SMALL_FEATURES.md — v0.31.0 "Small Features"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is
@@ -64,7 +64,7 @@ Open questions (decide at activation): import coverage (theme + keybindings + fo
 at minimum); handling of unsupported features (log and skip vs annotated TODOs in the
 generated config); export-to-other-terminal is out of scope.
 
-The spelling `+import-config` and the commands of v0.15.0 should follow one rule (Task 302).
+The spelling `+import-config` and the commands of v0.17.0 should follow one rule (Task 302).
 
 ---
 

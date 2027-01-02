@@ -9,7 +9,7 @@
 The rest of what v0.14.0 left: text that cannot be read, smaller faults of the Settings window and of pane drawing, and one
 measurement.
 
-Patch versions repeat until the defects waiting from v0.14.0 are gone, and only then does v0.15.0 start
+Patch versions repeat until the defects waiting from v0.14.0 are gone, and only then does v0.17.0 start
 (`freminal-version-cadence`). The items keep their `FUTURE_PLANS.md` entry numbers here. An item gets a task number when the
 version is activated.
 

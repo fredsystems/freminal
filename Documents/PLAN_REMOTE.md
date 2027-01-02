@@ -1,4 +1,4 @@
-# PLAN_VERSION_190.md — v0.19.0 "Remote"
+# PLAN_REMOTE.md — v0.21.0 "Remote"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is
@@ -9,7 +9,7 @@
 Connect to another machine from freminal, with its terminfo entry in place, and take a saved layout along. **Carrying the layout
 is what sets this apart** from WezTerm's remote support: "take my saved workspace with me".
 
-Task 86 was Very Large with an undecided protocol, so it is split over two versions. What survives a lost connection is v0.20.0.
+Task 86 was Very Large with an undecided protocol, so it is split over two versions. What survives a lost connection is v0.22.0.
 
 ---
 
