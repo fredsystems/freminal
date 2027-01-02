@@ -27,6 +27,7 @@ use super::chrome_damage::{
 use super::chrome_paint::badge::{BadgeInk, count_badge};
 use super::chrome_paint::close_button::{CloseInk, Reveal, close_button};
 use super::chrome_paint::surface::{ChromeShape, SurfaceLook, clipped_row, item_stroke_width};
+use super::chrome_paint::tab::{resting_look, tab_text_color};
 use super::chrome_preview::GalleryTabState;
 use super::chrome_style::ui_font_of;
 use super::colors::rgb_to_color32;
@@ -187,14 +188,6 @@ impl StripOutcome {
         if interaction.pickup == TabPickup::PickedUp {
             self.pickup = Some((index, rect));
         }
-    }
-}
-
-/// The look of a tab at rest: selected if it is the active one, else idle.
-const fn resting_look(activity: TabActivity) -> SurfaceLook {
-    match activity {
-        TabActivity::Active => SurfaceLook::Selected,
-        TabActivity::Background => SurfaceLook::Idle,
     }
 }
 
@@ -2598,13 +2591,7 @@ impl super::FreminalGui {
             GalleryTabState::Idle => (SurfaceLook::Idle, TabBellDot::Hidden),
             GalleryTabState::Belled => (SurfaceLook::Idle, TabBellDot::Shown),
         };
-        let v = ui.visuals();
-        let text = match state {
-            GalleryTabState::Active => v.selection.stroke.color,
-            GalleryTabState::Hovered | GalleryTabState::Idle | GalleryTabState::Belled => {
-                v.widgets.inactive.fg_stroke.color
-            }
-        };
+        let text = tab_text_color(ui, look);
         let close = match state {
             GalleryTabState::Active | GalleryTabState::Hovered => Reveal::Shown,
             GalleryTabState::Idle | GalleryTabState::Belled => Reveal::Reserved,
@@ -3097,7 +3084,7 @@ impl super::FreminalGui {
         let frame_bell = Self::frame_bell(bell, edit, index);
 
         // Two-phase frame: lay the content out first (so we know the tab's
-        // hover state and final size), then style + paint the frame around it.
+        // final size), then style + paint the frame around it.
         // This keeps the tab geometry constant across active/inactive/hover
         // states — the frame's fill/stroke change but its margins and stroke
         // width never do — so hovering or activating a tab never reflows the
@@ -3117,9 +3104,20 @@ impl super::FreminalGui {
         let rest_look = Self::rest_look(activity, edit.dragged, index);
         let tab_at = (&prepared, content_width);
         let close = Self::close_button_of(ui, style, (rest_look, edit.hover), tab_at);
-        let ink = Self::close_ink(ui, style, activity);
+        // The look is known before the content is laid out, because the text
+        // has the colour that is legible on the fill of the look. A tab the
+        // floating tab passes over is not hovered by it (`edit.hover`).
+        let coming = Self::coming_frame(ui, &prepared, content_width);
+        let look = match rest_look {
+            SurfaceLook::Idle
+                if edit.hover == TabHover::Allowed && Self::tab_is_hovered(ui, coming) =>
+            {
+                SurfaceLook::Hovered
+            }
+            resting => resting,
+        };
+        let ink = Self::close_ink(ui, style, look);
 
-        let mut tab_hovered = false;
         {
             let ui = &mut prepared.content_ui;
             ui.set_width(content_width);
@@ -3181,13 +3179,10 @@ impl super::FreminalGui {
                     let dragged = response.dragged() || response.drag_stopped();
                     let badge_hovered =
                         badge_response.as_ref().is_some_and(egui::Response::hovered);
-                    if response.hovered() || badge_hovered {
-                        tab_hovered = true;
-                        if !dragged {
-                            // The label and the badge carry tooltips,
-                            // shown once the pointer has rested on them.
-                            interaction.tooltip = TabBarTooltip::MayShow;
-                        }
+                    if !dragged && (response.hovered() || badge_hovered) {
+                        // The label and the badge carry tooltips, shown once
+                        // the pointer has rested on them.
+                        interaction.tooltip = TabBarTooltip::MayShow;
                     }
                     if !dragged {
                         Self::attach_program_status_tooltip(tab, badge_response, status_look);
@@ -3199,24 +3194,6 @@ impl super::FreminalGui {
             });
         }
 
-        // Whole-tab hover (covers the padding around the label), so the hover
-        // highlight tracks the entire tab rect, not just the label glyphs.
-        let outer_rect = prepared.frame.widget_rect(prepared.content_ui.min_rect());
-        if ui.rect_contains_pointer(outer_rect) {
-            tab_hovered = true;
-        }
-
-        // Now that the content is laid out and hover is known, apply the
-        // state-dependent fill/stroke and paint the frame behind the content.
-        // The floating tab keeps the hovered look for the whole drag, whether
-        // or not the pointer is over it.
-        // A tab the floating tab passes over is not hovered by it (`edit.hover`).
-        let look = match rest_look {
-            SurfaceLook::Idle if tab_hovered && edit.hover == TabHover::Allowed => {
-                SurfaceLook::Hovered
-            }
-            resting => resting,
-        };
         let slotted = (prepared, underline_slot);
         let outer = Self::paint_tab_frame(ui, style.geometry, slotted, (look, frame_bell));
         (interaction, outer.rect)
@@ -3244,9 +3221,11 @@ impl super::FreminalGui {
 
     /// Where the frame of the tab begun in `prepared` will be once its content
     /// of `content_width` is laid out, known before the content is: the tab's
-    /// own span across the bar, and the bar's rows vertically. (The row is
-    /// centred only after the content is placed, so the cursor's height before
-    /// it is not the tab's.)
+    /// own span across the bar, and a tab's height from the top of the bar's
+    /// row. (The row is centred only after the content is placed, so the
+    /// cursor's height before it is not the tab's.) The bar's own height is
+    /// not used: it has room under the tabs, and is less than a tab's while
+    /// the first tab is begun.
     fn coming_frame(
         ui: &egui::Ui,
         prepared: &egui::containers::frame::Prepared,
@@ -3254,33 +3233,37 @@ impl super::FreminalGui {
     ) -> egui::Rect {
         let across = prepared.frame.widget_rect(egui::Rect::from_min_size(
             prepared.content_ui.min_rect().min,
-            egui::vec2(content_width, 0.0),
+            egui::vec2(content_width, ui.spacing().interact_size.y),
         ));
-        egui::Rect::from_x_y_ranges(across.x_range(), ui.max_rect().y_range())
+        let top = ui.max_rect().top();
+        egui::Rect::from_x_y_ranges(across.x_range(), top..=top + across.height())
     }
 
-    /// The text colour of a tab: legible `OnAccent` over the active tab's accent
-    /// fill; otherwise the normal inactive colour. A belled tab keeps it: the
-    /// bell is marked by its icon and the underline, because in some themes the
-    /// warning colour is not legible as text.
-    pub(super) fn tab_text_color(ui: &egui::Ui, activity: TabActivity) -> egui::Color32 {
-        if activity == TabActivity::Active {
-            ui.visuals().selection.stroke.color
-        } else {
-            ui.visuals().widgets.inactive.fg_stroke.color
-        }
+    /// Whether the pointer hovers the tab whose frame will be at `coming`: it
+    /// is in the frame, or egui has given it to a widget of the tab, which it
+    /// does from a few points away. egui decides that at the start of a pass,
+    /// from where the widgets were in the last one. While a button is held on
+    /// one widget, egui's list may have others in it, which do not count.
+    fn tab_is_hovered(ui: &egui::Ui, coming: egui::Rect) -> bool {
+        let ctx = ui.ctx();
+        ui.rect_contains_pointer(coming)
+            || ctx
+                .interaction_snapshot(|now| now.hovered.iter().copied().collect::<Vec<_>>())
+                .into_iter()
+                .filter_map(|id| ctx.read_response(id))
+                .any(|widget| {
+                    widget.hovered()
+                        && widget.layer_id == ui.layer_id()
+                        && coming.expand(1.0).contains_rect(widget.rect)
+                })
     }
 
-    /// The colours of a tab's close button: its text colour, and the fill the
-    /// button sits on, which is the selected fill on the active tab and the
-    /// hover fill on any other tab that shows the button.
-    fn close_ink(ui: &egui::Ui, style: &TabLabelStyle<'_>, activity: TabActivity) -> CloseInk {
-        let look = match activity {
-            TabActivity::Active => SurfaceLook::Selected,
-            TabActivity::Background => SurfaceLook::Hovered,
-        };
+    /// The colours of a tab's close button on a tab drawn in `look`: its text
+    /// colour, and the fill the button sits on. Square tabs show the button
+    /// at rest too; its fill colour is used only under the pointer.
+    fn close_ink(ui: &egui::Ui, style: &TabLabelStyle<'_>, look: SurfaceLook) -> CloseInk {
         CloseInk {
-            text: Self::tab_text_color(ui, activity),
+            text: tab_text_color(ui, look),
             under: style.geometry.shape().item_frame(ui, look).fill,
         }
     }
@@ -3847,6 +3830,8 @@ mod tests {
         close_glyphs: Vec<([egui::Pos2; 2], egui::Color32)>,
         /// How many filled rectangles were painted in the selection colour.
         selected_fills: usize,
+        /// Every shape painted.
+        shapes: Vec<egui::epaint::Shape>,
     }
 
     /// Collect the displayed text of the text shapes in `shape`.
@@ -4128,6 +4113,7 @@ mod tests {
                     circles: Vec::new(),
                     close_glyphs: Vec::new(),
                     selected_fills: 0,
+                    shapes: Vec::new(),
                 });
             };
             match side {
@@ -4173,15 +4159,14 @@ mod tests {
             collect_close_arms(&clipped.shape, &mut close_glyphs);
             selected_fills += count_fills(&clipped.shape, selection);
         }
-        let cursor = output.platform_output.cursor_icon;
-        let repaint_at_once = output
+        let mut frame = frame.expect("the frame ran");
+        frame.cursor = output.platform_output.cursor_icon;
+        frame.repaint_at_once = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .is_some_and(|viewport| viewport.repaint_delay.is_zero());
+        frame.shapes = output.shapes.iter().map(|one| one.shape.clone()).collect();
         output.drop_without_applying_deltas();
-        let mut frame = frame.expect("the frame ran");
-        frame.cursor = cursor;
-        frame.repaint_at_once = repaint_at_once;
         let tabs = tab_frames_of(ctx, &stroked, band);
         frame.tab_frames = tabs.iter().map(|tab| tab.0).collect();
         frame.tab_looks = tabs.iter().map(|tab| (tab.1, tab.2)).collect();
@@ -4920,24 +4905,31 @@ mod tests {
     /// Ten tabs on a bar too narrow for them.
     const NARROW: f32 = 520.0;
 
-    #[test]
-    fn the_overflow_button_appears_exactly_when_tabs_overflow() {
+    fn assert_the_overflow_button_appears_exactly_when_tabs_overflow(count: usize) {
         let chevron = ChromeIcon::ChevronDown.glyph();
-        for count in [2, 6] {
-            for width in (300..=1500).step_by(50) {
-                let width = u16::try_from(width).map(f32::from).expect("a small width");
-                let (gui, mut win) = numbered_window(count);
-                let ctx = egui::Context::default();
-                let frame = bar_frame(&ctx, &gui, &mut win, width, Vec::new());
-                let overflowing = drawn_indices(&frame, &win).len() < count;
-                assert_eq!(
-                    shown(&frame, &chevron) == 1,
-                    overflowing,
-                    "{count} tabs in {width}: drawn {:?}",
-                    drawn_indices(&frame, &win)
-                );
-            }
+        for width in (300..=1500).step_by(50) {
+            let width = u16::try_from(width).map(f32::from).expect("a small width");
+            let (gui, mut win) = numbered_window(count);
+            let ctx = egui::Context::default();
+            let frame = bar_frame(&ctx, &gui, &mut win, width, Vec::new());
+            let overflowing = drawn_indices(&frame, &win).len() < count;
+            assert_eq!(
+                shown(&frame, &chevron) == 1,
+                overflowing,
+                "{count} tabs in {width}: drawn {:?}",
+                drawn_indices(&frame, &win)
+            );
         }
+    }
+
+    #[test]
+    fn the_overflow_button_appears_exactly_when_two_tabs_overflow() {
+        assert_the_overflow_button_appears_exactly_when_tabs_overflow(2);
+    }
+
+    #[test]
+    fn the_overflow_button_appears_exactly_when_six_tabs_overflow() {
+        assert_the_overflow_button_appears_exactly_when_tabs_overflow(6);
     }
 
     #[test]
@@ -6275,7 +6267,7 @@ mod tests {
             (0, v.selection.stroke.color, v.selection.bg_fill),
             (
                 2,
-                v.widgets.inactive.fg_stroke.color,
+                v.widgets.hovered.fg_stroke.color,
                 v.widgets.hovered.bg_fill,
             ),
         ];
@@ -6294,6 +6286,260 @@ mod tests {
                 "tab {tab}: the glyph is the fill under the button: {:?}",
                 on.close_glyphs
             );
+        }
+    }
+
+    /// The colours the label of tab `index` and its bell are drawn in, and
+    /// whether the tab has its hover fill, with the pointer `below` the top
+    /// of its frame, or nowhere near. The tab is in the background.
+    fn belled_tab_colours(
+        profile: StyleProfile,
+        index: usize,
+        below: Option<f32>,
+    ) -> ([egui::Color32; 2], bool, egui::style::Widgets) {
+        let (gui, mut win, ctx) = profile_bar(3, profile);
+        // In many themes the two colours are the same one.
+        let v = crate::gui::chrome_style::build_visuals(
+            &profile.defaults(),
+            &freminal_common::themes::ONE_DARK,
+            1.0,
+        );
+        ctx.global_style_mut(|style| style.visuals = v);
+        win.tabs.switch_to((index + 1) % 3).expect("another tab");
+        let tab = win.tabs.iter_mut().nth(index).expect("the tab");
+        tab.active_pane_mut().expect("a pane").bell_active = true;
+        let size = egui::vec2(1400.0, SCREEN_HEIGHT);
+        let top = BarSide::TopPanel;
+        bar_frame_at(top, &ctx, &gui, &mut win, size, Vec::new());
+        let idle = bar_frame_at(top, &ctx, &gui, &mut win, size, Vec::new());
+        if let Some(below) = below {
+            let at = idle.tab_frames[index].center_top() + egui::vec2(0.0, below);
+            let to = vec![egui::Event::PointerMoved(at)];
+            bar_frame_at(top, &ctx, &gui, &mut win, size, to);
+        }
+        let now = bar_frame_at(top, &ctx, &gui, &mut win, size, Vec::new());
+        let widgets = ctx.global_style().visuals.widgets.clone();
+        let inks = [
+            format!("tab-{index:02}"),
+            crate::gui::icons::ChromeIcon::Bell.glyph(),
+        ]
+        .map(|text| {
+            let mut shapes = now.shapes.iter();
+            let ink = shapes.find_map(|shape| text_colour_of(shape, &text));
+            ink.expect("it is painted")
+        });
+        (inks, now.tab_looks[index] != idle.tab_looks[index], widgets)
+    }
+
+    /// The text of a hovered tab has the colour made for the hover fill, and
+    /// it changes together with the fill: also where egui still counts the
+    /// pointer as over the tab although it is just below the frame.
+    #[test]
+    fn the_text_of_a_tab_goes_with_its_fill() {
+        for (profile, height) in [(StyleProfile::Modern, 26_u8), (StyleProfile::Retro, 31)] {
+            for index in 0..3 {
+                let (inks, hovered, widgets) = belled_tab_colours(profile, index, None);
+                assert!(!hovered, "setup");
+                assert_ne!(
+                    widgets.inactive.fg_stroke.color, widgets.hovered.fg_stroke.color,
+                    "setup"
+                );
+                assert_eq!(inks, [widgets.inactive.fg_stroke.color; 2]);
+                for below in 1..height + 14 {
+                    let what = format!("{profile:?}, tab {index}, {below} below its top");
+                    let at = Some(f32::from(below));
+                    let (inks, hovered, widgets) = belled_tab_colours(profile, index, at);
+                    assert!(hovered || below >= height, "{what}: not hovered");
+                    let look = if hovered {
+                        widgets.hovered
+                    } else {
+                        widgets.inactive
+                    };
+                    assert_eq!(inks, [look.fg_stroke.color; 2], "{what}");
+                }
+            }
+        }
+    }
+
+    /// A tab looks hovered up to the edges of its frame, and just outside it
+    /// where egui would still give it a click, but not in the empty room under
+    /// it; the other tabs do not.
+    #[test]
+    fn a_tab_looks_hovered_to_its_edges_and_as_far_as_a_click_reaches_it() {
+        let size = egui::vec2(1400.0, SCREEN_HEIGHT);
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            for side in [BarSide::TopPanel, BarSide::Bottom] {
+                let (gui, mut win, ctx) = profile_bar(4, profile);
+                bar_frame_at(side, &ctx, &gui, &mut win, size, Vec::new());
+                let idle = bar_frame_at(side, &ctx, &gui, &mut win, size, Vec::new());
+                let tab = idle.tab_frames[2];
+                let middle = tab.center_top();
+                let mut outside = 0;
+                for (at, place) in [
+                    (tab.left_top() + egui::vec2(1.0, 1.0), "a corner"),
+                    (tab.right_bottom() - egui::vec2(1.0, 1.0), "a corner"),
+                    (middle - egui::vec2(0.0, 1.0), "above"),
+                    (middle - egui::vec2(0.0, 2.0), "above"),
+                    (middle - egui::vec2(0.0, 12.0), "above"),
+                ]
+                .into_iter()
+                .chain((1..=12_u8).map(|below| {
+                    let below = egui::vec2(0.0, f32::from(below));
+                    (tab.center_bottom() + below, "below")
+                })) {
+                    let what = format!("{profile:?} {side:?} {place} {at:?}");
+                    let to = vec![egui::Event::PointerMoved(at)];
+                    bar_frame_at(side, &ctx, &gui, &mut win, size, to);
+                    let now = bar_frame_at(side, &ctx, &gui, &mut win, size, Vec::new());
+                    let label = now.cursor == egui::CursorIcon::PointingHand;
+                    let hovered = now.tab_looks[2] != idle.tab_looks[2];
+                    assert_eq!(hovered, label || tab.contains(at), "{what}");
+                    outside += usize::from(hovered && !tab.contains(at));
+                    for other in [0, 1, 3] {
+                        assert_eq!(now.tab_looks[other], idle.tab_looks[other], "{what}");
+                    }
+                }
+                if profile == StyleProfile::Modern {
+                    assert!(outside > 0, "setup: {side:?} never reached past the frame");
+                }
+            }
+        }
+    }
+
+    /// A tab pressed with the secondary button does not stay lit once the
+    /// pointer is elsewhere, with the button still down.
+    #[test]
+    fn a_tab_held_by_the_secondary_button_is_lit_only_under_the_pointer() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let (gui, mut win, ctx) = profile_bar(4, profile);
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let [first, held] = [1, 3].map(|tab| idle.tab_frames[tab].center());
+            frame_with_pointer(&ctx, &gui, &mut win, held);
+            let press = vec![secondary_button(held, true)];
+            bar_frame(&ctx, &gui, &mut win, 1400.0, press);
+            frame_with_pointer(&ctx, &gui, &mut win, egui::pos2(700.0, 300.0));
+            let gone = vec![egui::Event::PointerGone];
+            bar_frame(&ctx, &gui, &mut win, 1400.0, gone);
+            let away = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            assert_eq!(away.tab_looks, idle.tab_looks, "{profile:?}: outside");
+
+            let back = frame_with_pointer(&ctx, &gui, &mut win, first);
+
+            assert_ne!(back.tab_looks[1], idle.tab_looks[1], "{profile:?}");
+            for other in [0, 2, 3] {
+                assert_eq!(back.tab_looks[other], idle.tab_looks[other], "{profile:?}");
+            }
+        }
+    }
+
+    /// What lies over the bar in a layer of its own, as a menu does, does not
+    /// light the tab behind it.
+    #[test]
+    fn a_widget_over_the_bar_does_not_light_the_tab_behind_it() {
+        let ctx = egui::Context::default();
+        let tab = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 60.0));
+        let frame = |events, above: egui::Order| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut seen = (false, false);
+            let output = ctx.run_ui(raw, |ui| {
+                seen.0 = FreminalGui::tab_is_hovered(ui, tab);
+                egui::Area::new(egui::Id::unique("over"))
+                    .order(above)
+                    .fixed_pos(egui::pos2(40.0, 15.0))
+                    .show(ui.ctx(), |ui| seen.1 = ui.button("over").hovered());
+            });
+            output.drop_without_applying_deltas();
+            seen
+        };
+        let over = egui::Event::PointerMoved(egui::pos2(50.0, 25.0));
+        for events in [Vec::new(), Vec::new(), vec![over]] {
+            frame(events, egui::Order::Foreground);
+        }
+
+        let (lit, button) = frame(Vec::new(), egui::Order::Foreground);
+
+        assert!(button, "setup: the pointer is on the button");
+        assert!(!lit);
+    }
+
+    /// The icons beside a tab's name have the colour they are given, which is
+    /// the name's, unless they stand for something that needs attention.
+    #[test]
+    fn a_tabs_icons_have_the_colour_of_its_name() {
+        let (_, mut win, ctx) = profile_bar(1, StyleProfile::Modern);
+        tab_with_every_status_icon(&mut win, 0);
+        let tab = win.tabs.iter().next().expect("the tab");
+        let ink = egui::Color32::from_rgb(1, 2, 3);
+        let marks = (
+            EchoState::Normal,
+            TabBellDot::Shown,
+            Some(ProgramStatusBadge::Done),
+        );
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = FreminalGui::show_status_icons(ui, tab, marks, ink);
+        });
+        for icon in [
+            ChromeIcon::Broadcast,
+            ChromeIcon::Bell,
+            ProgramStatusBadge::Done.icon(),
+        ] {
+            let mut shapes = output.shapes.iter();
+            let drawn = shapes.find_map(|one| text_colour_of(&one.shape, &icon.glyph()));
+            assert_eq!(drawn, Some(ink), "{icon:?}");
+        }
+        output.drop_without_applying_deltas();
+    }
+
+    /// The style gallery shows a tab's text as the bar does.
+    #[test]
+    fn a_gallery_tab_has_the_text_colour_of_its_look() {
+        use crate::gui::menu::GalleryTabState;
+
+        let (gui, _, ctx) = profile_bar(1, StyleProfile::Modern);
+        let v = crate::gui::chrome_style::build_visuals(
+            &StyleProfile::Modern.defaults(),
+            &freminal_common::themes::ONE_DARK,
+            1.0,
+        );
+        ctx.global_style_mut(|style| style.visuals = v.clone());
+        for (state, ink) in [
+            (GalleryTabState::Active, v.selection.stroke.color),
+            (GalleryTabState::Hovered, v.widgets.hovered.fg_stroke.color),
+            (GalleryTabState::Idle, v.widgets.inactive.fg_stroke.color),
+            (GalleryTabState::Belled, v.widgets.inactive.fg_stroke.color),
+        ] {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                FreminalGui::gallery_tab(ui, gui.tab_geometry(), state, "name");
+            });
+            let mut shapes = output.shapes.iter();
+            let drawn = shapes.find_map(|one| text_colour_of(&one.shape, "name"));
+            assert_eq!(drawn, Some(ink));
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    /// A tab that appears under the pointer looks hovered from its first
+    /// frame, before egui has seen any of its widgets.
+    #[test]
+    fn a_tab_that_appears_under_the_pointer_looks_hovered_at_once() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let (gui, mut win, ctx) = profile_bar(4, profile);
+            bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let idle = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+            let at = idle.tab_frames[2].center();
+
+            let (gui, mut win, ctx) = profile_bar(2, profile);
+            frame_with_pointer(&ctx, &gui, &mut win, at);
+            win.tabs = profile_bar(4, profile).1.tabs;
+            let first = bar_frame(&ctx, &gui, &mut win, 1400.0, Vec::new());
+
+            assert!(first.tab_frames[2].contains(at), "setup");
+            assert_ne!(first.tab_looks[2], idle.tab_looks[2], "{profile:?}");
+            assert_eq!(first.tab_looks[3], idle.tab_looks[3], "{profile:?}");
         }
     }
 
@@ -6367,7 +6613,7 @@ mod tests {
             idle.tab_frames[2].center() - egui::vec2(20.0, 0.0),
         );
         assert_eq!(on_body.circles, []);
-        let text = ctx.global_style().visuals.widgets.inactive.fg_stroke.color;
+        let text = ctx.global_style().visuals.widgets.hovered.fg_stroke.color;
         let muted =
             text.gamma_multiply(crate::gui::chrome_paint::close_button::RESTING_GLYPH_STRENGTH);
         assert!(

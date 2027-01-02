@@ -30,6 +30,10 @@
 //! 6. The current match scroll offset is updated by `scroll_to_match()`,
 //!    which converts the match's row number to a buffer index at the seam.
 
+use super::chrome_paint::close_button::card_close_button;
+use super::chrome_paint::surface::ChromeShape;
+use super::chrome_style::chrome_theme;
+use super::icons::ChromeIcon;
 use super::select_list::{ListInput, focus_before_field};
 use super::window_overlay::PaneSurface;
 use crossbeam_channel::Sender;
@@ -466,6 +470,16 @@ fn match_counter(search: &SearchState) -> String {
     }
 }
 
+/// A button showing `icon`, which a tooltip and assistive technology call
+/// `name`.
+fn icon_button(ui: &mut Ui, icon: ChromeIcon, name: &str) -> egui::Response {
+    let response = ui.button(icon.rich_text());
+    let enabled = ui.is_enabled();
+    // Over the name egui gave it, which is the icon's character.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    response.on_hover_text(name)
+}
+
 /// Row 1 of the search bar: the text-input field, match counter, and the
 /// Prev/Next/Close buttons. Extracted from [`show_search_bar`] to keep that
 /// function under clippy's `too_many_lines` threshold; not meaningfully
@@ -550,18 +564,16 @@ fn show_search_bar_row_1(
         bar_changes_in = changes_in;
         ui.label(report.counter);
 
-        // ← Prev button.
-        let prev_response = ui.button("<").on_hover_text("Previous match");
+        let prev_response = icon_button(ui, ChromeIcon::ChevronLeft, "Previous match");
         if prev_response.clicked() {
             action = SearchBarAction::Prev;
         }
-        // → Next button.
-        let next_response = ui.button(">").on_hover_text("Next match");
+        let next_response = icon_button(ui, ChromeIcon::ChevronRight, "Next match");
         if next_response.clicked() {
             action = SearchBarAction::Next;
         }
-        // Close button.
-        let close_response = ui.button("X").on_hover_text("Close");
+        let shape = ChromeShape::of(chrome_theme(ui.ctx()).profile);
+        let close_response = card_close_button(ui, shape, "Close search").on_hover_text("Close");
         if close_response.clicked() {
             action = SearchBarAction::Close;
         }
@@ -712,11 +724,14 @@ pub fn show_search_bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gui::chrome_style::apply_chrome;
     use crate::gui::search_engine::{
         CaseMatching, CompiledQuery, MATCH_CAP, MatchSpan, QueryError, QuerySyntax, ScanOutcome,
         SearchQuery, SearchResults, SearchText, Uninterrupted,
     };
-    use crate::gui::test_support::natural_widths;
+    use crate::gui::test_support::{accessible_rect, natural_widths};
+    use freminal_common::gui_theme::StyleProfile;
+    use freminal_common::themes::CATPPUCCIN_MOCHA;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -1182,6 +1197,9 @@ mod tests {
     struct Drawn {
         frame: SearchBarFrame,
         painted: Rect,
+        texts: Vec<String>,
+        /// The role, name and place of each named accessible node.
+        nodes: Vec<(egui::accesskit::Role, String, Rect)>,
     }
 
     impl Bar {
@@ -1198,7 +1216,12 @@ mod tests {
         }
 
         fn draw(&mut self) -> Drawn {
+            self.draw_with(Vec::new())
+        }
+
+        fn draw_with(&mut self, events: Vec<egui::Event>) -> Drawn {
             let mut input = egui::RawInput {
+                events,
                 time: Some(self.time),
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WINDOW)),
                 ..egui::RawInput::default()
@@ -1228,6 +1251,19 @@ mod tests {
             });
             // Nothing is painted, so the glyph atlas uploads are thrown away.
             output.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            let tree = output.platform_output.accesskit_update.take();
+            let nodes = tree
+                .into_iter()
+                .flat_map(|tree| tree.nodes)
+                .filter_map(|(_, node)| {
+                    let name = node.label()?.to_owned();
+                    Some((node.role(), name, accessible_rect(&node)?))
+                })
+                .collect();
             let painted = output
                 .shapes
                 .iter()
@@ -1242,6 +1278,8 @@ mod tests {
             Drawn {
                 frame: frame.expect("the bar was drawn"),
                 painted,
+                texts,
+                nodes,
             }
         }
 
@@ -1260,6 +1298,127 @@ mod tests {
         fn frame_right(&self, drawn: &Drawn) -> f32 {
             let shadow = Frame::popup(&self.ctx.global_style()).shadow;
             drawn.painted.max.x - shadow.margin().right
+        }
+    }
+
+    const PROFILES: [StyleProfile; 2] = [StyleProfile::Modern, StyleProfile::Retro];
+
+    /// A settled bar dressed as the app dresses it.
+    fn dressed_bar(profile: StyleProfile) -> Bar {
+        let mut bar = Bar::new(roomy_pane(), 1.0);
+        let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&bar.ctx, None);
+        apply_chrome(&bar.ctx, &profile.defaults(), &CATPPUCCIN_MOCHA, 1.0);
+        bar.ctx.enable_accesskit();
+        bar.settle();
+        bar
+    }
+
+    /// Where the button assistive technology calls `name` is.
+    fn named(drawn: &Drawn, name: &str) -> Rect {
+        let found = drawn
+            .nodes
+            .iter()
+            .filter(|(role, named, _)| *role == egui::accesskit::Role::Button && named == name)
+            .collect::<Vec<_>>();
+        assert_eq!(found.len(), 1, "{name:?} in {:?}", drawn.nodes);
+        found[0].2
+    }
+
+    const BUTTONS: [(&str, SearchBarAction); 3] = [
+        ("Previous match", SearchBarAction::Prev),
+        ("Next match", SearchBarAction::Next),
+        ("Close search", SearchBarAction::Close),
+    ];
+
+    #[test]
+    fn each_button_has_a_name_and_a_click_on_it_does_what_it_says() {
+        for profile in PROFILES {
+            for (name, action) in BUTTONS {
+                let mut bar = dressed_bar(profile);
+                let at = named(&bar.draw(), name).center();
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let case = format!("{profile:?} {name}");
+                let over = bar.draw_with(vec![egui::Event::PointerMoved(at)]);
+                assert_eq!(over.frame.action, SearchBarAction::None, "{case}");
+                // The tooltip may be outside the bar.
+                let over = bar.draw();
+                assert_eq!(
+                    over.frame.safety,
+                    SearchOverlaySafety::TooltipMayEscape,
+                    "{case}"
+                );
+                let down = bar.draw_with(vec![button(true)]);
+                assert_eq!(down.frame.action, SearchBarAction::None, "{case}");
+                let up = bar.draw_with(vec![button(false)]);
+                assert_eq!(up.frame.action, action, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_button_keeps_its_tooltip() {
+        for profile in PROFILES {
+            for (name, tip) in [
+                ("Previous match", "Previous match"),
+                ("Next match", "Next match"),
+                ("Close search", "Close"),
+            ] {
+                let mut bar = dressed_bar(profile);
+                let drawn = bar.draw();
+                assert!(!drawn.texts.iter().any(|text| text == tip), "setup");
+                let at = named(&drawn, name).center();
+                bar.draw_with(vec![egui::Event::PointerMoved(at)]);
+                for _ in 0..15 {
+                    bar.draw();
+                }
+                let texts = bar.draw().texts;
+                assert!(
+                    texts.iter().any(|text| text == tip),
+                    "{profile:?} {texts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_buttons_are_in_order_and_inside_the_bar() {
+        for profile in PROFILES {
+            let drawn = dressed_bar(profile).draw();
+            let [prev, next, close] = BUTTONS.map(|(name, _)| named(&drawn, name));
+            assert!(prev.right() < next.left() && next.right() < close.left());
+            let arrows = [ChromeIcon::ChevronLeft, ChromeIcon::ChevronRight].map(ChromeIcon::glyph);
+            let mut shown = drawn.texts.clone();
+            shown.retain(|text| arrows.contains(text));
+            assert_eq!(shown, arrows, "{profile:?}");
+            assert!(drawn.frame.paint_rect.contains_rect(close), "{profile:?}");
+        }
+    }
+
+    /// The buttons used to be the letters `<`, `>` and `X`.
+    #[test]
+    fn the_icons_take_no_more_width_than_the_letters_did() {
+        for profile in PROFILES {
+            let bar = dressed_bar(profile);
+            let mut letters = 0.0;
+            bar.ctx
+                .run_ui(egui::RawInput::default(), |ui| {
+                    letters = ["<", ">", "X"]
+                        .map(|text| ui.button(text).rect.width())
+                        .iter()
+                        .sum();
+                })
+                .drop_without_applying_deltas();
+            let drawn = dressed_bar(profile).draw();
+            let icons: f32 = BUTTONS
+                .iter()
+                .map(|(name, _)| named(&drawn, name).width())
+                .sum();
+            assert!(icons <= letters, "{profile:?}: {icons} over {letters}");
         }
     }
 

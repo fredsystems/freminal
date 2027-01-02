@@ -2284,16 +2284,12 @@ impl FreminalGui {
             // in the picker repaints the settings window live, instead of
             // staying on the committed theme until Apply + re-open.
             let theme = self.settings_modal.draft_active_theme(os_scheme);
-            let visuals = crate::gui::chrome_style::build_visuals(
+            crate::gui::chrome_style::apply_chrome(
+                ctx,
                 &self.gui_theme,
                 &theme,
                 self.config.ui.background_opacity,
             );
-            let gui_theme = self.gui_theme;
-            ctx.global_style_mut(|style| {
-                style.visuals = visuals;
-                crate::gui::chrome_style::apply_chrome_spacing(style, &gui_theme);
-            });
 
             // Sync discovered layout list into the modal each frame so the
             // Startup tab always shows fresh data.
@@ -11506,6 +11502,26 @@ mod window_theme_tests {
 
         assert_eq!(chrome_theme(&gui).slug, NORD.slug);
         assert!(cleared_to(&gui, &NORD));
+    }
+
+    #[test]
+    fn what_a_window_draws_outside_eguis_style_follows_the_profile_too() {
+        use crate::gui::chrome_style;
+        use freminal_common::gui_theme::StyleProfile;
+
+        let mut gui = gui_with_a_themed_focused_pane();
+        let ctx = egui::Context::default();
+        let window_id = WindowId::for_test(1);
+        let mut win = gui.windows.remove(&window_id).expect("the window");
+        for profile in [
+            StyleProfile::Retro,
+            StyleProfile::Modern,
+            StyleProfile::Retro,
+        ] {
+            gui.gui_theme = profile.defaults();
+            gui.style_window_chrome(&ctx, &mut win);
+            assert_eq!(chrome_style::chrome_theme(&ctx), profile.defaults());
+        }
     }
 
     #[test]

@@ -30,11 +30,10 @@
 use std::ffi::OsString;
 use std::ops::RangeInclusive;
 
-use egui::{Align2, Color32, Frame, Key};
+use egui::{Align2, Frame, Key};
 
 use super::chrome_paint::row::{RowState, item_row};
 use super::chrome_paint::surface::ChromeShape;
-use super::hover_cursor::HoverAffordance;
 use super::match_rank::rank_by_label;
 use super::window_overlay::window_layer;
 
@@ -101,39 +100,26 @@ pub(super) enum Matching {
     Ranked,
 }
 
-/// What a row looks like.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum RowDrawing {
-    /// A plain strip holding whatever the list's `row` closure draws.
-    #[default]
-    Plain,
-    /// An item of the chrome in this shape: the entry's label, and at the
-    /// right whatever the list's `row` closure draws.
-    Item(ChromeShape),
+/// What the rows of a list look like: items of the chrome in `shape`, each
+/// with its entry's label and, at the right, whatever `beside` draws for it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ItemRows<F> {
+    /// The shape of every row.
+    pub(super) shape: ChromeShape,
+    /// Draws what stands at the right of an entry's label, from the row's
+    /// right edge inwards. The label has the room that leaves.
+    pub(super) beside: F,
 }
 
-/// Which scrolling list [`show_rows`] draws, and how its rows look. An
-/// identity alone stands for a list of [`RowDrawing::Plain`] rows.
+/// Which scrolling list [`show_rows`] draws.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RowList<'a> {
     /// The identity of the scrolling list.
     pub(super) id: &'a str,
-    /// What its rows look like.
-    pub(super) drawing: RowDrawing,
     /// The position of a row to scroll into view although it is not
     /// highlighted: the one the filter text points at, when it cannot be
     /// chosen, so that the user sees why `Enter` does nothing.
     pub(super) show: Option<usize>,
-}
-
-impl<'a> From<&'a str> for RowList<'a> {
-    fn from(id: &'a str) -> Self {
-        Self {
-            id,
-            drawing: RowDrawing::Plain,
-            show: None,
-        }
-    }
 }
 
 /// What the highlight holds on to from one frame to the next.
@@ -374,8 +360,6 @@ pub(super) struct ListState {
     pub(super) on_filter: FilterHighlight,
     /// Which entries the filter text keeps, and in what order.
     pub(super) matching: Matching,
-    /// What the rows look like.
-    pub(super) drawing: RowDrawing,
     /// What the highlight holds on to.
     pub(super) anchor: Anchor,
 }
@@ -488,7 +472,7 @@ pub(super) fn show_list_window<T: ListItem>(
     state: &mut ListState,
     items: &[T],
     empty_hint: impl FnOnce() -> String,
-    row: impl Fn(&mut egui::Ui, &T),
+    rows: &ItemRows<impl Fn(&mut egui::Ui, &T)>,
 ) -> ListOutcome {
     let mut outcome = ListOutcome::Idle;
 
@@ -510,7 +494,7 @@ pub(super) fn show_list_window<T: ListItem>(
         .show(ctx, |ui| {
             set_list_width(ui, &frame, LIST_WINDOW_WIDTHS);
             outcome =
-                show_list_content(ui, window, ListInput::Takes, state, items, empty_hint, row);
+                show_list_content(ui, window, ListInput::Takes, state, items, empty_hint, rows);
         });
     redraw_if_resized(ctx, layer.id, before);
 
@@ -574,6 +558,36 @@ pub(super) fn label_within(
     })
 }
 
+/// How much of a row the text beside a label can count on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BesideShare {
+    /// Only what the whole label leaves, for a label that alone tells one row
+    /// from another.
+    WhatIsLeft,
+    /// A third of the row at least, for a label as long as its user made it.
+    AThird,
+}
+
+/// In a row whose label is `label`, add `text` at the right as
+/// [`label_within`] does.
+///
+/// A text with no room for all of it is cut to `share` before the label is.
+pub(super) fn text_beside_label(ui: &mut egui::Ui, label: &str, text: &str, share: BesideShare) {
+    let label = egui::WidgetText::from(label).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    let row = ui.available_width();
+    let left = row - label.size().x - ui.spacing().item_spacing.x;
+    let room = match share {
+        BesideShare::WhatIsLeft => left,
+        BesideShare::AThird => left.max(row / 3.0),
+    };
+    label_within(ui, text, room);
+}
+
 /// The size egui has for the area `id`, if it has been drawn.
 pub(super) fn area_size(ctx: &egui::Context, id: egui::Id) -> Option<egui::Vec2> {
     ctx.memory(|memory| memory.area_rect(id))
@@ -614,9 +628,9 @@ pub(super) fn focus_before_field(ui: &egui::Ui, id: egui::Id, input: ListInput) 
 /// Draw a filter field over `items`, the matching rows and the footer into
 /// `ui` for one frame.
 ///
-/// `row` draws one item, and `empty_hint` is shown when there are no items at
-/// all. With [`ListInput::Takes`], Up/Down/Enter/Escape are consumed so they
-/// reach neither the filter field nor the terminal.
+/// `rows` says how an item is drawn, and `empty_hint` is shown when there are
+/// no items at all. With [`ListInput::Takes`], Up/Down/Enter/Escape are
+/// consumed so they reach neither the filter field nor the terminal.
 pub(super) fn show_list_content<T: ListItem>(
     ui: &mut egui::Ui,
     window: ListWindow,
@@ -624,7 +638,7 @@ pub(super) fn show_list_content<T: ListItem>(
     state: &mut ListState,
     items: &[T],
     empty_hint: impl FnOnce() -> String,
-    row: impl Fn(&mut egui::Ui, &T),
+    rows: &ItemRows<impl Fn(&mut egui::Ui, &T)>,
 ) -> ListOutcome {
     let mut outcome = ListOutcome::Idle;
 
@@ -682,8 +696,8 @@ pub(super) fn show_list_content<T: ListItem>(
     let before = state.highlighted(items, &filtered);
     // The highlighted entry may have moved because the rows did.
     let shifted = matches!(state.anchor, Anchor::Row(_)) && before != Some(state.selected);
-    let rows = availability_of(items, &filtered);
-    let (selected, decision) = resolve_keys(&keys, before, &rows);
+    let available = availability_of(items, &filtered);
+    let (selected, decision) = resolve_keys(&keys, before, &available);
     state.highlight(selected, items, &filtered);
     if lands_on_first && selected == before && matches!(state.anchor, Anchor::Row(RowKey::Fixed)) {
         // Highlighted for want of an entry, which may still arrive.
@@ -734,14 +748,13 @@ pub(super) fn show_list_content<T: ListItem>(
             ui,
             RowList {
                 id: window.list_id,
-                drawing: state.drawing,
                 show,
             },
             items,
             &filtered,
             selected,
             selection_move,
-            &row,
+            rows,
         );
         if let Some(index) = clicked {
             outcome = ListOutcome::Chosen(index);
@@ -764,19 +777,18 @@ pub(super) fn show_list_content<T: ListItem>(
 /// so stepping through a long list keeps the highlight visible without the
 /// list jumping. A mouse wheel or click never triggers it, so the list stays
 /// where the user scrolled it.
-pub(super) fn show_rows<'a, T: ListItem>(
+pub(super) fn show_rows<T: ListItem>(
     ui: &mut egui::Ui,
-    list: impl Into<RowList<'a>>,
+    list: RowList<'_>,
     items: &[T],
     filtered: &[usize],
     selected: Option<usize>,
     selection_move: SelectionMove,
-    row: &impl Fn(&mut egui::Ui, &T),
+    rows: &ItemRows<impl Fn(&mut egui::Ui, &T)>,
 ) -> (
     egui::scroll_area::ScrollAreaOutput<Option<egui::Rect>>,
     Option<usize>,
 ) {
-    let list = list.into();
     let mut clicked = None;
     let scroll = egui::ScrollArea::vertical()
         .id_salt(list.id)
@@ -796,10 +808,7 @@ pub(super) fn show_rows<'a, T: ListItem>(
                 // Named after the entry, so that a press or a release is
                 // credited to the entry the user saw, wherever it is now.
                 let id = ui.unique_id().with(("list_row", item.key()));
-                let response = match list.drawing {
-                    RowDrawing::Plain => plain_row(ui, id, selection, item, row),
-                    RowDrawing::Item(shape) => chrome_row(ui, id, shape, selection, item, row),
-                };
+                let response = draw_row(ui, id, selection, item, rows);
                 if selection == RowSelection::Selected {
                     selected_rect = Some(response.rect);
                     if selection_move == SelectionMove::Moved {
@@ -818,32 +827,14 @@ pub(super) fn show_rows<'a, T: ListItem>(
     (scroll, clicked)
 }
 
-/// Draw `item` as a [`RowDrawing::Plain`] row, greyed if it is unavailable.
-fn plain_row<T: ListItem>(
+/// Draw `item` as one of `rows`, greyed if it is unavailable. `id` is what egui
+/// knows the row by.
+fn draw_row<T: ListItem>(
     ui: &mut egui::Ui,
     id: egui::Id,
     selection: RowSelection,
     item: &T,
-    row: &impl Fn(&mut egui::Ui, &T),
-) -> egui::Response {
-    let content = |ui: &mut egui::Ui| row(ui, item);
-    match item.availability() {
-        Availability::Available => list_row(ui, id, selection, content),
-        Availability::Unavailable => {
-            ui.add_enabled_ui(false, |ui| list_row(ui, id, selection, content))
-                .inner
-        }
-    }
-}
-
-/// Draw `item` as a [`RowDrawing::Item`] row of `shape`.
-fn chrome_row<T: ListItem>(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    shape: ChromeShape,
-    selection: RowSelection,
-    item: &T,
-    row: &impl Fn(&mut egui::Ui, &T),
+    rows: &ItemRows<impl Fn(&mut egui::Ui, &T)>,
 ) -> egui::Response {
     let state = match (item.availability(), selection) {
         (Availability::Unavailable, _) => RowState::Disabled,
@@ -854,37 +845,11 @@ fn chrome_row<T: ListItem>(
     // egui would otherwise number by position.
     let scope = egui::UiBuilder::new().scope_id(id);
     ui.scope_builder(scope, |ui| {
-        item_row(ui, shape, state, item.label(), |ui| row(ui, item))
+        item_row(ui, rows.shape, state, item.label(), |ui| {
+            (rows.beside)(ui, item);
+        })
     })
     .inner
-}
-
-/// Draw one row around `content` and return its response; a click on it
-/// chooses the row. `id` is what egui knows the row by.
-fn list_row(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    selection: RowSelection,
-    content: impl FnOnce(&mut egui::Ui),
-) -> egui::Response {
-    let fill = match selection {
-        RowSelection::Selected => ui.visuals().selection.bg_fill,
-        RowSelection::Unselected => Color32::TRANSPARENT,
-    };
-    let rect = Frame::NONE
-        .fill(fill)
-        .inner_margin(egui::Margin::symmetric(4, 2))
-        .show(ui, |ui| {
-            // Span the list so the whole row, not just its text, is the
-            // click target and the selection highlight.
-            ui.set_min_width(ui.available_width());
-            content(ui);
-        })
-        .response
-        .rect;
-    let enabled = ui.is_enabled();
-    ui.interact(rect, id, egui::Sense::click())
-        .clickable_when(enabled)
 }
 
 #[cfg(test)]
@@ -1095,11 +1060,7 @@ mod tests {
         Entry(name, Availability::Unavailable)
     }
 
-    const DRAWINGS: [RowDrawing; 3] = [
-        RowDrawing::Plain,
-        RowDrawing::Item(ChromeShape::Soft),
-        RowDrawing::Item(ChromeShape::Hard),
-    ];
+    const SHAPES: [ChromeShape; 2] = [ChromeShape::Soft, ChromeShape::Hard];
 
     const WINDOW: ListWindow = ListWindow {
         title: "Test list",
@@ -1145,15 +1106,21 @@ mod tests {
     struct Open {
         ctx: egui::Context,
         state: ListState,
+        shape: ChromeShape,
         time: f64,
     }
 
     impl Open {
         /// Opened, and drawn until its field has the focus.
         fn new(state: ListState, items: &[Entry]) -> Self {
+            Self::shaped(ChromeShape::Soft, state, items)
+        }
+
+        fn shaped(shape: ChromeShape, state: ListState, items: &[Entry]) -> Self {
             let mut open = Self {
                 ctx: egui::Context::default(),
                 state,
+                shape,
                 time: 0.0,
             };
             open.settle(items);
@@ -1174,22 +1141,13 @@ mod tests {
             };
             let mut outcome = ListOutcome::Idle;
             let state = &mut self.state;
-            // An item row draws the label itself, and a plain row holds only
-            // what the closure draws.
-            let drawing = state.drawing;
+            let rows = ItemRows {
+                shape: self.shape,
+                beside: |_: &mut egui::Ui, _: &Entry| {},
+            };
             let mut output = self.ctx.run_ui(raw, |ui| {
-                outcome = show_list_window(
-                    ui.ctx(),
-                    WINDOW,
-                    state,
-                    items,
-                    || "none".to_owned(),
-                    |ui, item: &Entry| {
-                        if drawing == RowDrawing::Plain {
-                            ui.label(item.0);
-                        }
-                    },
-                );
+                outcome =
+                    show_list_window(ui.ctx(), WINDOW, state, items, || "none".to_owned(), &rows);
             });
             let texts = std::mem::take(&mut output.shapes)
                 .into_iter()
@@ -1255,18 +1213,10 @@ mod tests {
         }
     }
 
-    fn ranked(drawing: RowDrawing) -> ListState {
+    fn ranked() -> ListState {
         ListState {
             matching: Matching::Ranked,
             on_filter: FilterHighlight::ReturnsToFirst,
-            drawing,
-            ..ListState::default()
-        }
-    }
-
-    fn drawn(drawing: RowDrawing) -> ListState {
-        ListState {
-            drawing,
             ..ListState::default()
         }
     }
@@ -1300,12 +1250,12 @@ mod tests {
     #[test]
     fn an_unavailable_best_match_never_falls_through_to_the_next_match() {
         let items = [on("Reset Tab"), off("Tab New")];
-        for drawing in DRAWINGS {
-            let mut open = Open::new(ranked(drawing), &items);
+        for shape in SHAPES {
+            let mut open = Open::shaped(shape, ranked(), &items);
             assert_eq!(open.type_and_enter(&items, "tab"), ListOutcome::Idle);
-            assert_eq!(open.state.anchor, Anchor::Removed, "{drawing:?}");
+            assert_eq!(open.state.anchor, Anchor::Removed, "{shape:?}");
             open.frame(&items, vec![key_event(Key::Enter, false, Modifiers::NONE)]);
-            assert_eq!(open.enter(&items), None, "{drawing:?}");
+            assert_eq!(open.enter(&items), None, "{shape:?}");
         }
     }
 
@@ -1314,19 +1264,19 @@ mod tests {
         let names: Vec<&'static str> = (0..60).map(|i| &*format!("row-{i:02}").leak()).collect();
         let mut items = vec![off("row")];
         items.extend(names.iter().map(|name| on(name)));
-        for drawing in DRAWINGS {
-            let mut open = Open::new(ranked(drawing), &items);
+        for shape in SHAPES {
+            let mut open = Open::shaped(shape, ranked(), &items);
             open.settle(&items);
             open.press(&items, Key::ArrowUp);
             let seen = open.settle(&items);
-            assert!(seen.find("row").is_none(), "setup: {drawing:?}");
+            assert!(seen.find("row").is_none(), "setup: {shape:?}");
 
             // Not the whole label, which the filter field would then show too.
             open.frame(&items, vec![egui::Event::Text("ro".to_owned())]);
             let seen = open.settle(&items);
-            assert!(seen.find("row").is_some(), "{drawing:?}");
-            assert_eq!(open.state.anchor, Anchor::Removed, "{drawing:?}");
-            assert_eq!(open.enter(&items), None, "{drawing:?}");
+            assert!(seen.find("row").is_some(), "{shape:?}");
+            assert_eq!(open.state.anchor, Anchor::Removed, "{shape:?}");
+            assert_eq!(open.enter(&items), None, "{shape:?}");
         }
     }
 
@@ -1410,23 +1360,23 @@ mod tests {
     }
 
     /// Where the rows of the entries "a" and "b" are, in that order.
-    fn row_places(drawing: RowDrawing) -> (egui::Pos2, egui::Pos2) {
+    fn row_places(shape: ChromeShape) -> (egui::Pos2, egui::Pos2) {
         let items = [on("a"), on("b")];
-        let seen = Open::new(drawn(drawing), &items).settle(&items);
+        let seen = Open::shaped(shape, ListState::default(), &items).settle(&items);
         (seen.at("a"), seen.at("b"))
     }
 
     #[test]
     fn a_click_on_a_row_chooses_it_unless_it_is_unavailable() {
-        for drawing in DRAWINGS {
+        for shape in SHAPES {
             let items = [on("a"), off("b")];
-            let (first, second) = row_places(drawing);
+            let (first, second) = row_places(shape);
             for (at, outcome) in [(first, ListOutcome::Chosen(0)), (second, ListOutcome::Idle)] {
-                let mut open = Open::new(drawn(drawing), &items);
+                let mut open = Open::shaped(shape, ListState::default(), &items);
                 open.frame(&items, vec![egui::Event::PointerMoved(at)]);
                 open.frame(&items, vec![button(at, true)]);
                 let seen = open.frame(&items, vec![button(at, false)]);
-                assert_eq!(seen.outcome, outcome, "{drawing:?}");
+                assert_eq!(seen.outcome, outcome, "{shape:?}");
             }
         }
     }
@@ -1435,24 +1385,24 @@ mod tests {
     fn a_press_on_a_row_is_credited_to_its_entry_not_to_what_moved_into_its_place() {
         let before = [on("a"), on("b")];
         let reordered = [on("b"), on("a")];
-        for drawing in DRAWINGS {
-            let (first, _) = row_places(drawing);
-            let mut open = Open::new(drawn(drawing), &before);
+        for shape in SHAPES {
+            let (first, _) = row_places(shape);
+            let mut open = Open::shaped(shape, ListState::default(), &before);
             open.frame(&before, vec![egui::Event::PointerMoved(first)]);
             open.frame(&before, vec![button(first, true)]);
             open.frame(&reordered, Vec::new());
             // Released where the press was, which is now over "b".
             let seen = open.frame(&reordered, vec![button(first, false)]);
-            assert_eq!(seen.outcome, ListOutcome::Chosen(1), "{drawing:?}");
+            assert_eq!(seen.outcome, ListOutcome::Chosen(1), "{shape:?}");
         }
     }
 
     #[test]
     fn an_unavailable_row_is_greyed() {
         let items = [on("a"), on("b"), off("c")];
-        for drawing in DRAWINGS {
-            let seen = Open::new(drawn(drawing), &items).settle(&items);
-            assert_ne!(seen.colour("b"), seen.colour("c"), "{drawing:?}");
+        for shape in SHAPES {
+            let seen = Open::shaped(shape, ListState::default(), &items).settle(&items);
+            assert_ne!(seen.colour("b"), seen.colour("c"), "{shape:?}");
         }
     }
 
@@ -1460,13 +1410,13 @@ mod tests {
     fn the_highlighted_item_row_is_scrolled_into_view() {
         let names: Vec<&'static str> = (0..60).map(|i| &*format!("row-{i:02}").leak()).collect();
         let items: Vec<Entry> = names.iter().map(|name| on(name)).collect();
-        for drawing in &DRAWINGS[1..] {
-            let mut open = Open::new(drawn(*drawing), &items);
+        for shape in SHAPES {
+            let mut open = Open::shaped(shape, ListState::default(), &items);
             let seen = open.settle(&items);
-            assert!(seen.find("row-59").is_none(), "setup: {drawing:?}");
+            assert!(seen.find("row-59").is_none(), "setup: {shape:?}");
             open.press(&items, Key::ArrowUp);
             let seen = open.settle(&items);
-            assert!(seen.find("row-59").is_some(), "{drawing:?}");
+            assert!(seen.find("row-59").is_some(), "{shape:?}");
         }
     }
 

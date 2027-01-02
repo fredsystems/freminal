@@ -80,11 +80,7 @@ fn apply_chrome_visuals(
     bg_opacity: f32,
     gui_theme: &GuiTheme,
 ) {
-    let visuals = chrome_style::build_visuals(gui_theme, theme, bg_opacity);
-    ctx.global_style_mut(|style| {
-        style.visuals = visuals;
-        chrome_style::apply_chrome_spacing(style, gui_theme);
-    });
+    chrome_style::apply_chrome(ctx, gui_theme, theme, bg_opacity);
 }
 
 /// Maximum number of messages that may already be queued on a pane's input

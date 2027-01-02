@@ -2290,7 +2290,22 @@ mod tests {
 
         // A button.
         let (mut app, pane, _) = unfocused(PaneSurface::SearchBar, Side::Left);
-        let close = app.settle().label("X");
+        let next = crate::gui::icons::ChromeIcon::ChevronRight.glyph();
+        let next = app.settle().label(&next);
+        let got = app.click(next);
+        assert_eq!(got.bar_actions(), [(pane, SearchBarAction::Next)]);
+        assert_eq!(active(&app), pane);
+
+        // The close button, whose cross is a text in Retro only.
+        let (mut app, pane, _) = unfocused(PaneSurface::SearchBar, Side::Left);
+        crate::gui::chrome_style::apply_chrome(
+            &app.ctx,
+            &freminal_common::gui_theme::StyleProfile::Retro.defaults(),
+            &freminal_common::themes::CATPPUCCIN_MOCHA,
+            1.0,
+        );
+        let close = crate::gui::icons::ChromeIcon::Close.glyph();
+        let close = app.settle().label(&close);
         let got = app.click(close);
         assert_eq!(got.bar_actions(), [(pane, SearchBarAction::Close)]);
         assert_eq!(active(&app), pane);

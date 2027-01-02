@@ -1,0 +1,6 @@
+kind = "changed"
+area = "ui"
+summary = "The buttons of the search bar and the command history are icons, and the close button looks like a tab's."
+details = """
+They were the characters <, > and X. What they do and their tooltips are the same.
+"""

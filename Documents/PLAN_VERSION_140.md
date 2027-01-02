@@ -5791,6 +5791,40 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 - **`R262.11` (orchestrator, 2027-01-01) — the gallery is fixed for ordinary widths, in one attempt**
   (`262.C7`): every sample visible without scrolling sideways from 800 points up. Content lost in narrower
   windows is accepted.
+- **`R262.12` (maintainer, 2027-01-01) — Add, Duplicate and Delete acting behind the unsaved-changes prompt is
+  Task 295, v0.15.0**, an audit of the whole Settings window. It is not fixed in 262.5. **Reversed for the Presets
+  buttons by `R262.17`:** it rested on the fault being in released versions, and it is in none.
+- **`R262.17` (maintainer, 2027-01-01) — the Presets buttons are fixed here, as 262.9; the audit stays Task 295.** No
+  released version has presets, so v0.14.0 would be the first with the fault, and it destroys what the user made: Delete
+  behind the prompt, then Save. A defect in work the version created is in scope for that version. Which controls a
+  prompt should stop in general is an audit, and stays later work.
+- **`R262.18` (orchestrator, 2027-01-01, not the maintainer, who can overrule it) — the same fault is fixed wherever
+  else in the Settings window something the user made is lost**, as 262.10. It extends `R262.17` on the maintainer's own
+  reason: custom themes are new in v0.14.0 as well, and Delete behind the prompt, then Save, lost one. If another tab
+  has the same pattern it is fixed there too. Task 295 keeps the controls that act and lose nothing.
+- **`R262.19` (orchestrator, 2027-01-01, not the maintainer) — what 262.10 fixed beyond the themes stays.** There are two
+  different cases:
+  - _Reset to Defaults_ needs no extension of anything. The button is old, but what it loses is presets and custom themes,
+    which are new in v0.14.0, so the maintainer's reason covers it as it stands.
+  - _Unbinding a shortcut, removing a paste guard pattern and deleting a saved layout_ are old faults that have nothing to
+    do with what v0.14.0 made, and by the contract they are patch material. They stay **for cost alone**: they are the
+    same gate, fixed in one pass and tested by one harness, and taking them out would cost more than keeping them
+    and would leave a known loss of data in the release. **This moves no boundary and is no precedent** for fixing a fault because
+    it is next to one in scope.
+- **`R262.13` (orchestrator, 2027-01-01) — the hovered tab's text colour is fixed, in both tab strips.** This amends
+  `R262.5` from "a move, not a rewrite" to "a move, except the hover colour". 262.6 had made that colour worse in
+  Settings, so it is this task's to fix, and both strips share the one rule.
+- **`R262.16` (orchestrator, 2027-01-01) — 262.7 is dropped,** because its premise is false: a field has the theme's
+  padding since egui 0.37 at the latest, and 262.7 as written would make Modern's tighter and make them jump by 4 points when hovered
+  or focused. A jump is a defect and not a style. The unused function and its theme values are deleted rather than left
+  as a knob that does nothing. The measurements are in 262.7.
+- **`R262.14` (orchestrator, 2027-01-01) — `262.C10` is fixed here, as an exception to the cadence contract.** It is an
+  old fault, so by the contract it is patch material. The orchestrator ruled it into v0.14.0 all the same (`R294.3`): a
+  question that cannot be read is not polish. The exception is the orchestrator's, not the maintainer's. The clause
+  that puts an old fault in scope when the version's own new behaviour is incorrect without the fix does not cover it:
+  nothing Task 262 builds depends on the prompts, so 262 only walks past this fault.
+- **`R262.15` (orchestrator, 2027-01-01) — `262.C11` goes to v0.14.1,** the first patch. `262.C12` and `262.C13` go with
+  it if its budget has room.
 
 ### Task 262 breakdown (2026-12-31)
 
@@ -5801,7 +5835,7 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
 | 3     | 262.4 Search and command history buttons | `search.rs`, `command_history.rs`, `icons.rs`                                   |
 | 4     | 262.6 Settings pills, headings and help  | `settings.rs`, `theme_editor_panel.rs`, `menu.rs`, `chrome_paint/`              |
 | 5     | 262.5 Presets list                       | `settings_presets.rs`, `settings_theme.rs`, `theme_editor_panel.rs`             |
-| 6     | 262.7 Text-field padding                 | every file with a product text field                                            |
+| 6     | 262.7 Text-field padding (dropped)       | none: `R262.16`                                                                 |
 | 7     | 262.8 Close-out                          | plan, docs, changelog                                                           |
 
 - **One editor at a time.** 262.3 and 262.4 both edit `command_history.rs`, 262.5 to 262.7 all edit the
@@ -5887,9 +5921,45 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 - **Not:** the hints surface is left alone.
 - **Watch:** a `Plain` row's closure draws the whole row, and an `Item` row's closure draws only what
   stands at the right of the label, so each list's row content is divided again.
-- **Also:** a tooltip with the whole label on a row whose label was cut (`293.C2`).
+- **Also here: `293.C2`**, a shortened command palette label that has no tooltip. Task 293 left it for this subtask.
 - **Verified by:** the list tests in both shapes; in each list, a long entry is cut and does not push out
   what stands at its right; unavailable rows stay unchoosable; keyboard and pointer choose as before.
+- **Status: built (2027-01-01); the hand checks below are the maintainer's.** `RowDrawing` went with `Plain`. A list
+  now takes `ItemRows`: a shape, which no list can leave out, and what stands beside a label.
+- **What stands at the right:** the history has the command's status, layouts their description, and the two preset
+  lists what the preset sets, after "current" for the pane's own.
+- **A preset's second line is gone.** A chrome row is one line tall, so what the preset sets shares the line with the
+  name. In the widest list that leaves about 400 points beside a short name; the "No preset" row is whole, and a preset
+  that sets many things is cut sooner than before. The pointer shows the whole of it. The keyboard does not.
+- **Who gives way when both are long:** in the palette the shortcut, as before. In the other lists the text at the
+  right keeps a third of the row at least, because a user may give a name of any length.
+- **That text is in the row's own colour,** not egui's weak one, which is under 4.5:1 in 15 of the 27 themes.
+- **`293.C2` is done in the shared row,** so the lists in Settings and the theme editor have the tooltip too. It is
+  shown in every state, greyed rows included, and only over the label: what stands at the right has its own.
+- **A test changed meaning.** `a_picker_can_be_read_without_scrolling_down_to_a_narrow_window` allowed a cut shortcut
+  only. It now allows any text at the right of a label, and only where the row has no room for the whole of it.
+- **Tests mutated:** 21 deliberate breakages, 19 caught. The two that are not:
+  - the history always drawn in Modern's shape by `app_impl.rs`, which no headless test runs. 262.4 removes the
+    argument, so that there is nothing left there to get wrong;
+  - a greyed row's click not refused by the list. It changes nothing: the row itself never reports one.
+- **What the tests cannot see, left to the hand checks:** whether the rows look right beside the palette's, whether
+  they are too tall, and whether a cut text and its tooltip are any trouble in use.
+
+**Hand checks for 262.3.** You need a few layouts, one with a description, and two or more presets that set a shell or a
+theme. Open the command palette once first: it is what the lists should look like.
+
+1. _The look._ Open the command history, the layout picker, New Tab with Preset and Switch Preset, in Modern and in
+   Retro. **Fails if** the rows differ from the palette's in height, corners or outline, if no row lights up under the
+   pointer, or if the text at the right of the highlighted row is hard to read.
+2. _The history's status._ Run `true`, then `false`, and open the command history. **Fails if** `true` does not have
+   OK at its right edge, `false` does not have ER, or a command from an earlier session has either. This needs
+   freminal's shell integration.
+3. _A long command._ In a window of ordinary size run `echo` followed by about 200 letters and open the history. **Fails if** the command does not
+   end in "…", if its OK is pushed out of the row, or if resting the pointer on the command does not show all of it.
+4. _The pane's preset._ Give a pane a preset, then open Switch Preset. **Fails if** that row does not say "current" or
+   is not the highlighted one. In a narrow window the text at the right may end in "…"; that is not a failure.
+5. _Choosing._ In each list choose one entry with the arrows and Enter, and another with a click near its right
+   edge. **Fails if** anything but the entry you chose happens.
 
 #### 262.4 — Search bar and command history buttons
 
@@ -5899,6 +5969,36 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
 - **After:** Task 284, and 262.3, which edits `command_history.rs` too.
 - **Verified by:** each codepoint is in the bundled face alone; the search bar is no wider than before; a
   click and the keys do what they did.
+- **Status: built (2027-01-01); the hand checks below are the maintainer's.** Previous and next are
+  `ChevronLeft` and `ChevronRight`. Both close buttons are `card_close_button`: the cross of a tab, always shown,
+  which closes on a click whenever it appeared.
+- **The chrome theme is kept with the egui context** (`apply_chrome` stores it, `chrome_theme` reads it). The search
+  bar is drawn by the terminal widget, which knew no `GuiTheme`. The command history reads its shape there too,
+  and no longer takes it as an argument, and a test runs the frame's own style step to see that the profile reaches it.
+- **Damage:** none new. The buttons are inside the rectangle the bar already reports, and a pointer on any of the
+  three still reports that a tooltip may reach outside it.
+- **Tests mutated:** 15 deliberate breakages. 13 were caught at first, and the other two after the tests were sharpened:
+  - _the cross drawn in the colour of the window._ The test compared the theme's text colour with the window's background
+    and never looked at what was painted. It was testing the theme, not the button. It now reads the colour of the
+    painted cross;
+  - _the command history's button without its tooltip._ The test found the button by its accessible name and clicked it.
+    The search bar's tooltips had a test, and this one was taken to be covered by it. It now rests the pointer there.
+- **A review of 262.3 and 262.4** found nothing blocking. Fixed: in Retro the close button was 8 points shorter than the
+  buttons beside it; nothing tested that a window's own style step stores the chrome theme, nor the cross under the
+  pointer; two hand checks and a changelog fragment were wrong or vague. It broke the code in two ways the tests had
+  not noticed. Both are now caught. Not a fault: the label and the text beside it are measured in different text
+  styles, because each is drawn in its own.
+- **The cross is held to 3:1,** the measure for a symbol, in every theme, with and without the pointer. At rest it is
+  under 4.5:1 in four themes, 3.68 at worst.
+- **Hand checks**, in Modern and then in Retro:
+  1. Open search and type a word that is on the screen several times. _Fails if_ previous, next or close is an empty
+     box, a letter, or cannot be told from the bar; or if the left arrow does not go to the previous match and the
+     right arrow to the next. Another font or size than the text beside them is right.
+  2. Rest the pointer on each of the three. _Fails if_ no tooltip appears, or if a piece of one stays on the terminal
+     after the pointer has left.
+  3. Click the cross of the search bar, and that of the command history. _Fails if_ either stays open.
+  4. Make the window as narrow as it goes and open the command history. _Fails if_ the cross is cut or is over the
+     title.
 
 #### 262.5 — The Presets list
 
@@ -5907,6 +6007,66 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
   move and select (`R262.3`). Closes B.124.
 - **Verified by:** Tab and Shift-Tab leave the list; the arrows stop at its ends; the Theme tab's own
   tests pass unchanged.
+- **Status: built (2027-01-01), in two steps; the hand checks below are the maintainer's.**
+  1. _The move._ `one_stop_list.rs` holds the lists, with `list_inputs` for what the Theme tab did to read the
+     keys for its four. No test of either tab or of the theme editor was changed, and all passed.
+  2. _The Presets list._ Its rows are `item_row_with_stop`. The arrows, Home and End select, in the frame of
+     the key. So does a screen reader's request to focus a row, except behind the prompt. The tab's older
+     tests pressed Tab to reach a preset; they now use the arrows, and check what they did before.
+- **Behind the prompt about unsaved changes** the list holds still, as the theme lists do: no key and no click on
+  a row changes the selection. Before, a click did. Add, Duplicate and Delete below it still act, as they did
+  before this subtask: Task 295 (`R262.12`).
+- **The focus shows as a ring inside a selected row** (`item_row_with_stop`). Here the row with the focus is
+  always the selected one, and a selected row looked the same with the focus as without, so Tab arriving could
+  not be seen: a fault this subtask brought in, found by its review. It is drawn in the padding: nothing moves.
+- **The fix improves the Theme tab too.** Its lists and the theme editor's share the rows, so their selected row now
+  shows the focus as well, which it did not before. Hand check 1 therefore covers more than the Presets list.
+- **Focus and selection stay together.** A reload selects the first preset, and a save refused from the prompt
+  selects the one to fix. A focus in the list then goes to that row.
+- **A name too long for its row** is cut with an ellipsis. Before, it wrapped and its row grew. The name box
+  holds it whole.
+- **Not changed:** a managed or read-only config lists its presets as plain text, as before.
+- **Damage:** none. The Settings window always presents in full.
+- **Tests mutated:** 31 deliberate breakages, 29 caught. The first review found eight the first tests let through,
+  among them text in the colour of its row, rows overlapping by 5 points, and the next preset's environment values
+  shown for one frame. Six of those are now caught. The two that are not:
+  - a row identified by its place and not its name. No visible effect was found: the focus now goes to the
+    selected row in any case;
+  - a value written to the log. No test looks for it; no such call exists.
+- **The second review** found Retro's ring touching the row's border on two sides at 100% scale, both being one
+  colour, and the ring's test blind to it. The gap is now 2 points there, and the test checks it and the corners.
+  That last change (`340e6e60`) came after the second review; the close-out review looked at it and found it sound.
+- **Accepted:** a Tab pressed in the very frame of a reload only moves the focus to the selected row. A reload
+  comes from another window, and the next Tab works.
+- **What the tests cannot see, left to the hand checks:** whether the selected, hovered, focused and resting
+  rows can be told apart and read in a given theme; whether the list looks like the theme lists; how scrolling
+  to a row feels; anything drawn over a row.
+
+**Hand checks for 262.5.** Open Settings, Presets, with at least three presets. Each line says what a failure
+looks like.
+
+1. _One stop._ Click in the "Name" box, then press Shift+Tab until a thin ring appears inside the highlighted
+   preset, and Tab once. **Fails if** no ring appears, if it is hard to see in Modern or in Retro, if it crosses
+   the name or runs into the row's border on any side, or if that Tab goes to another preset and not to "Add". Then reach the
+   selected theme in a Theme tab list with Tab: **fails if** it shows no such ring.
+2. _The arrows._ With the ring in the list press Down past the last preset, Up past the first, Home and End.
+   **Fails if** the highlight leaves the list or wraps round, if two rows are highlighted even for a moment, or if
+   the name box below shows another preset than the highlighted row.
+3. _The look._ Compare with the lists on the Theme tab, in Modern and in Retro, and in a dark and a light
+   theme. **Fails if** the rows differ in height, corners, outline or spacing, if you cannot tell the selected
+   row from the one under the pointer, or if a name is hard to read on the highlight.
+4. _The pointer._ Move over the rows and click one. **Fails if** no row lights up under the pointer, if the
+   cursor is not a hand, if anything in the list moves, or if the click selects another row.
+5. _Renaming._ Select the first preset and type a new name that sorts last. **Fails if** its row moves while you
+   type, or does not move to its place once you press Tab.
+6. _The prompt._ Change a preset's command, go back to the list with Shift+Tab so that the ring shows, and close
+   the window so that it asks about unsaved changes. Press Down, then click the right end of another row.
+   **Fails if** the selection or the ring moves.
+7. _Narrow._ Give a preset without environment variables a very long name and make the window narrower than it
+   opens. **Fails if** the name does not end in an ellipsis, if its row is taller than the others, or if a horizontal scroll bar appears along the
+   bottom of the tab. The one under the tab names is there anyway.
+8. _Reload._ With the ring on the last preset, choose Session, then Reload Config in a terminal window, and go
+   back to Settings. **Fails if** two rows are highlighted, or if the next Down does not start from the highlighted one.
 
 #### 262.6 — Settings: tab pills, one heading style, one help-text style
 
@@ -5921,25 +6081,195 @@ new benchmark `size_readout_bench` times a whole frame that holds only the reado
   some width, that is reported as its own decision.
 - **Verified by:** a headless look at every tab in both profiles, at 600 pt wide and much narrower, for
   text that is cut, elided or overlapping; the longest tab name and a translated length; every pill state.
+- **Status: built (2027-01-01); the hand checks below are the maintainer's.**
+- **Pills:** `label_tab` in `chrome_paint/tab.rs`, on `ChromeShape::item_frame`. `tab_text_color` and
+  `resting_look` moved there from `menu.rs` unchanged, and both strips use them. Each tab is still a Tab stop of its
+  own; the focus shows as the hover look, and on the active tab as the ring of `262.5`.
+- **In view:** a tab reached by keys, or one Settings opens on, is scrolled into view. Before, it could be outside a
+  narrow strip. So is the active tab when the window gets narrower or the tabs wider, as they do in Retro. The strip
+  is not pulled back when the user scrolls it.
+- **Text:** `section_heading` and `help_text` in `chrome_paint/prose.rs`. Help text is the faintest mix of the text
+  and window colours that reaches 4.5:1, on an opaque window (see-through is `262.C16`). It is as large as a label
+  everywhere; the Startup tab's was smaller.
+- **Found here, and fixed for Settings: strong text is invisible in most dark themes.** egui gives it the colour for
+  text on the accent, which is the window's own colour there: 1.33:1 or less in 19 of the 27 themes. It hid the
+  Startup tab's three group titles and its layout names, the preset names of a managed config and the colour's name in
+  the theme editor, which is now a heading. egui's weak text, which most help used, was under 4.5:1 in 15 themes.
+- **Source guard:** the title scan knows the new helper, every `SettingsGroup` must have exactly one heading, and the
+  four Settings files may not use egui's strong, weak or small text.
+- **Not met for a config that cannot be changed.** Its whole tab is disabled, which egui shows by fading: help is as low
+  as 1.95:1 and headings 2.01:1. Help alone could be kept bright, but would then stand
+  out more than the settings it explains. It is in `262.C11`.
+- **Hovered tab (`R262.13`).** `tab_text_color` gave one colour for every tab that is not active: 3.86 to 4.39:1 on
+  the hover fill in `ayu-light`, `catppuccin-latte`, both `everforest` themes and `one-dark`. The strip's old tabs had
+  a legible one, so for Settings this subtask had made it worse. It now takes the look and gives each look its own
+  colour, the list rows' one for a hovered tab. The tab bar's label, bell, badge and close button follow it. The
+  contrast test holds the text of a tab to 4.5:1 in every look, no longer 3:1.
+- **A tab's look is now decided before its content is laid out,** because the text needs it. It used to be decided
+  after. egui's own hover answer is settled when a pass starts, so it can be read early. A first version lit a tab from
+  the empty room below it, and kept a tab lit that was pressed with the secondary button and left; the review found
+  both, and both are fixed. What still differs from before: one frame at a drop, a cancelled drag and the opening of a
+  tab's menu, and a tab being renamed is lit from a few points around its text field, where a click reaches the field.
+  The first tab's close button used not to appear over the tab's lowest 6 points. That old fault is in scope by
+  the clause Task 298 is the worked example of: the new hover decision uses the same measurement and is wrong without
+  the fix.
+- **Fainter in one theme:** the hovered text in `solarized-light` goes from 5.56 to 4.64:1. It is still legible.
+- **Damage:** none new. The Settings window always presents in full, and the tab bar already repaints a tab whose hover
+  changes, because its fill does.
+- **Tests mutated:** 35 deliberate breakages, all caught now. The review found six that the first tests let through:
+  help at 30% opacity, a frame painted over its label, pointer clicks that do nothing, small help text, a scroll bar
+  over the tabs, and a reopened window that did not scroll to its tab. For the hover colour, 14
+  more, all caught now. Seven passed at first, three of them found by the review. **"My first tests for the colour
+  proved nothing."** They ran in a theme where the hovered and the resting colour are identical.
+- **What the tests cannot see, left to the hand checks:** whether help is easy to tell from a label in the themes with
+  little room between them (`solarized-light` has almost none); whether the strip looks like the main tab bar; how the
+  scrolling feels; text a tab shows only in some states, such as an error message.
 
-#### 262.7 — Text-field padding
+**Hand checks for 262.6.** Each line says what a failure looks like.
 
-- **What:** `text_edit_margin`, which the style defines and nothing uses yet, is applied to the product
-  text fields: search, the list filters, Settings, Save Layout, the theme editor, the tab-group name and
-  the paste prompt.
-- **Deliberately not the tab rename field.** That field once made the tab bar taller while a tab was
-  renamed (`261.C11`), and a change of the bar's height resizes every terminal. It pads its text with only
-  what the row leaves. The difference is intended; do not make it consistent.
-- **Verified by:** each named field takes the margin in both profiles; the tab bar is as tall while
-  renaming as at rest; fields that share a row still fit at 600 pt.
+1. _The strip._ Open Settings beside a window with several tabs, in Modern and in Retro. **Fails if** the two strips
+   differ in corners, outline or colours, if a Settings tab moves or changes size when pointed at or clicked, or if the
+   scroll bar under the strip covers a tab. Point at a background tab in `one-dark` and
+   `everforest-light`. **Fails if** its name or its close button is hard to read, if its text and its fill change apart,
+   or if it lights up where a click does nothing. That an idle tab's name has more contrast still is expected.
+2. _Keys._ Make the window about 300 wide and press Tab through the strip. **Fails if** the tab with the focus is ever
+   outside the window, if you cannot tell which one it is, or if Enter shows another.
+3. _Opening on a tab._ Close Settings, and with the window still narrow choose a route that opens it on a later tab, or
+   click "Change…" on the Tabs tab, which goes to Keybindings. Then, on the Security tab, drag the window from wide to
+   narrow, and on the UI tab switch the style to Retro. **Fails if** the active tab is ever not visible in the strip.
+4. _Headings._ On the Startup tab, in your usual theme, in a light one and in `solarized-dark`. **Fails if** "Session
+   Restore", "Default Layout", "Layout Library" or the name of a saved layout cannot be read.
+5. _Help text._ Go through the tabs in `solarized-light`, `everforest-light` and your own theme. **Fails if** any
+   explanation is hard to read, or looks different from the others. That it is nearly as dark as its label in the first
+   two is expected.
+6. _Preset rows_ (from 262.3). Give a preset a shell, a theme and a few environment variables, open Switch Preset, and
+   make the window narrower until the text at the right of that preset's row ends in "…". **Fails if** you cannot find
+   out what the preset sets without a mouse. If it fails, the fix is to bring back the second line under the name. That
+   is a small change, and makes those rows taller than the other lists'.
+
+#### 262.7 — Text-field padding: dropped (`R262.16`)
+
+- **What it was:** apply `text_edit_margin`, which the style defined and nothing used, to every text field of the
+  product except the one a tab is renamed in.
+- **Why it was dropped.** It rested on fields having no padding from the theme. Since egui 0.37 at the latest they take
+  the theme's button padding; in 0.34 they did not. It was built as written and measured; nothing of that was committed. A field of 180 points:
+
+  | Profile and state       | As it is: padding, height | 262.7 as written: padding, height |
+  | ----------------------- | ------------------------- | --------------------------------- |
+  | Modern, at rest         | 10 by 6, 29               | 8 by 5, 27                        |
+  | Modern, hovered/focused | 10 by 6, 29               | 6 by 3, 23                        |
+  | Retro, at rest          | 8 by 4, 22.1              | 6 by 4, 22.1                      |
+  | Retro, focused          | 8 by 4, 23.1              | 6 by 4, 23.1                      |
+
+  Modern's fields would have had less room, and would have lost 4 points of height whenever they were hovered or
+  focused, with everything below moving. egui makes room for the hover expansion in the theme's padding, and
+  `TextEdit::margin` replaces that padding without it. The point Retro gains on focus is older: `262.C15`.
+- **Done instead (2027-01-01):** `text_edit_margin` and `GuiTheme::text_edit_padding` are deleted, and the gallery's
+  sample is drawn as the product's fields are. Tests keep what there is: every field of the Settings window and of the
+  surfaces over the terminal has the profile's padding, those of Settings fit at 600 points, and a field of Modern is
+  the same size hovered and focused as at rest. The tab rename field is as it was.
+- **Tests mutated:** 9 deliberate breakages, all caught: a padding of its own given to one field at a time, in seven
+  places; a field too wide for its row; and a focused border of another width.
 
 #### 262.8 — Close-out
 
 - **What:** the maintainer's hands-on check from a short list, including `Q262.1`; the changelog fragments
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
-  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). **Still open: `262.C4`**, planned before 262.2 and not
-  done then. `262.C6` and `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
+  `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). `262.C10`, the invisible
+  text in the prompts, which Task 294 filed (`R294.3`), is done too. `262.C11` to `262.C16` are old faults and go to
+  v0.14.1 (`R262.15` for the first three). `262.C4`, planned before 262.2, was done at the close-out. `262.C6` and
+  `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
+- **`262.C11` to `262.C16` are in `FUTURE_PLANS.md`** as B.161 to B.166, because this document is retired before v0.14.1 has
+  a plan.
+- **The whole-branch review (2027-01-01)** found nothing blocking and five things to put right, all in the plans, the
+  changelog and the time tests take. It broke the code in 20 places, and every one was caught. Put right: two fragments
+  that reported changes to unreleased lists; a fragment and this plan promising legible text at any opacity; `276.C1` left
+  without an outcome; slow tests; and help text choosing its colour against the wrong ground in a see-through window.
+- **It also found a release blocker.** `R262.12` had sent the Presets buttons that act behind the close prompt to v0.15.0,
+  because released versions were said to have the fault. None has: v0.14.0 would have been the first. `R262.17` reversed
+  it, and 262.9 is the fix.
+
+#### 262.9 — The Presets buttons behind the close prompt
+
+- **What:** Add, Duplicate and Delete do nothing while the prompt about unsaved changes is up (`R262.17`). So do Remove
+  and Add variable, which add and remove a preset's environment variables: they are the other two buttons of the tab that
+  change a preset, and Remove lost one in the same way.
+- **The fault:** Delete behind the prompt took the preset out of the draft, and the prompt's Save wrote that.
+- **Status: built (2027-01-01).** The five buttons are drawn by one function, `is_pressed`, which reports no press while the
+  list is `Held`. They look as before, like the list: nothing else behind the prompt is faded either.
+- **Tests:** each button is pressed behind the prompt, with the pointer and with Enter, the prompt is answered with Save,
+  and the saved file is read: the preset is there, with its variables. Before the fix it failed on that file. Another
+  test sees the buttons act again after Cancel.
+- **Tests mutated:** 6 deliberate breakages, 5 caught at first. Add variable could be let through: its new row has no name
+  yet and is not saved, so the file did not show it. The test now also checks that nothing on the screen changes, and
+  catches it.
+- **The lesson of that one:** the test passed for the wrong reason. What it asserted about the file was true while the
+  button still acted.
+- **Found on the way:** the custom themes on the Theme tab had the same fault. Fixed by 262.10.
+- **Hand check.** On the Presets tab change something, close the window, and with the prompt up click Delete, then Save.
+  **Fails if** the preset is gone when Settings is opened again.
+
+#### 262.10 — Nothing else is lost behind the close prompt
+
+- **What** (`R262.18`): while the prompt about unsaved changes is up, these do nothing:
+  - Theme tab: Delete, Duplicate, "Copy the light theme" and "Copy the dark theme", and everything that edits a custom
+    theme: its name, "Choose automatically", the hex box, and the sliders and number boxes;
+  - **every tab:** Reset to Defaults in the bottom row. It took every preset and custom theme out of the draft in one
+    press, so it was the widest way to lose them, and neither 262.5 nor 262.9 had seen it;
+  - Keybindings: the X that unbinds a shortcut;
+  - Security: the button that removes a paste guard pattern;
+  - Presets tab: everything that edits a preset, which is its name, its lists, its Shell and Command boxes and its
+    environment variables. The review found these, see below;
+  - Startup: Delete in the Layout Library. This one is worse than the rest: the layout's file is deleted at once, whatever
+    the prompt is answered.
+- **Old or new:** the custom themes and presets are new in v0.14.0. Unbinding, removing a pattern, deleting a layout and
+  Reset to Defaults act behind the prompt in
+  v0.13.4 as well. They are fixed here because `R262.18` says so, and have a changelog fragment.
+- **How:** `Listening`, now in a module of its own, counts no click or change while the prompt is up, and a text box drops
+  what is typed and keeps its selection. The controls look as before and keep the focus.
+- **Tests:** 44 cases in `settings/close_prompt_tests.rs`, by pointer and by key. Each is run three times and the saved
+  files are compared: untouched, done behind the prompt, and done before it. The last shows that the deed does something,
+  so that no case passes for nothing. What the window paints must not change, and a control used by key keeps the focus.
+  **The first 30 all failed on the unfixed code**, "Copy the dark theme" among them, which 262.9 had only read in the
+  code. The 14 for presets were written with the fix; each gate they are about was then taken out, and they failed. Other
+  tests delete a theme after the prompt was cancelled, and check that a box keeps its selection.
+- **Tests mutated:** 24 deliberate breakages, all caught. Two of them had survived the reviewer's run: disabling the Presets
+  buttons or Reset to Defaults behind the prompt, which drops the focus.
+- **How far this was checked: every button, and every control that edits a preset or a custom theme. Not the rest.** All
+  buttons of every tab and of the bottom row were read in the code, and so was every statement that removes, clears or
+  resets. Only the controls listed above are tested. **Left to Task 295, and known to act behind the prompt:** the text
+  boxes, lists, checkboxes and sliders of all other settings. Emptying a box there removes its value, and Save keeps that:
+  a shell path, a background image, the text of a paste guard pattern. Those are in v0.13.4 as well. So do OK and
+  Apply, which save without an answer to the prompt; the button that adds a paste guard pattern; and Accept in the dialog
+  that assigns a shortcut, which can take the shortcut from another action, but is drawn over the prompt and asks first.
+- **Reviewed (2027-01-01)** with 262.8, 262.9 and the merge of `main`. One blocking finding, two to put right and three
+  nits:
+  - _blocking:_ a preset could still be lost in part. The prompt does not take the keyboard, so a box that had the focus took
+    what was typed: pressing "s" for Save renamed the preset or changed its command. 262.9 and the first form of 262.10
+    both missed it. **What was done here is the gates. The cause is that the prompt does not take and keep the focus**,
+    which is what the `freminal-modal-input-suppression` skill is about, and it is Task 295's;
+  - the bound above said that what was left only put one value in place of another. Emptying a box removes a value.
+    Corrected here and in Task 295;
+  - the changelog fragment said that nothing behind the question could be removed any more. It now names the controls;
+  - that the buttons keep the focus was not tested. It is now;
+  - ignored typing moved the cursor of a box. Fixed;
+  - `Listening` had outgrown the module of the lists. Moved.
+- **The merge with Tasks 297 and 298 (2027-01-01)** needed `settings_presets.rs` put together by hand. Task 298 added no
+  control that edits a preset: what it added to the tab is text and the shortcuts it names. Its explanations now have the
+  look 262.6 gave all others (`help_text`), and its rule for the highlight is in `select_list.rs`, which the pickers use and the
+  tab does not. Two things git merged without a conflict did not fit together: Task 298's tests called the preset list
+  without the shape 262.3 gave it, and a test of 262.3 expected Switch Preset to open on "No preset", which `R298.1`
+  changed.
+- **Reviewed (2027-01-01):** the merge, and what settled the first review. Nothing was lost from either side and nothing
+  blocks. Five nits: two tests were missing, and three texts said too much. The missing tests showed as the 2 of 25
+  breakages that survived: a preset's open list no longer marking the entry in use, and the Shell and Command boxes of
+  all presets being one box, so that undo could bring in another preset's command. The code was right in both; both have
+  a test now, which fails on them. The texts are corrected.
+- **Hand check.** On the Theme tab, with a custom theme that is in use nowhere, change something and close the window. With
+  the prompt up, click that theme's Delete, then Save. **Fails if** the theme is gone when Settings is opened again. Do
+  the same with Reset to Defaults: **fails if** anything but your own change is different. On the Presets tab, put the cursor
+  in a preset's name, close the window and press "s": **fails if** the name changes.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -6006,7 +6336,9 @@ one full run.
 - **Fix:** it runs 24 cases, 8 seeds at each of 3 atlas sizes. Split it into one test per size, with the
   same cases and the same limit, as `262.C2` did.
 - **Verified by:** the case count before and after, and the time of the slowest part.
-- **Scheduled:** the first subtask on the restyle branch, before 262.2.
+- **Status: done (2027-01-01),** at the close-out and not before 262.2 as planned. Three tests, one per atlas size, of 8
+  seeds each, and the test of the production size beside them: the same 32 cases. In a run with little else, the slowest
+  of them takes 5.5 s.
 
 **`262.C5` — a file held over an idle pane shows nothing.** Found by 262.2. The prompt is painted, but no
 damage signal knows about it, so an idle window's frame is decided as `FrameDamage::None` and never
@@ -6120,6 +6452,15 @@ painter. The gap is older than 262.2.
   deleted silently. The function's own documentation says all of this.
 - **Status: fixed in this task (`R262.10`).**
 
+**Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
+terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
+does the menus and tabs of the terminal windows. In Modern only the sample and the window's few
+monospace fields change. **As built, the whole window follows.** Recommendation: keep it. The
+alternative is to build the window's fonts from the committed family and give the sample a named family
+of its own for the draft.
+
+---
+
 **`262.C10` — emphasised text is invisible on dark themes.** Found by Task 294 (its `294.C1`), in a screenshot
 of the close prompt; ruled into this task and into v0.14.0 by `R294.3`. It is on `main`.
 
@@ -6131,16 +6472,31 @@ of the close prompt; ruled into this task and into v0.14.0 by `R294.3`. It is on
   sets that to `OnAccent`, which is made for the accent fill and is dark on a dark theme's surface.
 - **Approach:** one way to draw emphasised chrome text, in the chrome text colour, used by every such label.
 - **Verified by:** a contrast test over every theme, and a headless look at each prompt.
-- **Status: open.** In v0.14.0.
+- **Done here (`R262.14`), and an exception to the cadence contract:** it is an old fault, so by the contract it is patch
+  material, and the orchestrator ruled it into v0.14.0 all the same, because a question that cannot be read is not
+  polish. Nothing in this task is incorrect without the fix, so the clause for such faults does not cover it.
+- **Wider than the report.** The close prompt was the reported symptom. The broadcast prompt's question and the heading
+  of a program's request for permission were found by looking for the cause. 262.6 had already fixed Settings.
+- **As built:** the three are drawn as plain labels, as the Settings window's own close prompt draws its question. No
+  helper: the question stands first, under the prompt's title. The paste prompt's banner and the menu bar's "REC"
+  set a colour of their own and are not affected.
+- **Test:** every text in each prompt is at least 4.5:1 on what it is painted on, in every theme and both profiles,
+  apart from the fainter notes and the warnings, which are `262.C11`. Eight deliberate breakages, all caught; three of
+  them, in the text below the question, only after the review.
+- **Hand check.** In a dark theme, run a command and close its tab, turn broadcast input on with its question enabled,
+  change a setting and close the terminal window without applying it, and, with some text copied, have a program read
+  the clipboard, which asks by default: `printf '\e]5522;type=read;dGV4dC9wbGFpbg==\e\\'`. **Fails if** the first
+  line under any prompt's title is missing or hard to read.
 
-**Answered by `R262.7` (`Q262.1`): drafting a font in Retro.** Retro chrome is drawn in the
-terminal's font (`R261.6`), so a drafted family re-faces the whole Settings window live, as it already
-does the menus and tabs of the terminal windows. In Modern only the sample and the window's few
-monospace fields change. **As built, the whole window follows.** Recommendation: keep it. The
-alternative is to build the window's fonts from the committed family and give the sample a named family
-of its own for the draft.
+**`262.C11` to `262.C16` are old faults, for v0.14.1** (`R262.15` for the first three, and the orchestrator for the rest,
+2027-01-01). That version has no plan yet, so each is a `FUTURE_PLANS.md` entry, where all of its detail is:
 
----
+- **`262.C11` — faint and warning text is illegible outside the Settings tabs.** Moved to `FUTURE_PLANS.md` **B.161**.
+- **`262.C12` — two footer buttons of Settings overlap in a very narrow window.** Moved to `FUTURE_PLANS.md` **B.162**.
+- **`262.C13` — a saved layout's long description hides its Delete button.** Moved to `FUTURE_PLANS.md` **B.163**.
+- **`262.C14` — what a cut label's tooltip costs is set by text the terminal does not control.** Moved to `FUTURE_PLANS.md` **B.164**.
+- **`262.C15` — in Retro a text field grows by a point when it takes the focus.** Moved to `FUTURE_PLANS.md` **B.165**.
+- **`262.C16` — text in the Settings window is hard to read when the background is see-through.** Moved to `FUTURE_PLANS.md` **B.166**.
 
 ## Task 263 — Stale Soft-Wrap Marks After an Erase
 
@@ -10096,7 +10452,7 @@ verification.
 
 ### Task 276 cleanup entries
 
-- **276.C1 — GUI tests close enough to the time limit to fail on a busy machine.** Open; Task 262 has it.
+- **276.C1 — GUI tests close enough to the time limit to fail on a busy machine.** Fixed by Task 262 (2027-01-01).
   - **Found:** 2026-12-31, when a commit of this task was refused because
     `live_window::tests::covered_dialogs::a_prompt_over_a_focused_menu_entry_leaves_it_alone` reached the 120 s limit, at
     a load of about 100 to 130 on 32 threads. It does not hang: it needs 15 to 21 s of processor time on one thread.
@@ -10109,7 +10465,11 @@ verification.
     committing, not whoever wrote the slow test.
   - **Fix:** less work for each test, by splitting its cases or sharing what it builds. Not a longer limit, not a retry.
   - **Verification:** the same cases are covered, and each test's processor time is measured, not its time on the clock.
-  - **Scheduled:** Task 262, which has the measurements and works in the GUI.
+  - **Fixed in Task 262 (2027-01-01).** The icon test was split by `262.C2`, the atlas one by `262.C4`, and the overflow
+    button's at the close-out, with two slow ones Task 293 and Task 262 had added. The cases are the same. The other four
+    were never named, so all tests of the crate were timed instead: in a
+    full run of it at a load of about 25 the slowest took 11 s on the clock, and of the slowest few alone none needs more
+    than 6 s of processor time.
 
 - **276.C2 — Leaving the alternate screen can visit every command block.** Fixed for blocks opened there; the rest is
   `FUTURE_PLANS.md` B.150.

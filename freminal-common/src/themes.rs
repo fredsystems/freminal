@@ -617,7 +617,8 @@ fn relative_luminance(rgb: (u8, u8, u8)) -> f32 {
 }
 
 /// WCAG contrast ratio between two colors, in `[1.0, 21.0]`.
-pub(crate) fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+#[must_use]
+pub fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
     let la = relative_luminance(a);
     let lb = relative_luminance(b);
     let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };

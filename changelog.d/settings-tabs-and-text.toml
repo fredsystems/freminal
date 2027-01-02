@@ -1,0 +1,6 @@
+kind = "changed"
+area = "ui"
+summary = "The Settings window's tabs now look like the tab bar's, and its headings and explanations can be read in every built-in theme."
+details = """
+In most dark themes the headings Session Restore, Default Layout and Layout Library were the colour of the window and could not be seen. Explanations were too faint to read in many themes, and had three different looks. In a narrow window the tab you are on, or reach with the Tab key, is now scrolled into view. With a see-through background (`background_opacity` under 1) text in this window can still be hard to read, mostly in light themes. When the config file cannot be changed, for example because home-manager manages it, the settings are still drawn faded and are hard to read in some themes.
+"""

@@ -1746,7 +1746,7 @@ again for this entry: it rests on an earlier test run in which Tab never reached
 source. The application itself was not tried.
 
 **Approach:** first the chip: `ui.interact` with its own id over the painted rect, about three lines, as
-`list_row` in `select_list.rs` does. Then a key action that opens the menu bar and one that opens the menu of
+`item_row` in `chrome_paint/row.rs` does. Then a key action that opens the menu bar and one that opens the menu of
 all tabs, with the focus on the first entry, arrows to move, Escape to return to the terminal, and a decision
 on what they do when the bar is hidden. Give the entries without a key action one, or accept that the menu is
 their only route. Tests: Tab visits every widget of a bar with groups; each menu opened by key can be used
@@ -3022,6 +3022,9 @@ to 93 minutes. **Scope:** Small.
 
 ### B.124 — Each Preset in the Settings List Is Its Own Tab Stop
 
+**Status: closed by Task 262 (v0.14.0, subtask 262.5).** The list is one Tab stop, and moving in it with the arrow
+keys also selects (`R262.3`). The shared code is now in `one_stop_list.rs`.
+
 **Severity: Low** | **Reference: Task 79 (`R79.18`), found by reading**
 
 The Presets tab draws its list with one `selectable_label` per preset (`show_list` in `settings_presets.rs`),
@@ -3190,6 +3193,111 @@ dev shell, where CI runs them, so the cost is a command that looks useful and al
 **Approach, not ruled:** leave the cargo hooks out of the sandboxed check, or give it vendored crates as the package build
 has. The check comes from the shared `pre-commit-checks` flake, so the first choice may belong there. **Verification:**
 `nix flake check` exits 0. **Trigger:** the next change to the hook setup in `flake.nix`. **Scope:** Small.
+
+---
+
+### B.161 — Faint and Warning Text Is Illegible Outside the Settings Tabs
+
+**Severity: Medium** | **Reference: Task 262, `262.C11`, 2027-01-01** | **Scheduled: v0.14.1**
+
+Found by 262.6, by calculation.
+
+- **Where:** egui's weak text is still used in the prompts, the welcome text, the pickers and the menus. The warning
+  colour as text is used there and in Settings. Hints inside empty text boxes are weak too.
+- **Also:** in the tab bar, the lock icon and the badge of a program that waits for the user have the warning colour. On
+  a hovered tab that is 1.37 to 2.34:1 in the seven light themes.
+- **Also:** every text in Settings when the config file cannot be changed, as with home-manager. Disabled controls are
+  faded, and so are the labels and values beside them, which a user still wants to read: about 2:1 in light themes.
+- **Impact:** weak text is under 4.5:1 in 15 of the 27 themes, 2.37 at worst. Warning text is 2.05 to 3.06:1 in seven
+  light themes. Old, and in released versions.
+- **Fix:** use `help_text`'s colour, given the ground it is on; choose a legible warning colour for text.
+- **Verified by:** a contrast test over every theme for each surface.
+
+---
+
+### B.162 — Two Footer Buttons of Settings Overlap in a Very Narrow Window
+
+**Severity: Low** | **Reference: Task 262, `262.C12`, 2027-01-01** | **Scheduled: v0.14.1 if there is room**
+
+Found by 262.6: in Retro at 300 points
+"Reset to Defaults" and "Cancel" are painted over each other. At 400 they are not. Old.
+
+- **Impact:** cosmetic, in a window no one has reason to make. The window has no minimum size.
+- **Fix:** a minimum size, or a footer that wraps.
+- **Verified by:** the overlap test of 262.6 at 300 points.
+
+---
+
+### B.163 — A Saved Layout's Long Description Hides Its Delete Button
+
+**Severity: Low** | **Reference: Task 262, `262.C13`, 2027-01-01** | **Scheduled: v0.14.1 if there is room**
+
+Found by the review of 262.6: on the Startup
+tab, in Retro at 600 points, the button is pushed out of sight to the right. Old.
+
+- **Impact:** the tab has to be scrolled sideways to delete that layout.
+- **Fix:** lay the button out first, from the right, and the name and description in the room it leaves, cut with an
+  ellipsis (`show_layout_library_group`). Tried here and it works; taken out again, because this task did not cause it.
+- **Verified by:** a test that name, description and button are all in sight and apart, in both profiles at 600 points.
+
+---
+
+### B.164 — What a Cut Label's Tooltip Costs Is Set by Text the Terminal Does Not Control
+
+**Severity: Low** | **Reference: Task 262, `262.C14`, 2027-01-01** | **Scheduled: v0.14.1**
+
+Found by the review of
+262.3. Old: a cut command in the history had the same tooltip before. Apply `freminal-trust-boundary`.
+
+- **The fault:** the row and its tooltip each lay out the whole entry, however long that is: work in proportion to input
+  that something else chose. An entry comes from two places a program in the terminal can reach:
+  - a history file. A program can name one (OSC 1338), and up to 8 MiB is read. No entry in it has a limit of its own, so
+    one entry can be nearly all of that;
+  - the command line read from the screen when shell integration reports that a command ended. That is at most 256 KiB.
+
+  Both limits protect memory. Neither was chosen for what it costs to draw.
+- **Impact, measured in a release build:** the GUI thread stalls once, not on every frame, because egui keeps a text it
+  has laid out while it is in use. For an entry of 1 MB the row takes 70 ms when the list first shows it, and the tooltip
+  115 and then 37 ms in the two frames it opens in. Later frames take 0.2 ms. For 50 KB it is 4 ms each. Pointing away
+  and back, or opening the list again, stalls it again. By calculation, a file of 8 MiB in long entries would hold
+  the window up for about half a second each time the list opens. The tooltip is also taller than the window, at 60
+  lines already, and its end cannot be seen.
+- **Fix:** a named cap on the text a tooltip is given, applied before it is laid out, in `item_row` and `label_within`,
+  with "…" where it was cut. The same cap on the row's own label, which shows far less than it lays out. What is chosen
+  and sent to the shell stays whole.
+- **Verified by:** tests at the cap and one past it; and a test that counts the characters laid out for a 1 MB entry,
+  not the time, for the row and for its tooltip.
+
+---
+
+### B.165 — In Retro a Text Field Grows by a Point When It Takes the Focus
+
+**Severity: Low** | **Reference: Task 262, `262.C15`, 2027-01-01** | **Scheduled: v0.14.1**
+
+Measured for 262.7: 22.125 points tall
+at rest and 23.125 focused, so what is below it moves. Old.
+
+- **Cause:** egui keeps the border's width as a whole number of points in its padding. Retro's border is 1.5 points and
+  the focused one is 1. Modern's are both 1, and it does not move.
+- **Fix:** give the focused border the profile's width.
+- **Verified by:** a test that a field is as tall focused as at rest, in both profiles.
+
+---
+
+### B.166 — Text in the Settings Window Is Hard to Read When the Background Is See-Through
+
+**Severity: Medium** | **Reference: Task 262, `262.C16`, 2027-01-01** | **Scheduled: v0.14.1**
+
+Found by the close-out
+review. Old: the code is the same in v0.13.4.
+
+- **Cause:** the window is cleared to a fixed dark grey (`clear_color`), and its panel is painted over that with the
+  terminal's `background_opacity`. In a light theme the ground gets darker, and the dark text with it is lost.
+- **Impact:** worked out, not seen on a screen: at an opacity of 0.5 ordinary labels are between 1.80 and 3.88:1 in the
+  light themes, and at 0 as low as 1.09:1. Help text in `one-light` is 5.16:1 opaque, 3.56 at 0.8 and 1.59 at 0.5.
+- **Fix:** paint that window's panel with the opaque colour (`window_fill`): the desktop does not show through it anyway.
+- **Verified by:** the contrast test of the Settings tabs, run at several opacities, over the colour the window is
+  cleared to.
 
 ---
 

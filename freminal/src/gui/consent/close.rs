@@ -33,7 +33,7 @@ impl ClosePrompt {
 
     /// Draw the prompt's body: the banner and the list of running entries.
     pub(super) fn body(&self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new(banner(&self.scope, self.running.len())).strong());
+        ui.label(banner(&self.scope, self.running.len()));
         ui.add_space(8.0);
 
         egui::ScrollArea::vertical()

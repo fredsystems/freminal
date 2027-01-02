@@ -1,0 +1,6 @@
+kind = "changed"
+area = "ui"
+summary = "The command history and the layout picker look like the command palette."
+details = """
+Their rows are roomier, have the shape of the style you chose, and light up under the pointer. A command's OK or ER stands at the right of the command.
+"""

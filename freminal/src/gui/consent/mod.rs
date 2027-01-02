@@ -31,6 +31,8 @@ mod arming;
 mod broadcast;
 mod claim;
 mod close;
+#[cfg(test)]
+mod look_tests;
 mod outcome;
 mod paste;
 mod protocol;

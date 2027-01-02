@@ -7,7 +7,7 @@
 
 use crate::gui::hover_cursor::HoverAffordance;
 
-use super::surface::{ChromeShape, SurfaceLook, clipped_row};
+use super::surface::{ChromeShape, SurfaceLook, clipped_row, item_stroke_width};
 
 /// What a row is, apart from where the pointer is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,26 @@ fn row_ink(ui: &egui::Ui, shape: ChromeShape, look: SurfaceLook) -> egui::Color3
     }
 }
 
+/// Draw a ring in `ink` just inside the border of the item at `rect`. It is in
+/// the item's padding, so nothing moves.
+///
+/// A hard item's border is in `ink` too. One point between them can be rounded
+/// away on a display with one pixel to the point, so there are two.
+pub(super) fn focus_ring(ui: &egui::Ui, shape: ChromeShape, rect: egui::Rect, ink: egui::Color32) {
+    let gap = match shape {
+        ChromeShape::Soft => 1.0,
+        ChromeShape::Hard => 2.0,
+    };
+    let inset = item_stroke_width(ui) + gap;
+    ui.painter().rect_stroke(
+        rect.shrink(inset),
+        egui::epaint::CornerRadiusF32::from(shape.item_radius(ui))
+            - egui::epaint::CornerRadiusF32::same(inset),
+        egui::Stroke::new(1.0, ink),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// Draw one row of a list, as wide as `ui` has room for, and return its
 /// response.
 ///
@@ -83,8 +103,10 @@ fn row_ink(ui: &egui::Ui, shape: ChromeShape, look: SurfaceLook) -> egui::Color3
 /// row with nothing there passes `|_| {}`.
 ///
 /// Under the pointer, or with the keyboard focus, an idle row takes the hover
-/// fill; a selected one stays as it is. A disabled row is faded and never
-/// reports a click.
+/// fill. A selected one keeps its own, and the focus puts a ring inside it: in
+/// a list where moving also selects, nothing else says the focus is there. A
+/// disabled row is faded and never reports a click. With the pointer over a
+/// label that was cut, a tooltip says all of it, in every state.
 pub(in crate::gui) fn item_row(
     ui: &mut egui::Ui,
     shape: ChromeShape,
@@ -161,6 +183,9 @@ fn draw_row(
         let ink = row_ink(ui, shape, look);
         let content = rect - margin;
         ui.painter().add(shape.item_frame(ui, look).paint(content));
+        if state == RowState::Selected && response.has_focus() {
+            focus_ring(ui, shape, rect, ink);
+        }
 
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(content));
         let style = inside.style_mut();
@@ -168,7 +193,7 @@ fn draw_row(
         // Text that can be selected would take the row's clicks.
         style.interaction.selectable_labels = false;
         let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
-        clipped_row(&mut inside, right_to_left, |row| {
+        let cut = clipped_row(&mut inside, right_to_left, |row| {
             trailing(row);
             let room = row.available_rect_before_wrap();
             let galley = label.into_galley(
@@ -178,10 +203,19 @@ fn draw_row(
                 font,
             );
             let top = room.center().y - galley.size().y / 2.0;
+            let whole = galley.elided.then(|| galley.text().to_owned());
             row.painter()
                 .galley(egui::pos2(content.left(), top), galley, ink);
+            // What stands at the right may have a tooltip of its own.
+            let over = egui::Rect::from_x_y_ranges(rect.left()..=room.right(), rect.y_range());
+            whole.filter(|_| row.rect_contains_pointer(over))
         });
-        response.clickable_when(enabled)
+        let response = response.clickable_when(enabled);
+        match cut {
+            Some(whole) if enabled => response.on_hover_text(whole),
+            Some(whole) => response.on_disabled_hover_text(whole),
+            None => response,
+        }
     })
     .inner
 }
@@ -311,6 +345,48 @@ mod tests {
         };
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn the_focus_shows_on_a_selected_row_and_moves_nothing() {
+        for profile in PROFILES {
+            let ctx = styled(profile, &CATPPUCCIN_MOCHA);
+            let what = (profile, RowState::Selected);
+            let rest = row(&ctx, what, ("name", None), Vec::new());
+            ctx.memory_mut(|memory| memory.request_focus(rest.response.id));
+            let focused = row(&ctx, what, ("name", None), Vec::new());
+
+            assert_eq!(focused.response.rect, rest.response.rect, "{profile:?}");
+            assert_eq!(focused.texts[0].pos, rest.texts[0].pos, "{profile:?}");
+            assert_eq!(focused.rects.len(), rest.rects.len() + 1, "{profile:?}");
+            let fill = focused.rects[0].fill;
+            let ring = &focused.rects[focused.rects.len() - 1];
+            let text = focused.texts[0].visual_bounding_rect();
+            assert_eq!(ring.fill, egui::Color32::TRANSPARENT, "{profile:?}");
+            assert!(ring.stroke.width >= 1.0, "{profile:?}");
+            assert_ne!(ring.stroke.color, fill, "{profile:?}");
+            assert_eq!(ring.stroke.color.a(), 255, "{profile:?}");
+            assert!(focused.response.rect.contains_rect(ring.rect), "{ring:?}");
+            assert!(
+                ring.rect.shrink(1.0).contains_rect(text),
+                "{ring:?} on {text:?}"
+            );
+
+            // Clear of the border, by more where the border can be seen.
+            let border = &focused.rects[0];
+            let least = if border.stroke.color == egui::Color32::TRANSPARENT {
+                1.0
+            } else {
+                2.0
+            };
+            let inside = border.rect.shrink(border.stroke.width + least - 0.01);
+            assert!(inside.contains_rect(ring.rect), "{ring:?} in {border:?}");
+            // And as far from it round the corners as along the sides.
+            let inset = ring.rect.left() - border.rect.left();
+            let round = (f32::from(border.corner_radius.nw) - inset).max(0.0);
+            let drawn = f32::from(ring.corner_radius.nw);
+            assert!((drawn - round).abs() <= 0.5, "{ring:?} in {border:?}");
+        }
     }
 
     #[test]
@@ -445,6 +521,61 @@ mod tests {
         assert!(label.galley.elided);
         assert!(label.visual_bounding_rect().right() <= key.pos.x);
         assert!(key.visual_bounding_rect().right() <= drawn.response.rect.right());
+    }
+
+    /// How often `whole` is painted in full once the pointer has rested on `at`.
+    fn whole_after_resting(
+        of: (StyleProfile, RowState),
+        (label, trailing): (&str, Option<&str>),
+        at: fn(&Drawn) -> egui::Pos2,
+        whole: &str,
+    ) -> usize {
+        let ctx = styled(of.0, &CATPPUCCIN_MOCHA);
+        let at = at(&row(&ctx, of, (label, trailing), Vec::new()));
+        row(&ctx, of, (label, trailing), pointer_at(at));
+        let mut drawn = row(&ctx, of, (label, trailing), Vec::new());
+        for _ in 0..90 {
+            drawn = row(&ctx, of, (label, trailing), Vec::new());
+        }
+        drawn
+            .texts
+            .iter()
+            .filter(|text| text.galley.text() == whole && !text.galley.elided)
+            .count()
+    }
+
+    #[test]
+    fn a_cut_label_has_a_tooltip_in_every_state_and_a_whole_one_has_none() {
+        let long = "a name far longer than the row it is shown in ".repeat(4);
+        let left: fn(&Drawn) -> egui::Pos2 =
+            |drawn| drawn.response.rect.left_center() + egui::vec2(20.0, 0.0);
+        let right: fn(&Drawn) -> egui::Pos2 =
+            |drawn| drawn.response.rect.right_center() - egui::vec2(20.0, 0.0);
+        for profile in PROFILES {
+            for state in STATES {
+                let shown = |label, trailing, at| {
+                    whole_after_resting((profile, state), (label, trailing), at, label)
+                };
+                assert_eq!(shown(&long, None, left), 1, "{profile:?} {state:?}");
+                assert_eq!(shown(&long, None, right), 1, "{profile:?} {state:?}");
+                // Only the row itself says it.
+                assert_eq!(shown("short", None, left), 1, "{profile:?} {state:?}");
+                // What stands at the right is not the label.
+                let beside = shown(&long, Some("Ctrl+Alt+A"), right);
+                assert_eq!(beside, 0, "{profile:?} {state:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_of_many_lines_keeps_the_row_one_line_tall() {
+        let ctx = styled(StyleProfile::Modern, &CATPPUCCIN_MOCHA);
+        let of = (StyleProfile::Modern, RowState::Idle);
+        let one = row(&ctx, of, ("one", None), Vec::new());
+        let many = row(&ctx, of, ("one\ntwo\nthree", None), Vec::new());
+        assert_eq!(one.response.rect.height(), many.response.rect.height());
+        assert!(many.texts[0].galley.elided);
+        assert_eq!(many.texts[0].galley.rows.len(), 1);
     }
 
     /// The names in the accessibility tree and the texts painted by one row

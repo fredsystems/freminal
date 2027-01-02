@@ -106,7 +106,6 @@ impl StyleProfile {
                 widget_hover_expansion: 2.0,
                 button_padding: (10.0, 6.0),
                 menu_padding: 8,
-                text_edit_padding: (8.0, 5.0),
             },
             Self::Retro => GuiTheme {
                 profile: Self::Retro,
@@ -119,7 +118,6 @@ impl StyleProfile {
                 widget_hover_expansion: 0.0,
                 button_padding: (8.0, 4.0),
                 menu_padding: 6,
-                text_edit_padding: (6.0, 4.0),
             },
         }
     }
@@ -229,12 +227,6 @@ pub struct GuiTheme {
     /// Maps to egui's `Spacing.menu_margin` (applied to every combo-box
     /// dropdown, context menu, and popup).  The egui default is `6`.
     pub menu_padding: u8,
-
-    /// Inner padding of text-input fields in logical pixels `(x, y)`.
-    ///
-    /// egui has no global `Spacing` field for this, so it is applied per
-    /// `TextEdit` via `.margin(...)`.  The egui default is `(4.0, 2.0)`.
-    pub text_edit_padding: (f32, f32),
 }
 
 impl Default for GuiTheme {
@@ -301,7 +293,6 @@ mod tests {
         assert_eq!(t.widget_hover_expansion, 2.0_f32);
         assert_eq!(t.button_padding, (10.0_f32, 6.0_f32));
         assert_eq!(t.menu_padding, 8);
-        assert_eq!(t.text_edit_padding, (8.0_f32, 5.0_f32));
     }
 
     #[test]
@@ -316,7 +307,6 @@ mod tests {
         assert_eq!(t.widget_hover_expansion, 0.0_f32);
         assert_eq!(t.button_padding, (8.0_f32, 4.0_f32));
         assert_eq!(t.menu_padding, 6);
-        assert_eq!(t.text_edit_padding, (6.0_f32, 4.0_f32));
     }
 
     // -----------------------------------------------------------------------

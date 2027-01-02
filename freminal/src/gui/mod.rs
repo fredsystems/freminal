@@ -61,6 +61,8 @@ mod command_history;
 mod command_palette;
 mod consent;
 mod effective_theme;
+#[cfg(test)]
+mod field_padding_tests;
 mod follow_up_frame;
 mod font_zoom;
 mod frame_damage;
@@ -81,6 +83,7 @@ mod layout_ops;
 mod layout_picker;
 mod layout_recorder;
 mod link_open;
+mod listening;
 #[cfg(test)]
 mod live_window;
 mod match_rank;
@@ -88,6 +91,7 @@ mod menu;
 mod menu_bar_visibility;
 mod notifications;
 mod notify_wake;
+mod one_stop_list;
 mod osc99;
 mod pane_grid;
 mod pane_ligatures;

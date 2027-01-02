@@ -31,6 +31,7 @@ one-line edit while the version is still a stub.
 | 86  | SSH Integration + Remote Mux | Very Large | Stub   | v0.8.0     |
 | 290 | Bundled Shaders and Picker   | Medium     | Stub   | None       |
 | 291 | Session-Scoped Settings      | Medium     | Stub   | None       |
+| 295 | Settings Behind the Prompt   | Unknown    | Stub   | None       |
 | 299 | Track Held-Back Dependencies | Medium     | Stub   | Task 280   |
 
 Task 86 absorbs `FUTURE_PLANS.md` items B.1 (Remote Mux) and B.7 (SSH Integration).
@@ -289,6 +290,35 @@ not match should fail a check rather than wait for someone to notice.
 - Whether a pre-release counts. `winit` 0.31 is in beta, and a beta that declares a newer version does not
   clear anything for freminal.
 - Where the check runs, and who owns the issue it opens.
+
+---
+
+## Task 295 — Settings Controls Behind the Close Prompt
+
+When the Settings window is closed with unsaved changes, it asks what to do with them. Most of the window's controls
+still act while it asks, and what they change is saved if the answer is Save. This task is the audit: which controls a
+prompt should stop, and how all of them are stopped in one place.
+
+What is known:
+
+- **The Presets buttons are fixed, in v0.14.0** (subtask 262.9, `R262.17`). Delete behind the prompt, then Save, removed
+  a preset for good. Presets are new in v0.14.0, so that version would have been the first to ship it. An earlier text
+  here said that released versions had the fault, which was false.
+- **So are the other losses found, also in v0.14.0** (subtask 262.10, `R262.18`): everything that edits a custom theme or a
+  preset, Reset to Defaults, unbinding a shortcut, removing a paste guard pattern, and deleting a saved layout.
+- **The cause is that the prompt does not take the keyboard**, so a box that had the focus takes what is typed: a user who
+  presses "s" for Save types it into the box. Giving the prompt the focus, or keeping the events from what is behind it,
+  would settle it in one place.
+- **Still acting:** the text boxes, lists, checkboxes and sliders of every other setting. Emptying a box there removes its
+  value. So do OK and Apply, which save without an answer to the prompt; the button that adds a paste guard pattern; and
+  Accept in the dialog that assigns a shortcut, which can take the shortcut from another action, but is drawn over the
+  prompt and asks first. Almost all of it is in v0.13.4 too; the Tabs tab's list for the pane title bar is new in v0.14.0,
+  and nothing the user made is lost by it.
+- The lists of both tabs hold still behind the prompt already.
+- It is the same family as Tasks 266 and 267 (v0.14.0): input reaching something a dialog is in front of.
+
+**Not checked:** the controls still acting were not gone through one by one. The task is therefore an audit of the
+whole window (`R262.12`): with only the losses fixed the fault would look closed while it was not.
 
 ---
 

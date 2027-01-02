@@ -1,0 +1,6 @@
+kind = "fixed"
+area = "ui"
+summary = "While Settings asks what to do with your unsaved changes, the buttons behind the question no longer reset or remove anything."
+details = """
+Reset to Defaults, the button that unbinds a shortcut, the one that removes a paste guard pattern and the one that deletes a saved layout still acted while the question was up. Choosing Save then saved the reset or the removal too, and a layout's file was deleted whatever you chose.
+"""

@@ -258,6 +258,46 @@ pub(in crate::gui) fn close_button(
     }
 }
 
+/// Draw the close button of something that floats over the terminal and always
+/// shows the button. A click on it closes, whenever the button appeared: there
+/// is no item under it that the press could have been meant for.
+pub(in crate::gui) fn card_close_button(
+    ui: &mut egui::Ui,
+    shape: ChromeShape,
+    name: &str,
+) -> egui::Response {
+    if shape == ChromeShape::Hard {
+        // As tall as the buttons beside it. A tab's has to fit in the tab.
+        let response = ui.button(ChromeIcon::Close.rich_text());
+        let enabled = ui.is_enabled();
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+        return response;
+    }
+    let visuals = ui.visuals();
+    let ink = CloseInk {
+        text: visuals.text_color(),
+        under: visuals.window_fill,
+    };
+    close_button(ui, shape, Reveal::Shown, ink, name).0
+}
+
+/// The room to keep for a [`close_button`] of `shape`: its width, or up to a
+/// point and a half more where egui rounds the padding beside a border down.
+pub(in crate::gui) fn close_button_width(ui: &egui::Ui, shape: ChromeShape) -> f32 {
+    match shape {
+        ChromeShape::Soft => HIT_WIDTH,
+        ChromeShape::Hard => {
+            let icon = egui::WidgetText::from(ChromeIcon::Close.rich_text()).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Button,
+            );
+            2.0_f32.mul_add(ui.spacing().button_padding.x, icon.size().x)
+        }
+    }
+}
+
 /// How many close buttons `ctx` remembers as drawn.
 #[cfg(test)]
 pub(in crate::gui) fn remembered(ctx: &egui::Context) -> usize {
@@ -270,7 +310,14 @@ pub(in crate::gui) fn remembered(ctx: &egui::Context) -> usize {
 #[cfg(test)]
 mod tests {
     use super::super::surface::{ChromeShape, SOFT_ITEM_MARGIN_Y};
-    use super::{CloseDrawn, CloseInk, CloseMark, HIT_OVERHANG_Y, Reveal, close_button};
+    use super::{
+        CloseDrawn, CloseInk, CloseMark, HIT_OVERHANG_Y, Reveal, card_close_button, close_button,
+        close_button_width,
+    };
+    use crate::gui::chrome_style::apply_chrome;
+    use crate::gui::icons::ChromeIcon;
+    use freminal_common::gui_theme::StyleProfile;
+    use freminal_common::themes::{CATPPUCCIN_MOCHA, all_themes, contrast_ratio};
 
     #[test]
     fn the_close_mark_is_whole_pixel_lines_about_the_slots_centre_at_every_scale_factor() {
@@ -392,6 +439,104 @@ mod tests {
         let (released, acts_as) = button_frame(&ctx, Reveal::Shown, vec![press(at, false)]);
         assert!(released.clicked());
         assert_eq!(acts_as, Reveal::Shown);
+    }
+
+    /// What `shape` adds to the colours a cross is drawn in, each with the fill
+    /// that is under it at the time.
+    fn cross_inks(
+        shape: &egui::Shape,
+        under: &mut egui::Color32,
+        inks: &mut Vec<(egui::Color32, egui::Color32)>,
+    ) {
+        match shape {
+            egui::Shape::LineSegment { stroke, .. } => inks.push((stroke.color, *under)),
+            egui::Shape::Circle(circle) => *under = circle.fill,
+            egui::Shape::Rect(rect) if rect.fill.a() == 255 => *under = rect.fill,
+            egui::Shape::Text(text) => {
+                let own = text.galley.job.sections.first();
+                let own = own.map(|first| first.format.color);
+                let ink = text
+                    .override_text_color
+                    .or_else(|| own.filter(|&color| color != egui::Color32::PLACEHOLDER));
+                inks.push((ink.unwrap_or(text.fallback_color), *under));
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    cross_inks(shape, under, inks);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 3:1 is what a symbol needs to be made out, where a text needs 4.5:1.
+    #[test]
+    fn a_cards_cross_can_be_seen_in_every_theme_with_and_without_the_pointer() {
+        for (profile, palette) in [StyleProfile::Modern, StyleProfile::Retro]
+            .into_iter()
+            .flat_map(|profile| all_themes().iter().map(move |theme| (profile, theme)))
+        {
+            let ctx = egui::Context::default();
+            let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+            apply_chrome(&ctx, &profile.defaults(), palette, 1.0);
+            let fill = ctx.global_style().visuals.window_fill;
+            for at in [None, Some(egui::pos2(11.0, 11.0))] {
+                let mut inks = Vec::new();
+                let mut was_hovered = false;
+                for _ in 0..3 {
+                    let mut hovered = false;
+                    let input = egui::RawInput {
+                        events: at.map(egui::Event::PointerMoved).into_iter().collect(),
+                        ..Default::default()
+                    };
+                    let output = ctx.run_ui(input, |ui| {
+                        let shape = ChromeShape::of(profile);
+                        hovered = card_close_button(ui, shape, "Close").hovered();
+                    });
+                    inks.clear();
+                    let mut under = fill;
+                    for clipped in &output.shapes {
+                        cross_inks(&clipped.shape, &mut under, &mut inks);
+                    }
+                    output.drop_without_applying_deltas();
+                    was_hovered = hovered;
+                }
+                assert_eq!(was_hovered, at.is_some(), "setup");
+                assert!(!inks.is_empty(), "the cross is drawn");
+                for &(ink, under) in &inks {
+                    let seen = under.blend(ink);
+                    let contrast = contrast_ratio(
+                        (seen.r(), seen.g(), seen.b()),
+                        (under.r(), under.g(), under.b()),
+                    );
+                    assert!(
+                        contrast >= 3.0,
+                        "{} {profile:?} {at:?}: {contrast:.2}",
+                        palette.slug
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_button_takes_the_room_kept_for_it_and_is_as_tall_as_its_neighbours() {
+        for profile in [StyleProfile::Modern, StyleProfile::Retro] {
+            let ctx = egui::Context::default();
+            let _fonts = crate::gui::fonts::ChromeFonts::without_system_fonts(&ctx, None);
+            apply_chrome(&ctx, &profile.defaults(), &CATPPUCCIN_MOCHA, 1.0);
+            let shape = ChromeShape::of(profile);
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let said = close_button_width(ui, shape);
+                let close = card_close_button(ui, shape, "Close").rect;
+                let beside = ui.button(ChromeIcon::ChevronRight.rich_text()).rect;
+                let over = said - close.width();
+                assert!((0.0..=1.5).contains(&over), "{profile:?}: {over}");
+                let shorter = beside.height() - close.height();
+                assert!(shorter.abs() <= 1.5, "{profile:?}: {shorter}");
+            })
+            .drop_without_applying_deltas();
+        }
     }
 
     #[test]

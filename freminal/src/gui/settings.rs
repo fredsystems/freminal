@@ -3,13 +3,18 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use super::chrome_damage::TabActivity;
+use super::chrome_paint::prose::{help_text, section_heading};
 use super::chrome_paint::surface::ChromeShape;
+use super::chrome_paint::tab::label_tab;
 use super::effective_theme::EffectiveTheme;
 use super::font_manager;
 use super::hover_cursor::HoverAffordance;
 use super::icons::ChromeIcon;
+use super::listening::Listening;
 use super::osc99::Osc99Filter;
 use super::settings_presets::{PresetsAccess, PresetsEditor};
+use super::settings_scroll::keep_in_view;
 use super::settings_theme::{self, ThemeAccess, ThemePointing};
 use super::terminal::key_identity::KeyIdentityTable;
 use super::theme_editor::{ThemeDraft, ThemeEditor};
@@ -241,6 +246,29 @@ fn already_broken_message(broken: &ConfigError) -> String {
     format!("Saved, but freminal will not start next time: {broken}")
 }
 
+/// What decides whether the active tab is in the visible part of the strip,
+/// apart from the user's own scrolling.
+#[derive(Debug, Clone, Copy)]
+struct StripView {
+    tab: SettingsTab,
+    /// The width the strip has, in points.
+    room: f32,
+    /// Where the tab is, from the strip's beginning.
+    at: egui::Rangef,
+}
+
+impl StripView {
+    /// Whether `other` is this view, give or take the rounding of positions
+    /// in a strip that is being scrolled.
+    fn is_like(self, other: Self) -> bool {
+        let same = |a: f32, b: f32| (a - b).abs() < 1.0;
+        self.tab == other.tab
+            && same(self.room, other.room)
+            && same(self.at.min, other.at.min)
+            && same(self.at.max, other.at.max)
+    }
+}
+
 /// Persistent state for the settings modal.
 // Several independent UI flags (window-open, per-tab "pending action" one-shots
 // like test-notification / test-paste, recording state). Each is a distinct,
@@ -263,6 +291,8 @@ pub struct SettingsModal {
 
     /// Which tab is active.
     active_tab: SettingsTab,
+    /// How the strip was when the active tab was last scrolled into view.
+    tab_in_view: Option<StripView>,
 
     /// Error or status message to display (e.g. save failure).
     status_message: Option<String>,
@@ -426,6 +456,7 @@ impl SettingsModal {
             is_open: false,
             draft: Config::default(),
             active_tab: SettingsTab::Font,
+            tab_in_view: None,
             status_message: None,
             config_path,
             layer_candidates: ConfigLayerCandidates::default(),
@@ -679,6 +710,7 @@ impl SettingsModal {
     pub fn open(&mut self, live_config: &Config, monospace_families: Vec<String>) {
         self.draft = live_config.clone();
         self.active_tab = SettingsTab::Font;
+        self.tab_in_view = None;
         self.status_message = None;
         self.notice = SaveNotice::None;
         self.monospace_families = monospace_families;
@@ -984,6 +1016,15 @@ impl SettingsModal {
         &self.draft.paste_guard
     }
 
+    /// Whether the controls that remove what the user made act. They do not
+    /// while the prompt about unsaved changes is up.
+    const fn listening(&self) -> Listening {
+        match self.pending_close {
+            PendingClose::None => Listening::Choosing,
+            PendingClose::Asking => Listening::Held,
+        }
+    }
+
     // -------------------------------------------------------------------------
     //  Tab dispatch
     // -------------------------------------------------------------------------
@@ -1020,6 +1061,8 @@ impl SettingsModal {
             SettingsTab::Presets => {
                 let access = if self.read_only_reason.is_some() {
                     PresetsAccess::ReadOnly
+                } else if self.pending_close == PendingClose::Asking {
+                    PresetsAccess::BehindPrompt
                 } else {
                     PresetsAccess::Editable
                 };
@@ -1028,6 +1071,7 @@ impl SettingsModal {
                     ui,
                     &mut self.draft.presets,
                     &self.draft.custom_themes,
+                    ChromeShape::of(self.draft.chrome.profile),
                     access,
                     &bindings,
                 );
@@ -1053,6 +1097,8 @@ impl SettingsModal {
 
     /// Render the horizontally-scrolling tab selector bar.
     fn show_tab_bar(&mut self, ui: &mut Ui) {
+        let shape = ChromeShape::of(self.draft.chrome.profile);
+        let room = ui.available_width();
         // Use a non-floating (solid) scrollbar style scoped to this
         // ScrollArea so the horizontal scrollbar gets its own strip below
         // the tab buttons instead of floating over them and expanding on
@@ -1071,8 +1117,32 @@ impl SettingsModal {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for tab in SettingsTab::ALL {
-                            ui.selectable_value(&mut self.active_tab, tab, tab.label())
-                                .clickable();
+                            let activity = if tab == self.active_tab {
+                                TabActivity::Active
+                            } else {
+                                TabActivity::Background
+                            };
+                            let pill = keep_in_view(label_tab(ui, shape, activity, tab.label()));
+                            if pill.clicked() {
+                                self.active_tab = tab;
+                            }
+                            // Settings can open on a tab, and a button can go
+                            // to one, that is outside the visible part. A
+                            // smaller window or wider tabs put it there too.
+                            if activity == TabActivity::Active {
+                                let view = StripView {
+                                    tab,
+                                    room,
+                                    at: egui::Rangef::new(
+                                        pill.rect.left() - ui.min_rect().left(),
+                                        pill.rect.right() - ui.min_rect().left(),
+                                    ),
+                                };
+                                if !self.tab_in_view.is_some_and(|last| last.is_like(view)) {
+                                    pill.scroll_to_me(None);
+                                    self.tab_in_view = Some(view);
+                                }
+                            }
                         }
                     });
                 });
@@ -1137,8 +1207,8 @@ impl SettingsModal {
         ui.label("Line Height:");
         ui.add(Slider::new(&mut self.draft.font.line_height, 1.0..=2.0).step_by(0.01))
             .draggable();
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Vertical spacing between rows (multiplier of the font's ascent + descent).",
         );
         ui.add_space(8.0);
@@ -1146,10 +1216,7 @@ impl SettingsModal {
         // --- Ligatures toggle ---
         ui.checkbox(&mut self.draft.font.ligatures, "Enable Ligatures")
             .clickable();
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "Render multi-character ligatures (e.g. =>, !=, ->).",
-        );
+        help_text(ui, "Render multi-character ligatures (e.g. =>, !=, ->).");
         ui.add_space(8.0);
 
         // --- Font Preview ---
@@ -1266,7 +1333,7 @@ impl SettingsModal {
                 Some(shell_text)
             };
         }
-        ui.label("Leave empty to use the system default shell.");
+        help_text(ui, "Leave empty to use the system default shell.");
         ui.add_space(8.0);
 
         ui.label("TERM:");
@@ -1280,10 +1347,13 @@ impl SettingsModal {
             };
         }
         let platform_default = TermPlatform::current().default_term();
-        ui.label(format!(
-            "Leave empty to use the default ({platform_default}). Applies to new panes only; \
+        help_text(
+            ui,
+            format!(
+                "Leave empty to use the default ({platform_default}). Applies to new panes only; \
              a layout or pane `env` TERM overrides it."
-        ));
+            ),
+        );
         if let Some(term) = self.draft.shell.term.as_deref()
             && let Err(err) = validate_term_name(term)
         {
@@ -1293,24 +1363,18 @@ impl SettingsModal {
             );
         }
         ui.add_space(8.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "Changes apply to newly opened panes.",
-        );
+        help_text(ui, "Changes apply to newly opened panes.");
     }
 
     fn show_scrollback_tab(&mut self, ui: &mut Ui) {
         ui.label("Scrollback Limit:");
         ui.add(DragValue::new(&mut self.draft.scrollback.limit).range(1..=100_000));
         ui.add_space(8.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "Changes take effect on next session.",
-        );
+        help_text(ui, "Changes take effect on next session.");
     }
 
     fn show_logging_tab(&mut self, ui: &mut Ui) {
-        ui.label("File logging is always enabled.");
+        help_text(ui, "File logging is always enabled.");
         ui.add_space(4.0);
 
         // Show the log directory path (read-only). The value was cached when
@@ -1348,10 +1412,7 @@ impl SettingsModal {
         };
 
         ui.add_space(8.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "Log level changes take effect on next launch.",
-        );
+        help_text(ui, "Log level changes take effect on next launch.");
     }
 
     /// Render the read-only / warning banner shown at the top of the settings
@@ -1403,8 +1464,8 @@ impl SettingsModal {
             .response
             .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Modern: rounded corners, soft borders, roomier spacing, sans-serif text. \
              Retro: square corners, crisp borders, denser spacing, text in the terminal font.",
         );
@@ -1414,15 +1475,12 @@ impl SettingsModal {
         ui.checkbox(&mut self.draft.ui.hide_menu_bar, "Hide Menu Bar")
             .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When enabled, the menu bar at the top of the window is hidden.",
         );
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "Can also be set via the --hide-menu-bar CLI flag.",
-        );
+        help_text(ui, "Can also be set via the --hide-menu-bar CLI flag.");
 
         ui.add_space(8.0);
         ui.separator();
@@ -1438,14 +1496,11 @@ impl SettingsModal {
         ui.add(Slider::new(&mut self.draft.ui.background_opacity, 0.0..=1.0).step_by(0.05))
             .draggable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Only affects backgrounds. Text and content remain fully opaque.",
         );
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "On X11, requires a running compositor (e.g. picom).",
-        );
+        help_text(ui, "On X11, requires a running compositor (e.g. picom).");
 
         self.show_transparent_background_colors(ui);
 
@@ -1459,8 +1514,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Makes plain URLs (http, https, file, ftp, mailto) clickable even when \
              programs do not emit OSC 8 hyperlinks.",
         );
@@ -1495,8 +1550,8 @@ impl SettingsModal {
         }
 
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Up to 7 colours, one per line, each as color@opacity \
              (the @opacity is optional and then follows the background \
              opacity). A cell with exactly one of these backgrounds is drawn \
@@ -1566,8 +1621,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(2.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When enabled, finishing a text selection also publishes it as the \
              X11/Wayland PRIMARY selection. Has no effect on macOS or Windows.",
         );
@@ -1580,8 +1635,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(2.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When enabled, a middle-click pastes the X11/Wayland PRIMARY \
              selection. Has no effect on macOS or Windows.",
         );
@@ -1627,8 +1682,8 @@ impl SettingsModal {
             }
         });
         ui.add_space(2.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Letters and numbers always count as part of a word; so do these \
              characters. A \":\" followed by \"//\" stays in the word.",
         );
@@ -1651,8 +1706,8 @@ impl SettingsModal {
             }
         });
         ui.add_space(2.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Used instead of the characters above for the part of the word to \
              the right of the clicked character and on the lines below. Leave \
              empty to use the same characters both ways.",
@@ -1664,8 +1719,8 @@ impl SettingsModal {
     /// characters than a set keeps; nothing when none were dropped.
     fn show_over_cap_note(ui: &mut Ui, dropped: usize) {
         if dropped > 0 {
-            ui.colored_label(
-                ui.visuals().weak_text_color(),
+            help_text(
+                ui,
                 format!(
                     "Only the first {} distinct characters are used.",
                     WordCharacterSet::MAX_CHARACTERS
@@ -1696,8 +1751,8 @@ impl SettingsModal {
             };
         }
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Path to a background image (PNG, JPEG, WebP). Leave empty to disable.",
         );
 
@@ -1747,10 +1802,7 @@ impl SettingsModal {
         ui.add(Slider::new(&mut self.draft.ui.background_image_opacity, 0.0..=1.0).step_by(0.05))
             .draggable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            "Controls the opacity of the background image overlay.",
-        );
+        help_text(ui, "Controls the opacity of the background image overlay.");
     }
 
     /// Custom shader controls for the UI tab.
@@ -1775,12 +1827,12 @@ impl SettingsModal {
             };
         }
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Path to a GLSL fragment shader for post-processing. Leave empty to disable.",
         );
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Uniforms: sampler2D u_terminal, vec2 u_resolution, float u_time.",
         );
 
@@ -1789,8 +1841,8 @@ impl SettingsModal {
         ui.checkbox(&mut self.draft.shader.hot_reload, "Hot Reload Shader")
             .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Automatically recompile the shader when the file changes on disk.",
         );
     }
@@ -1836,11 +1888,10 @@ impl SettingsModal {
     fn show_action_row(&mut self, ui: &mut Ui, is_read_only: bool, action: &mut SettingsAction) {
         ui.horizontal(|ui| {
             let reset_btn = egui::Button::new("Reset to Defaults");
-            if ui
+            let reset = ui
                 .add_enabled(!is_read_only, reset_btn)
-                .clickable_when(!is_read_only)
-                .clicked()
-            {
+                .clickable_when(!is_read_only);
+            if self.listening().clicked(&reset) {
                 self.reset_draft_to_defaults();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1882,8 +1933,8 @@ impl SettingsModal {
     fn show_tab_title_policy(&mut self, ui: &mut Ui) {
         ui.label("Tab Title Policy:");
         ui.add_space(2.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "How a tab combines a custom name (your rename) with the title the \
              shell sets via OSC 0/2.",
         );
@@ -1935,10 +1986,7 @@ impl SettingsModal {
             self.draft.tab_title.policy,
             &self.draft.tab_title.separator,
         );
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
-            format!("Preview:  {preview}"),
-        );
+        help_text(ui, format!("Preview:  {preview}"));
     }
 
     fn show_tabs_tab(&mut self, ui: &mut Ui) {
@@ -1948,8 +1996,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When disabled, the tab bar only appears with multiple tabs.",
         );
 
@@ -1992,8 +2040,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(2.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When enabled, mousing into a split pane gives it keyboard focus \
              without a click. When disabled, panes are focused only by \
              clicking. Tab switching is always click-to-focus.",
@@ -2017,8 +2065,8 @@ impl SettingsModal {
             .response
             .clickable();
         ui.add_space(2.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "A bar showing each pane's title, or the name of its folder without \
              one. It takes one row from each pane. \"When split\" shows it only \
              while a tab shows more than one pane, so not for a lone or zoomed \
@@ -2038,8 +2086,8 @@ impl SettingsModal {
     fn show_broadcast_input_section(&mut self, ui: &mut Ui) {
         ui.label("Broadcast Input:");
         ui.add_space(2.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When enabled for a tab, keystrokes are sent to every pane in the \
              tab at once. Toggle it per-tab with the keybinding below.",
         );
@@ -2062,8 +2110,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(2.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When on, the first time you enable broadcast in a tab a dialog \
              asks you to confirm. Disabling broadcast never prompts.",
         );
@@ -2075,10 +2123,10 @@ impl SettingsModal {
     #[allow(clippy::too_many_lines)]
     fn show_shell_integration_tab(&mut self, ui: &mut Ui) {
         // ── Shell Integration section ────────────────────────────────────────
-        ui.heading(SettingsGroup::ShellIntegration.label());
+        section_heading(ui, SettingsGroup::ShellIntegration.label());
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "OSC 133 (FinalTerm/FTCS) shell integration lets Freminal detect \
              where each shell command starts, ends, and what its exit code was. \
              This powers command-block navigation, exit-status gutters, and \
@@ -2092,8 +2140,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Sets TERM_PROGRAM and TERM_PROGRAM_VERSION in the PTY environment \
              so shell scripts can detect Freminal.  Also enables spawn-time \
              auto-loading of the bundled shell-integration scripts for bash, \
@@ -2117,8 +2165,8 @@ impl SettingsModal {
         )
         .clickable_when(integration_on);
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Wraps sudo in the bundled bash, zsh, and fish integrations as \
              `sudo --preserve-env=TERMINFO`, so programs run under sudo still \
              find Freminal's terminfo entry (sudo -e is unchanged).  On by \
@@ -2139,8 +2187,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When a command finishes, turn off the input-reporting modes a \
              crashed or killed program can leave on (mouse tracking, focus \
              reporting, kitty keyboard flags, modifyOtherKeys, in-band resize, \
@@ -2157,8 +2205,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Clicking in a shell prompt's input line moves the shell's cursor \
              there, for prompts whose shell asks for it through OSC 133 (the \
              `cl=` option, or kitty's `click_events=` that fish 4.1+ sends).  \
@@ -2171,10 +2219,10 @@ impl SettingsModal {
         ui.add_space(8.0);
 
         // ── Command Blocks section ───────────────────────────────────────────
-        ui.heading(SettingsGroup::CommandBlocks.label());
+        section_heading(ui, SettingsGroup::CommandBlocks.label());
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Visual treatment of OSC 133 command blocks. Requires the \
              \"Set TERM_PROGRAM=freminal\" option above to be enabled so \
              that the bundled shell-integration scripts auto-load on \
@@ -2188,8 +2236,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When disabled, OSC 133 markers are still parsed but no command \
              blocks are surfaced to the GUI.",
         );
@@ -2202,8 +2250,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Display the duration of long-running commands next to the gutter.",
         );
 
@@ -2219,8 +2267,8 @@ impl SettingsModal {
             );
         });
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Minimum command duration before the duration label is shown.",
         );
 
@@ -2247,8 +2295,8 @@ impl SettingsModal {
             .response
             .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "A thin colored strip on the left edge of each pane showing every \
              command's status (green = success, red = failure, yellow = \
              running). \"Off\" hides the gutter and reclaims its width for text.",
@@ -2259,10 +2307,10 @@ impl SettingsModal {
         ui.add_space(8.0);
 
         // ── Progress Indicator section ───────────────────────────────────────
-        ui.heading(SettingsGroup::ProgressIndicator.label());
+        section_heading(ui, SettingsGroup::ProgressIndicator.label());
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Per-pane progress bar driven by OSC 9;4 (ConEmu-style) progress \
              reports.",
         );
@@ -2274,8 +2322,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When disabled, OSC 9;4 progress reports are still parsed but no \
              progress bar is drawn.",
         );
@@ -2304,8 +2352,8 @@ impl SettingsModal {
             .clickable();
 
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Visual: briefly flash the terminal area.\n\
              None: silently ignore the bell.",
         );
@@ -2318,8 +2366,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Ring the bell (using the mode above) when a command finishes \
              (OSC 133 D), even if the program emitted no bell character. \
              Requires shell integration.",
@@ -2333,14 +2381,14 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Master switch. When off, no toasts or desktop notifications are \
              produced, regardless of the options below.",
         );
 
         ui.add_space(12.0);
-        ui.heading(SettingsGroup::NotificationSources.label());
+        section_heading(ui, SettingsGroup::NotificationSources.label());
         ui.checkbox(
             &mut self.draft.notifications.osc_9,
             "OSC 9 (iTerm2 / WezTerm text)",
@@ -2365,7 +2413,7 @@ impl SettingsModal {
         self.show_command_threshold_setting(ui);
 
         ui.add_space(12.0);
-        ui.heading(SettingsGroup::NotificationRouting.label());
+        section_heading(ui, SettingsGroup::NotificationRouting.label());
         Self::notification_routing_row(ui, "Errors", &mut self.draft.notifications.routing_error);
         Self::notification_routing_row(
             ui,
@@ -2386,15 +2434,15 @@ impl SettingsModal {
         self.show_freminal_toast_routing_section(ui);
 
         ui.add_space(12.0);
-        ui.heading(SettingsGroup::NotificationTemplate.label());
+        section_heading(ui, SettingsGroup::NotificationTemplate.label());
         ui.label("Command-finished notification body:");
         ui.add(
             egui::TextEdit::singleline(&mut self.draft.notifications.command_finished_template)
                 .desired_width(f32::INFINITY),
         );
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Tokens: {command}, {duration}, {exit_code}, {cwd}, {tab_name}.",
         );
 
@@ -2403,22 +2451,22 @@ impl SettingsModal {
             self.pending_test_notification = true;
         }
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Dispatches a sample notification through the routing selected \
              above (uses the current, unsaved settings).",
         );
 
         ui.add_space(12.0);
-        ui.heading(SettingsGroup::NotificationBell.label());
+        section_heading(ui, SettingsGroup::NotificationBell.label());
         ui.checkbox(
             &mut self.draft.bell.on_command_finished,
             "Ring bell on command completion",
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Mirrors the toggle in the Bell tab. The bell mode is configured \
              there.",
         );
@@ -2456,8 +2504,8 @@ impl SettingsModal {
             )
             .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "A transfer reads or writes files chosen by whatever is writing \
              to the terminal, including a remote host over ssh.",
         );
@@ -2496,8 +2544,8 @@ impl SettingsModal {
             }
         });
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Lets a transfer that supplies this password skip the prompt. \
              Works only with \"Ask first\". Leave empty for no password. It \
              is stored in plain text in config.toml.",
@@ -2522,7 +2570,7 @@ impl SettingsModal {
         }
 
         ui.add_space(12.0);
-        ui.heading(SettingsGroup::Osc99Filters.label());
+        section_heading(ui, SettingsGroup::Osc99Filters.label());
         ui.label("Drop matching kitty notifications (one rule per line):");
         let response = ui.add(
             egui::TextEdit::multiline(&mut self.osc99_filters_text)
@@ -2543,8 +2591,8 @@ impl SettingsModal {
         }
 
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Each rule is `all` or `location:regex` with location title, \
              body, app or type. A notification matching any rule is dropped \
              silently, with no reply. Matching is a case-sensitive regex \
@@ -2565,9 +2613,9 @@ impl SettingsModal {
     /// function under the `too_many_lines` threshold.
     fn show_freminal_toast_routing_section(&mut self, ui: &mut Ui) {
         ui.add_space(12.0);
-        ui.heading(SettingsGroup::FreminalToasts.label());
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        section_heading(ui, SettingsGroup::FreminalToasts.label());
+        help_text(
+            ui,
             "In-app toasts for freminal's own events. Each can be shown as a \
              toast (default) or disabled.",
         );
@@ -2684,8 +2732,8 @@ impl SettingsModal {
             );
         });
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Minimum command duration before a command-finished notification \
              fires. Avoids spamming notifications for fast commands.",
         );
@@ -2807,8 +2855,8 @@ impl SettingsModal {
             )
             .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "With \"Allow\", anything writing to the terminal, including a \
              remote host over ssh, can make the terminal read (and, for \
              temporary files and shared memory, remove) a path of its \
@@ -2849,8 +2897,8 @@ impl SettingsModal {
             )
             .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "A read prompts you unless you already allowed it for the \
              session or a paste event authorizes it.",
         );
@@ -2863,8 +2911,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When enabled, programs can read the system clipboard via \
              OSC 52 query.\n\
              This is a potential security risk if untrusted programs run \
@@ -2904,8 +2952,8 @@ impl SettingsModal {
             )
             .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "A program that can replace your clipboard can plant a command \
              you will later paste into a shell.",
         );
@@ -2934,8 +2982,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Show a \u{1f510} lock icon in the tab bar when the foreground \
              process disables terminal echo (e.g. password prompts from \
              sudo, ssh, passwd).",
@@ -2970,8 +3018,8 @@ impl SettingsModal {
         )
         .clickable();
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "When enabled, programs can move, resize, minimize and \
              full-screen the window.\n\
              This is a potential security risk if untrusted programs run \
@@ -2981,10 +3029,10 @@ impl SettingsModal {
 
     /// The Close Guard subsection of the Security tab.
     fn show_close_guard_section(&mut self, ui: &mut Ui) {
-        ui.heading(SettingsGroup::CloseGuard.label());
+        section_heading(ui, SettingsGroup::CloseGuard.label());
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Confirm before closing a pane, tab, or window that has a running \
              foreground command (detected via OSC 133 shell integration).",
         );
@@ -3011,10 +3059,10 @@ impl SettingsModal {
 
     /// The Paste Guard subsection of the Security tab.
     fn show_paste_guard_section(&mut self, ui: &mut Ui) {
-        ui.heading(SettingsGroup::PasteGuard.label());
+        section_heading(ui, SettingsGroup::PasteGuard.label());
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Show a confirmation dialog before pasting risky content. \
              Bypass for a single paste with Ctrl+Shift+Alt+V.",
         );
@@ -3051,13 +3099,13 @@ impl SettingsModal {
                 // Index of a row to delete, applied after the loop so we do
                 // not mutate the Vec while iterating it.
                 let mut remove_index: Option<usize> = None;
+                let listening = self.listening();
                 for (idx, pattern) in self.draft.paste_guard.pattern_list.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        if ui
+                        let remove = ui
                             .button(ChromeIcon::Minus.rich_text())
-                            .on_hover_text("Remove")
-                            .clicked()
-                        {
+                            .on_hover_text("Remove");
+                        if listening.clicked(&remove) {
                             remove_index = Some(idx);
                         }
                         let valid = regex::Regex::new(pattern).is_ok();
@@ -3079,7 +3127,7 @@ impl SettingsModal {
 
                 ui.add_space(2.0);
                 if ui
-                    .button(ChromeIcon::Plus.rich_text().strong())
+                    .button(ChromeIcon::Plus.rich_text())
                     .on_hover_text("Add pattern")
                     .clicked()
                 {
@@ -3093,8 +3141,8 @@ impl SettingsModal {
             self.pending_test_paste = true;
         }
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Opens the confirm dialog with sample content using the current \
              (unsaved) settings, so you can preview the guard without pasting \
              for real.",
@@ -3111,8 +3159,8 @@ impl SettingsModal {
         ui.separator();
         ui.add_space(8.0);
 
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Click a binding to change it.  Press the new key combination \
              when prompted.  It replaces every shortcut the action has.",
         );
@@ -3155,8 +3203,8 @@ impl SettingsModal {
             .clickable();
 
         ui.add_space(4.0);
-        ui.colored_label(
-            ui.visuals().weak_text_color(),
+        help_text(
+            ui,
             "Applies on macOS only; ignored on other platforms.  An Option \
              key acting as Alt sends ESC-prefixed sequences and no longer \
              composes characters (Option+B sends ESC b instead of typing a \
@@ -3458,7 +3506,8 @@ impl SettingsModal {
         }
 
         // Clear button to unbind this action.
-        if ui.small_button("X").on_hover_text("Unbind").clicked() {
+        let unbind = ui.small_button("X").on_hover_text("Unbind");
+        if self.listening().clicked(&unbind) {
             self.draft.keybindings.set(action, &[]);
             self.key_recording = KeyRecordingState::Idle;
         }
@@ -3588,12 +3637,12 @@ impl SettingsModal {
     // ── Startup tab ──────────────────────────────────────────────────────────
 
     fn show_startup_tab(&mut self, ui: &mut Ui) {
-        ui.heading(SettingsGroup::StartupAndLayouts.label());
+        section_heading(ui, SettingsGroup::StartupAndLayouts.label());
         ui.add_space(8.0);
 
         // ── Session restore ─────────────────────────────────────────────────
         ui.group(|ui| {
-            ui.label(egui::RichText::new(SettingsGroup::SessionRestore.label()).strong());
+            section_heading(ui, SettingsGroup::SessionRestore.label());
             ui.add_space(4.0);
             ui.checkbox(
                 &mut self.draft.startup.restore_last_session,
@@ -3601,14 +3650,11 @@ impl SettingsModal {
             )
             .clickable();
             ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new(
-                    "When enabled, Freminal saves the current layout on exit and \
+            help_text(
+                ui,
+                "When enabled, Freminal saves the current layout on exit and \
                      reopens it on the next launch (unless --layout is given on the \
                      command line).",
-                )
-                .weak()
-                .small(),
             );
         });
 
@@ -3635,7 +3681,7 @@ impl SettingsModal {
         const NONE_LABEL: &str = "(none)";
 
         ui.group(|ui| {
-            ui.label(egui::RichText::new(SettingsGroup::DefaultLayout.label()).strong());
+            section_heading(ui, SettingsGroup::DefaultLayout.label());
             ui.add_space(4.0);
 
             // Selected layout name, or the NONE_LABEL sentinel.
@@ -3681,13 +3727,10 @@ impl SettingsModal {
                     .clickable();
             });
             ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new(
-                    "Layout to load on startup, from ~/.config/freminal/layouts/. \
+            help_text(
+                ui,
+                "Layout to load on startup, from ~/.config/freminal/layouts/. \
                      Select \"(none)\" for the default single-pane session.",
-                )
-                .weak()
-                .small(),
             );
         });
     }
@@ -3774,53 +3817,43 @@ impl SettingsModal {
     /// [`Self::show_startup_layout_group`].
     fn show_layout_library_group(&mut self, ui: &mut Ui) {
         ui.group(|ui| {
-            ui.label(egui::RichText::new(SettingsGroup::LayoutLibrary.label()).strong());
+            section_heading(ui, SettingsGroup::LayoutLibrary.label());
             ui.add_space(4.0);
 
             if self.discovered_layouts.is_empty() {
-                ui.label(
-                    egui::RichText::new(
-                        "No layouts found in ~/.config/freminal/layouts/.\n\
+                help_text(
+                    ui,
+                    "No layouts found in ~/.config/freminal/layouts/.\n\
                          Use Layouts → Save Current Layout… to create one.",
-                    )
-                    .weak(),
                 );
             } else {
+                let listening = self.listening();
                 egui::ScrollArea::vertical()
                     .max_height(200.0)
                     .show(ui, |ui| {
                         for layout in &self.discovered_layouts {
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(&layout.name).strong());
+                                ui.label(&layout.name);
                                 if let Some(ref desc) = layout.description {
-                                    ui.label(egui::RichText::new(format!("— {desc}")).weak());
+                                    help_text(ui, format!("— {desc}"));
                                 }
                                 // Right-align the delete button.
                                 let delete_color = ui.visuals().error_fg_color;
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    egui::RichText::new("Delete")
-                                                        .color(delete_color),
-                                                )
-                                                .small(),
-                                            )
-                                            .on_hover_text("Delete this layout file")
-                                            .clicked()
-                                        {
+                                        let label =
+                                            egui::RichText::new("Delete").color(delete_color);
+                                        let delete = ui
+                                            .add(egui::Button::new(label).small())
+                                            .on_hover_text("Delete this layout file");
+                                        if listening.clicked(&delete) {
                                             self.pending_delete_layout = Some(layout.path.clone());
                                         }
                                     },
                                 );
                             });
-                            ui.label(
-                                egui::RichText::new(layout.path.display().to_string())
-                                    .weak()
-                                    .small(),
-                            );
+                            help_text(ui, layout.path.display().to_string());
                             ui.add_space(4.0);
                         }
                     });
@@ -4000,6 +4033,11 @@ fn startup_layout_is_missing(
 }
 
 #[cfg(test)]
+mod close_prompt_tests;
+#[cfg(test)]
+mod look_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use freminal_common::config::ThemeMode;
@@ -4084,13 +4122,15 @@ mod tests {
     }
 
     /// The string literals `source` uses as a section title: the literal
-    /// argument of a `.heading(`, `.strong(` or `CollapsingHeader::new(` call,
+    /// argument of a `.heading(`, `.strong(` or `CollapsingHeader::new(` call
+    /// or the title given to `section_heading(ui, `,
     /// or the text of a `RichText::new(` that is then made `.strong()` or
     /// `.heading()` further along the same expression.
     fn literal_section_titles(source: &str) -> Vec<String> {
         let mut found = Vec::new();
         for (call, titled) in [
             (".heading(", Titled::Always),
+            ("section_heading(", Titled::Always),
             (".strong(", Titled::Always),
             ("CollapsingHeader::new(", Titled::Always),
             ("RichText::new(", Titled::WhenEmphasised),
@@ -4098,7 +4138,12 @@ mod tests {
             let mut rest = source;
             while let Some(at) = rest.find(call) {
                 rest = &rest[at + call.len()..];
-                let Some((literal, after)) = leading_string_literal(rest) else {
+                let argument = if call == "section_heading(" {
+                    rest.trim_start().strip_prefix("ui,").unwrap_or(rest)
+                } else {
+                    rest
+                };
+                let Some((literal, after)) = leading_string_literal(argument) else {
                     continue;
                 };
                 let emphasised = match titled {
@@ -4119,6 +4164,12 @@ mod tests {
     #[test]
     fn the_title_scanner_finds_every_form_of_literal_title_and_nothing_else() {
         let source = r##"
+            section_heading(ui, "Helped");
+            section_heading(
+                ui,
+                "Helped and wrapped",
+            );
+            section_heading(ui, SettingsGroup::PasteGuard.label());
             ui.heading("Literal");
             ui.heading(
                 "Wrapped \" quote",
@@ -4149,6 +4200,8 @@ mod tests {
         let mut found = literal_section_titles(source);
         found.sort();
         let mut expected: Vec<String> = [
+            "Helped",
+            "Helped and wrapped",
             "Literal",
             r#"Wrapped \" quote"#,
             "Raw",
@@ -4215,6 +4268,44 @@ mod tests {
             "headings in Settings tabs must come from `SettingsGroup`, so the configuration \
              reference stays correct; these are string literals: {unexpected:?}"
         );
+    }
+
+    /// Every group has its heading, drawn once and by the one helper. Without
+    /// this the search above could find nothing because it knew no heading.
+    #[test]
+    fn every_settings_group_has_one_section_heading() {
+        let production = production_part(include_str!("settings.rs"));
+        for group in SettingsGroup::ALL {
+            let heading = format!("section_heading(ui, SettingsGroup::{group:?}.label())");
+            assert_eq!(production.matches(&heading).count(), 1, "{heading}");
+        }
+        assert_eq!(
+            production.matches("section_heading(ui").count(),
+            SettingsGroup::ALL.len()
+        );
+    }
+
+    /// Headings and help text have one style each, which `prose` has. egui's
+    /// weak text is illegible in many themes, and its strong text is the
+    /// colour of the window in most dark ones.
+    #[test]
+    fn settings_text_is_never_styled_by_hand() {
+        for (file, source) in [
+            ("settings.rs", include_str!("settings.rs")),
+            ("settings_presets.rs", include_str!("settings_presets.rs")),
+            ("settings_theme.rs", include_str!("settings_theme.rs")),
+            (
+                "theme_editor_panel.rs",
+                include_str!("theme_editor_panel.rs"),
+            ),
+        ] {
+            let source = source.replace("\r\n", "\n");
+            let production = source.split("\n#[cfg(test)]\n").next().unwrap_or_default();
+            assert!(production.contains("help_text(ui"), "{file}: setup");
+            for by_hand in [".strong(", ".weak(", "weak_text_color", "ui.small("] {
+                assert!(!production.contains(by_hand), "{file} has {by_hand}");
+            }
+        }
     }
 
     #[test]
