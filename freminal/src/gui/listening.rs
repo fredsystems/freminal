@@ -147,6 +147,51 @@ impl TextBuffer for HeldText<'_> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_held_number_box_gets_only_what_moves_selects_or_copies() {
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let replace = egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::ReplaceSelectedText,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: Id::unique("box").accesskit_id(),
+            data: Some(egui::accesskit::ActionData::Value("9".into())),
+        };
+        let text = || "9".to_owned();
+        let harmless = [Key::ArrowLeft, Key::ArrowRight, Key::Home, Key::End, Key::A].map(key);
+        for event in harmless.iter().chain([&Event::Copy]) {
+            assert!(edits_nothing(event), "{event:?}");
+        }
+        let edits = [
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::Enter,
+            Key::Backspace,
+            Key::Delete,
+            Key::H,
+            Key::K,
+            Key::U,
+            Key::W,
+            Key::Y,
+            Key::Z,
+        ]
+        .map(key);
+        for event in edits.iter().chain(&[
+            Event::Cut,
+            Event::Text(text()),
+            Event::Paste(text()),
+            Event::Ime(egui::ImeEvent::Commit(text())),
+            Event::AccessKitActionRequest(replace),
+        ]) {
+            assert!(!edits_nothing(event), "{event:?}");
+        }
+    }
+
     /// A held box looks as it did, its cursor included.
     #[test]
     fn a_text_box_looks_the_same_while_held() {

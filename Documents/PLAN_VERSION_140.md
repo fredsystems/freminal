@@ -6290,6 +6290,8 @@ looks like.
   - _Reviewed (2027-01-01):_ nothing blocking. The reviewer did 20 kinds of edit in 8 boxes, in the old code and the new, and
     compared the draft and the saved file with those of a run without the edit: no difference in either, so this was no
     loss of data. Besides the number boxes, it found that nothing checked that a held box looks as it did. A test does now.
+    The number boxes' fix was reviewed in turn: sound, and 5 of 11 breakages survived, all in the list of what a held
+    number box is given. That list has a test now.
 - **Hand check.** On the Theme tab, with a custom theme that is in use nowhere, change something and close the window. With
   the prompt up, click that theme's Delete, then Save. **Fails if** the theme is gone when Settings is opened again. Do
   the same with Reset to Defaults: **fails if** anything but your own change is different. On the Presets tab, put the cursor
