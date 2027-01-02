@@ -53,7 +53,7 @@ fn invalid_then_valid_sequence_parses_normally() {
     }
     let recent = parser.current_trace_str();
     assert!(
-        recent.contains("OK"),
-        "Should recover and capture valid text"
+        recent.contains("[31mtext (2 bytes, redacted)\x1b[0m"),
+        "Should recover and count valid text: {recent:?}"
     );
 }

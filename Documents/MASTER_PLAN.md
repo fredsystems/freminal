@@ -29,7 +29,7 @@ and plan document maintenance rules.
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298                                            | In progress |
+| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298, 300                                       | In progress |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86, 290, 291, 295, 299                                                                        | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
@@ -379,7 +379,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 259 | GUI-Originated Changes in Recordings        | `PLAN_VERSION_140.md` (Task 259)              | Complete    | Task 210 (was B.36)           |
 | 260 | v0.14.0 UI and Action Foundation            | `PLAN_VERSION_140.md` (Task 260)              | Complete    | None                          |
 | 261 | Chrome Painter Idiom and Chrome Font        | `PLAN_VERSION_140.md` (Task 261)              | Complete    | None (absorbs B.13)           |
-| 262 | Modern-Look Retrofit                        | `PLAN_VERSION_140.md` (Task 262)              | In progress | Tasks 261, 79, 83             |
+| 262 | Modern-Look Retrofit                        | `PLAN_VERSION_140.md` (Task 262)              | Complete    | Tasks 261, 79, 83             |
 | 263 | Stale Soft-Wrap Marks After an Erase        | `PLAN_VERSION_140.md` (Task 263)              | Complete    | None                          |
 | 264 | Insert-Mode Text Never Wraps                | `PLAN_VERSION_140.md` (Task 264)              | Complete    | Task 263                      |
 | 265 | Keyboard Pane Moves                         | `PLAN_VERSION_140.md` (Task 265)              | Complete    | None; before Task 96          |
@@ -412,10 +412,11 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 293 | A Picker Window Fits Its Terminal           | `PLAN_VERSION_140.md` (Task 293)              | Complete    | None (from Task 262)          |
 | 294 | A Dead Last Pane Strands Its Window         | `PLAN_VERSION_140.md` (Task 294)              | Complete    | None (265.C7 exposed it)      |
 | 295 | Settings Controls Behind the Close Prompt   | `PLAN_VERSION_150.md` (Task 295)              | Stub        | None (from Task 262)          |
-| 296 | A Held Pane Behaves Like a Held Pane        | `PLAN_VERSION_140.md` (Task 296)              | In progress | Task 294 (its 294.C3)         |
-| 297 | The Band Around a Coloured Pane             | `PLAN_VERSION_140.md` (Task 297)              | In progress | None (maintainer)             |
+| 296 | A Held Pane Behaves Like a Held Pane        | `PLAN_VERSION_140.md` (Task 296)              | Complete    | Task 294 (its 294.C3)         |
+| 297 | The Band Around a Coloured Pane             | `PLAN_VERSION_140.md` (Task 297)              | Complete    | None (maintainer)             |
 | 299 | Track Held-Back Dependencies                | `PLAN_VERSION_150.md` (Task 299)              | Stub        | Task 280 (its seed list)      |
-| 298 | A Preset Can Be Found and Used              | `PLAN_VERSION_140.md` (Task 298)              | In progress | Task 78                       |
+| 298 | A Preset Can Be Found and Used              | `PLAN_VERSION_140.md` (Task 298)              | Complete    | Task 78                       |
+| 300 | Printed Text Stays Out of the Log           | `PLAN_VERSION_140.md` (Task 300)              | In progress | None (from nightly fuzzing)   |
 
 ---
 
@@ -1174,7 +1175,7 @@ Update this section as tasks complete:
 | 277  | 2026-12-31 | 2026-12-31 | docs excluded from the whole-workspace hook; R277.1-R277.5; 277.C2 accepted; PR #784                      |
 | 278  | 2026-12-31 | 2026-12-31 | vergen removed; a fetch rebuilds nothing; B.145 refuted; PR #789 (`8c0e2852`)                             |
 | 279  | 2026-12-31 | 2026-12-31 | docs-only PRs skip the clippy hook, guarded; six deliberate breaks fail; PR #790 (`c54dff96`)             |
-| 262  | 2026-12-31 |            | 262.1 (Settings chrome font, R261.9, R79.4) ahead of the rest, which waits on rulings; Q262.1, C1         |
+| 262  | 2026-12-31 | 2027-01-02 | 262.1 (Settings chrome font, R261.9, R79.4) ahead of the rest, which waits on rulings; Q262.1, C1         |
 | 281  | 2026-12-31 | 2027-01-01 | a configured shortcut replaces the default instead of adding to it; closes B.147; PR #800                 |
 | 282  | 2026-12-31 | 2027-01-01 | one zoom per tab; a focus change resizes nothing, a split keeps the zoom; PR #817                         |
 | 284  | 2026-12-31 | 2027-01-01 | two faults: top and left edges never damaged; a resize misplaced; R284.1-R284.4; PR #801                  |
@@ -1184,13 +1185,14 @@ Update this section as tasks complete:
 | 289  | 2027-01-01 | 2027-01-01 | a reported directory is refused over 4096 bytes and shared; 2.69 GiB -> 9.6 MiB; PR #827                  |
 | 293  | 2027-01-01 | 2027-01-01 | pickers shrink with the window; they were sliced below 550 pt, the history list below 710; PR #833        |
 | 294  | 2027-01-01 | 2027-01-01 | a refused close left no way to answer it; the Settings route too; smoke check passed; R294.1-7; PR #834   |
-| 296  | 2027-01-01 |            | a pane kept by declining a close is held as --hold holds one: exit line, scroll, search, copy; 294.C3     |
+| 296  | 2027-01-01 | 2027-01-02 | a pane kept by declining a close is held as --hold holds one: exit line, scroll, search, copy; 294.C3     |
 | 276  | 2026-12-31 | 2027-01-01 | every reader of the history copes with several widths; 8 faults a fresh reviewer found; PR #826           |
 | 292  | 2027-01-01 | 2027-01-01 | a repeated toast refreshes the one showing; three pre-existing click and wake faults; PR #831             |
-| 298  | 2027-01-01 |            | the switch list opens on a preset; the Presets tab always says how to use one, with its shortcuts         |
+| 298  | 2027-01-01 | 2027-01-02 | the switch list opens on a preset; the Presets tab always says how to use one, with its shortcuts         |
 | 286  | 2026-12-31 | 2027-01-01 | 377 units and 28.3 GB pruned, 698 kept; five review findings, one a false guarantee; PR #829              |
 | 280  | 2027-01-01 | 2027-01-01 | ten of twelve updates taken; four crates pinned with their blocker and a clearing test; PR #835           |
-| 297  | 2027-01-01 |            | a pane colours its own gutter and the margin beside it; C1-C4 (B.157-B.160), R297.1-R297.2                |
+| 297  | 2027-01-01 | 2027-01-02 | a pane colours its own gutter and the margin beside it; C1-C4 (B.157-B.160), R297.1-R297.2                |
+| 300  | 2027-01-01 |            | printed text reached the debug log through the parser trace; it is now a length, in ANSI and VT52 mode    |
 
 ---
 

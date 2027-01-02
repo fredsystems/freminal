@@ -64,6 +64,9 @@ pub(super) const PW_MARKER: &[u8] = b"FUZZ-PW-7f3a-";
 /// Marker in every `name` the harness generates.
 pub(super) const NAME_MARKER: &[u8] = b"FUZZ-NAME-7f3a";
 
+/// Marker in the text the harness prints on the screen after each raw feed.
+pub(super) const TEXT_MARKER: &[u8] = b"FUZZ-TEXT-7f3a";
+
 /// Characters that survive in an `id` only to be stripped by the terminal.
 const TAG_JUNK: &[u8] = b" !@#$%^&*()[]{}<>?~|,/";
 

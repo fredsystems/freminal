@@ -228,6 +228,17 @@ impl Utf8Tracker {
     }
 }
 
+/// A byte the ground state took as something other than text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GroundControl {
+    /// ESC, or an 8-bit C1 control that is acted on. It is part of the trace.
+    Introducer,
+    /// A C0 control or DEL, or a C1 byte that is ignored. The
+    /// trace counts it with the text around it, so line-oriented output does
+    /// not write a label per line.
+    Standalone,
+}
+
 fn push_data_if_non_empty(data: &mut Vec<u8>, output: &mut Vec<TerminalOutput>) {
     if !data.is_empty() {
         output.push(TerminalOutput::Data(std::mem::take(data)));
@@ -558,7 +569,7 @@ impl FreminalAnsiParser {
         b: u8,
         data_output: &mut Vec<u8>,
         output: &mut Vec<TerminalOutput>,
-    ) -> Result<(), ()> {
+    ) -> Result<(), GroundControl> {
         // Under S8C1T every byte is fed to the UTF-8 tracker first, so a C0
         // control or ESC between a lead byte and a `0x80`–`0x9F` byte breaks
         // the character and the later byte is a C1 control again.
@@ -571,38 +582,38 @@ impl FreminalAnsiParser {
             } else {
                 self.inner = ParserInner::Escape;
             }
-            return Err(());
+            return Err(GroundControl::Introducer);
         }
 
         if b == b'\r' {
             push_data_if_non_empty(data_output, output);
             output.push(TerminalOutput::CarriageReturn);
-            return Err(());
+            return Err(GroundControl::Standalone);
         }
 
         // LF (0x0A), VT (0x0B), FF (0x0C) all produce a newline
         if b == b'\n' || b == 0x0B || b == 0x0C {
             push_data_if_non_empty(data_output, output);
             output.push(TerminalOutput::Newline);
-            return Err(());
+            return Err(GroundControl::Standalone);
         }
 
         if b == 0x08 {
             push_data_if_non_empty(data_output, output);
             output.push(TerminalOutput::Backspace);
-            return Err(());
+            return Err(GroundControl::Standalone);
         }
 
         if b == 0x07 {
             push_data_if_non_empty(data_output, output);
             output.push(TerminalOutput::Bell);
-            return Err(());
+            return Err(GroundControl::Standalone);
         }
 
         if b == 0x09 {
             push_data_if_non_empty(data_output, output);
             output.push(TerminalOutput::Tab);
-            return Err(());
+            return Err(GroundControl::Standalone);
         }
 
         // SI (0x0F) — Shift In: invoke G0 into GL.
@@ -610,7 +621,7 @@ impl FreminalAnsiParser {
         // VT52 mode ignores both (xterm `vt52_table`: SO/SI are `CASE_IGNORE`).
         if b == 0x0F || b == 0x0E {
             if self.vt52_mode == Decanm::Vt52 {
-                return Err(());
+                return Err(GroundControl::Standalone);
             }
             push_data_if_non_empty(data_output, output);
             output.push(TerminalOutput::InvokeGl(if b == 0x0F {
@@ -618,14 +629,14 @@ impl FreminalAnsiParser {
             } else {
                 CharsetSlot::G1
             }));
-            return Err(());
+            return Err(GroundControl::Standalone);
         }
 
         // ENQ (0x05) — transmit answerback message
         if b == 0x05 {
             push_data_if_non_empty(data_output, output);
             output.push(TerminalOutput::Enq);
-            return Err(());
+            return Err(GroundControl::Standalone);
         }
 
         // NUL (0x00), DEL (0x7F) and the C0 controls with no meaning in ground
@@ -634,7 +645,7 @@ impl FreminalAnsiParser {
         // SUB cancel a sequence in the states that parse one; in ground state
         // there is nothing to cancel.
         if matches!(b, 0x00..=0x04 | 0x06 | 0x10..=0x1A | 0x1C..=0x1F | 0x7F) {
-            return Err(());
+            return Err(GroundControl::Standalone);
         }
 
         // 8-bit C1 controls (0x80–0x9F) — recognized only when S8C1T is active,
@@ -659,7 +670,6 @@ impl FreminalAnsiParser {
                 // DCS (0x90) ≡ ESC P — Device Control String
                 0x90 => {
                     self.inner = ParserInner::Dcs(self.new_dcs_parser());
-                    self.seq_trace.begin_string(1);
                 }
                 // CSI (0x9B) ≡ ESC [ — Control Sequence Introducer (8-bit C1)
                 0x9B => {
@@ -668,12 +678,10 @@ impl FreminalAnsiParser {
                 // OSC (0x9D) ≡ ESC ] — Operating System Command
                 0x9D => {
                     self.inner = ParserInner::Osc(AnsiOscParser::new());
-                    self.seq_trace.begin_string(1);
                 }
                 // APC (0x9F) ≡ ESC _ — Application Program Command
                 0x9F => {
                     self.inner = ParserInner::Apc(ApcParser::new());
-                    self.seq_trace.begin_string(1);
                 }
                 // SS2 (0x8E) ≡ ESC N — Single Shift G2
                 0x8E => output.push(TerminalOutput::SingleShift(CharsetSlot::G2)),
@@ -685,13 +693,12 @@ impl FreminalAnsiParser {
                 // consumed up to ST and discarded
                 0x98 | 0x9E => {
                     self.inner = ParserInner::DiscardString(DiscardStringParser::new());
-                    self.seq_trace.begin_string(1);
                 }
                 // ST (0x9C) — String Terminator (no-op when no string is open)
                 // Other bytes in 0x80–0x9F without defined C1 meaning — silently ignored
-                _ => {}
+                _ => return Err(GroundControl::Standalone),
             }
-            return Err(());
+            return Err(GroundControl::Introducer);
         }
 
         Ok(())
@@ -795,6 +802,21 @@ impl FreminalAnsiParser {
                     }
                 }
             }
+        }
+    }
+
+    /// Trace an ESC, or a C1 control that is acted on. One that opens a string
+    /// is that string's whole introducer.
+    fn trace_introducer(&mut self, b: u8) {
+        self.seq_trace.push(b);
+        if matches!(
+            self.inner,
+            ParserInner::Osc(_)
+                | ParserInner::Dcs(_)
+                | ParserInner::Apc(_)
+                | ParserInner::DiscardString(_)
+        ) {
+            self.seq_trace.begin_string(1);
         }
     }
 
@@ -976,19 +998,29 @@ impl FreminalAnsiParser {
         'segments: loop {
             let segment = incoming.get(start..).unwrap_or_default();
             for (offset, &b) in segment.iter().enumerate() {
-                self.seq_trace.push(b);
+                // A ground-state byte may be printed text, which must not be
+                // left in the trace, so that state decides for itself.
+                if !matches!(self.inner, ParserInner::Empty) {
+                    self.seq_trace.push(b);
+                }
                 let emitted_from = output.len();
 
                 match &mut self.inner {
                     ParserInner::Empty => {
-                        if self
-                            .ansi_parser_inner_empty(b, &mut data_output, &mut output)
-                            .is_err()
-                        {
-                            continue;
+                        match self.ansi_parser_inner_empty(b, &mut data_output, &mut output) {
+                            Ok(()) => {
+                                self.seq_trace.count_text();
+                                data_output.push(b);
+                            }
+                            Err(GroundControl::Standalone) => {
+                                self.seq_trace.count_text();
+                                continue;
+                            }
+                            Err(GroundControl::Introducer) => {
+                                self.trace_introducer(b);
+                                continue;
+                            }
                         }
-
-                        data_output.push(b);
                     }
                     ParserInner::Escape => {
                         self.ansiparser_inner_escape(b, &mut data_output, &mut output);
@@ -1464,6 +1496,9 @@ impl FreminalAnsiParser {
             self.inner = ParserInner::Empty;
             if self.ansi_parser_inner_empty(b, data_output, output).is_ok() {
                 data_output.push(b);
+                // Traced as part of the character, but it is printed text.
+                self.seq_trace.drop_last_byte();
+                self.seq_trace.count_text();
             }
             return;
         }
@@ -1487,6 +1522,13 @@ impl FreminalAnsiParser {
                     // bytes after them are left for the text path to decode.
                     if let Some(rest) = prefix.as_slice().get(invalid..) {
                         data_output.extend_from_slice(rest);
+                        // They are printed text, so they leave the trace.
+                        for _ in rest {
+                            self.seq_trace.drop_last_byte();
+                        }
+                        for _ in rest {
+                            self.seq_trace.count_text();
+                        }
                     }
                     self.inner = ParserInner::Empty;
                 }
@@ -1637,7 +1679,8 @@ impl FreminalAnsiParser {
     /// Render the bytes of the sequence currently being parsed, for
     /// diagnostics. Each sub-parser renders the bytes it already holds
     /// (bounded for logging); with no sub-parser active this falls back to the
-    /// top-level trace of recent input.
+    /// top-level trace of recent input. That trace holds control sequences
+    /// only: printed text and ended string bodies are in it as lengths.
     ///
     /// For an OSC, DCS or APC still in progress this is that sequence's raw
     /// body, which is program content: it must never be logged. An open SOS or
@@ -4817,6 +4860,160 @@ mod tests {
                 "{bytes:?}: {logs:?}"
             );
             assert!(logs.iter().all(|m| !m.contains("redacted")), "{logs:?}");
+        }
+    }
+
+    // ── Diagnostics: printed text is in the trace as a length ───────────────
+
+    /// The invalid sequences above, and the charset designation that is
+    /// reported through the standard parser.
+    fn failing_sequences() -> Vec<&'static [u8]> {
+        let mut all = INVALID_SEQUENCES.to_vec();
+        all.push(b"\x1b%q");
+        all
+    }
+
+    /// No log holds `SECRET`, and a logged trace holds the text label.
+    fn assert_text_redacted(context: &str, logs: &[String]) {
+        assert!(
+            logs.iter().all(|m| !m.contains("SECRET")),
+            "{context}: {logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|m| m.contains("text (") && m.contains("bytes, redacted)")),
+            "{context}: {logs:?}"
+        );
+    }
+
+    #[test]
+    fn printed_text_never_reaches_the_log_of_a_later_failure() {
+        let texts: [&[u8]; 4] = [
+            b"SECRETSECRET",
+            "SECRET\u{e9}\u{14e}\u{1f600}SECRET".as_bytes(),
+            b"SECRET\r\nSECRET\tSECRET\x07\x08\x00\x7f",
+            b"\x1b[31mSECRET\x1b[0mSECRET",
+        ];
+        for make in [FreminalAnsiParser::new, eight_bit_parser] {
+            for text in texts {
+                for failing in failing_sequences() {
+                    for logs in logs_of_both_pushes(make, text, failing) {
+                        assert_text_redacted(&format!("{text:?} {failing:?}"), &logs);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_vt52_request_printed_as_text_never_reaches_a_log() {
+        // VT52 mode has no OSC, so every field of the request is printed text.
+        let request: &[u8] = b"\x1b]5522;type=wdata:mime=SECRETMIME:name=SECRETNAME:pw=SECRETPW;\
+            SECRETDATA\x1b\\";
+        let mut parser = FreminalAnsiParser::new();
+        let (_, mut logs) = push_logged(&mut parser, b"\x1b[?2l");
+        assert_eq!(parser.vt52_mode, Decanm::Vt52);
+        logs.extend(push_logged(&mut parser, request).1);
+        assert!(logs.iter().all(|m| !m.contains("SECRET")), "{logs:?}");
+        assert!(
+            logs.iter()
+                .any(|m| m.contains("Ignoring VT52 escape") && m.contains("text (")),
+            "{logs:?}"
+        );
+
+        for failing in failing_sequences() {
+            let mut parser = FreminalAnsiParser::new();
+            let mut first = b"\x1b[?2l".to_vec();
+            first.extend_from_slice(request);
+            first.extend_from_slice(b"\x1b<");
+            let (_, mut logs) = push_logged(&mut parser, &first);
+            assert_eq!(parser.vt52_mode, Decanm::Ansi);
+            logs.extend(push_logged(&mut parser, failing).1);
+            assert_text_redacted(&format!("{failing:?}"), &logs);
+        }
+    }
+
+    #[test]
+    fn a_printed_byte_that_cuts_a_vt52_character_short_is_counted_not_traced() {
+        // `ESC`, then a lead byte cut short by a printable byte; and a lead
+        // byte whose next byte it cannot take, which is left for the text path.
+        for (input, printed) in [(&b"\x1b\xc3Q"[..], &b"Q"[..]), (b"\x1b\xe0\x81", b"\x81")] {
+            let mut parser = vt52_parser();
+            let output = parser.push(input);
+            assert_eq!(data_of(&output), printed, "{input:?}");
+            let traced = &input[..input.len() - 1];
+            let mut expected = traced.to_vec();
+            expected.extend_from_slice(b"text (1 bytes, redacted)");
+            assert_eq!(parser.seq_trace.to_bytes(), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn a_c1_string_introducer_is_redacted_with_its_string() {
+        // The length is the introducer, the body and the terminator.
+        let cases: [(&[u8], &str); 5] = [
+            (b"abc\x90SECRET\x9c", "DCS (8 bytes, redacted)"),
+            (b"abc\x98SECRET\x9c", "SOS/PM (8 bytes, redacted)"),
+            (b"abc\x9d52;c;SECRET\x9c", "OSC 52 (13 bytes, redacted)"),
+            (b"abc\x9eSECRET\x9c", "SOS/PM (8 bytes, redacted)"),
+            (b"abc\x9fSECRET\x9c", "APC (8 bytes, redacted)"),
+        ];
+        for (input, string) in cases {
+            let mut parser = eight_bit_parser();
+            let _ = parser.push(input);
+            assert_eq!(
+                String::from_utf8_lossy(&parser.seq_trace.to_bytes()),
+                format!("text (3 bytes, redacted){string}"),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_c0_control_is_counted_with_the_text_around_it() {
+        let cases: [(&[u8], &[u8]); 2] = [
+            (b"a\r\nb\x1b[m", b"text (4 bytes, redacted)\x1b[m"),
+            (b"a\r\n\tb\x1b[m", b"text (5 bytes, redacted)\x1b[m"),
+        ];
+        for make in [FreminalAnsiParser::new, eight_bit_parser] {
+            for (input, expected) in cases {
+                let mut parser = make();
+                let _ = parser.push(input);
+                assert_eq!(parser.seq_trace.to_bytes(), expected, "{input:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_ignored_c1_byte_is_counted_and_an_acted_on_one_is_traced() {
+        // ST with no string open is ignored; IND is acted on.
+        let mut parser = eight_bit_parser();
+        let _ = parser.push(b"a\x9cb\x84c\x1b[m");
+        assert_eq!(
+            parser.seq_trace.to_bytes(),
+            b"text (3 bytes, redacted)\x84text (1 bytes, redacted)\x1b[m"
+        );
+    }
+
+    #[test]
+    fn the_trace_is_the_same_however_the_input_is_split() {
+        let input: &[u8] = b"one\r\ntwo\x1b[31mthree\x1b]52;c;SECRET\x07four\x1bXgone\x1b\\\
+            five\x1b[?2lsix\x1b]seven\x1b\xc3Q\x1b<eight";
+        let mut whole = FreminalAnsiParser::new();
+        let _ = whole.push(input);
+        let expected = whole.seq_trace.to_bytes();
+        for size in 1..input.len() {
+            let mut split = FreminalAnsiParser::new();
+            for piece in input.chunks(size) {
+                let _ = split.push(piece);
+            }
+            assert_eq!(split.seq_trace.to_bytes(), expected, "pieces of {size}");
+        }
+        let text = String::from_utf8_lossy(&expected);
+        for word in [
+            "one", "two", "three", "SECRET", "four", "gone", "five", "six",
+        ] {
+            assert!(!text.contains(word), "{word} in {text:?}");
         }
     }
 

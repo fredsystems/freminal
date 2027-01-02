@@ -8,8 +8,8 @@
 use super::ledger::{Exemption, Expectation, Ledger, Quiescence};
 use super::ops::{
     ConsentChoice, LogCapture, MAX_RAW_BYTES, MimeShape, MimeSpec, ModeAction, NAME_MARKER, Op,
-    OutcomeSpec, PW_MARKER, ReadSpec, SecretSpec, TagSpec, WriteEnd, WriteSpec, WriterDrain,
-    decode_input, defuse_ids, paste_seed,
+    OutcomeSpec, PW_MARKER, ReadSpec, SecretSpec, TEXT_MARKER, TagSpec, WriteEnd, WriteSpec,
+    WriterDrain, decode_input, defuse_ids, paste_seed,
 };
 use super::oracles::{
     OracleFailure, break_spellings, check_bounded, check_caps, check_framing, check_no_payload,
@@ -50,8 +50,10 @@ const TAG_PREFIX: &str = "Zq7-";
 
 /// Bytes appended to every raw feed: CAN aborts a half-fed string, and `ESC <`
 /// leaves VT52 mode (a raw `CSI ? 2 l` would otherwise swallow every later
-/// structured packet).
-const RAW_EPILOGUE: &[u8] = b"\x18\x1b<";
+/// structured packet). `ESC <` is sent twice because raw bytes that end in a
+/// VT52 cursor address (`ESC Y`) take the CAN and the ESC as its row and
+/// column, which leaves the `<` of the first one to be printed.
+const RAW_EPILOGUE: &[u8] = b"\x18\x1b<\x1b<";
 
 /// What one item the fake GUI supplies (a type with its name, a listed name)
 /// may add to the output besides its own bytes: the `id` and the base64 type
@@ -442,6 +444,8 @@ impl Session {
         let mut fed = break_spellings(defuse_ids(bytes.to_vec()), &self.ledger);
         fed.truncate(MAX_RAW_BYTES);
         fed.extend_from_slice(RAW_EPILOGUE);
+        // Ordinary printed text, which no log may hold.
+        fed.extend_from_slice(TEXT_MARKER);
         self.feed_counted(&fed)
     }
 
@@ -709,6 +713,7 @@ mod tests {
     use super::super::packets::WireStatus;
     use super::super::test_support::{noise, plain, plain_text, read_spec, write_spec};
     use super::*;
+    use freminal_common::buffer_states::modes::decanm::Decanm;
 
     fn run(ops: &[Op]) -> Session {
         let mut session = Session::new();
@@ -892,6 +897,50 @@ mod tests {
             .flat_map(|byte| [byte >> 4, byte & 0x0f])
             .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
             .collect()
+    }
+
+    #[test]
+    fn a_raw_feed_ending_inside_a_vt52_sequence_leaves_ansi_mode() {
+        for raw in [&b"\x1b[?2l\x1bY"[..], b"\x1b[?2l\x1bYx", b"\x1b[?2l\x1b("] {
+            let mut session = Session::new();
+            session.apply(0, &Op::Raw(raw.to_vec()));
+            assert_eq!(
+                session.emulator.internal.parser.vt52_mode,
+                Decanm::Ansi,
+                "{raw:?}"
+            );
+
+            let session = run(&[
+                Op::Raw(raw.to_vec()),
+                Op::Write(write_spec(WriteEnd::Complete)),
+            ]);
+            assert_eq!(session.verify(), Ok(()), "{raw:?}");
+            assert!(
+                session.ledger().packets.iter().any(|(_, p)| {
+                    p.kind == RequestKind::Write
+                        && p.status == WireStatus::Final(KittyClipboardStatus::Done)
+                }),
+                "{raw:?}"
+            );
+        }
+    }
+
+    /// A failing sequence logs the parser's trace, which follows the text the
+    /// earlier raw feed printed.
+    #[test]
+    fn a_later_invalid_sequence_logs_none_of_the_printed_text() {
+        let session = run(&[Op::Raw(b"plain".to_vec()), Op::Raw(b"\x1b%q".to_vec())]);
+        // The epilogue's own `ESC <` is invalid in ANSI mode, so the line has
+        // to be one that shows this sequence.
+        assert!(
+            session
+                .ledger()
+                .logs
+                .iter()
+                .any(|line| line.contains("text (") && line.contains("%q")),
+            "the trace was logged"
+        );
+        assert_eq!(session.verify(), Ok(()));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! The oracles: the rules the emulator is held to, checked against a settled ledger.
 
 use super::ledger::{Expectation, Ledger, Quiescence, RawInput};
-use super::ops::{DATA_MARKER, MIME_MARKER, NAME_MARKER, PW_MARKER};
+use super::ops::{DATA_MARKER, MIME_MARKER, NAME_MARKER, PW_MARKER, TEXT_MARKER};
 use super::packets::{FramingFault, RequestKind, WireStatus};
 use crate::log_spellings::break_shown_spellings;
 use freminal_common::base64;
@@ -44,6 +44,8 @@ pub enum NeedleKind {
     Name,
     /// A password a paste event issued.
     IssuedPassword,
+    /// Text printed on the screen.
+    Text,
 }
 
 /// What an oracle found wrong. Never holds payload bytes.
@@ -464,6 +466,7 @@ fn needles(ledger: &Ledger) -> Vec<Needle> {
         (NeedleKind::Mime, mime_marker),
         (NeedleKind::Password, PW_MARKER),
         (NeedleKind::Name, NAME_MARKER),
+        (NeedleKind::Text, TEXT_MARKER),
     ] {
         out.extend(
             spellings(marker)
@@ -491,8 +494,9 @@ fn needles(ledger: &Ledger) -> Vec<Needle> {
 }
 
 /// No log line, at any level, and no window command's `Debug` output holds a
-/// clipboard payload, a MIME name, a `name` or a `pw` the harness generated, in
-/// any spelling, nor a password a paste event issued.
+/// clipboard payload, a MIME name, a `name` or a `pw` the harness generated, or
+/// text it printed on the screen, in any spelling, nor a password a paste event
+/// issued.
 ///
 /// # Errors
 /// The first line or command that holds one.
@@ -863,12 +867,29 @@ mod tests {
     }
 
     #[test]
+    fn printed_text_in_a_log_fails() {
+        let mut ledger = settled();
+        ledger.set_logs(vec![format!(
+            "Invalid ANSI sequence; recent={}\\x1b%q",
+            String::from_utf8_lossy(TEXT_MARKER)
+        )]);
+        assert_eq!(
+            check_no_payload(&ledger),
+            Err(OracleFailure::PayloadInLog {
+                line: 0,
+                needle: NeedleKind::Text
+            })
+        );
+    }
+
+    #[test]
     fn payload_in_a_window_command_fails_in_every_marker_kind() {
         for (marker, kind) in [
             (MIME_MARKER.as_bytes(), NeedleKind::Mime),
             (NAME_MARKER, NeedleKind::Name),
             (DATA_MARKER, NeedleKind::Data),
             (PW_MARKER, NeedleKind::Password),
+            (TEXT_MARKER, NeedleKind::Text),
         ] {
             let mut ledger = settled();
             ledger.commands.push(CommandText {
@@ -999,7 +1020,13 @@ mod tests {
     fn raw_bytes_lose_every_spelling_of_a_marker() {
         let ledger = settled();
         let mut text = Vec::new();
-        for marker in [DATA_MARKER, NAME_MARKER, PW_MARKER, MIME_MARKER.as_bytes()] {
+        for marker in [
+            DATA_MARKER,
+            NAME_MARKER,
+            PW_MARKER,
+            MIME_MARKER.as_bytes(),
+            TEXT_MARKER,
+        ] {
             for spelling in spellings(marker) {
                 text.extend_from_slice(spelling.as_bytes());
                 text.push(b' ');

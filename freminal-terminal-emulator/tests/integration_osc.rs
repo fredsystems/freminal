@@ -23,8 +23,15 @@ fn osc8_hyperlink_trace_names_the_sequence_but_not_the_url() {
         !trace.contains("example.com"),
         "Trace holds the URL: {trace}"
     );
-    // Text between the sequences is not part of either, so it stays.
-    assert!(trace.contains("Click"), "Trace missing hyperlink text");
+    // The text between the two sequences is there as its length only.
+    assert!(
+        trace.contains("text (10 bytes, redacted)"),
+        "Trace missing hyperlink text length: {trace}"
+    );
+    assert!(
+        !trace.contains("Click"),
+        "Trace holds printed text: {trace}"
+    );
 }
 
 #[test]
