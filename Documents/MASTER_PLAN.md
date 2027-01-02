@@ -56,6 +56,11 @@ patches therefore appear in this table as they are needed. A patch's items keep 
 activated, and get task numbers then. Why the versions are in this order is in `DESIGN_DECISIONS.md`, "The Order of the Roadmap
 (2027-01-02)". The table ends where the ranked work does; more versions follow as work appears.
 
+**The order is a queue, not a commitment** (maintainer, 2027-01-02). When a feature turns out to be more than its stub says, the
+orchestrator either lets the version absorb it or moves every later minor back one version to make room; it never goes into a patch.
+**So a task's version can change, and its number cannot.** A stub is there to be reacted to at activation, and nothing in it is
+settled until the maintainer says so then. The rule and the test are in `DESIGN_DECISIONS.md`, "When a Feature Turns Out to Be More".
+
 **Decided in advance, for when a version turns out too large** (maintainer, 2027-01-02):
 
 - **v0.14.1 holds ten items besides Tasks 301 and 334, which is over budget.** If it overflows, B.167 and B.169 move to v0.14.2

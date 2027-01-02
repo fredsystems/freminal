@@ -9614,6 +9614,41 @@ the `freminal-version-cadence` skill, and not repeated here.
 - **Older Medium defects get one patch after each minor,** until none is left. Clearing them all first would have put about four
   patches in front of the control surface. Never letting them start a patch would have left them to luck.
 
+### When a Feature Turns Out to Be More
+
+The maintainer's rule for changing the order (2027-01-02). It is for a change of mind about what a feature is, and not for a defect.
+
+- **It never goes into a patch.** A patch carries defects only. It can ship with less scrutiny than a minor because it has no design
+  risk, and feature work would end that.
+- **At each new minor the maintainer says what they think of its tasks,** and adds any new ideas.
+- **The orchestrator then decides:** the version absorbs the change, or every later minor moves back one version and the expanded
+  scope takes the free place. Patch slots move with their minors.
+- **The budget of 2–3 days is guidance, not a gate.** There is room on purpose.
+- **Version numbers move and task numbers never do.** This is not an inconsistency. A task number is an identity: published commit
+  subjects and every cross-reference use it. A version number is a place in a queue. Moving one means editing the roadmap, renaming
+  the later plan documents and correcting what points at them, all of it in this repository and none of it published.
+
+**How to decide. This test is the orchestrator's proposal and not a ruling,** so the maintainer can overrule it without changing the
+rule above:
+
+- **Absorb** a change that stays inside the version's premise and adds no new kind of risk: more of the same work, or a better form
+  of what was planned.
+- **Shift** for a new outside surface, a new question of consent or privacy, or a design that is not settled. These are what break a
+  budget, because they are slow to review and not slow to type.
+
+**The case that produced the rule:** rewind that can also record what has already happened. That shifts. It writes the history
+freminal kept to a `.frec` file, which is a new thing on disk, and the user agrees after the bytes were captured and not before. So
+it is a second feature, and not more rewind.
+
+**The orchestrator writes down its reasons every time.** A delegated decision that is not recorded cannot be found wrong later.
+
+**A stub is a straw man to react to at activation, not a set of decisions already taken.** The maintainer was asked whether the stubs
+of distant versions should be cut to a paragraph, because a confident design for an unformed feature looks more settled than it is.
+They declined: nobody knows yet what these features are like in use, and a concrete stub is easier to react to than a blank page.
+Overturning one is expected and is meant to cost nothing, which is why moving the later versions back is a normal step and not an
+emergency exit. The risk is that a stub reads like a decision, so a lead must not treat one as settled without the maintainer's word
+at activation.
+
 ### Agents Are Hosted, Not Built In
 
 Freminal does not call a model. It gives an agent that runs in a pane a way to ask for what a command printed, and it shows the

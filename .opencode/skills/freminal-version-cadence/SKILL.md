@@ -1,6 +1,6 @@
 ---
 name: freminal-version-cadence
-description: Use ONLY when working in the freminal repository AND deciding which release a piece of work belongs to -- scoping or activating a version, placing a defect found mid-task, judging whether something is in scope for the version you are in, choosing a branch to base work on or merge into, or writing plan prose about what a version is for. Codifies the minor/patch contract (a minor fixes only what it broke; a patch takes the rest), the 2-3 day budget and what it actually buys, the integration-branch model that keeps `main` at the last release, the security interrupt, and the ban on pre-1.0 framing.
+description: Use ONLY when working in the freminal repository AND deciding which release a piece of work belongs to -- scoping or activating a version, placing a defect found mid-task, judging whether something is in scope for the version you are in, deciding where a feature that has grown goes, choosing a branch to base work on or merge into, or writing plan prose about what a version is for. Codifies the minor/patch contract (a minor fixes only what it broke; a patch takes the rest), the 2-3 day budget and what it actually buys, the integration-branch model that keeps `main` at the last release, the security interrupt, and the ban on pre-1.0 framing.
 ---
 
 # Freminal: what goes in which release
@@ -33,7 +33,8 @@ Ask in this order and stop at the first match.
    version's work but not caused by it? It is **patch material**. Record it with
    a severity, give it a home, and do not fix it here.
 4. **Is it new behaviour?** It belongs to a future version. Propose where; do
-   not absorb it.
+   not absorb it. If it is the maintainer changing what a planned feature is,
+   see "When a feature turns out to be more".
 
 **One clause narrows step 3.** An old fault is *in scope* when the version's own
 new behaviour is **incorrect without the fix** -- not merely uglier or less
@@ -55,12 +56,33 @@ and the same band appears with no preset at all whenever a program sets its
 background with OSC 11. Found here, caused years earlier -- patch material by
 this rule, and kept in v0.14.0 only as a maintainer exception, recorded as one.
 
+## When a feature turns out to be more
+
+A change of mind about a feature is not a defect, so **it never goes into a
+patch** (maintainer, 2027-01-02). The maintainer gives feedback at each new
+minor, and the orchestrator decides:
+
+- **Absorb** it if it stays inside the version's premise and adds no new kind of
+  risk.
+- **Shift** if it adds a new outside surface, a new consent or privacy question,
+  or design that is not settled. Every later minor, with its patch slot, moves
+  back one version, and the expanded scope takes the free place.
+
+The choice is delegated by the maintainer; this test is the orchestrator's own.
+**Write down the reasons each time.** Version numbers move, **task numbers never
+do**. A lane does not make this call: it reports. The reasoning and the worked
+example are in `DESIGN_DECISIONS.md`, "When a Feature Turns Out to Be More".
+
+**A stub is a straw man to react to at activation.** Do not treat one as settled
+without the maintainer's word then.
+
 ## The budget
 
 **A version is work that is realistically 2-3 days from activation to
 completion.** The unit is predictable; the calendar is not promised. The
 maintainer's framing: *"I'm less worried about 'on Feb 2 we ship 0.19.0' and
 more on 'I started this minor/patch and I know it's going to take 2-3 days'."*
+For a minor it is guidance, not a gate: there is room on purpose.
 
 What 2-3 days has actually bought, from the Completion Tracking table:
 
