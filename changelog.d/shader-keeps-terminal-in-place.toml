@@ -7,3 +7,4 @@ and texture coordinates from 0 to 1 span the window. Only the terminal area of t
 Effects placed by these coordinates are now centred on the window, such as the vignette in the
 `crt.frag` example. A custom shader that assumed the terminal area may need adjusting.
 """
+prs = [940]

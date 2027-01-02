@@ -5,3 +5,4 @@ details = """
 This affected panes with a preset theme, a background color set by a program, or reverse video.
 At an opacity of 0.5 their text area showed as about 0.75.
 """
+prs = [940]
