@@ -1145,7 +1145,7 @@ impl<A: App> Handler<A> {
         state
             .keypad_keystrokes
             .deliver(&record, state.egui.focused_widget(), || {
-                app.keypad_key_use(WindowId(window))
+                app.keypad_key_use(WindowId(window), &state.egui.ctx)
             })
     }
 

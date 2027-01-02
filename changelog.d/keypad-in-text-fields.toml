@@ -1,7 +1,9 @@
 kind = "fixed"
 area = "keyboard"
-summary = "The numeric keypad now types into text fields, and its Enter key works there."
+summary = "The numeric keypad now works in text fields, lists, dialogs and menus."
 details = """
 Keypad digits, operators and Enter did nothing in the search bar, a tab's name, the Save Layout
-prompt, filter boxes and the text fields of the Settings window.
+prompt, filter boxes and the text fields of the Settings window, and its Enter key did nothing in
+lists, dialogs and menus. Keypad keys still cannot be used in shortcuts, so the Settings window
+ignores them while it records one.
 """

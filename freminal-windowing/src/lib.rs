@@ -718,10 +718,15 @@ pub trait App {
     /// release go where its press went, whatever has the keyboard by then.
     /// Not asked while a text field has focus, which always gets the key.
     ///
+    /// This is asked between frames. `ctx` is the window's egui context as its
+    /// last frame left it, so a menu that frame opened is open in it and one
+    /// it closed is not; input still waiting for the next frame has had no
+    /// effect yet.
+    ///
     /// egui cannot tell the key from its main-row twin, so an app that reads
     /// the key itself (to record a shortcut, say) must answer
     /// [`KeypadKeyUse::Raw`], or it takes one key for the other.
-    fn keypad_key_use(&self, _window_id: WindowId) -> KeypadKeyUse {
+    fn keypad_key_use(&self, _window_id: WindowId, _ctx: &egui::Context) -> KeypadKeyUse {
         KeypadKeyUse::Raw
     }
 

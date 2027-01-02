@@ -78,6 +78,8 @@ mod hot_reload;
 mod hover_cursor;
 mod hover_focus;
 pub(crate) mod icons;
+#[cfg(test)]
+mod keypad_use_tests;
 mod kitty_clipboard;
 mod layout_ops;
 mod layout_picker;

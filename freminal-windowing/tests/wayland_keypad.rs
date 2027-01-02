@@ -348,7 +348,7 @@ mod live {
             self.arrived(Route::Egui, record);
         }
 
-        fn keypad_key_use(&self, _window_id: WindowId) -> KeypadKeyUse {
+        fn keypad_key_use(&self, _window_id: WindowId, _ctx: &egui::Context) -> KeypadKeyUse {
             let wanted = self.shared.lock().wanted;
             match wanted {
                 Surface::List => KeypadKeyUse::Interface,
