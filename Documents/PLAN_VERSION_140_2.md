@@ -17,12 +17,18 @@ version is activated.
 holds. None of them loses work or misdirects input, and most are in the Settings window and its colours, so they can be worked on
 together.
 
-**The version is over the usual size by count:** nine items, where the budget is about three planned tasks. A patch collects
+**The version is over the usual size by count:** eleven items, where the budget is about three planned tasks. A patch collects
 small defects, so it holds more items than a minor holds features. That does not give it more days: the limit is the same 2–3. Six
-of the nine are not sized, so the count cannot say whether they fit; activation sizes them first. **If they do not fit, B.162 and
+of them are not sized, so the count cannot say whether they fit; activation sizes them first. **If they do not fit, B.162 and
 B.165 go to the next patch first:** both are old and cosmetic.
 
-**It may gain two more:** B.167 and B.169 come here if v0.14.1 overflows.
+**B.167 and B.169 did not come here.** v0.14.1 was activated on 2027-01-02 keeping all ten of its items, and they became Tasks 341
+and 342 there. They remain that version's named relief if it runs long, so this version may still gain them.
+
+**It gained two on 2027-01-02:** B.190 and B.191, two missing bounds found by the restructuring audits. They were created here and
+were never backlog entries. The maintainer placed them in a patch rather than in the restructuring: a missing bound is a fix with no
+new user-facing surface and no unsettled design, which is what a patch takes (`freminal-version-cadence`). **The value of each bound
+may still need a ruling, and for B.191 so does one question of kind** — see its entry.
 
 ---
 
@@ -39,6 +45,8 @@ B.165 go to the next patch first:** both are old and cosmetic.
 | B.159 | No background image in a pane from a layout       | Small     | Stub   | None       |
 | B.160 | A line of theme colour beside a divider           | Small     | Stub   | None       |
 | B.171 | The nightly fuzz job's build time                 | Small     | Stub   | None       |
+| B.190 | The queue of withheld raw keys has no bound       | Small     | Stub   | None       |
+| B.191 | A reply queue bounds how many, not how large      | Small     | Stub   | None       |
 
 ---
 
@@ -184,3 +192,59 @@ with the time `consumer_work` spends loading its corpus. A run that starts late 
 
 That same run is the first live check of the step that judges the night's own log (targets never fuzzed, lost coverage),
 which was tested on made-up logs only. **Verification:** the run's log. **Scope:** Small.
+
+---
+
+## B.190 — The Queues of Withheld Raw Keys and of Link Opens Have No Bound
+
+**Severity: Low (not reproduced)** | **Reference: the restructuring audit of cross-layer hand-offs, 2027-01-02**
+
+Freminal bounds its hand-offs between layers in seventeen different ways. **Two of them are not bounded at all:**
+
+- **`pending_raw_keys`**, the queue of keys the windowing layer takes before egui sees them, is a plain `Vec` with an
+  unconditional `push` (`app_impl.rs:2019`, `live_window.rs:637`). It is emptied when a frame is drawn. A window that does not
+  draw — hidden, or with its frames suppressed — therefore has nothing to empty it.
+- **`LinkRoute`** uses a `std::sync::mpsc` channel, which has no capacity.
+
+**Neither has been reproduced**, and that is the honest state of this entry: the reading says a window that never draws
+accumulates keys, and nobody has made it happen. Reproduce each before changing it. If a queue turns out to be drained on a path
+that does not need a frame, say so and close that half rather than adding a bound that cannot be reached.
+
+**A key is small, so this is not a memory fault so much as an unbounded thing that nobody decided the size of.** The severity is
+Low because the filling requires a window that takes keys and never draws, which is not a normal state.
+
+**Approach:** a named bound on each, with a boundary test, and a decision recorded for what happens at the bound — freminal uses
+drop-newest, drop-oldest and replace in different places today, with no shared rule. **The shared rule is not this entry's
+work**; reconciling the seventeen schemes belongs to the restructuring. Here, each queue takes the rule that suits it and says
+why. **The value of each bound may need a ruling.**
+
+**Check Task 337 first at activation.** It is changing how withheld keys are delivered, in v0.14.1, and may have bounded
+`pending_raw_keys` already or moved it. **Verification:** a test that fills each queue past its bound and shows what is
+dropped, and that nothing else changes. **Scope:** Small.
+
+---
+
+## B.191 — A Reply Queue Bounds How Many Replies, Not How Large
+
+**Severity: Low to Medium, depending on one question below** | **Reference: the same audit, 2027-01-02**
+
+`send_gui_reply` admits up to `MAX_QUEUED_GUI_REPLIES` (1024) replies and does not look at their size. A single reply can carry
+about 100 KiB, so roughly 100 MB can stand in that queue before the byte bound of the next stage applies to any of it. The
+channel it uses also carries keystrokes, so a full queue is not only a memory figure.
+
+Two neighbouring facts from the same audit, recorded because they bear on the fix and not because they are faults in
+themselves: the same number `1024` is **two unrelated constants** (`MAX_QUEUED_GUI_REPLIES` here, and `REPLY_QUEUE_CAPACITY` on
+a different, dedicated reply channel), and "an empty queue admits one oversized item" is implemented twice with different
+constants (16 MiB in `pty.rs:1752`, 4 MiB in `pty_writer.rs:41`).
+
+**The question that sets the severity, and that needs the maintainer (not ruled):** a program in the terminal can write the
+clipboard with OSC 52 and then read it back, so the content of a reply is influenced by the program. **Does that make this a
+trust-boundary matter** — an allocation sized by untrusted input, which `freminal-trust-boundary` governs with a named cap,
+boundary tests and possibly an advisory — **or is it merely untidy**, because the path is gated and the total is bounded
+downstream anyway? Answer that before sizing the bound: it decides whether this is a security fix or housekeeping, and
+therefore whether it ships with an advisory.
+
+**Approach:** bound the queue by bytes as well as by count, with both named, and a boundary test for each. Do not unify the two
+`1024` constants here beyond giving them distinguishable names; the shared policy is the restructuring's work.
+**Verification:** a test that a queue of few but large replies is refused at the byte bound, and one that the count bound still
+holds for many small ones. **Scope:** Small.

@@ -31,7 +31,7 @@ and plan document maintenance rules.
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
 | v0.14.0 | Power-User Toolkit                       | (retired — see DESIGN_DECISIONS.md)                                   | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298, 300                                       | Complete    |
 | v0.14.1 | Patch                                    | `PLAN_VERSION_140_1.md`                                               | 295, 301, 334–343                                                                             | In progress |
-| v0.14.2 | Patch                                    | `PLAN_VERSION_140_2.md`                                               | B.159–B.166, B.171                                                                            | Stub        |
+| v0.14.2 | Patch                                    | `PLAN_VERSION_140_2.md`                                               | B.159–B.166, B.171, B.190, B.191                                                              | Stub        |
 | v0.15.0 | Control Surface                          | `PLAN_VERSION_150.md`                                                 | 302–304                                                                                       | Stub        |
 | v0.16.0 | Rewind                                   | `PLAN_VERSION_160.md`                                                 | 305–307                                                                                       | Stub        |
 | v0.17.0 | Agent Host                               | `PLAN_VERSION_170.md`                                                 | 308–311                                                                                       | Stub        |
@@ -72,8 +72,9 @@ marks as the maintainer's ruling is settled before then. The rule and the test a
 
 **Worked out from the same budget on the same day:**
 
-- **v0.14.2 holds nine items, which is over budget by count.** If it overflows, B.162 and B.165 move to the next patch first. Both
-  are old and cosmetic.
+- **v0.14.2 holds eleven items, which is over budget by count.** If it overflows, B.162 and B.165 move to the next patch first. Both
+  are old and cosmetic. It held nine when this was worked out; **B.190 and B.191 were added on 2027-01-02**, two missing bounds
+  found by the restructuring audits and placed in a patch because a bound adds no user-facing surface.
 - **v0.29.0 and v0.30.0 hold four tasks each, which is within budget,** because one in each is Small. If v0.29.0 overflows, Task 93
   comes out first; if v0.30.0 does, Task 330.
 
