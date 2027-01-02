@@ -9208,8 +9208,10 @@ freminal does not use; what binds freminal is that `egui_glow` takes the `glow` 
 - **Time.** Decompression is the interactive path: a scrolled-back view, a copy and a search all wait for it, and it
   measured slower with 1.0.1. Compression runs on the idle tick, where being faster is worth little. Instruction
   counts had pointed the other way (1.5% to 9% fewer to decompress), so a count does not replace a timing here.
-- **Size.** No gain worth having. On one 256-row block 1.0.1 was from equal to 23% smaller; over a mixed set of files the
-  totals were within 0.1%.
+- **Size.** No gain worth having, though there is one. Both versions give the same bytes for an input of 65,535 bytes or
+  more and nearly always different ones below that, where `lz4_flex` uses its small hash table. Most of freminal's blocks
+  are below it. 637 blocks of 256 rows of source code, 120 columns wide, came out 18% to 31% smaller with 1.0.1, 24% in
+  all. That is 39 bytes a row down to 30: about 90 KB for 10,000 rows, and 0.9 MB for 100,000.
 - **Safety.** None gained: the safe encoder and decoder are already the defaults in use.
 - **API.** None gained: freminal calls three `block` functions and no frame API.
 
@@ -9499,8 +9501,9 @@ condition was set before measuring: accept only if a change that does nothing ma
   processor runs fewer instructions per cycle (4.3 falls to about 3.6) and loads held up by earlier stores about double,
   which depends on where memory lands.
 - **Against it: the fixed build was never fast in 40 starts**, and the unfixed one was in 23 of 80. So on average
-  `sgr_heavy` costs about 7% more. Why the fix never reaches the fast state is not known, and an attempt to make it
-  faster made it slower.
+  `sgr_heavy` costs about 7% more. Why the fix never reaches the fast state is not known. An attempt
+  to make writing the label cheaper did not help: the row measured worse afterwards, though the two measurements were
+  taken under different conditions and cannot be compared directly.
 
 ---
 

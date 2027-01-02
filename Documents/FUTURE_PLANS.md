@@ -3323,9 +3323,9 @@ one drag by hand. **Trigger:** the next change to window creation or to any of t
 
 **Severity: Low** | **Reference: Task 268, `268.C3`, 2026-12-30** | **Scheduled: v0.14.1**
 
-Hovering a link, detected or declared, shows its address in a tooltip that lays out all of it. The 8,192-byte limit on
-addresses (`MAX_URL_BYTES`) bounds the cost: before it, a 410 KB address took 71 to 86 ms to lay out. What is left is a
-tooltip of up to 8 KB that can fill the window.
+Confirmed in the code. Hovering a link, detected or declared, shows its address in a tooltip that lays out all of it. The
+8,192-byte limit on addresses (`MAX_URL_BYTES`) bounds the cost: before it, a 410 KB address took 71 to 86 ms to lay out.
+What is left is a tooltip of up to 8 KB that can fill the window.
 
 **Where:** the tooltip with the id `freminal_url_hover_tooltip` in `freminal/src/gui/terminal/widget.rs`.
 **Approach:** shorten only the text shown, with a visible ellipsis, never the address that opens. Keep the host in view, since
@@ -3435,6 +3435,38 @@ next question, because it unwraps the failed send. Seen in 1 run of 82. It loses
 `docs/layouts.md`. **Proposed, not ruled:** it types nothing at all and still replaces the preset's command, so that a pane
 can use a preset without its command. **Trigger:** the ruling, or the next work on layouts, with B.112.
 **Scope:** Small.
+
+---
+
+### B.175 — A Menu Test Fails Sometimes on macOS
+
+**Severity: Medium (it stops a release job)** | **Reference: the v0.14.0 tag's Deploy run, 2027-01-02** | **Scheduled: v0.14.1**
+
+`covered_dialogs::a_key_that_answers_a_prompt_over_a_menu_leaves_the_menu` (`freminal/src/gui/live_window.rs`) failed in the
+package build of the job "Nix cache / Push aarch64-darwin", in an assertion that checks its own setup. The nightly passed the
+same job on the same test code, so the test is flaky. The package's tests run before the push, so the failure also kept
+v0.14.0 for macOS out of the cache (C.7).
+
+**The cause is not known.** The setup opens a menu with simulated clicks, then a prompt over it, and expects the menu to be open
+still. The place to start is which setup assertion it was, and for which menu: the job's log has the message.
+**Approach:** find the cause and fix that. Not a retry, a longer wait or an ignored test. **Verification:** the failure is
+made to happen on demand first, and then no longer happens. **Scope:** Small to Medium.
+
+---
+
+### B.176 — `DESIGN_DECISIONS.md` Is Too Large
+
+**Severity: Low** | **Reference: the v0.14.0 plan's retirement, 2027-01-02** | **Needs scoping**
+
+The file is about 650 KB, over the 600 KB limit of the `check-added-large-files` hook. The hook looks only at newly added
+files, so edits pass and nothing was bypassed. It does mean that the file could not be added again under another name, and
+every retired plan makes it larger.
+
+**The risk is in the references.** More than 50 files name it, among them skills, `agents.md`, source comments, shell
+scripts and `docs/vt/`, and many quote a section's title. Every one has to point to the right part after a split.
+**Approach, to be scoped first:** decide the parts (by subject, not by version), whether the old name stays as an index, and how
+a broken reference is caught, for example by a check that each quoted title exists. **Trigger:** the next plan retirement.
+**Scope:** Medium.
 
 ---
 
@@ -3621,8 +3653,9 @@ push and CI's check of what the cache serves say nothing about whether the progr
   then open a window.
 - **If it does not start,** that is a new defect with its own entry, not a reopening of Task 208.
 
-The other two checks left at the merge have happened. The nightly pushed from both Linux systems, and the release's own
-run pinned the packages.
+**v0.14.0 itself may not be in the cache for macOS.** The tag's push and pin ran for both Linux systems, but its
+`aarch64-darwin` job failed on a test (B.175), before the push. Until that job is run again for the tag, a Mac compiles
+v0.14.0, and "nothing is compiled" can only be checked with a build that was pushed.
 
 ---
 
