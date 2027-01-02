@@ -43,7 +43,7 @@ use super::{
     refused_block::{BlockAttempt, Examined},
     row_holders::RowHolders,
     search_corpus::check_search_corpus,
-    straddling_tear::StraddlingBlocks,
+    straddling_tear::{StraddlingBlocks, TopRowLoss},
     wrapped_line::{cursor_on_wrapped_line, wrap_to_make},
 };
 
@@ -142,8 +142,9 @@ const fn moves_rows(op: &Op) -> bool {
 /// so are held to the straddling-tear rule: the line moves, the edits of
 /// cells (insert, delete and erase of characters, EL, ED 0 to 2), a change of
 /// line size, text and blocks (which take apart whatever they land on, and
-/// open columns in insert mode), and the restore of saved screen rows. ED 3
-/// and ED 22 are left out: they drop whole rows rather than erasing cells.
+/// open columns in insert mode), the restore of saved screen rows, and ED 3,
+/// which drops the scrollback. ED 22 is left out: it moves whole rows into the
+/// scrollback rather than erasing cells.
 const fn may_erase_straddlers(op: &Op) -> bool {
     moves_rows(op)
         || matches!(
@@ -152,13 +153,27 @@ const fn may_erase_straddlers(op: &Op) -> bool {
                 | Op::DeleteChars(_)
                 | Op::EraseChars(_)
                 | Op::EraseLine(_)
-                | Op::EraseDisplay(EraseDisplay::ToEnd | EraseDisplay::ToStart | EraseDisplay::All)
+                | Op::EraseDisplay(
+                    EraseDisplay::ToEnd
+                        | EraseDisplay::ToStart
+                        | EraseDisplay::All
+                        | EraseDisplay::Scrollback
+                )
                 | Op::LineWidth(_)
                 | Op::Text(_)
                 | Op::LongClusters(_)
                 | Op::Block { .. }
                 | Op::RestoreScreenRows
         )
+}
+
+/// How `op` may take a block's top-left row out of the retained rows.
+const fn top_row_loss(op: &Op) -> TopRowLoss {
+    if matches!(op, Op::EraseDisplay(EraseDisplay::Scrollback)) {
+        TopRowLoss::Erased
+    } else {
+        TopRowLoss::Evicted
+    }
 }
 
 impl Session {
@@ -331,7 +346,7 @@ impl Session {
                 holders.check(&numbered, remap.as_ref(), &self.buffer)?;
             }
             if let Some(straddlers) = straddlers {
-                straddlers.check(remap.as_ref(), &self.buffer)?;
+                straddlers.check(remap.as_ref(), &self.buffer, top_row_loss(op))?;
                 self.straddling_blocks_followed += straddlers.followed();
             }
         }
@@ -1063,6 +1078,7 @@ mod tests {
             ("ED 0", Op::EraseDisplay(EraseDisplay::ToEnd)),
             ("ED 1", Op::EraseDisplay(EraseDisplay::ToStart)),
             ("ED 2", Op::EraseDisplay(EraseDisplay::All)),
+            ("ED 3", Op::EraseDisplay(EraseDisplay::Scrollback)),
             ("DECDWL", Op::LineWidth(LineWidth::DoubleWidth)),
             ("text", Op::Text("x".to_owned())),
             ("long clusters", Op::LongClusters(long_cluster())),
@@ -1087,7 +1103,7 @@ mod tests {
         for (name, op) in [
             ("CR", Op::CarriageReturn),
             ("cursor move", Op::CursorMove { dx: 1, dy: 0 }),
-            ("ED 3", Op::EraseDisplay(EraseDisplay::Scrollback)),
+            ("ED 22", Op::EraseDisplay(EraseDisplay::ScreenToScrollback)),
             ("save rows", Op::SaveScreenRows { first: 1, last: 1 }),
         ] {
             let mut session = straddling_session();

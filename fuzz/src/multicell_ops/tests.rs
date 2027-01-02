@@ -90,6 +90,8 @@ const SEED_FAMILIES: &[(&str, &str)] = &[
     ("straddle_edited_by_ed_0", "EraseDisplay"),
     ("straddle_edited_by_ed_1", "EraseDisplay"),
     ("straddle_edited_by_ed_2", "EraseDisplay"),
+    ("straddle_edited_by_ed_3", "EraseDisplay"),
+    ("straddle_edited_by_ed_3_after_compress", "EraseDisplay"),
     ("straddle_edited_by_el_0", "EraseLine"),
     ("straddle_edited_by_el_1", "EraseLine"),
     ("straddle_edited_by_el_2", "EraseLine"),
@@ -1115,7 +1117,7 @@ fn the_edit_seeds_erase_a_block_reaching_into_the_scrollback_whole() {
             Ok(()),
             "{name}"
         );
-        if *name == "straddle_edited_after_compress" {
+        if name.ends_with("after_compress") {
             let buffer = session.buffer();
             let window = buffer.rows().len() - buffer.terminal_height();
             assert!(
@@ -1139,7 +1141,7 @@ fn the_edit_seeds_erase_a_block_reaching_into_the_scrollback_whole() {
         );
         tested += 1;
     }
-    assert_eq!(tested, 15);
+    assert_eq!(tested, 17);
 }
 
 /// A block the operation draws or restores whole, with the size, text and

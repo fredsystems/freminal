@@ -140,11 +140,13 @@
 //!   in the scrollback, and which was whole, is after a line move (scroll,
 //!   reverse index, insert or delete of lines, unscroll, the line save of a
 //!   region), a cell edit (insert, delete or erase of characters, EL, ED 0 to
-//!   2), a change of line size, text or a block drawn in either insert mode, or
-//!   the restore of saved screen rows, either still whole where the operation's
-//!   translation sends its top row, or gone: no lower-row cell of it is left in
-//!   any retained row. A block that cannot be told from another (same size,
-//!   text and left column), or that has a packed row, is not followed.
+//!   2), a change of line size, text or a block drawn in either insert mode, the
+//!   restore of saved screen rows, or ED 3, either still whole where the
+//!   operation's translation sends its top row, or gone: no lower-row cell of
+//!   it is left in any retained row. Eviction at the scrollback limit may take
+//!   the top row and leave the lower ones; ED 3 may not. A block that cannot be
+//!   told from another (same size, text and left column), or that has a packed
+//!   row, is not followed.
 //! - **The search corpus is the flatten's text** (`search_corpus`): at an
 //!   `Op::SearchCorpus` the text cut in place from the screen showing, and its
 //!   scrollback, has the characters and column spans of the full flattens,
