@@ -91,7 +91,7 @@ fault seen once whose cause is not known.
 
 ## Category B — Deferred Features and Defects
 
-**Next free entry number: B.192.** This line is the only source for it. **Do not work it out from the headings below:** an entry
+**Next free entry number: B.193.** This line is the only source for it. **Do not work it out from the headings below:** an entry
 that has moved into a version keeps its number and its text lives in that version's plan document, not here, so the highest
 heading in this file is lower than the highest number allocated. B.190 and B.191 were allocated on 2027-01-02 straight into
 v0.14.2 and have no heading here at all. Raise this line in the same change that allocates.
