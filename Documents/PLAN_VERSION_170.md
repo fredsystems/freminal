@@ -17,12 +17,12 @@ their invariants (`FUTURE_PLANS.md` C.9).
 
 ## Task Summary
 
-| #   | Feature                                         | Scope  | Status | Depends On |
-| --- | ----------------------------------------------- | ------ | ------ | ---------- |
-| 308 | An Agent Asks for a Block                       | Medium | Stub   | Task 302   |
-| 309 | An Agent's Approval Request in the Chrome       | Medium | Stub   | Task 308   |
-| 310 | Program-Status Notifications Lead to Their Pane | Medium | Stub   | None       |
-| 311 | Program Text Stays Within Its Own Lines         | Small  | Stub   | Task 310   |
+| #   | Feature                                   | Scope  | Status | Depends On |
+| --- | ----------------------------------------- | ------ | ------ | ---------- |
+| 308 | An Agent Asks for a Block                 | Medium | Stub   | Task 302   |
+| 309 | An Agent's Approval Request in the Chrome | Medium | Stub   | Task 308   |
+| 310 | Status Notifications Lead to Their Pane   | Medium | Stub   | None       |
+| 311 | Program Text Stays Within Its Own Lines   | Small  | Stub   | Task 310   |
 
 ---
 
@@ -41,7 +41,7 @@ that an agent runs internally is not one unless the agent reports it.
 
 ---
 
-## Task 310 — Program-Status Notifications Lead to Their Pane
+## Task 310 — Status Notifications Lead to Their Pane
 
 Was B.48. **Severity: Low** | **Reference: Task 201 (rulings R201.9, R201.10)**
 

@@ -12,14 +12,14 @@ What a hook may do back to the terminal, and the first features that use hooks.
 
 ## Task Summary
 
-| #   | Feature                           | Scope  | Status | Depends On     |
-| --- | --------------------------------- | ------ | ------ | -------------- |
-| 84c | What a Hook May Do                | Medium | Stub   | Tasks 84b, 303 |
-| 84d | Status-Bar and Notification Hooks | Medium | Stub   | Tasks 84c, 85  |
+| #   | Feature                             | Scope  | Status | Depends On     |
+| --- | ----------------------------------- | ------ | ------ | -------------- |
+| 84c | Hooks: What a Hook May Do           | Medium | Stub   | Tasks 84b, 303 |
+| 84d | Hooks: Status Bar and Notifications | Medium | Stub   | Tasks 84c, 85  |
 
 ---
 
-## Task 84c — What a Hook May Do
+## Task 84c — Hooks: What a Hook May Do
 
 Write to a pane, set a title, open a pane, show a notification and the like. **It reuses the commands of Task 303,** so that a hook
 and a command line do the same thing by the same route. What a hook may do is part of what users will depend on, as the events
@@ -27,7 +27,7 @@ are.
 
 ---
 
-## Task 84d — Status-Bar and Notification Hooks
+## Task 84d — Hooks: Status Bar and Notifications
 
 Segments of the status bar driven by a hook (Task 85), and a hook that can filter notifications (Task 76).
 

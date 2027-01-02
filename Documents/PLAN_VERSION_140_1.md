@@ -1,10 +1,8 @@
 # PLAN_VERSION_140_1.md — v0.14.1 "Patch"
 
-> **STATUS: ENRICHED STUB.** What is decided is below. The subtasks are written when the version is
-> activated, in a session of their own, against the code as it then is (see the
-> `freminal-version-activation` skill). Do not invent them early.
->
-> Tasks 301 and 334 went ahead of that: 301 is complete and 334 is in progress. Everything else here waits for activation.
+> **STATUS: IN PROGRESS.** Task 301 is complete and Task 334 is under way. **Everything else here waits for activation:** what is
+> decided is below, and the subtasks are written when the version is activated, in a session of their own, against the code as it
+> then is (see the `freminal-version-activation` skill). Do not invent them early.
 
 ## Goal
 
@@ -18,7 +16,8 @@ version is activated.
 **The version is over the usual size by count:** ten items besides Tasks 301 and 334, where the budget is about three planned tasks. All but
 Task 295 and B.175 have a known place in the code, and most are Small. Activation decides whether they fit in 2–3 days. If they do not,
 **B.167 and B.169 go to v0.14.2 first** (maintainer, 2027-01-02): B.169 is cosmetic and older than v0.14.0, and B.167 limits a
-cost and corrects nothing.
+cost and corrects nothing. A patch collects small defects, so it holds more items than a minor holds features. That does not give it
+more days: the limit is the same 2–3.
 
 **Due in the same days, and not part of the patch:** the measurement of what a screen history costs in memory (Task 305), which
 decides the size of v0.16.0.

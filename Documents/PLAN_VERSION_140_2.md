@@ -17,6 +17,11 @@ version is activated.
 holds. None of them loses work or misdirects input, and most are in the Settings window and its colours, so they can be worked on
 together.
 
+**The version is over the usual size by count:** nine items, where the budget is about three planned tasks. A patch collects
+small defects, so it holds more items than a minor holds features. That does not give it more days: the limit is the same 2–3. Six
+of the nine are not sized, so the count cannot say whether they fit; activation sizes them first. **If they do not fit, B.162 and
+B.165 go to the next patch first:** both are old and cosmetic.
+
 **It may gain two more:** B.167 and B.169 come here if v0.14.1 overflows.
 
 ---

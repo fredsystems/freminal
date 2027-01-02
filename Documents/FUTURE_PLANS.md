@@ -69,9 +69,17 @@ On 2027-01-02 the whole backlog was gone through. These entries are in a version
 
 These were deleted. Their text is in `git show 1c066f40:Documents/FUTURE_PLANS.md`.
 
-- **Finished, or the work of a numbered task:** A.2, B.1, B.2, B.3, B.7, B.8, B.13, B.21, B.34, B.35, B.36, B.37, B.39, B.40, B.45, B.56, B.59, B.60, B.69, B.74, B.79, B.82, B.85, B.124, B.147, C.1, C.2, C.3.
-- **Real, but not worth keeping.** Most are costs measured as too small to matter, or limits already accepted in
-  `DESIGN_DECISIONS.md`: B.10, B.12, B.14, B.15, B.17, B.20, B.25, B.26, B.27, B.30, B.31, B.32, B.44, B.57, B.80, B.81, B.92, B.103, B.122, B.134, B.137, B.140, B.153.
+- **Finished, or the work of a numbered task:** A.2, B.1, B.2, B.3, B.7, B.8, B.13, B.21, B.34, B.35, B.36, B.37, B.39, B.40, B.45, B.56, B.59, B.60, B.69, B.74, B.79, B.82, B.85, B.124, B.147, C.2, C.3.
+  B.34 was solved differently: it asked for the Home Manager module to be generated. The module is still written by hand, and a test
+  finds what it leaves out (B.188).
+- **Open points moved to `DESIGN_DECISIONS.md`:** B.14 ("What the harnesses still leave open", Task 123), B.32 ("The flood gap was
+  saturation", Task 174) and B.44 ("Unscroll and Saving From Top-Anchored Regions", Task 142).
+- **Too vague to act on:** B.12, C.1.
+- **Real, but not worth an entry:** small costs, accepted limits, and ideas that nothing has called for. Not every cost was
+  measured. B.10, B.15, B.17, B.20, B.25, B.26, B.30, B.57, B.92, B.103, B.122, B.134, B.137, B.140, B.153.
+
+**A measurement that is owed is not an accepted cost.** An entry for one stays until the result is recorded. So does the record of a
+fault seen once whose cause is not known.
 
 ---
 
@@ -175,6 +183,39 @@ cheap: about 1,600 lines with little lint debt. It would follow the
 vendoring rule. **Trigger:** a RustSec `unmaintained` advisory for `conv2`, or its repository
 being archived. **Scope:** Small (import, lint fixes, `vendored.md`, one workspace path
 dependency).
+
+---
+
+### B.27 — `config.json` Embeds Website URL Paths
+
+**Severity: Low** | **Reference: Task 19 (`DESIGN_DECISIONS.md`, "Website and the Site-Data Bundle")**
+
+Three descriptions in the published `config.json` hold a path on the website: `/docs/keybindings/`,
+`/docs/configuration/#presets` and `/docs/configuration/#custom-themes` (`SECTION_POINTERS` in `xtask/src/site_data/config.rs`).
+If the website moves a page or renames a heading, the link breaks and nothing in this repository notices. The website's repository
+cannot see that freminal depends on its paths.
+
+**Approach:** export a structured cross-reference (for example `reference: "keybindings"`) in place of a URL in the text, and let
+the website make the link. It needs a new `schema_version` in `manifest.json` and the website's schema changed with it
+(`freminal-site-data`). **Trigger:** the website's URL layout changes, or the next change to the shape of `config.json`.
+**Scope:** Small, in both repositories.
+
+---
+
+### B.31 — `fuzz-replay` Once Failed to Find `target/debug/xtask`
+
+**Severity: Low** | **Reference: Task 159. Seen once, on 2026-12-08**
+
+**This entry is the record of the first time.** One run of `nix develop .#fuzz --command cargo xtask fuzz-replay` failed with
+ENOENT on `target/debug/xtask`, and passed when it was run again.
+
+**Suspected, not confirmed:** the `default` and `fuzz` dev shells build the same xtask binary with different toolchains into one
+target directory, so one shell's build replaces the binary while the other runs it. ENOENT on exec also fits a binary whose ELF
+interpreter is missing in the other shell.
+
+**Trigger:** a second time. It is then root-caused and not retried (`flaky-tests-are-bugs`). **Approach:** reproduce it by running
+`cargo xtask` from the two shells in turn in one checkout. If that confirms it, give the `fuzz` shell its own `CARGO_TARGET_DIR`
+for xtask (`flake-dev-shell-discipline`). **Scope:** Small.
 
 ---
 
@@ -394,6 +435,37 @@ Neither text field sets a `char_limit`, and layout loading accepts either name a
 **Trigger:** a report of a slow tab bar with a long name, or the next change to either rename
 field. **Scope:** Small (one constant, the two fields, the layout load path, and tests at the
 cap for both fields and both layout keys).
+
+---
+
+### B.80 — Desktop Flood Parity Run Across the Wakeable PTY Reader
+
+**Severity: Low** | **Reference: Task 199 (ruling R199.5, as amended 2026-12-21)**
+
+**A measurement that is owed.** Task 199 merged on instruction counts and on timed runs on a quiet machine: the wait costs about
+0.5 µs per read (`pipe_io/poll_read_4x4k`). The maintainer allowed the desktop parity `flood` run to come after the merge. No
+record shows that it was ever run.
+
+**Only the maintainer can run it:** the harness in `assets/profiling/parity/` drives real windows on the maintainer's desktop.
+
+**Approach:** the `flood` workload on the commit before Task 199's merge and on the one after, by the quiet-machine rules of
+`PROFILING.md`. Compare CPU per line and record it in the Task 199 section of `DESIGN_DECISIONS.md`. A regression past 15% becomes
+a task. **Trigger:** the maintainer's next parity session. **Scope:** Small.
+
+---
+
+### B.81 — `sweep_clusters/10000` Has No Baseline
+
+**Severity: Low** | **Reference: Task 193 (cleanup entry 193.C8)**
+
+193.C8 corrected a fixture in `buffer_row_bench.rs` that had built about 3,100 scrollback rows instead of 10,000. So
+`sweep_clusters/10000` now sweeps about three times the rows, and compact rows are among them for the first time. No time has been
+recorded since, because the machine was loaded then. `freminal-bench-table` lists the benchmark, but **the 15% gate has nothing
+recorded to compare it with**, so a regression there would not be noticed.
+
+**Approach:** one run of `bench_cluster_reclaim` on a quiet machine, in interleaved passes (`performance-benchmarks`), recorded in
+the Task 193 section of `DESIGN_DECISIONS.md`. **Trigger:** the same as B.186, before new baselines are next taken for
+`buffer_row_bench.rs`; one session settles both. A change to cluster reclamation needs it sooner. **Scope:** Small.
 
 ---
 
@@ -1612,7 +1684,8 @@ that the declared count is the real one.
 **Why it was not fixed in Task 301:** correcting a fixture changes the measured times and makes saved baselines useless. It wants
 a change of its own, with a capture before and after.
 
-**Trigger:** the next work that needs new baselines for `buffer_row_bench.rs`, before they are taken. **Scope:** Small.
+**Trigger:** the next work that needs new baselines for `buffer_row_bench.rs`, before they are taken. B.81 owes a baseline for the
+same file, so take both in one session. **Scope:** Small.
 
 ---
 
@@ -1634,6 +1707,22 @@ metadata, a window, a tab, a tab group, a pane) and an unknown table, and finds 
 **Verification:** with `deny_unknown_fields` on any one of the layout types, the test fails.
 
 **Trigger:** the next change to the layout format, before it is made, or spare room in a patch (slot 4). **Scope:** Small.
+
+---
+
+### B.188 — No Test Shows That a Home Manager Option Left Out Is Noticed
+
+**Severity: Low** | **Reference: the audit of the backlog, 2027-01-02**
+
+`nix/home-manager-module.nix` is written by hand, and `every_live_option_has_its_home_manager_path_and_keybindings_is_one_option`
+(`xtask/src/site_data/config.rs`) is what keeps it in step with the configuration. From reading the code, it does fail for an
+option the module leaves out: `key_option` then gives no path, and the test demands one. **No test shows that.** The opposite case
+has one (`a_module_key_the_configuration_does_not_have_is_an_error`). If a later change stopped the check from looking, it would
+still pass.
+
+**Approach:** move the check into a function that names the options without a path. Call it for the real module, and for a made-up
+module that leaves one option out, which has to be named. **Trigger:** the next change to the module's reader or to this test, or
+spare room in a patch. **Scope:** Small.
 
 ---
 

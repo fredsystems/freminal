@@ -9,6 +9,9 @@
 Four features that do not depend on each other: selecting text by keyboard, hearing about a new release, bringing a configuration
 from another terminal, and a local record of a crash.
 
+**Four tasks, which is the most a version may plan:** three, and a fourth because Task 91a is Small (`freminal-version-cadence`).
+**If it overflows, Task 93 moves to a later version first.** Nothing depends on it, and it helps a user once.
+
 ---
 
 ## Task Summary

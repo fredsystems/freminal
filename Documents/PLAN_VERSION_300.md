@@ -9,6 +9,10 @@
 Settings that work where the config file cannot be written, the example shaders in every build, and two pieces of tooling for the
 people who build freminal.
 
+**Four tasks, which is the most a version may plan:** three, and a fourth because Task 290 is Small (`freminal-version-cadence`).
+**If it overflows, Task 330 comes out first.** No user sees it, nothing depends on it, and it is six separate fixes that can fill
+spare room in patches.
+
 ---
 
 ## Task Summary
@@ -22,7 +26,7 @@ people who build freminal.
 
 ---
 
-## Task 291 — Session-Scoped Settings When the Config Is Not Writable
+## Task 291 — Session-Scoped Settings
 
 Make the Settings window useful where the config file cannot be written — a Home Manager or
 NixOS-generated config in the Nix store being the case that prompted this — by applying changes
@@ -275,7 +279,7 @@ has. The check comes from the shared `pre-commit-checks` flake, so the first cho
 
 ---
 
-## Task 290 — Bundled Shaders and Picker
+## Task 290 — Bundled Shaders, Picker, Warning Colour
 
 Ship the example shaders inside the application, and give the shader setting a picker rather than a
 bare path field. With it goes a theme colour for warnings, a second small piece of appearance work.

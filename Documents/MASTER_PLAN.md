@@ -58,10 +58,18 @@ activated, and get task numbers then. Why the versions are in this order is in `
 
 **Decided in advance, for when a version turns out too large** (maintainer, 2027-01-02):
 
-- **v0.14.1 holds ten items besides Tasks 301 and 334, which is over budget.** If it overflows, B.167 and B.169 move to v0.14.2 first. Neither is a fault
-  that misleads or loses anything: B.169 is cosmetic and older than v0.14.0, and B.167 limits a cost and corrects nothing.
+- **v0.14.1 holds ten items besides Tasks 301 and 334, which is over budget.** If it overflows, B.167 and B.169 move to v0.14.2
+  first. Neither is a fault that misleads or loses anything: B.169 is cosmetic and older than v0.14.0, and B.167 limits a cost and
+  corrects nothing.
 - **v0.23.0 holds four tasks, and that is accepted.** If it overflows, Task 318 is the one to drop. Nothing depends on it, and it
   waits for a design decision with no peer to copy.
+
+**Worked out from the same budget on the same day:**
+
+- **v0.14.2 holds nine items, which is over budget by count.** If it overflows, B.162 and B.165 move to the next patch first. Both
+  are old and cosmetic.
+- **v0.29.0 and v0.30.0 hold four tasks each, which is within budget,** because one in each is Small. If v0.29.0 overflows, Task 93
+  comes out first; if v0.30.0 does, Task 330.
 
 **v0.8.0 is a hard gate.** No work on v0.9.0 or later begins until v0.8.0 (Tasks 70 and 71)
 is complete. v0.8.0 closes every correctness and hygiene gap identified in the post-v0.7.0
@@ -183,6 +191,7 @@ number that the table here does not show yet.
 - **A number belongs to the task and stays with it** when the task moves to another version. Tasks move often, so numbers counted
   per version would turn every move into a rename, and subtasks, cleanup entries and published commits all carry the number
   (maintainer, 2027-01-02).
+- **A bare number whose rows have letters means the whole group:** "Task 84" is Tasks 84a to 84d.
 
 | #   | Task                                        | Plan Document                                 | Status      | Dependencies                  |
 | --- | ------------------------------------------- | --------------------------------------------- | ----------- | ----------------------------- |
@@ -263,7 +272,7 @@ number that the table here does not show yet.
 | 87b | AI Assist — Generative (opt-in)             | `FUTURE_PLANS.md` (C.9)                       | Deferred    | Task 87a                      |
 | 88a | Input Methods (IME)                         | `PLAN_VERSION_210.md` (Task 88a)              | Stub        | Task 88b                      |
 | 88b | A CJK Face for the Chrome                   | `PLAN_VERSION_210.md` (Task 88b)              | Stub        | None                          |
-| 88c | Windows Session: AltGr, Fish, Checks        | `PLAN_VERSION_210.md` (Task 88c)              | Stub        | None (was B.28, B.78)         |
+| 88c | Windows Session: AltGr, Fish, Manual Checks | `PLAN_VERSION_210.md` (Task 88c)              | Stub        | Windows machine (B.28, B.78)  |
 | 89a | Connect the Accessibility Tree              | `PLAN_VERSION_220.md` (Task 89a)              | Stub        | None                          |
 | 89b | Expose Commands, Output and Exit Codes      | `PLAN_VERSION_220.md` (Task 89b)              | Stub        | Task 89a                      |
 | 90  | Windows Platform Quality Pass               | (dropped)                                     | Dropped     | —                             |
@@ -471,7 +480,7 @@ number that the table here does not show yet.
 | 307 | Rewind Overlay                              | `PLAN_VERSION_160.md` (Task 307)              | Stub        | Tasks 305, 306                |
 | 308 | An Agent Asks for a Block                   | `PLAN_VERSION_170.md` (Task 308)              | Stub        | Task 302                      |
 | 309 | An Agent's Approval Request in the Chrome   | `PLAN_VERSION_170.md` (Task 309)              | Stub        | Task 308                      |
-| 310 | Program-Status Notices Lead to Their Pane   | `PLAN_VERSION_170.md` (Task 310)              | Stub        | None (was B.48)               |
+| 310 | Status Notifications Lead to Their Pane     | `PLAN_VERSION_170.md` (Task 310)              | Stub        | None (was B.48)               |
 | 311 | Program Text Stays Within Its Own Lines     | `PLAN_VERSION_170.md` (Task 311)              | Stub        | Task 310 (was B.49)           |
 | 312 | Session Outline and Pager                   | `PLAN_VERSION_180.md` (Task 312)              | Stub        | None                          |
 | 313 | Export a Block                              | `PLAN_VERSION_180.md` (Task 313)              | Stub        | None                          |
@@ -495,7 +504,7 @@ number that the table here does not show yet.
 | 331 | The VT420 Rectangle Commands                | `PLAN_VERSION_310.md` (Task 331)              | Stub        | None (was B.54)               |
 | 332 | Images That Start Above Row 0               | `PLAN_VERSION_310.md` (Task 332)              | Stub        | None (was B.76)               |
 | 333 | Two Differences From xterm                  | `PLAN_VERSION_310.md` (Task 333)              | Stub        | None (was B.68, B.77)         |
-| 334 | Compressed Scrollback Uses Less Memory      | See `DESIGN_DECISIONS.md`                     | In progress | Task 301                      |
+| 334 | Compressed Scrollback Uses Less Memory      | `PLAN_VERSION_140_1.md` (Task 334)            | In progress | Task 301                      |
 
 ---
 

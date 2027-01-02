@@ -14,14 +14,14 @@ Of all the versions planned here, this is judged the likeliest to overrun: its p
 
 ## Task Summary
 
-| #   | Feature             | Scope  | Status | Depends On |
-| --- | ------------------- | ------ | ------ | ---------- |
-| 86c | Detach and Reattach | Large  | Stub   | Task 86b   |
-| 86d | Predictive Echo     | Medium | Stub   | Task 86c   |
+| #   | Feature                    | Scope  | Status | Depends On |
+| --- | -------------------------- | ------ | ------ | ---------- |
+| 86c | Remote Detach and Reattach | Large  | Stub   | Task 86b   |
+| 86d | Predictive Echo            | Medium | Stub   | Task 86c   |
 
 ---
 
-## Task 86c — Detach and Reattach
+## Task 86c — Remote Detach and Reattach
 
 A remote multiplexer protocol: sessions persist across disconnects and can be detached and attached again. The local half (panes,
 splits, zoom) is Task 58.

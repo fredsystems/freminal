@@ -2396,6 +2396,19 @@ measures what each path costs, not which path a frame takes.
   surface with a caller-chosen buffer age, which is what makes the real double-buffered case (age 2)
   testable.
 
+### What the harnesses still leave open
+
+- **A see-through pane in a partial frame.** With `background_opacity` below 1.0, a pane must blend over cleared pixels and not
+  over what an earlier frame left there. The clear is tested with a shape egui paints
+  (`a_taken_frame_scissors_the_clear_to_the_redraw_region`), and no test was found that does it with a real pane.
+  `pane_surround/pixel_harness_tests.rs` can: it draws real panes through the real frame painter, but its one see-through test
+  presents the whole frame. Write it before the next change to the paint callbacks or to the partial clear.
+- **Making `gl-pixel.yml` a required check is owed, not just possible.** It is meant to become one after a recorded period of
+  stability. No such record was found. Whether it is required today is in the branch-protection settings on GitHub and cannot be
+  read from the repository. Find the cause of any flake first; never widen the tolerance or add retries.
+- **The pointer workload was never compared with the other terminals** ("inconclusive" in Task 125's table). Run it if someone
+  reports what moving the pointer costs.
+
 ## Damage Model (Task 124)
 
 The rules live in the `freminal-damage-model` skill; this records why the model has this shape.
@@ -3679,6 +3692,10 @@ and at equal work it uses the least CPU per line of the four terminals measured.
 gap was saturation, not inefficiency.** Paced, the consumer does not saturate, so the declined
 candidates stay declined. Unpaced, the reader (about 841,000 reads/s of about 30 bytes) and the
 consumer each sit near one core: the ceiling is a read-size question, not a parser one.
+
+**Not explained:** in an unpaced flood the GUI thread uses more CPU than v0.13.1's did, 31–62 ms/s against 22–43. Nobody has found
+the cause, so this is an open question and not an accepted cost. Look into it when a window profile shows 5% or more there, or when
+a user reports what a flood costs.
 
 ---
 
@@ -7290,8 +7307,13 @@ Behaviour is in `KITTY_PROTOCOL_REFERENCE.md`; this records why it is built as i
 - **Saving follows, or unscroll restores nothing (R142.3).** SU, LF, IND, NEL and the autowrap save
   the scrolled-off line under the same predicate (`region_adjoins_scrollback`). xterm agrees: its
   `scroll_all_lines` path needs `top_marg == 0` and a full-width scroll. Widening LF's save test is
-  a visible change and has a changelog entry. DL at the top row is deliberately not saved (xterm
-  does; kitty does not).
+  a visible change and has a changelog entry. DL at the top row is deliberately not saved (kitty
+  does not).
+- **Open: should DL save, as xterm's `DeleteLine` can?** That function saves the lines when its `canSave` argument allows it, the
+  cursor is on the top row and the region is full width. Nobody has checked in xterm's `charproc.c` whether `CSI Ps M` sets
+  `canSave`; if only an internal caller does, the two terminals agree and the question is gone. If xterm does save, which one to
+  follow is the maintainer's decision. Saving would be a splice of the deleted rows, as for SU. It matters when a program is found
+  to rely on either.
 - **Count cap is the region height (R142.2).** kitty caps at `max(screen, scrollback)` and loses
   the surplus off the bottom. The spec only requires "at least one screen", so freminal never
   destroys scrollback it cannot show.

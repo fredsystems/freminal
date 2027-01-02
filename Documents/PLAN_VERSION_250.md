@@ -15,10 +15,10 @@ The hooks come after the features they expose, so that events and their payloads
 
 ## Task Summary
 
-| #   | Feature                              | Scope  | Status | Depends On             |
-| --- | ------------------------------------ | ------ | ------ | ---------------------- |
-| 84a | Event List and Payloads              | Medium | Stub   | Tasks 72, 76, 86a, 86c |
-| 84b | Lua Runtime, Command and Pane Events | Large  | Stub   | Task 84a               |
+| #   | Feature                          | Scope  | Status | Depends On             |
+| --- | -------------------------------- | ------ | ------ | ---------------------- |
+| 84a | Hooks: Event List and Payloads   | Medium | Stub   | Tasks 72, 76, 86a, 86c |
+| 84b | Hooks: Lua Runtime, First Events | Large  | Stub   | Task 84a               |
 
 ---
 
@@ -36,7 +36,7 @@ to config) that fire on events and may respond.
 
 ---
 
-## Task 84a — Event List and Payloads
+## Task 84a — Hooks: Event List and Payloads
 
 A serious deep dive at activation should enumerate the full vocabulary. Illustrative,
 non-exhaustive event categories:
@@ -57,7 +57,7 @@ Promises", says what is owed to users here.
 
 ---
 
-## Task 84b — Lua Runtime, Command and Pane Events
+## Task 84b — Hooks: Lua Runtime, First Events
 
 The runtime, and the first two groups of events on it: commands and panes.
 
