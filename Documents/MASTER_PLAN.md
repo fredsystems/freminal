@@ -30,7 +30,7 @@ and plan document maintenance rules.
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                            | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                            | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
 | v0.14.0 | Power-User Toolkit                       | (retired — see DESIGN_DECISIONS.md)                                            | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298, 300                                       | Complete    |
-| v0.14.1 | Patch                                    | `PLAN_VERSION_140_1.md`                                                        | 295, 301, 334–343                                                                             | In progress |
+| v0.14.1 | Patch                                    | `PLAN_VERSION_140_1.md`                                                        | 295, 301, 334–343, 350                                                                        | In progress |
 | v0.14.2 | Patch                                    | `PLAN_VERSION_140_2.md`                                                        | B.159–B.166, B.171, B.190–B.192                                                               | Stub        |
 | v0.15.0 | Charters and Hubs                        | `PLAN_CHARTERS_AND_HUBS.md`                                                    | 344–346                                                                                       | Stub        |
 | v0.16.0 | Crate Boundaries                         | `PLAN_CRATE_BOUNDARIES.md`                                                     | 347–349                                                                                       | Stub        |
@@ -207,7 +207,7 @@ a version and which were deleted. Split panes were subsumed by Task 58. Task 56 
 
 ## Task Summary
 
-**Next free task number: 350.** This line is the only source for it. Do not work it out from the table: another lane may hold a
+**Next free task number: 351.** This line is the only source for it. Do not work it out from the table: another lane may hold a
 number that the table here does not show yet.
 
 - **The orchestrator allocates a number before it starts a lane,** and raises this line in the same change. **A lane never picks
@@ -544,6 +544,7 @@ number that the table here does not show yet.
 | 347 | PTY and Session Lifecycle Out of Emulator   | `PLAN_CRATE_BOUNDARIES.md` (Task 347)                  | Stub        | Task 345                      |
 | 348 | Config and Persistence Out of Common        | `PLAN_CRATE_BOUNDARIES.md` (Task 348)                  | Stub        | Tasks 344, 345                |
 | 349 | One Rule for Bounded Hand-Offs              | `PLAN_CRATE_BOUNDARIES.md` (Task 349)                  | Stub        | Tasks 345, 346                |
+| 350 | The Backlog Says Where Each Entry Stands    | `PLAN_VERSION_140_1.md` (Task 350)                     | Planned     | None (maintainer, 2027-01-02) |
 
 ---
 
