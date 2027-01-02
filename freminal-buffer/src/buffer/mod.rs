@@ -403,7 +403,10 @@ pub struct Buffer {
     /// not, so mechanism (1) sees the slide. Where the eviction leaves the
     /// window on the very same rows (`erase_scrollback` drops only rows above
     /// the window), the fingerprint is unchanged and the cached merge is
-    /// correctly reused. The row-append sites in `lines.rs` change the window
+    /// correctly reused. A sized-text block that `erase_scrollback` erases
+    /// across that boundary also loses its cells on rows inside the window:
+    /// blanking them marks those rows dirty, so mechanism (2) re-merges from
+    /// the first of them. The row-append sites in `lines.rs` change the window
     /// length, which likewise changes `fp`. The one way a row number is
     /// re-issued is `RowStore::pop` of trailing blank padding; the row pushed
     /// at that number has a `None` cache entry, so mechanism (2) covers it.

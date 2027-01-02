@@ -8373,8 +8373,9 @@ R249 left it out because it only drops history. But a block that straddles the h
 screen then loses its upper rows and keeps the lower ones, which is the remnant those same rulings
 forbid. Where the two statements meet, "a block never leaves a remnant" wins, so the earlier ruling
 is narrowed and ED 3 erases the whole block. kitty's page does not settle it: it speaks of the erased
-region of the screen and says nothing of the history. **The code does not do this yet**
-(B.169, scheduled for v0.14.1).
+region of the screen and says nothing of the history. On the primary screen
+`Buffer::erase_scrollback` erases such a block through `erase_blocks_crossing_seam` before it drops
+the history.
 
 - **One blanking path.** Every eraser goes through `blank_tall_block_from`, which starts at the
   block's top row (or a caller's first row) and decompresses each row as it goes;
@@ -8388,10 +8389,12 @@ region of the screen and says nothing of the history. **The code does not do thi
   too. Only a VS16-widened pair written left of a lower row reaches it; it now takes the block
   apart on every row, a choice the spec does not cover.
 - **Fuzz oracle.** `straddling_tear.rs` runs after every operation that may erase a straddler and
-  requires a block whose top-left cell was in history to be whole or gone from every row. The
-  structure oracle's excuses for straddlers (`StraddlesHistory`, `LowerRows::MayBeLost`) existed
-  only because edits used to leave rows behind; they were removed. `TopRowsEvicted` stays, since
-  eviction legitimately leaves lower rows. The `BlockPastBottom` fuzz finding was an EL leaving a block in history.
+  requires a block whose top-left cell was in history to be whole or gone from every row. When the
+  top row itself has left the buffer, eviction at the scrollback limit may leave the lower rows,
+  and ED 3 may not (`TopRowLoss`). The structure oracle's excuses for straddlers
+  (`StraddlesHistory`, `LowerRows::MayBeLost`) existed only because edits used to leave rows
+  behind; they were removed. `TopRowsEvicted` stays, since eviction legitimately leaves lower
+  rows. The `BlockPastBottom` fuzz finding was an EL leaving a block in history.
 
 ---
 

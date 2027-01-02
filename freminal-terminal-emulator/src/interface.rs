@@ -1008,7 +1008,9 @@ impl TerminalEmulator {
     }
 
     /// Drop every scrollback row, for the user's "clear scrollback", and return
-    /// the view to the live bottom. The visible screen is unaffected.
+    /// the view to the live bottom. The visible screen is unaffected, except
+    /// that a text-sizing block reaching from the scrollback onto it is erased
+    /// whole.
     pub fn clear_scrollback(&mut self) {
         self.internal.handler.buffer_mut().erase_scrollback();
         self.set_requested_scroll_offset(0);

@@ -808,12 +808,14 @@ pub enum KeyAction {
     ScrollLineUp,
     /// Scroll down by one line.
     ScrollLineDown,
-    /// Erase the scrollback buffer, leaving the visible display intact.
+    /// Erase the scrollback history, keeping the text on the screen.
     ///
-    /// Distinct from the CSI 3 J (`ClearScrollbackandDisplay`) escape
-    /// sequence in that it preserves the currently-visible rows and only
-    /// drops the off-screen history. Useful for cleaning up a session's
-    /// accumulated history without clearing the current prompt context.
+    /// Erases the same history as the `CSI 3 J` escape sequence, and like it
+    /// removes placed images, including those on the screen. The screen's text
+    /// stays, except that a large sized-text (`OSC 66`) block reaching from the
+    /// history onto the screen is erased whole. Useful for cleaning up a
+    /// session's accumulated history without clearing the current prompt
+    /// context.
     ClearScrollback,
     /// Reset the focused pane's terminal state to its power-on defaults.
     ///
@@ -1712,7 +1714,8 @@ fn register_misc_bindings(map: &mut BindingMap) {
         KeyAction::ScrollLineDown,
     );
 
-    // Clear the scrollback buffer (leaves the visible display intact).
+    // Clear the scrollback buffer. The screen's text stays, except a sized-text
+    // block reaching from the history onto it, which is erased whole.
     // Ctrl+Shift+Backspace avoids conflicts with readline Ctrl+K (kill-EOL)
     // and the Ctrl+Shift+{H,J,K,L} pane-focus grid. Users can rebind via
     // the [keybindings] config section.

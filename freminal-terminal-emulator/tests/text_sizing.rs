@@ -15,8 +15,10 @@ use freminal_buffer::buffer::WrapState;
 use freminal_buffer::cell::Cell;
 use freminal_buffer::row::RowOrigin;
 use freminal_common::buffer_states::cell_width::WidthSource;
+use freminal_common::buffer_states::tchar::TChar;
 use freminal_common::buffer_states::text_sizing::{FractionalScale, MulticellGeometry};
 use freminal_common::pty_write::PtyWrite;
+use freminal_terminal_emulator::interface::TerminalEmulator;
 use freminal_terminal_emulator::state::internal::TerminalState;
 
 /// A terminal of `cols` x `rows`, plus the receiver for its replies.
@@ -2562,4 +2564,52 @@ mod snapshot_spans {
         assert_eq!(back.multicells().len(), 2);
         assert_eq!(back.multicells()[0].row, back.row_base);
     }
+}
+
+/// `CSI 3 J` erases a block reaching from the scrollback onto the screen, and
+/// the next snapshot says that the screen row it was on changed.
+#[test]
+fn ed_3_takes_a_straddling_block_out_of_the_next_snapshot() {
+    let (mut emu, _rx) = TerminalEmulator::new_headless(None);
+    let _ = emu.set_win_size(10, 4, 8, 16);
+    for i in 0..8 {
+        emu.handle_incoming_data(format!("line{i}\r\n").as_bytes());
+    }
+    emu.handle_incoming_data(osc66("s=2", "Z").as_bytes());
+    // Down to the bottom row, then three scrolls: the block's top row leaves.
+    emu.handle_incoming_data(b"\r\n\r\n\r\n\r\n");
+
+    let before = emu.build_snapshot();
+    let spans: Vec<(u8, TChar)> = before
+        .multicells()
+        .iter()
+        .map(|span| (span.dy, span.text))
+        .collect();
+    assert_eq!(
+        spans,
+        [(1, TChar::Ascii(b'Z'))],
+        "setup: only the block's lower row is in view"
+    );
+
+    emu.handle_incoming_data(b"\x1b[3J");
+    let after = emu.build_snapshot();
+
+    assert!(after.multicells().is_empty(), "no block is drawn");
+    let buffer = emu.internal.handler.buffer();
+    assert!(
+        buffer
+            .rows()
+            .iter()
+            .all(|row| row.cells().iter().all(|cell| cell.multicell().is_none())),
+        "no cell of the block is left"
+    );
+    assert_ne!(
+        before.row_epochs[0], after.row_epochs[0],
+        "the row the block was on has changed"
+    );
+    assert_eq!(
+        before.row_epochs[1..],
+        after.row_epochs[1..],
+        "no other screen row has"
+    );
 }
