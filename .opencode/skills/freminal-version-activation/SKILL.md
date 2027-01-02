@@ -45,10 +45,8 @@ Expect the shape of the feature to change. That is the mechanism working,
 not a planning failure.
 
 **Then the orchestrator rules absorb-or-shift, and writes the reasoning
-down.** The test is in `freminal-version-cadence`: absorb when the change
-stays inside the premise and adds no new risk class; shift when it adds a
-new outside surface, a new consent or privacy question, or design that is
-not yet settled. The maintainer has delegated this call, so the only
+down.** The test is in `freminal-version-cadence`, "When a feature turns
+out to be more". The maintainer has delegated this call, so the only
 thing that keeps it honest is that the reasoning is recorded and can be
 found wrong later.
 

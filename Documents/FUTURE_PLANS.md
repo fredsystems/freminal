@@ -627,6 +627,10 @@ option already gives: a `FREMINAL_CONFIG` file outside the store. Three things t
 **Considered and rejected: the same warning for a preset's `env`.** freminal cannot tell a secret from
 an ordinary variable, so it would fire at every launch on the documented example,
 `AWS_PROFILE = "work"`, and teach people to ignore it.
+
+**Doubtful as patch work (the maintainer's call).** It is in patch slot 3, but it adds a warning that users have not seen before, and
+the three points above are open. A patch carries no new user-facing surface and no unsettled design, so this may want a version.
+
 **Trigger:** a report of an exposed password, or the next change to how config warnings are shown.
 **Scope:** Small.
 
