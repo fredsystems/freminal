@@ -1,4 +1,4 @@
-# PLAN_VERSION_230.md — v0.23.0 "Reflow and Scrolling"
+# PLAN_REFLOW_AND_SCROLLING.md — v0.25.0 "Reflow and Scrolling"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is

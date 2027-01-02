@@ -1,4 +1,4 @@
-# PLAN_VERSION_210.md — v0.21.0 "Text Input"
+# PLAN_TEXT_INPUT.md — v0.23.0 "Text Input"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is
@@ -47,6 +47,19 @@ widget never enables IME today, so no `Event::Ime` reaches it. Task 137 ships th
 pure-text path (`CSI 0;;<cps>u` under kitty flags 8 and 16, raw UTF-8 under flag 8 alone or
 legacy); this task routes IME commits to it and adds the vectors U11–U15 on the real IME path
 (`Event::Ime`; Task 137 cleanup entry 137.C7).
+
+**Also absorbs `295.C3`** (from Task 295's review, 2027-01-02). **Task 295's invariant holds and the outcome is still wrong:**
+nothing acts behind the "Unsaved changes" prompt, but text already being composed was on screen *before* the question was
+asked, so there is nothing for the cover to stop.
+
+**Reproduced** by closing Settings with `ka` half-composed in a preset name. **It fails twice, in opposite directions:** the
+draft kept `workka`, the raw keystrokes rather than a character, and the later commit of the composed text was then dropped.
+So a fix that only discards the leftover text would lose the user's input, and one that only delivers the commit would leave
+the raw keystrokes behind it.
+
+It belongs here because the fix has to decide what a half-composed sequence *means* when the surface holding it is taken
+away, which is an input-method question and not a Settings one. **Verification:** compose text, close the window, answer Save,
+and check the file holds either the composed character or nothing — never the raw keystrokes. **Scope:** Small.
 
 ---
 

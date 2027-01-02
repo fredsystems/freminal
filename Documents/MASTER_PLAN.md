@@ -10,51 +10,67 @@ and plan document maintenance rules.
 
 ### Version Roadmap
 
-| Version | Codename                                 | Plan Document                                                         | Tasks                                                                                         | Status      |
-|---------|------------------------------------------|-----------------------------------------------------------------------|-----------------------------------------------------------------------------------------------|-------------|
-| v0.2.0  | —                                        | (Tasks 1–35 below)                                                    | 35                                                                                            | Done        |
-| v0.3.0  | Daily Driver                             | (retired — see DESIGN_DECISIONS.md)                                   | 36–44                                                                                         | Complete    |
-| v0.4.0  | Search & Protocol                        | (retired — see DESIGN_DECISIONS.md)                                   | 45–52                                                                                         | Complete    |
-| v0.5.0  | Multi-Instance & Visual                  | (retired — see DESIGN_DECISIONS.md)                                   | 53–58                                                                                         | Complete    |
-| v0.6.0  | Foundation                               | (retired — see DESIGN_DECISIONS.md)                                   | 62–67                                                                                         | Complete    |
-| v0.7.0  | Recording & Layouts                      | (retired — see DESIGN_DECISIONS.md, FREC_FORMAT.md, LAYOUT_FORMAT.md) | 59,61,68,69                                                                                   | Complete    |
-| v0.8.0  | Correctness & Polish                     | (retired — see DESIGN_DECISIONS.md)                                   | 70–71                                                                                         | Complete    |
-| v0.9.0  | Modern Workflow Terminal                 | (retired — see DESIGN_DECISIONS.md)                                   | 72–77, 94–95, 98, 106–110                                                                     | Complete    |
-| v0.10.0 | Beautification & Fonts                   | (retired — see DESIGN_DECISIONS.md)                                   | 111–113                                                                                       | Complete    |
-| v0.11.0 | Kitty: Notifications & Graphics          | (retired — see DESIGN_DECISIONS.md)                                   | 99–101, 114                                                                                   | Complete    |
-| v0.11.1 | Correctness Fixes                        | (retired — see DESIGN_DECISIONS.md)                                   | 115–117                                                                                       | Complete    |
-| v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                   | 118–125                                                                                       | Complete    |
-| v0.13.0 | Kitty: Foundations & Safety              | (retired — see DESIGN_DECISIONS.md)                                   | 126–132, 138–140, 147–151                                                                     | Complete    |
-| v0.13.1 | Kitty: Shipped-Protocol Conformance      | (retired — see DESIGN_DECISIONS.md)                                   | 134–137, 152–159                                                                              | Complete    |
-| v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
-| v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
-| v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | (retired — see DESIGN_DECISIONS.md)                                   | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298, 300                                       | Complete    |
-| v0.14.1 | Patch                                    | `PLAN_VERSION_140_1.md`                                               | 295, 301, 334–343                                                                             | In progress |
-| v0.14.2 | Patch                                    | `PLAN_VERSION_140_2.md`                                               | B.159–B.166, B.171                                                                            | Stub        |
-| v0.15.0 | Control Surface                          | `PLAN_VERSION_150.md`                                                 | 302–304                                                                                       | Stub        |
-| v0.16.0 | Rewind                                   | `PLAN_VERSION_160.md`                                                 | 305–307                                                                                       | Stub        |
-| v0.17.0 | Agent Host                               | `PLAN_VERSION_170.md`                                                 | 308–311                                                                                       | Stub        |
-| v0.18.0 | Command Blocks                           | `PLAN_VERSION_180.md`                                                 | 312–315                                                                                       | Stub        |
-| v0.19.0 | Remote                                   | `PLAN_VERSION_190.md`                                                 | 86a, 86b                                                                                      | Stub        |
-| v0.20.0 | Remote Sessions                          | `PLAN_VERSION_200.md`                                                 | 86c, 86d                                                                                      | Stub        |
-| v0.21.0 | Text Input                               | `PLAN_VERSION_210.md`                                                 | 88a–88c                                                                                       | Stub        |
-| v0.22.0 | Accessibility                            | `PLAN_VERSION_220.md`                                                 | 89a, 89b, 316                                                                                 | Stub        |
-| v0.23.0 | Reflow and Scrolling                     | `PLAN_VERSION_230.md`                                                 | 317–320                                                                                       | Stub        |
-| v0.24.0 | Status Bar                               | `PLAN_VERSION_240.md`                                                 | 85, 321                                                                                       | Stub        |
-| v0.25.0 | Event Hooks                              | `PLAN_VERSION_250.md`                                                 | 84a, 84b                                                                                      | Stub        |
-| v0.26.0 | Hook Integrations                        | `PLAN_VERSION_260.md`                                                 | 84c, 84d                                                                                      | Stub        |
-| v0.27.0 | Smoothness                               | `PLAN_VERSION_270.md`                                                 | 322–325                                                                                       | Stub        |
-| v0.28.0 | Panes and Windows                        | `PLAN_VERSION_280.md`                                                 | 326–328                                                                                       | Stub        |
-| v0.29.0 | Small Features                           | `PLAN_VERSION_290.md`                                                 | 18, 91a, 93, 329                                                                              | Stub        |
-| v0.30.0 | Small Features II                        | `PLAN_VERSION_300.md`                                                 | 290, 291, 299, 330                                                                            | Stub        |
-| v0.31.0 | Terminal Conformance                     | `PLAN_VERSION_310.md`                                                 | 331–333                                                                                       | Stub        |
+| Version | Codename                                 | Plan Document                                                                  | Tasks                                                                                         | Status      |
+| ------- | ---------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- | ----------- |
+| v0.2.0  | —                                        | (Tasks 1–35 below)                                                             | 35                                                                                            | Done        |
+| v0.3.0  | Daily Driver                             | (retired — see DESIGN_DECISIONS.md)                                            | 36–44                                                                                         | Complete    |
+| v0.4.0  | Search & Protocol                        | (retired — see DESIGN_DECISIONS.md)                                            | 45–52                                                                                         | Complete    |
+| v0.5.0  | Multi-Instance & Visual                  | (retired — see DESIGN_DECISIONS.md)                                            | 53–58                                                                                         | Complete    |
+| v0.6.0  | Foundation                               | (retired — see DESIGN_DECISIONS.md)                                            | 62–67                                                                                         | Complete    |
+| v0.7.0  | Recording & Layouts                      | (retired — see DESIGN_DECISIONS.md, FREC_FORMAT.md, LAYOUT_FORMAT.md)          | 59,61,68,69                                                                                   | Complete    |
+| v0.8.0  | Correctness & Polish                     | (retired — see DESIGN_DECISIONS.md)                                            | 70–71                                                                                         | Complete    |
+| v0.9.0  | Modern Workflow Terminal                 | (retired — see DESIGN_DECISIONS.md)                                            | 72–77, 94–95, 98, 106–110                                                                     | Complete    |
+| v0.10.0 | Beautification & Fonts                   | (retired — see DESIGN_DECISIONS.md)                                            | 111–113                                                                                       | Complete    |
+| v0.11.0 | Kitty: Notifications & Graphics          | (retired — see DESIGN_DECISIONS.md)                                            | 99–101, 114                                                                                   | Complete    |
+| v0.11.1 | Correctness Fixes                        | (retired — see DESIGN_DECISIONS.md)                                            | 115–117                                                                                       | Complete    |
+| v0.12.0 | Scrollback Memory & Performance          | (retired — see DESIGN_DECISIONS.md)                                            | 118–125                                                                                       | Complete    |
+| v0.13.0 | Kitty: Foundations & Safety              | (retired — see DESIGN_DECISIONS.md)                                            | 126–132, 138–140, 147–151                                                                     | Complete    |
+| v0.13.1 | Kitty: Shipped-Protocol Conformance      | (retired — see DESIGN_DECISIONS.md)                                            | 134–137, 152–159                                                                              | Complete    |
+| v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                            | 19, 97, 160–179, 182–184                                                                      | Complete    |
+| v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                            | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
+| v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                            | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
+| v0.14.0 | Power-User Toolkit                       | (retired — see DESIGN_DECISIONS.md)                                            | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298, 300                                       | Complete    |
+| v0.14.1 | Patch                                    | `PLAN_VERSION_140_1.md`                                                        | 295, 301, 334–343, 350                                                                        | In progress |
+| v0.14.2 | Patch                                    | `PLAN_VERSION_140_2.md`                                                        | B.159–B.161, B.163, B.164, B.166, B.171, B.190–B.194, 295.C1, 295.C2, Tasks 351–353           | Stub        |
+| v0.15.0 | Charters and Hubs                        | `PLAN_CHARTERS_AND_HUBS.md`                                                    | 344–346                                                                                       | Stub        |
+| v0.16.0 | Crate Boundaries                         | `PLAN_CRATE_BOUNDARIES.md`                                                     | 347–349                                                                                       | Stub        |
+| v0.17.0 | Control Surface                          | `PLAN_CONTROL_SURFACE.md`                                                      | 302–304                                                                                       | Stub        |
+| v0.18.0 | Rewind                                   | `PLAN_REWIND.md`                                                               | 305–307                                                                                       | Stub        |
+| v0.19.0 | Agent Host                               | `PLAN_AGENT_HOST.md`                                                           | 308–311                                                                                       | Stub        |
+| v0.20.0 | Command Blocks                           | `PLAN_COMMAND_BLOCKS.md`                                                       | 312–315                                                                                       | Stub        |
+| v0.21.0 | Remote                                   | `PLAN_REMOTE.md`                                                               | 86a, 86b                                                                                      | Stub        |
+| v0.22.0 | Remote Sessions                          | `PLAN_REMOTE_SESSIONS.md`                                                      | 86c, 86d                                                                                      | Stub        |
+| v0.23.0 | Text Input                               | `PLAN_TEXT_INPUT.md`                                                           | 88a–88c                                                                                       | Stub        |
+| v0.24.0 | Accessibility                            | `PLAN_ACCESSIBILITY.md`                                                        | 89a, 89b, 316                                                                                 | Stub        |
+| v0.25.0 | Reflow and Scrolling                     | `PLAN_REFLOW_AND_SCROLLING.md`                                                 | 317–320                                                                                       | Stub        |
+| v0.26.0 | Status Bar                               | `PLAN_STATUS_BAR.md`                                                           | 85, 321                                                                                       | Stub        |
+| v0.27.0 | Event Hooks                              | `PLAN_EVENT_HOOKS.md`                                                          | 84a, 84b                                                                                      | Stub        |
+| v0.28.0 | Hook Integrations                        | `PLAN_HOOK_INTEGRATIONS.md`                                                    | 84c, 84d                                                                                      | Stub        |
+| v0.29.0 | Smoothness                               | `PLAN_SMOOTHNESS.md`                                                           | 322–325                                                                                       | Stub        |
+| v0.30.0 | Panes and Windows                        | `PLAN_PANES_AND_WINDOWS.md`                                                    | 326–328                                                                                       | Stub        |
+| v0.31.0 | Small Features                           | `PLAN_SMALL_FEATURES.md`                                                       | 18, 91a, 93, 329                                                                              | Stub        |
+| v0.32.0 | Small Features II                        | `PLAN_SMALL_FEATURES_II.md`                                                    | 290, 291, 299, 330                                                                            | Stub        |
+| v0.33.0 | Terminal Conformance                     | `PLAN_TERMINAL_CONFORMANCE.md`                                                 | 331–333                                                                                       | Stub        |
 
 **The roadmap from v0.14.1 on was rearranged on 2027-01-02.** What a version may hold, and when a patch runs, is in the
 `freminal-version-cadence` skill: about three planned tasks, and patches after a minor until the defects it left are gone. Further
 patches therefore appear in this table as they are needed. A patch's items keep their `FUTURE_PLANS.md` numbers until it is
 activated, and get task numbers then. Why the versions are in this order is in `DESIGN_DECISIONS.md`, "The Order of the Roadmap
 (2027-01-02)". The table ends where the ranked work does; more versions follow as work appears.
+
+**Two restructuring minors were inserted on 2027-01-02, and every later minor moved back two versions.** v0.15.0 "Charters and
+Hubs" and v0.16.0 "Crate Boundaries" pay down the structural debt before any further feature work, on the maintainer's
+instruction: "pause the future work after the .14.x patches to refactor the code base so we stop accumulating debt", and "I'm
+perfectly fine being circumspect in this and taking a few minors to get this done." Their premise gate is cleared, so their goal
+is settled; their subtasks are not, and a **third restructuring version is named but deliberately unscoped** (see
+`PLAN_CRATE_BOUNDARIES.md`, "Later, named and unscoped"). What used to be v0.15.0 is now v0.17.0, and so on through v0.33.0.
+
+**A plan document is no longer named after its version** (maintainer, 2027-01-02). A minor's document is named for what the
+version is — `PLAN_REWIND.md`, `PLAN_TERMINAL_CONFORMANCE.md` — and **this table is the only place that maps a version to a
+document.** Seventeen documents were renamed when the two restructuring minors were inserted, because the alternative was to
+rename them again on the next reorder and the table itself says the order is a queue. The rule has one exception by design:
+**a patch keeps its version-derived name** (`PLAN_VERSION_140_1.md`), because a patch belongs to the minor it cleans up after and
+cannot move. Do not put a version number in a new minor's filename.
 
 **The order is a queue, not a commitment** (maintainer, 2027-01-02). When a feature turns out to be more than its stub says, the
 orchestrator either lets the version absorb it or moves every later minor back one version to make room. It never goes into a
@@ -67,15 +83,20 @@ marks as the maintainer's ruling is settled before then. The rule and the test a
 - **v0.14.1 holds ten items besides Tasks 301 and 334, which is over budget.** If it overflows, B.167 and B.169 move to v0.14.2
   first. Neither is a fault that misleads or loses anything: B.169 is cosmetic and older than v0.14.0, and B.167 limits a cost and
   corrects nothing.
-- **v0.23.0 holds four tasks, and that is accepted.** If it overflows, Task 318 is the one to drop. Nothing depends on it, and it
+- **v0.25.0 holds four tasks, and that is accepted.** If it overflows, Task 318 is the one to drop. Nothing depends on it, and it
   waits for a design decision with no peer to copy.
 
 **Worked out from the same budget on the same day:**
 
-- **v0.14.2 holds nine items, which is over budget by count.** If it overflows, B.162 and B.165 move to the next patch first. Both
-  are old and cosmetic.
-- **v0.29.0 and v0.30.0 hold four tasks each, which is within budget,** because one in each is Small. If v0.29.0 overflows, Task 93
-  comes out first; if v0.30.0 does, Task 330.
+- **v0.14.2 grew to nineteen items, and is seventeen after relief — still well over budget.** **The relief was taken on 2027-01-02:** B.162 and B.165 move
+  to the next patch, as decided in advance, because three consent-gate defects (Tasks 351–353) were placed at the front of
+  the version ahead of the cosmetic work. Both are old and cosmetic. If it overflows again, B.163 and B.164 go next, on the
+  same reasoning.
+  are old and cosmetic. It held nine when this was worked out; **B.190, B.191 and B.192 were added on 2027-01-02** — two missing
+  bounds found by the restructuring audits, placed in a patch because a bound adds no user-facing surface, and one wrong documented
+  default found in Task 335's sweep.
+- **v0.31.0 and v0.32.0 hold four tasks each, which is within budget,** because one in each is Small. If v0.31.0 overflows, Task 93
+  comes out first; if v0.32.0 does, Task 330.
 
 **v0.8.0 is a hard gate.** No work on v0.9.0 or later begins until v0.8.0 (Tasks 70 and 71)
 is complete. v0.8.0 closes every correctness and hygiene gap identified in the post-v0.7.0
@@ -189,7 +210,7 @@ a version and which were deleted. Split panes were subsumed by Task 58. Task 56 
 
 ## Task Summary
 
-**Next free task number: 344.** This line is the only source for it. Do not work it out from the table: another lane may hold a
+**Next free task number: 354.** This line is the only source for it. Do not work it out from the table: another lane may hold a
 number that the table here does not show yet.
 
 - **The orchestrator allocates a number before it starts a lane,** and raises this line in the same change. **A lane never picks
@@ -199,327 +220,337 @@ number that the table here does not show yet.
   (maintainer, 2027-01-02).
 - **A bare number whose rows have letters means the whole group:** "Task 84" is Tasks 84a to 84d.
 
-| #   | Task                                        | Plan Document                                 | Status      | Dependencies                  |
-| --- | ------------------------------------------- | --------------------------------------------- | ----------- | ----------------------------- |
-| 1   | Custom Terminal Renderer                    | (retired; in git history)                     | Complete    | None                          |
-| 2   | CLI Args + TOML Config                      | (retired; in git history)                     | Complete    | None                          |
-| 3   | Settings Modal                              | (retired; in git history)                     | Complete    | Task 2                        |
-| 4   | Deployment Flake                            | (retired; in git history)                     | Complete    | Task 2                        |
-| 5   | Font Ligatures                              | (retired; in git history)                     | Complete    | Task 1                        |
-| 6   | Test Gap Coverage                           | (retired; in git history)                     | Complete    | None                          |
-| 7   | Escape Sequence Coverage                    | (retired; in git history)                     | Complete    | None                          |
-| 8   | Primary Screen Scrollback                   | (retired; in git history)                     | Complete    | None                          |
-| 9   | tmux Compat + Logging                       | (retired; in git history)                     | Complete    | None                          |
-| 10  | vttest Cursor Movement                      | (retired; in git history)                     | Complete    | None                          |
-| 11  | Theming                                     | (retired; in git history)                     | Complete    | Tasks 2, 3                    |
-| 12  | Terminfo Audit                              | (retired; in git history)                     | Complete    | None                          |
-| 13  | Image Protocol Support                      | (retired; in git history)                     | Complete    | Task 1                        |
-| 14  | Bug Fixes: Modes/URL/Selection              | (retired; in git history)                     | Complete    | None                          |
-| 15  | Launch program from arg                     | (retired; in git history)                     | Complete    | None                          |
-| 16  | Github Action for building and releasing    | (retired; in git history)                     | Complete    | None                          |
-| 17  | Update readme                               | (retired; in git history)                     | Complete    | None                          |
-| 18  | Client-Side Update Mechanism                | `PLAN_VERSION_290.md` (Task 18)               | Stub        | Tasks 2, 3, 19                |
-| 19  | Website & Update Feed (freminal.com)        | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 182, 183; separate repo |
-| 20  | DEC Private Mode Coverage                   | (retired; in git history)                     | Complete    | None                          |
-| 21  | Tab Stop Correctness                        | (retired; in git history)                     | Complete    | None                          |
-| 22  | vttest Integration Test Suite               | (retired; in git history)                     | Complete    | None                          |
-| 23  | Blinking Text                               | (retired; in git history)                     | Complete    | None                          |
-| 24  | Benchmark Improvements                      | (retired; in git history)                     | Complete    | None                          |
-| 25  | Code Quality Refactoring                    | (retired; in git history)                     | Complete    | None                          |
-| 26  | Bool-to-Enum Mode Refactor                  | (retired; in git history)                     | Complete    | None                          |
-| 27  | FIXME/TODO Audit                            | (retired; in git history)                     | Complete    | None                          |
-| 28  | Code Comment Audit                          | (retired; in git history)                     | Complete    | None                          |
-| 29  | God File Refactoring                        | (retired; in git history)                     | Complete    | All other tasks               |
-| 30  | Clippy Allow Audit                          | (retired; in git history)                     | Complete    | None                          |
-| 31  | Dead Code Audit                             | (retired; in git history)                     | Complete    | None                          |
-| 32  | Playback Feature Flag                       | (retired; in git history)                     | Complete    | None                          |
-| 33  | WezTerm & Ghostty Palettes                  | (retired; in git history)                     | Complete    | None                          |
-| 34  | Window Background Opacity                   | (retired; in git history)                     | Complete    | None                          |
-| 35  | Kitty Keyboard Protocol                     | (retired; in git history)                     | Complete    | None                          |
-| 53  | Multiple Windows                            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 36 (Tabs)                |
-| 54  | Background Images                           | (retired; in git history)                     | Complete    | Task 34                       |
-| 55  | Custom Shaders                              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 1                        |
-| 58  | Built-in Multiplexer (Split Panes)          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 36 (Tabs)                |
-| 59  | FREC v2: Recording Overhaul                 | See `FREC_FORMAT.md`, `DESIGN_DECISIONS.md`   | Complete    | Task 58                       |
-| 61  | Saved Layouts (Session Templates)           | See `LAYOUT_FORMAT.md`, `DESIGN_DECISIONS.md` | Complete    | Tasks 36, 58                  |
-| 68  | Platform Performance Triage                 | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 69  | UI Polish & Settings Completeness           | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 62  | freminal-windowing crate + event loop       | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 63  | Single-window migration                     | See `DESIGN_DECISIONS.md`                     | Complete    | Task 62                       |
-| 64  | Multi-window parity                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 63                       |
-| 65  | Frame pacing + idle optimization            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 63                       |
-| 66  | Cleanup + eframe removal                    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 64                       |
-| 67  | Window spawn truncation diagnostic          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 64                       |
-| 70  | Code Correctness & Hygiene Sweep            | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 71  | UX Completeness & Polish Sweep              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 72  | OSC 133 Command Blocks                      | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0                        |
-| 73  | Command Gutters                             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 72                       |
-| 74  | Broadcast Input to Panes                    | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0, Task 58               |
-| 75  | Workspace-Scoped Environment                | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0, Task 61               |
-| 76  | Notification System (OSC 9 / OSC 777)       | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0, Task 72               |
-| 77  | Smart Paste Guard                           | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0                        |
-| 78  | Profiles + Quick Profile Switching          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 260                      |
-| 79  | Theme Preview + Color Picker                | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 260, 261                |
-| 80  | Font Ligatures Per-Profile Toggle           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 78                       |
-| 81  | Search Cost, Caps and Benchmark             | See `DESIGN_DECISIONS.md`                     | Complete    | None (re-scoped, R140.1)      |
-| 82  | Quick-Select / Hints Mode                   | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 260, 261                |
-| 83  | Command Palette                             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 260                      |
-| 83a | Expanded Auto-Detection                     | (dropped)                                     | Dropped     | —                             |
-| 84a | Hooks: Event List and Payloads              | `PLAN_VERSION_250.md` (Task 84a)              | Stub        | Tasks 72, 76, 86a, 86c        |
-| 84b | Hooks: Lua Runtime, First Events            | `PLAN_VERSION_250.md` (Task 84b)              | Stub        | Task 84a                      |
-| 84c | Hooks: What a Hook May Do                   | `PLAN_VERSION_260.md` (Task 84c)              | Stub        | Tasks 84b, 303                |
-| 84d | Hooks: Status Bar and Notifications         | `PLAN_VERSION_260.md` (Task 84d)              | Stub        | Tasks 84c, 85                 |
-| 85  | Powerline-Capable Status Bar                | `PLAN_VERSION_240.md` (Task 85)               | Stub        | None                          |
-| 86a | SSH Launch and Terminfo                     | `PLAN_VERSION_190.md` (Task 86a)              | Stub        | Task 151                      |
-| 86b | Layouts on a Remote Host                    | `PLAN_VERSION_190.md` (Task 86b)              | Stub        | Task 86a                      |
-| 86c | Remote Detach and Reattach                  | `PLAN_VERSION_200.md` (Task 86c)              | Stub        | Task 86b                      |
-| 86d | Predictive Echo                             | `PLAN_VERSION_200.md` (Task 86d)              | Stub        | Task 86c                      |
-| 87a | AI Assist — Advisory (opt-in)               | `FUTURE_PLANS.md` (C.9)                       | Deferred    | Task 72                       |
-| 87b | AI Assist — Generative (opt-in)             | `FUTURE_PLANS.md` (C.9)                       | Deferred    | Task 87a                      |
-| 88a | Input Methods (IME)                         | `PLAN_VERSION_210.md` (Task 88a)              | Stub        | Task 88b                      |
-| 88b | A CJK Face for the Chrome                   | `PLAN_VERSION_210.md` (Task 88b)              | Stub        | None                          |
-| 88c | Windows Session: AltGr, Fish, Manual Checks | `PLAN_VERSION_210.md` (Task 88c)              | Stub        | Windows machine (B.28, B.78)  |
-| 89a | Connect the Accessibility Tree              | `PLAN_VERSION_220.md` (Task 89a)              | Stub        | None                          |
-| 89b | Expose Commands, Output and Exit Codes      | `PLAN_VERSION_220.md` (Task 89b)              | Stub        | Task 89a                      |
-| 90  | Windows Platform Quality Pass               | (dropped)                                     | Dropped     | —                             |
-| 91a | Local Crash Log                             | `PLAN_VERSION_290.md` (Task 91a)              | Stub        | None                          |
-| 91b | Crash Log Upload                            | (dropped)                                     | Dropped     | —                             |
-| 92  | Terminfo Self-Install                       | (dropped)                                     | Dropped     | —                             |
-| 93  | Config Import from Other Terminals          | `PLAN_VERSION_290.md` (Task 93)               | Stub        | None                          |
-| 94  | Tab Title Precedence (OSC vs custom)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
-| 95  | Persist Custom Tab Names in Layouts         | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1), Task 61        |
-| 96  | Per-Pane Title Bar                          | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 58, 261                 |
-| 97  | Dynamic Tab Width & Overflow                | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
-| 98  | Block Close on Running Commands             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 72                       |
-| 99  | Kitty Desktop Notifications (OSC 99)        | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | v0.9.0 (Task 76)              |
-| 100 | Kitty Graphics Protocol Completion          | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | Task 13                       |
-| 101 | Kitty Keyboard Compliance (encoding-only)   | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | Task 35                       |
-| 102 | Kitty File Transfer (OSC 5113)              | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 129, 130, 133           |
-| 103 | Multiple Cursors (CSI)                      | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 127, 128, 131, 132, 141 |
-| 104 | Kitty Text Sizing (OSC 66)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 103, 129, 134           |
-| 105 | Kitty Drag & Drop (OSC 72)                  | `FUTURE_PLANS.md` (C.4)                       | Planned     | Tasks 102, 133; winit DnD     |
-| 106 | Pre-0.9.0 Bug Closure (Release Gate)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.9.0 features               |
-| 107 | Build Version Embedding                     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 108 | About Modal & Attribution                   | See `DESIGN_DECISIONS.md`                     | Complete    | Task 107                      |
-| 109 | Active-Pane Highlight Correctness (Gate)    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 58                       |
-| 110 | Focus Follows Mouse (Toggleable)            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 58                       |
-| 111 | Bundled Font / Icon (CaskaydiaCove)         | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0, v0.9.0                |
-| 112 | UI Beautification (ChromeStyle)             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 111                      |
-| 113 | Resize / Reflow Scroll Corruption           | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 114 | Kitty Keyboard: egui-blocked keys           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 101                      |
-| 115 | DECSCNM Per-Pane Per-Cell Reverse Video     | See `DESIGN_DECISIONS.md`                     | Complete    | Task 58                       |
-| 116 | Text Selection Release/Stuck Fix            | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 117 | DECDWL/DECDHL/DECSLRM Buffer Completeness   | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 118 | Compact Cell Representation                 | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 119 | Scrollback Compression (LZ4)                | See `DESIGN_DECISIONS.md`                     | Complete    | Task 118                      |
-| 120 | Resize Coalescing and Reflow Cost           | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 118, 119                |
-| 121 | Performance Remediation                     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 122 | Orchestration Extraction                    | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 123 | GL Pipeline Measurement Harness             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 122                      |
-| 124 | Damage Model Remediation                    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 123                      |
-| 125 | Performance Parity and Residual Remediation | See `DESIGN_DECISIONS.md`                     | Complete    | Task 124                      |
-| 126 | Pre-existing Safety Gate                    | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 127 | Unfocused / Inactive-Pane Cursor (#531)     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 128 | Prefix/Intermediate-Aware CSI Dispatch      | See `DESIGN_DECISIONS.md`                     | Complete    | Task 126                      |
-| 129 | Kitty Wire Infrastructure                   | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 130 | Reverse-Path & Capability-Query Consistency | See `DESIGN_DECISIONS.md`                     | Complete    | Task 129                      |
-| 131 | Screen-Scoped State & Reset Lifecycle       | See `DESIGN_DECISIONS.md`                     | Complete    | Task 130.1-130.3 (foundation) |
-| 132 | Colour Foundation                           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 126                      |
-| 133 | Shared Consent Prompt                       | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 134 | Unicode Width & Segmentation Conformance    | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 135 | Graphics Protocol Conformance               | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 126, 129–131            |
-| 136 | Graphics Placement Model & Z-Layers         | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 134, 135 (part A)       |
-| 137 | Keyboard Protocol Conformance               | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 128, 131; option (b)    |
-| 138 | Desktop Notifications (OSC 99) Conformance  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 129, 130                |
-| 139 | Pointer Shapes (OSC 22) Completion          | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 129–131                 |
-| 140 | Underline & SGR Parity                      | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 141 | Misc Protocol Extensions                    | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 128, 131                |
-| 142 | Unscroll (CSI + T)                          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 128                      |
-| 143 | DECCARA / DECSACE                           | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 128, 140                |
-| 144 | Color Control (OSC 21) & Colour Stack       | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 128–130, 132            |
-| 145 | Kitty Shell-Integration Compatibility       | See `DESIGN_DECISIONS.md`                     | Complete    | Task 129                      |
-| 160 | Freminal-Owned Clipboard                    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 156 (hybrid clipboard)   |
-| 161 | PRIMARY Selection                           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 160                      |
-| 162 | Full-Redraw Shaping Cost                    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 156                      |
-| 163 | Output-Flood CPU Against Peers              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 156                      |
-| 164 | System Fallback Coverage Index              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 165 | Fuzzing Review: Time, Load, Coverage        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 166 | Full Present After a Font Change            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 164                      |
-| 167 | Font-Change Stall: Chrome Font Reuse        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 164                      |
-| 168 | Cursor Left in Scrollback After Reflow      | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 169 | CI Action Pins: Exact Tag Comments          | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 160, 165                |
-| 170 | Stale Input-Reporting Modes (#617)          | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 171 | Superlinear ESC-Dense String Parsing        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 172 | Nix Package Rebuilds on Every Commit        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 173 | Cheap Debug Buffer Consistency Check        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 174 | Flood Comparison: CPU per Line              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 163                      |
-| 175 | Reverse-Wraparound Parity with xterm        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 168                      |
-| 176 | Clipboard Review Follow-Ups                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 160, 161                |
-| 177 | Reflow and Image Review Follow-Ups          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 168                      |
-| 178 | Settings Picker: Non-Mono Nerd Fonts        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 161                      |
-| 179 | Coverage From the Live Wayland Test         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 160                      |
-| 180 | Tab Groups and Tab Bar Revamp               | See `DESIGN_DECISIONS.md`                     | Complete    | Task 97                       |
-| 181 | Shell Prompt After Reset Terminal           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 170                      |
-| 182 | Changelog: Fragments and History            | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 183 | Escape-Sequence Reference as Data           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 182                      |
-| 184 | Pre-Release Fixes From the User Docs        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 19 (Phase C)             |
-| 185 | Layout Picker                               | See `DESIGN_DECISIONS.md`                     | Complete    | Task 184                      |
-| 186 | Kitty Program Status (OSC 7501)             | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 72, 129, 130, 131       |
-| 187 | Graphics `t=s` Non-Blocking Open            | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 135, 148                |
-| 188 | Kitty 0.51 Terminal Controls                | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 21, 76                  |
-| 189 | Kitty Keyboard: Lock-State Bits             | `FUTURE_PLANS.md` (C.5)                       | Stub        | Task 137; winit lock state    |
-| 190 | Kitty 1.0 Input Protocols (TENTATIVE)       | `FUTURE_PLANS.md` (C.6)                       | Tentative   | kitty 1.0; Tasks 128–130, 141 |
-| 191 | Kitty 1.0 Text & Rendering (TENTATIVE)      | `FUTURE_PLANS.md` (C.6)                       | Tentative   | kitty 1.0; Task 104           |
-| 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `FUTURE_PLANS.md` (C.6)                       | Tentative   | kitty 1.0; Tasks 105, 135     |
-| 193 | Cluster and Block-Text Table Reclamation    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 104                      |
-| 194 | Pending-Wrap Cursor State                   | See `DESIGN_DECISIONS.md`                     | Complete    | Task 104                      |
-| 195 | v0.13.3 Fuzz Coverage                       | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102, 104, 146           |
-| 196 | OSC Parser Bulk Terminator Scan             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 102                      |
-| 197 | Pane Close Submits Typed Input              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 198 | Abandoned Deps & Vendored-Crate Hygiene     | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 199 | Wakeable PTY Reader                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 197                      |
-| 200 | SGR Decoration Completion                   | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 104, 140                |
-| 201 | Program-Status Attention                    | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 76, 186                 |
-| 202 | Kitty File Transmission Consent             | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 133, 146, 148, 187      |
-| 203 | Triple-Click Line Selection on Wide Words   | See `DESIGN_DECISIONS.md`                     | Complete    | Task 104                      |
-| 207 | Wide-Glyph Integrity Across Buffer Ops      | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 104, 195                |
-| 208 | Nix Binary Cache (Cachix)                   | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 209 | Website Config Reference (freminal side)    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 19                       |
-| 210 | FREC Compression                            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 59                       |
-| 211 | Click to Move the Cursor at a Prompt        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 145                      |
-| 212 | macOS Option-as-Alt Check (137.C17)         | `FUTURE_PLANS.md` (C.8)                       | Stub        | Tasks 137, 152; macOS run     |
-| 213 | DECLRMM Full-Width Region Scroll            | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 117, 177                |
-| 214 | OS Dark-Mode Preference as an Enum          | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 52, 183                 |
-| 215 | Keep a Scrolled-Back View Through Output    | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 159, 177                |
-| 216 | Website: Hide a Stale Nightly               | See `DESIGN_DECISIONS.md`                     | Complete    | Task 19                       |
-| 217 | Nightly Fuzz Keeps Crash Details            | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 165, 195                |
-| 218 | Shell Tests Isolated From the Host's /etc   | See `DESIGN_DECISIONS.md`                     | Complete    | Task 145                      |
-| 219 | Bash Reads the System Startup Files         | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 181, 218                |
-| 220 | Line-Size Controls With L/R Margins         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 194                      |
-| 221 | Triple-Click Selects the Logical Line       | See `DESIGN_DECISIONS.md`                     | Complete    | Task 203                      |
-| 241 | Clipboard Fuzz Oracle False Positive        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 195                      |
-| 225 | Transparent Background Colours              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 144                      |
-| 242 | Typos Gate Clean on main                    | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 244 | Double-Click Word Characters                | See `DESIGN_DECISIONS.md`                     | Complete    | Task 221                      |
-| 234 | Finish Recordings on Fatal Exits            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 210                      |
-| 228 | Lib-Only Cross-Platform Check               | See `DESIGN_DECISIONS.md`                     | Complete    | Task 201                      |
-| 237 | zsh and fish Integration Parity             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 219                      |
-| 248 | File-Transfer Symlink mtime Panic           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 102                      |
-| 252 | Kitty Clipboard Debug Test Counter Flake    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 146                      |
-| 245 | Notification Errors Logged by Kind          | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 247 | Seeded Random Source for Clipboard Fuzz     | See `DESIGN_DECISIONS.md`                     | Complete    | Task 241 (241.C8); B.69       |
-| 246 | Torn Text-Sizing Block's Scrollback Rows    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 142                      |
-| 250 | Fuzz: Placement Dropped at Unscroll         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 142                      |
-| 251 | Fuzz: Text-Sizing Block Past the Bottom     | See `DESIGN_DECISIONS.md`                     | Complete    | Task 104                      |
-| 249 | Cell Edits Erase Torn Block's Scrollback    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 246                      |
-| 253 | Unscroll Drops a Straddling Image           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 142; fixes Task 250      |
-| 254 | Escape-Sequence Audit: Code Fixes           | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 255 | Escape-Sequence Audit: Reference Data       | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 256 | Presentation and Terminal State Reports     | See `DESIGN_DECISIONS.md`                     | Complete    | Task 254                      |
-| 257 | Tab Group Line and Chip Count Legibility    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 180                      |
-| 243 | Mouse Reporting Edge Cases                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 97, 170                 |
-| 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 198                      |
-| 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 102.1-102.4, 133        |
-| 204 | Chunked Graphics Frame Hold                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 136, 187                |
-| 205 | Text Sizing Review Follow-Ups               | See `DESIGN_DECISIONS.md`                     | Complete    | Task 104                      |
-| 147 | v0.13.0 Correctness Cleanup                 | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 130, 131                |
-| 148 | Security & Fuzz Findings Remediation        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 149 | zbus 6 Migration & Notification Backends    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 138                      |
-| 150 | Desktop Notification Backend Extraction     | See `DESIGN_DECISIONS.md`                     | Complete    | Task 149                      |
-| 151 | Own TERM & Terminfo Distribution            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 140                      |
-| 152 | macOS Option as Alt & Per-Side Alt          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 147; Tasks 137.3–137.4   |
-| 153 | Cursor-Trail Damage (#592)                  | See `DESIGN_DECISIONS.md`                     | Complete    | Task 134 (merge order)        |
-| 154 | xdg-terminal-exec: --app-id, --hold (#593)  | See `DESIGN_DECISIONS.md`                     | Complete    | `main` merged (#594, #595)    |
-| 155 | Missing-Repaint Audit & Fixes (#570)        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 156 | Steady-Load CPU Diagnosis & Fixes           | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 157 | Replies While a Window Is Hidden            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 155                      |
-| 158 | Hidden-Tab Sizing (first-switch flash)      | See `DESIGN_DECISIONS.md`                     | Complete    | Task 154 (shared files)       |
-| 159 | GUI Anchors Through Reflow                  | See `DESIGN_DECISIONS.md`                     | Complete    | Task 158 (same lane)          |
-| 258 | Remove the Legacy OSC 133 Marker            | See `DESIGN_DECISIONS.md`                     | Complete    | None (was B.79)               |
-| 259 | GUI-Originated Changes in Recordings        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 210 (was B.36)           |
-| 260 | v0.14.0 UI and Action Foundation            | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 261 | Chrome Painter Idiom and Chrome Font        | See `DESIGN_DECISIONS.md`                     | Complete    | None (absorbs B.13)           |
-| 262 | Modern-Look Retrofit                        | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 261, 79, 83             |
-| 263 | Stale Soft-Wrap Marks After an Erase        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 264 | Insert-Mode Text Never Wraps                | See `DESIGN_DECISIONS.md`                     | Complete    | Task 263                      |
-| 265 | Keyboard Pane Moves                         | See `DESIGN_DECISIONS.md`                     | Complete    | None; before Task 96          |
-| 266 | Keys Reach the Shell Past a Surface         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 83 (found it)            |
-| 267 | A Covered Dialog Still Answers Keys         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 83 (found it)            |
-| 268 | URL Detection Cost and Caps                 | See `DESIGN_DECISIONS.md`                     | Complete    | None (from the 83a audit)     |
-| 269 | Fuzz the Consumers of Stored State          | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 268)          |
-| 270 | OSC 8 Link Hashing and Comparison           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 269)          |
-| 271 | Line Feed With Left/Right Margins           | See `DESIGN_DECISIONS.md`                     | Complete    | 142, 195, 207, 213; from 269  |
-| 272 | OSC 8 Link Memory in Scrollback             | See `DESIGN_DECISIONS.md`                     | Complete    | Lands in Task 270 (R270.5)    |
-| 273 | Held-Writer Recording Test Hang (macOS)     | See `DESIGN_DECISIONS.md`                     | Complete    | Task 259 (its tests)          |
-| 274 | A Time Limit for a Batch of Output          | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 271)          |
-| 275 | Pane Freeze When a Program Ends in a Flood  | See `DESIGN_DECISIONS.md`                     | Complete    | Task 274                      |
-| 276 | Copy and Resize of Compressed Scrollback    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 269 (its scaling tests)  |
-| 277 | Documentation Filter for `xtask-check`      | See `DESIGN_DECISIONS.md`                     | Complete    | None (from the PCC audit)     |
-| 278 | Build Script Churn and `vergen`             | See `DESIGN_DECISIONS.md`                     | Complete    | None (absorbs B.145)          |
-| 279 | Docs-Only PRs Skip the Clippy Hook          | See `DESIGN_DECISIONS.md`                     | Complete    | None (from the PCC audit)     |
-| 280 | Dependency Bump Round                       | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 281 | A Shortcut Replaces the Default             | See `DESIGN_DECISIONS.md`                     | Complete    | None (was B.147)              |
-| 282 | Font Zoom Belongs to the Tab                | See `DESIGN_DECISIONS.md`                     | Complete    | None (found in validation)    |
-| 284 | Search Bar Border Left Behind               | See `DESIGN_DECISIONS.md`                     | Complete    | None; before the rest of 262  |
-| 285 | Patched Versions on Advisories              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
-| 286 | Prune Superseded Build Units                | See `DESIGN_DECISIONS.md`                     | Complete    | None (maintainer, 2026-12-31) |
-| 287 | A Commit Hook for the Spelling Gate         | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 285)          |
-| 288 | The Markdown Gate CI Does Not Run           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 287)          |
-| 289 | Bounds on Reported Working Directories      | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 276)          |
-| 290 | Bundled Shaders, Picker, Warning Colour     | `PLAN_VERSION_300.md` (Task 290)              | Stub        | B.157 (absorbs B.84)          |
-| 291 | Session-Scoped Settings                     | `PLAN_VERSION_300.md` (Task 291)              | Stub        | None                          |
-| 292 | Repeated Toasts Are Shown Once              | See `DESIGN_DECISIONS.md`                     | Complete    | None (maintainer)             |
-| 293 | A Picker Window Fits Its Terminal           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 262)          |
-| 294 | A Dead Last Pane Strands Its Window         | See `DESIGN_DECISIONS.md`                     | Complete    | None (265.C7 exposed it)      |
-| 295 | Settings Controls Behind the Close Prompt   | `PLAN_VERSION_140_1.md` (Task 295)            | Stub        | None (from Task 262)          |
-| 296 | A Held Pane Behaves Like a Held Pane        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 294 (its 294.C3)         |
-| 297 | The Band Around a Coloured Pane             | See `DESIGN_DECISIONS.md`                     | Complete    | None (maintainer)             |
-| 299 | Track Held-Back Dependencies                | `PLAN_VERSION_300.md` (Task 299)              | Stub        | Task 280 (its seed list)      |
-| 298 | A Preset Can Be Found and Used              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 78                       |
-| 300 | Printed Text Stays Out of the Log           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from nightly fuzzing)   |
-| 301 | Block Compression on Captured Output        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 280 (the lz4_flex hold)  |
-| 302 | Control Socket and Read Commands            | `PLAN_VERSION_150.md` (Task 302)              | Stub        | None (split from Task 84)     |
-| 303 | Commands That Act                           | `PLAN_VERSION_150.md` (Task 303)              | Stub        | Task 302                      |
-| 304 | Shell Completions and Man Page              | `PLAN_VERSION_150.md` (Task 304)              | Stub        | Tasks 302, 303                |
-| 305 | Screen History                              | `PLAN_VERSION_160.md` (Task 305)              | Stub        | None                          |
-| 306 | A Main Frame Function Tests Can Run         | `PLAN_VERSION_160.md` (Task 306)              | Stub        | None (was B.126)              |
-| 307 | Rewind Overlay                              | `PLAN_VERSION_160.md` (Task 307)              | Stub        | Tasks 305, 306                |
-| 308 | An Agent Asks for a Block                   | `PLAN_VERSION_170.md` (Task 308)              | Stub        | Task 302                      |
-| 309 | An Agent's Approval Request in the Chrome   | `PLAN_VERSION_170.md` (Task 309)              | Stub        | Task 308                      |
-| 310 | Status Notifications Lead to Their Pane     | `PLAN_VERSION_170.md` (Task 310)              | Stub        | None (was B.48)               |
-| 311 | Program Text Stays Within Its Own Lines     | `PLAN_VERSION_170.md` (Task 311)              | Stub        | Task 310 (was B.49)           |
-| 312 | Session Outline and Pager                   | `PLAN_VERSION_180.md` (Task 312)              | Stub        | None                          |
-| 313 | Export a Block                              | `PLAN_VERSION_180.md` (Task 313)              | Stub        | None                          |
-| 314 | The Running Command's Text                  | `PLAN_VERSION_180.md` (Task 314)              | Stub        | None (was B.131)              |
-| 315 | Sticky Command Header                       | `PLAN_VERSION_180.md` (Task 315)              | Stub        | Task 314                      |
-| 316 | A Keyboard Way Into the Menus               | `PLAN_VERSION_220.md` (Task 316)              | Stub        | None (was B.106)              |
-| 317 | Narrowing a Pane Keeps Its History          | `PLAN_VERSION_230.md` (Task 317)              | Stub        | None (was B.100)              |
-| 318 | Double-Size Lines Survive a Resize          | `PLAN_VERSION_230.md` (Task 318)              | Stub        | Task 317 (was B.67)           |
-| 319 | Sized Text Survives a Narrowing             | `PLAN_VERSION_230.md` (Task 319)              | Stub        | Task 317 (was B.55)           |
-| 320 | Marks Move With Their Text                  | `PLAN_VERSION_230.md` (Task 320)              | Stub        | None (was B.65, B.90)         |
-| 321 | Agent Pane Segment                          | `PLAN_VERSION_240.md` (Task 321)              | Stub        | Task 85                       |
-| 322 | Pixel Tests on Pull Requests                | `PLAN_VERSION_270.md` (Task 322)              | Stub        | None (was B.46, B.87)         |
-| 323 | Operations Over 1 ms                        | `PLAN_VERSION_270.md` (Task 323)              | Stub        | Task 322 (was B.19)           |
-| 324 | Keystroke Latency and Small Updates         | `PLAN_VERSION_270.md` (Task 324)              | Stub        | Task 323 (was B.29)           |
-| 325 | Redraws That Change Nothing                 | `PLAN_VERSION_270.md` (Task 325)              | Stub        | Task 322 (was B.11, B.152)    |
-| 326 | Divider Faults                              | `PLAN_VERSION_280.md` (Task 326)              | Stub        | None (B.123, B.125, B.138)    |
-| 327 | Drag Panes With the Mouse                   | `PLAN_VERSION_280.md` (Task 327)              | Stub        | Task 326 (was B.142)          |
-| 328 | Move Tabs and Groups Between Windows        | `PLAN_VERSION_280.md` (Task 328)              | Stub        | None (was B.63)               |
-| 329 | Keyboard Copy Mode                          | `PLAN_VERSION_290.md` (Task 329)              | Stub        | None                          |
-| 330 | Gates That Miss Things                      | `PLAN_VERSION_300.md` (Task 330)              | Stub        | None (six tooling entries)    |
-| 331 | The VT420 Rectangle Commands                | `PLAN_VERSION_310.md` (Task 331)              | Stub        | None (was B.54)               |
-| 332 | Images That Start Above Row 0               | `PLAN_VERSION_310.md` (Task 332)              | Stub        | None (was B.76)               |
-| 333 | Two Differences From xterm                  | `PLAN_VERSION_310.md` (Task 333)              | Stub        | None (was B.68, B.77)         |
-| 334 | Compressed Scrollback Uses Less Memory      | `PLAN_VERSION_140_1.md` (Task 334)            | Complete    | Task 301                      |
-| 335 | Environment Values in the Windows Log       | `PLAN_VERSION_140_1.md` (Task 335)            | Planned     | None (was B.111)              |
-| 336 | Loading a Layout Ends Running Commands      | `PLAN_VERSION_140_1.md` (Task 336)            | Planned     | None (was B.107)              |
-| 337 | The Keypad Does Nothing in Text Fields      | `PLAN_VERSION_140_1.md` (Task 337)            | Planned     | None (was B.139)              |
-| 338 | With a Shader the Terminal Is 8 Points Off  | `PLAN_VERSION_140_1.md` (Task 338)            | Planned     | None (was B.157)              |
-| 339 | A Pane Blended Twice Under a Shader         | `PLAN_VERSION_140_1.md` (Task 339)            | Planned     | Task 338 (was B.158)          |
-| 340 | A Cut-Off Wrapped URL Links Elsewhere       | `PLAN_VERSION_140_1.md` (Task 340)            | Planned     | None (was B.168)              |
-| 341 | A Link's Tooltip Shows the Whole Address    | `PLAN_VERSION_140_1.md` (Task 341)            | Planned     | None (was B.167)              |
-| 342 | `CSI 3 J` Leaves Part of a Sized-Text Block | `PLAN_VERSION_140_1.md` (Task 342)            | Planned     | None (was B.169)              |
-| 343 | A Menu Test Fails Sometimes on macOS        | `PLAN_VERSION_140_1.md` (Task 343)            | Planned     | None (was B.175)              |
+| #   | Task                                        | Plan Document                                          | Status      | Dependencies                  |
+| --- | ------------------------------------------- | ------------------------------------------------------ | ----------- | ----------------------------- |
+| 1   | Custom Terminal Renderer                    | (retired; in git history)                              | Complete    | None                          |
+| 2   | CLI Args + TOML Config                      | (retired; in git history)                              | Complete    | None                          |
+| 3   | Settings Modal                              | (retired; in git history)                              | Complete    | Task 2                        |
+| 4   | Deployment Flake                            | (retired; in git history)                              | Complete    | Task 2                        |
+| 5   | Font Ligatures                              | (retired; in git history)                              | Complete    | Task 1                        |
+| 6   | Test Gap Coverage                           | (retired; in git history)                              | Complete    | None                          |
+| 7   | Escape Sequence Coverage                    | (retired; in git history)                              | Complete    | None                          |
+| 8   | Primary Screen Scrollback                   | (retired; in git history)                              | Complete    | None                          |
+| 9   | tmux Compat + Logging                       | (retired; in git history)                              | Complete    | None                          |
+| 10  | vttest Cursor Movement                      | (retired; in git history)                              | Complete    | None                          |
+| 11  | Theming                                     | (retired; in git history)                              | Complete    | Tasks 2, 3                    |
+| 12  | Terminfo Audit                              | (retired; in git history)                              | Complete    | None                          |
+| 13  | Image Protocol Support                      | (retired; in git history)                              | Complete    | Task 1                        |
+| 14  | Bug Fixes: Modes/URL/Selection              | (retired; in git history)                              | Complete    | None                          |
+| 15  | Launch program from arg                     | (retired; in git history)                              | Complete    | None                          |
+| 16  | Github Action for building and releasing    | (retired; in git history)                              | Complete    | None                          |
+| 17  | Update readme                               | (retired; in git history)                              | Complete    | None                          |
+| 18  | Client-Side Update Mechanism                | `PLAN_SMALL_FEATURES.md` (Task 18)                     | Stub        | Tasks 2, 3, 19                |
+| 19  | Website & Update Feed (freminal.com)        | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 182, 183; separate repo |
+| 20  | DEC Private Mode Coverage                   | (retired; in git history)                              | Complete    | None                          |
+| 21  | Tab Stop Correctness                        | (retired; in git history)                              | Complete    | None                          |
+| 22  | vttest Integration Test Suite               | (retired; in git history)                              | Complete    | None                          |
+| 23  | Blinking Text                               | (retired; in git history)                              | Complete    | None                          |
+| 24  | Benchmark Improvements                      | (retired; in git history)                              | Complete    | None                          |
+| 25  | Code Quality Refactoring                    | (retired; in git history)                              | Complete    | None                          |
+| 26  | Bool-to-Enum Mode Refactor                  | (retired; in git history)                              | Complete    | None                          |
+| 27  | FIXME/TODO Audit                            | (retired; in git history)                              | Complete    | None                          |
+| 28  | Code Comment Audit                          | (retired; in git history)                              | Complete    | None                          |
+| 29  | God File Refactoring                        | (retired; in git history)                              | Complete    | All other tasks               |
+| 30  | Clippy Allow Audit                          | (retired; in git history)                              | Complete    | None                          |
+| 31  | Dead Code Audit                             | (retired; in git history)                              | Complete    | None                          |
+| 32  | Playback Feature Flag                       | (retired; in git history)                              | Complete    | None                          |
+| 33  | WezTerm & Ghostty Palettes                  | (retired; in git history)                              | Complete    | None                          |
+| 34  | Window Background Opacity                   | (retired; in git history)                              | Complete    | None                          |
+| 35  | Kitty Keyboard Protocol                     | (retired; in git history)                              | Complete    | None                          |
+| 53  | Multiple Windows                            | See `DESIGN_DECISIONS.md`                              | Complete    | Task 36 (Tabs)                |
+| 54  | Background Images                           | (retired; in git history)                              | Complete    | Task 34                       |
+| 55  | Custom Shaders                              | See `DESIGN_DECISIONS.md`                              | Complete    | Task 1                        |
+| 58  | Built-in Multiplexer (Split Panes)          | See `DESIGN_DECISIONS.md`                              | Complete    | Task 36 (Tabs)                |
+| 59  | FREC v2: Recording Overhaul                 | See `FREC_FORMAT.md`, `DESIGN_DECISIONS.md`            | Complete    | Task 58                       |
+| 61  | Saved Layouts (Session Templates)           | See `LAYOUT_FORMAT.md`, `DESIGN_DECISIONS.md`          | Complete    | Tasks 36, 58                  |
+| 68  | Platform Performance Triage                 | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 69  | UI Polish & Settings Completeness           | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 62  | freminal-windowing crate + event loop       | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 63  | Single-window migration                     | See `DESIGN_DECISIONS.md`                              | Complete    | Task 62                       |
+| 64  | Multi-window parity                         | See `DESIGN_DECISIONS.md`                              | Complete    | Task 63                       |
+| 65  | Frame pacing + idle optimization            | See `DESIGN_DECISIONS.md`                              | Complete    | Task 63                       |
+| 66  | Cleanup + eframe removal                    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 64                       |
+| 67  | Window spawn truncation diagnostic          | See `DESIGN_DECISIONS.md`                              | Complete    | Task 64                       |
+| 70  | Code Correctness & Hygiene Sweep            | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 71  | UX Completeness & Polish Sweep              | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 72  | OSC 133 Command Blocks                      | See `DESIGN_DECISIONS.md`                              | Complete    | v0.8.0                        |
+| 73  | Command Gutters                             | See `DESIGN_DECISIONS.md`                              | Complete    | Task 72                       |
+| 74  | Broadcast Input to Panes                    | See `DESIGN_DECISIONS.md`                              | Complete    | v0.8.0, Task 58               |
+| 75  | Workspace-Scoped Environment                | See `DESIGN_DECISIONS.md`                              | Complete    | v0.8.0, Task 61               |
+| 76  | Notification System (OSC 9 / OSC 777)       | See `DESIGN_DECISIONS.md`                              | Complete    | v0.8.0, Task 72               |
+| 77  | Smart Paste Guard                           | See `DESIGN_DECISIONS.md`                              | Complete    | v0.8.0                        |
+| 78  | Profiles + Quick Profile Switching          | See `DESIGN_DECISIONS.md`                              | Complete    | Task 260                      |
+| 79  | Theme Preview + Color Picker                | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 260, 261                |
+| 80  | Font Ligatures Per-Profile Toggle           | See `DESIGN_DECISIONS.md`                              | Complete    | Task 78                       |
+| 81  | Search Cost, Caps and Benchmark             | See `DESIGN_DECISIONS.md`                              | Complete    | None (re-scoped, R140.1)      |
+| 82  | Quick-Select / Hints Mode                   | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 260, 261                |
+| 83  | Command Palette                             | See `DESIGN_DECISIONS.md`                              | Complete    | Task 260                      |
+| 83a | Expanded Auto-Detection                     | (dropped)                                              | Dropped     | —                             |
+| 84a | Hooks: Event List and Payloads              | `PLAN_EVENT_HOOKS.md` (Task 84a)                       | Stub        | Tasks 72, 76, 86a, 86c        |
+| 84b | Hooks: Lua Runtime, First Events            | `PLAN_EVENT_HOOKS.md` (Task 84b)                       | Stub        | Task 84a                      |
+| 84c | Hooks: What a Hook May Do                   | `PLAN_HOOK_INTEGRATIONS.md` (Task 84c)                 | Stub        | Tasks 84b, 303                |
+| 84d | Hooks: Status Bar and Notifications         | `PLAN_HOOK_INTEGRATIONS.md` (Task 84d)                 | Stub        | Tasks 84c, 85                 |
+| 85  | Powerline-Capable Status Bar                | `PLAN_STATUS_BAR.md` (Task 85)                         | Stub        | None                          |
+| 86a | SSH Launch and Terminfo                     | `PLAN_REMOTE.md` (Task 86a)                            | Stub        | Task 151                      |
+| 86b | Layouts on a Remote Host                    | `PLAN_REMOTE.md` (Task 86b)                            | Stub        | Task 86a                      |
+| 86c | Remote Detach and Reattach                  | `PLAN_REMOTE_SESSIONS.md` (Task 86c)                   | Stub        | Task 86b                      |
+| 86d | Predictive Echo                             | `PLAN_REMOTE_SESSIONS.md` (Task 86d)                   | Stub        | Task 86c                      |
+| 87a | AI Assist — Advisory (opt-in)               | `FUTURE_PLANS.md` (C.9)                                | Deferred    | Task 72                       |
+| 87b | AI Assist — Generative (opt-in)             | `FUTURE_PLANS.md` (C.9)                                | Deferred    | Task 87a                      |
+| 88a | Input Methods (IME)                         | `PLAN_TEXT_INPUT.md` (Task 88a)                        | Stub        | Task 88b                      |
+| 88b | A CJK Face for the Chrome                   | `PLAN_TEXT_INPUT.md` (Task 88b)                        | Stub        | None                          |
+| 88c | Windows Session: AltGr, Fish, Manual Checks | `PLAN_TEXT_INPUT.md` (Task 88c)                        | Stub        | Windows machine (B.28, B.78)  |
+| 89a | Connect the Accessibility Tree              | `PLAN_ACCESSIBILITY.md` (Task 89a)                     | Stub        | None                          |
+| 89b | Expose Commands, Output and Exit Codes      | `PLAN_ACCESSIBILITY.md` (Task 89b)                     | Stub        | Task 89a                      |
+| 90  | Windows Platform Quality Pass               | (dropped)                                              | Dropped     | —                             |
+| 91a | Local Crash Log                             | `PLAN_SMALL_FEATURES.md` (Task 91a)                    | Stub        | None                          |
+| 91b | Crash Log Upload                            | (dropped)                                              | Dropped     | —                             |
+| 92  | Terminfo Self-Install                       | (dropped)                                              | Dropped     | —                             |
+| 93  | Config Import from Other Terminals          | `PLAN_SMALL_FEATURES.md` (Task 93)                     | Stub        | None                          |
+| 94  | Tab Title Precedence (OSC vs custom)        | See `DESIGN_DECISIONS.md`                              | Complete    | v0.8.0 (71.1)                 |
+| 95  | Persist Custom Tab Names in Layouts         | See `DESIGN_DECISIONS.md`                              | Complete    | v0.8.0 (71.1), Task 61        |
+| 96  | Per-Pane Title Bar                          | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 58, 261                 |
+| 97  | Dynamic Tab Width & Overflow                | See `DESIGN_DECISIONS.md`                              | Complete    | v0.8.0 (71.1)                 |
+| 98  | Block Close on Running Commands             | See `DESIGN_DECISIONS.md`                              | Complete    | Task 72                       |
+| 99  | Kitty Desktop Notifications (OSC 99)        | See `KITTY_PROTOCOL_REFERENCE.md`                      | Complete    | v0.9.0 (Task 76)              |
+| 100 | Kitty Graphics Protocol Completion          | See `KITTY_PROTOCOL_REFERENCE.md`                      | Complete    | Task 13                       |
+| 101 | Kitty Keyboard Compliance (encoding-only)   | See `KITTY_PROTOCOL_REFERENCE.md`                      | Complete    | Task 35                       |
+| 102 | Kitty File Transfer (OSC 5113)              | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 129, 130, 133           |
+| 103 | Multiple Cursors (CSI)                      | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 127, 128, 131, 132, 141 |
+| 104 | Kitty Text Sizing (OSC 66)                  | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 103, 129, 134           |
+| 105 | Kitty Drag & Drop (OSC 72)                  | `FUTURE_PLANS.md` (C.4)                                | Planned     | Tasks 102, 133; winit DnD     |
+| 106 | Pre-0.9.0 Bug Closure (Release Gate)        | See `DESIGN_DECISIONS.md`                              | Complete    | v0.9.0 features               |
+| 107 | Build Version Embedding                     | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 108 | About Modal & Attribution                   | See `DESIGN_DECISIONS.md`                              | Complete    | Task 107                      |
+| 109 | Active-Pane Highlight Correctness (Gate)    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 58                       |
+| 110 | Focus Follows Mouse (Toggleable)            | See `DESIGN_DECISIONS.md`                              | Complete    | Task 58                       |
+| 111 | Bundled Font / Icon (CaskaydiaCove)         | See `DESIGN_DECISIONS.md`                              | Complete    | v0.8.0, v0.9.0                |
+| 112 | UI Beautification (ChromeStyle)             | See `DESIGN_DECISIONS.md`                              | Complete    | Task 111                      |
+| 113 | Resize / Reflow Scroll Corruption           | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 114 | Kitty Keyboard: egui-blocked keys           | See `DESIGN_DECISIONS.md`                              | Complete    | Task 101                      |
+| 115 | DECSCNM Per-Pane Per-Cell Reverse Video     | See `DESIGN_DECISIONS.md`                              | Complete    | Task 58                       |
+| 116 | Text Selection Release/Stuck Fix            | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 117 | DECDWL/DECDHL/DECSLRM Buffer Completeness   | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 118 | Compact Cell Representation                 | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 119 | Scrollback Compression (LZ4)                | See `DESIGN_DECISIONS.md`                              | Complete    | Task 118                      |
+| 120 | Resize Coalescing and Reflow Cost           | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 118, 119                |
+| 121 | Performance Remediation                     | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 122 | Orchestration Extraction                    | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 123 | GL Pipeline Measurement Harness             | See `DESIGN_DECISIONS.md`                              | Complete    | Task 122                      |
+| 124 | Damage Model Remediation                    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 123                      |
+| 125 | Performance Parity and Residual Remediation | See `DESIGN_DECISIONS.md`                              | Complete    | Task 124                      |
+| 126 | Pre-existing Safety Gate                    | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 127 | Unfocused / Inactive-Pane Cursor (#531)     | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 128 | Prefix/Intermediate-Aware CSI Dispatch      | See `DESIGN_DECISIONS.md`                              | Complete    | Task 126                      |
+| 129 | Kitty Wire Infrastructure                   | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 130 | Reverse-Path & Capability-Query Consistency | See `DESIGN_DECISIONS.md`                              | Complete    | Task 129                      |
+| 131 | Screen-Scoped State & Reset Lifecycle       | See `DESIGN_DECISIONS.md`                              | Complete    | Task 130.1-130.3 (foundation) |
+| 132 | Colour Foundation                           | See `DESIGN_DECISIONS.md`                              | Complete    | Task 126                      |
+| 133 | Shared Consent Prompt                       | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 134 | Unicode Width & Segmentation Conformance    | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 135 | Graphics Protocol Conformance               | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 126, 129–131            |
+| 136 | Graphics Placement Model & Z-Layers         | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 134, 135 (part A)       |
+| 137 | Keyboard Protocol Conformance               | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 128, 131; option (b)    |
+| 138 | Desktop Notifications (OSC 99) Conformance  | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 129, 130                |
+| 139 | Pointer Shapes (OSC 22) Completion          | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 129–131                 |
+| 140 | Underline & SGR Parity                      | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 141 | Misc Protocol Extensions                    | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 128, 131                |
+| 142 | Unscroll (CSI + T)                          | See `DESIGN_DECISIONS.md`                              | Complete    | Task 128                      |
+| 143 | DECCARA / DECSACE                           | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 128, 140                |
+| 144 | Color Control (OSC 21) & Colour Stack       | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 128–130, 132            |
+| 145 | Kitty Shell-Integration Compatibility       | See `DESIGN_DECISIONS.md`                              | Complete    | Task 129                      |
+| 160 | Freminal-Owned Clipboard                    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 156 (hybrid clipboard)   |
+| 161 | PRIMARY Selection                           | See `DESIGN_DECISIONS.md`                              | Complete    | Task 160                      |
+| 162 | Full-Redraw Shaping Cost                    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 156                      |
+| 163 | Output-Flood CPU Against Peers              | See `DESIGN_DECISIONS.md`                              | Complete    | Task 156                      |
+| 164 | System Fallback Coverage Index              | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 165 | Fuzzing Review: Time, Load, Coverage        | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 166 | Full Present After a Font Change            | See `DESIGN_DECISIONS.md`                              | Complete    | Task 164                      |
+| 167 | Font-Change Stall: Chrome Font Reuse        | See `DESIGN_DECISIONS.md`                              | Complete    | Task 164                      |
+| 168 | Cursor Left in Scrollback After Reflow      | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 169 | CI Action Pins: Exact Tag Comments          | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 160, 165                |
+| 170 | Stale Input-Reporting Modes (#617)          | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 171 | Superlinear ESC-Dense String Parsing        | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 172 | Nix Package Rebuilds on Every Commit        | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 173 | Cheap Debug Buffer Consistency Check        | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 174 | Flood Comparison: CPU per Line              | See `DESIGN_DECISIONS.md`                              | Complete    | Task 163                      |
+| 175 | Reverse-Wraparound Parity with xterm        | See `DESIGN_DECISIONS.md`                              | Complete    | Task 168                      |
+| 176 | Clipboard Review Follow-Ups                 | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 160, 161                |
+| 177 | Reflow and Image Review Follow-Ups          | See `DESIGN_DECISIONS.md`                              | Complete    | Task 168                      |
+| 178 | Settings Picker: Non-Mono Nerd Fonts        | See `DESIGN_DECISIONS.md`                              | Complete    | Task 161                      |
+| 179 | Coverage From the Live Wayland Test         | See `DESIGN_DECISIONS.md`                              | Complete    | Task 160                      |
+| 180 | Tab Groups and Tab Bar Revamp               | See `DESIGN_DECISIONS.md`                              | Complete    | Task 97                       |
+| 181 | Shell Prompt After Reset Terminal           | See `DESIGN_DECISIONS.md`                              | Complete    | Task 170                      |
+| 182 | Changelog: Fragments and History            | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 183 | Escape-Sequence Reference as Data           | See `DESIGN_DECISIONS.md`                              | Complete    | Task 182                      |
+| 184 | Pre-Release Fixes From the User Docs        | See `DESIGN_DECISIONS.md`                              | Complete    | Task 19 (Phase C)             |
+| 185 | Layout Picker                               | See `DESIGN_DECISIONS.md`                              | Complete    | Task 184                      |
+| 186 | Kitty Program Status (OSC 7501)             | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 72, 129, 130, 131       |
+| 187 | Graphics `t=s` Non-Blocking Open            | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 135, 148                |
+| 188 | Kitty 0.51 Terminal Controls                | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 21, 76                  |
+| 189 | Kitty Keyboard: Lock-State Bits             | `FUTURE_PLANS.md` (C.5)                                | Stub        | Task 137; winit lock state    |
+| 190 | Kitty 1.0 Input Protocols (TENTATIVE)       | `FUTURE_PLANS.md` (C.6)                                | Tentative   | kitty 1.0; Tasks 128–130, 141 |
+| 191 | Kitty 1.0 Text & Rendering (TENTATIVE)      | `FUTURE_PLANS.md` (C.6)                                | Tentative   | kitty 1.0; Task 104           |
+| 192 | Kitty 1.0 Small Additions (TENTATIVE)       | `FUTURE_PLANS.md` (C.6)                                | Tentative   | kitty 1.0; Tasks 105, 135     |
+| 193 | Cluster and Block-Text Table Reclamation    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 104                      |
+| 194 | Pending-Wrap Cursor State                   | See `DESIGN_DECISIONS.md`                              | Complete    | Task 104                      |
+| 195 | v0.13.3 Fuzz Coverage                       | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 102, 104, 146           |
+| 196 | OSC Parser Bulk Terminator Scan             | See `DESIGN_DECISIONS.md`                              | Complete    | Task 102                      |
+| 197 | Pane Close Submits Typed Input              | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 198 | Abandoned Deps & Vendored-Crate Hygiene     | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 199 | Wakeable PTY Reader                         | See `DESIGN_DECISIONS.md`                              | Complete    | Task 197                      |
+| 200 | SGR Decoration Completion                   | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 104, 140                |
+| 201 | Program-Status Attention                    | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 76, 186                 |
+| 202 | Kitty File Transmission Consent             | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 133, 146, 148, 187      |
+| 203 | Triple-Click Line Selection on Wide Words   | See `DESIGN_DECISIONS.md`                              | Complete    | Task 104                      |
+| 207 | Wide-Glyph Integrity Across Buffer Ops      | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 104, 195                |
+| 208 | Nix Binary Cache (Cachix)                   | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 209 | Website Config Reference (freminal side)    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 19                       |
+| 210 | FREC Compression                            | See `DESIGN_DECISIONS.md`                              | Complete    | Task 59                       |
+| 211 | Click to Move the Cursor at a Prompt        | See `DESIGN_DECISIONS.md`                              | Complete    | Task 145                      |
+| 212 | macOS Option-as-Alt Check (137.C17)         | `FUTURE_PLANS.md` (C.8)                                | Stub        | Tasks 137, 152; macOS run     |
+| 213 | DECLRMM Full-Width Region Scroll            | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 117, 177                |
+| 214 | OS Dark-Mode Preference as an Enum          | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 52, 183                 |
+| 215 | Keep a Scrolled-Back View Through Output    | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 159, 177                |
+| 216 | Website: Hide a Stale Nightly               | See `DESIGN_DECISIONS.md`                              | Complete    | Task 19                       |
+| 217 | Nightly Fuzz Keeps Crash Details            | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 165, 195                |
+| 218 | Shell Tests Isolated From the Host's /etc   | See `DESIGN_DECISIONS.md`                              | Complete    | Task 145                      |
+| 219 | Bash Reads the System Startup Files         | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 181, 218                |
+| 220 | Line-Size Controls With L/R Margins         | See `DESIGN_DECISIONS.md`                              | Complete    | Task 194                      |
+| 221 | Triple-Click Selects the Logical Line       | See `DESIGN_DECISIONS.md`                              | Complete    | Task 203                      |
+| 241 | Clipboard Fuzz Oracle False Positive        | See `DESIGN_DECISIONS.md`                              | Complete    | Task 195                      |
+| 225 | Transparent Background Colours              | See `DESIGN_DECISIONS.md`                              | Complete    | Task 144                      |
+| 242 | Typos Gate Clean on main                    | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 244 | Double-Click Word Characters                | See `DESIGN_DECISIONS.md`                              | Complete    | Task 221                      |
+| 234 | Finish Recordings on Fatal Exits            | See `DESIGN_DECISIONS.md`                              | Complete    | Task 210                      |
+| 228 | Lib-Only Cross-Platform Check               | See `DESIGN_DECISIONS.md`                              | Complete    | Task 201                      |
+| 237 | zsh and fish Integration Parity             | See `DESIGN_DECISIONS.md`                              | Complete    | Task 219                      |
+| 248 | File-Transfer Symlink mtime Panic           | See `DESIGN_DECISIONS.md`                              | Complete    | Task 102                      |
+| 252 | Kitty Clipboard Debug Test Counter Flake    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 146                      |
+| 245 | Notification Errors Logged by Kind          | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 247 | Seeded Random Source for Clipboard Fuzz     | See `DESIGN_DECISIONS.md`                              | Complete    | Task 241 (241.C8); B.69       |
+| 246 | Torn Text-Sizing Block's Scrollback Rows    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 142                      |
+| 250 | Fuzz: Placement Dropped at Unscroll         | See `DESIGN_DECISIONS.md`                              | Complete    | Task 142                      |
+| 251 | Fuzz: Text-Sizing Block Past the Bottom     | See `DESIGN_DECISIONS.md`                              | Complete    | Task 104                      |
+| 249 | Cell Edits Erase Torn Block's Scrollback    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 246                      |
+| 253 | Unscroll Drops a Straddling Image           | See `DESIGN_DECISIONS.md`                              | Complete    | Task 142; fixes Task 250      |
+| 254 | Escape-Sequence Audit: Code Fixes           | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 255 | Escape-Sequence Audit: Reference Data       | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 256 | Presentation and Terminal State Reports     | See `DESIGN_DECISIONS.md`                              | Complete    | Task 254                      |
+| 257 | Tab Group Line and Chip Count Legibility    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 180                      |
+| 243 | Mouse Reporting Edge Cases                  | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 97, 170                 |
+| 206 | Spawn Error Details                         | See `DESIGN_DECISIONS.md`                              | Complete    | Task 198                      |
+| 146 | Kitty Clipboard (OSC 5522)                  | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 102.1-102.4, 133        |
+| 204 | Chunked Graphics Frame Hold                 | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 136, 187                |
+| 205 | Text Sizing Review Follow-Ups               | See `DESIGN_DECISIONS.md`                              | Complete    | Task 104                      |
+| 147 | v0.13.0 Correctness Cleanup                 | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 130, 131                |
+| 148 | Security & Fuzz Findings Remediation        | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 149 | zbus 6 Migration & Notification Backends    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 138                      |
+| 150 | Desktop Notification Backend Extraction     | See `DESIGN_DECISIONS.md`                              | Complete    | Task 149                      |
+| 151 | Own TERM & Terminfo Distribution            | See `DESIGN_DECISIONS.md`                              | Complete    | Task 140                      |
+| 152 | macOS Option as Alt & Per-Side Alt          | See `DESIGN_DECISIONS.md`                              | Complete    | Task 147; Tasks 137.3–137.4   |
+| 153 | Cursor-Trail Damage (#592)                  | See `DESIGN_DECISIONS.md`                              | Complete    | Task 134 (merge order)        |
+| 154 | xdg-terminal-exec: --app-id, --hold (#593)  | See `DESIGN_DECISIONS.md`                              | Complete    | `main` merged (#594, #595)    |
+| 155 | Missing-Repaint Audit & Fixes (#570)        | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 156 | Steady-Load CPU Diagnosis & Fixes           | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 157 | Replies While a Window Is Hidden            | See `DESIGN_DECISIONS.md`                              | Complete    | Task 155                      |
+| 158 | Hidden-Tab Sizing (first-switch flash)      | See `DESIGN_DECISIONS.md`                              | Complete    | Task 154 (shared files)       |
+| 159 | GUI Anchors Through Reflow                  | See `DESIGN_DECISIONS.md`                              | Complete    | Task 158 (same lane)          |
+| 258 | Remove the Legacy OSC 133 Marker            | See `DESIGN_DECISIONS.md`                              | Complete    | None (was B.79)               |
+| 259 | GUI-Originated Changes in Recordings        | See `DESIGN_DECISIONS.md`                              | Complete    | Task 210 (was B.36)           |
+| 260 | v0.14.0 UI and Action Foundation            | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 261 | Chrome Painter Idiom and Chrome Font        | See `DESIGN_DECISIONS.md`                              | Complete    | None (absorbs B.13)           |
+| 262 | Modern-Look Retrofit                        | See `DESIGN_DECISIONS.md`                              | Complete    | Tasks 261, 79, 83             |
+| 263 | Stale Soft-Wrap Marks After an Erase        | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 264 | Insert-Mode Text Never Wraps                | See `DESIGN_DECISIONS.md`                              | Complete    | Task 263                      |
+| 265 | Keyboard Pane Moves                         | See `DESIGN_DECISIONS.md`                              | Complete    | None; before Task 96          |
+| 266 | Keys Reach the Shell Past a Surface         | See `DESIGN_DECISIONS.md`                              | Complete    | Task 83 (found it)            |
+| 267 | A Covered Dialog Still Answers Keys         | See `DESIGN_DECISIONS.md`                              | Complete    | Task 83 (found it)            |
+| 268 | URL Detection Cost and Caps                 | See `DESIGN_DECISIONS.md`                              | Complete    | None (from the 83a audit)     |
+| 269 | Fuzz the Consumers of Stored State          | See `DESIGN_DECISIONS.md`                              | Complete    | None (from Task 268)          |
+| 270 | OSC 8 Link Hashing and Comparison           | See `DESIGN_DECISIONS.md`                              | Complete    | None (from Task 269)          |
+| 271 | Line Feed With Left/Right Margins           | See `DESIGN_DECISIONS.md`                              | Complete    | 142, 195, 207, 213; from 269  |
+| 272 | OSC 8 Link Memory in Scrollback             | See `DESIGN_DECISIONS.md`                              | Complete    | Lands in Task 270 (R270.5)    |
+| 273 | Held-Writer Recording Test Hang (macOS)     | See `DESIGN_DECISIONS.md`                              | Complete    | Task 259 (its tests)          |
+| 274 | A Time Limit for a Batch of Output          | See `DESIGN_DECISIONS.md`                              | Complete    | None (from Task 271)          |
+| 275 | Pane Freeze When a Program Ends in a Flood  | See `DESIGN_DECISIONS.md`                              | Complete    | Task 274                      |
+| 276 | Copy and Resize of Compressed Scrollback    | See `DESIGN_DECISIONS.md`                              | Complete    | Task 269 (its scaling tests)  |
+| 277 | Documentation Filter for `xtask-check`      | See `DESIGN_DECISIONS.md`                              | Complete    | None (from the PCC audit)     |
+| 278 | Build Script Churn and `vergen`             | See `DESIGN_DECISIONS.md`                              | Complete    | None (absorbs B.145)          |
+| 279 | Docs-Only PRs Skip the Clippy Hook          | See `DESIGN_DECISIONS.md`                              | Complete    | None (from the PCC audit)     |
+| 280 | Dependency Bump Round                       | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 281 | A Shortcut Replaces the Default             | See `DESIGN_DECISIONS.md`                              | Complete    | None (was B.147)              |
+| 282 | Font Zoom Belongs to the Tab                | See `DESIGN_DECISIONS.md`                              | Complete    | None (found in validation)    |
+| 284 | Search Bar Border Left Behind               | See `DESIGN_DECISIONS.md`                              | Complete    | None; before the rest of 262  |
+| 285 | Patched Versions on Advisories              | See `DESIGN_DECISIONS.md`                              | Complete    | None                          |
+| 286 | Prune Superseded Build Units                | See `DESIGN_DECISIONS.md`                              | Complete    | None (maintainer, 2026-12-31) |
+| 287 | A Commit Hook for the Spelling Gate         | See `DESIGN_DECISIONS.md`                              | Complete    | None (from Task 285)          |
+| 288 | The Markdown Gate CI Does Not Run           | See `DESIGN_DECISIONS.md`                              | Complete    | None (from Task 287)          |
+| 289 | Bounds on Reported Working Directories      | See `DESIGN_DECISIONS.md`                              | Complete    | None (from Task 276)          |
+| 290 | Bundled Shaders, Picker, Warning Colour     | `PLAN_SMALL_FEATURES_II.md` (Task 290)                 | Stub        | B.157 (absorbs B.84)          |
+| 291 | Session-Scoped Settings                     | `PLAN_SMALL_FEATURES_II.md` (Task 291)                 | Stub        | None                          |
+| 292 | Repeated Toasts Are Shown Once              | See `DESIGN_DECISIONS.md`                              | Complete    | None (maintainer)             |
+| 293 | A Picker Window Fits Its Terminal           | See `DESIGN_DECISIONS.md`                              | Complete    | None (from Task 262)          |
+| 294 | A Dead Last Pane Strands Its Window         | See `DESIGN_DECISIONS.md`                              | Complete    | None (265.C7 exposed it)      |
+| 295 | Settings Controls Behind the Close Prompt   | `PLAN_VERSION_140_1.md` (Task 295)                     | Stub        | None (from Task 262)          |
+| 296 | A Held Pane Behaves Like a Held Pane        | See `DESIGN_DECISIONS.md`                              | Complete    | Task 294 (its 294.C3)         |
+| 297 | The Band Around a Coloured Pane             | See `DESIGN_DECISIONS.md`                              | Complete    | None (maintainer)             |
+| 299 | Track Held-Back Dependencies                | `PLAN_SMALL_FEATURES_II.md` (Task 299)                 | Stub        | Task 280 (its seed list)      |
+| 298 | A Preset Can Be Found and Used              | See `DESIGN_DECISIONS.md`                              | Complete    | Task 78                       |
+| 300 | Printed Text Stays Out of the Log           | See `DESIGN_DECISIONS.md`                              | Complete    | None (from nightly fuzzing)   |
+| 301 | Block Compression on Captured Output        | See `DESIGN_DECISIONS.md`                              | Complete    | Task 280 (the lz4_flex hold)  |
+| 302 | Control Socket and Read Commands            | `PLAN_CONTROL_SURFACE.md` (Task 302)                   | Stub        | None (split from Task 84)     |
+| 303 | Commands That Act                           | `PLAN_CONTROL_SURFACE.md` (Task 303)                   | Stub        | Task 302                      |
+| 304 | Shell Completions and Man Page              | `PLAN_CONTROL_SURFACE.md` (Task 304)                   | Stub        | Tasks 302, 303                |
+| 305 | Screen History                              | `PLAN_REWIND.md` (Task 305)                            | Stub        | None                          |
+| 306 | A Main Frame Function Tests Can Run         | `PLAN_REWIND.md` (Task 306)                            | Stub        | None (was B.126)              |
+| 307 | Rewind Overlay                              | `PLAN_REWIND.md` (Task 307)                            | Stub        | Tasks 305, 306                |
+| 308 | An Agent Asks for a Block                   | `PLAN_AGENT_HOST.md` (Task 308)                        | Stub        | Task 302                      |
+| 309 | An Agent's Approval Request in the Chrome   | `PLAN_AGENT_HOST.md` (Task 309)                        | Stub        | Task 308                      |
+| 310 | Status Notifications Lead to Their Pane     | `PLAN_AGENT_HOST.md` (Task 310)                        | Stub        | None (was B.48)               |
+| 311 | Program Text Stays Within Its Own Lines     | `PLAN_AGENT_HOST.md` (Task 311)                        | Stub        | Task 310 (was B.49)           |
+| 312 | Session Outline and Pager                   | `PLAN_COMMAND_BLOCKS.md` (Task 312)                    | Stub        | None                          |
+| 313 | Export a Block                              | `PLAN_COMMAND_BLOCKS.md` (Task 313)                    | Stub        | None                          |
+| 314 | The Running Command's Text                  | `PLAN_COMMAND_BLOCKS.md` (Task 314)                    | Stub        | None (was B.131)              |
+| 315 | Sticky Command Header                       | `PLAN_COMMAND_BLOCKS.md` (Task 315)                    | Stub        | Task 314                      |
+| 316 | A Keyboard Way Into the Menus               | `PLAN_ACCESSIBILITY.md` (Task 316)                     | Stub        | None (was B.106)              |
+| 317 | Narrowing a Pane Keeps Its History          | `PLAN_REFLOW_AND_SCROLLING.md` (Task 317)              | Stub        | None (was B.100)              |
+| 318 | Double-Size Lines Survive a Resize          | `PLAN_REFLOW_AND_SCROLLING.md` (Task 318)              | Stub        | Task 317 (was B.67)           |
+| 319 | Sized Text Survives a Narrowing             | `PLAN_REFLOW_AND_SCROLLING.md` (Task 319)              | Stub        | Task 317 (was B.55)           |
+| 320 | Marks Move With Their Text                  | `PLAN_REFLOW_AND_SCROLLING.md` (Task 320)              | Stub        | None (was B.65, B.90)         |
+| 321 | Agent Pane Segment                          | `PLAN_STATUS_BAR.md` (Task 321)                        | Stub        | Task 85                       |
+| 322 | Pixel Tests on Pull Requests                | `PLAN_SMOOTHNESS.md` (Task 322)                        | Stub        | None (was B.46, B.87)         |
+| 323 | Operations Over 1 ms                        | `PLAN_SMOOTHNESS.md` (Task 323)                        | Stub        | Task 322 (was B.19)           |
+| 324 | Keystroke Latency and Small Updates         | `PLAN_SMOOTHNESS.md` (Task 324)                        | Stub        | Task 323 (was B.29)           |
+| 325 | Redraws That Change Nothing                 | `PLAN_SMOOTHNESS.md` (Task 325)                        | Stub        | Task 322 (was B.11, B.152)    |
+| 326 | Divider Faults                              | `PLAN_PANES_AND_WINDOWS.md` (Task 326)                 | Stub        | None (B.123, B.125, B.138)    |
+| 327 | Drag Panes With the Mouse                   | `PLAN_PANES_AND_WINDOWS.md` (Task 327)                 | Stub        | Task 326 (was B.142)          |
+| 328 | Move Tabs and Groups Between Windows        | `PLAN_PANES_AND_WINDOWS.md` (Task 328)                 | Stub        | None (was B.63)               |
+| 329 | Keyboard Copy Mode                          | `PLAN_SMALL_FEATURES.md` (Task 329)                    | Stub        | None                          |
+| 330 | Gates That Miss Things                      | `PLAN_SMALL_FEATURES_II.md` (Task 330)                 | Stub        | None (seven tooling entries)  |
+| 331 | The VT420 Rectangle Commands                | `PLAN_TERMINAL_CONFORMANCE.md` (Task 331)              | Stub        | None (was B.54)               |
+| 332 | Images That Start Above Row 0               | `PLAN_TERMINAL_CONFORMANCE.md` (Task 332)              | Stub        | None (was B.76)               |
+| 333 | Two Differences From xterm                  | `PLAN_TERMINAL_CONFORMANCE.md` (Task 333)              | Stub        | None (was B.68, B.77)         |
+| 334 | Compressed Scrollback Uses Less Memory      | `PLAN_VERSION_140_1.md` (Task 334)                     | Complete    | Task 301                      |
+| 335 | Environment Values in the Windows Log       | `PLAN_VERSION_140_1.md` (Task 335)                     | Planned     | None (was B.111)              |
+| 336 | Loading a Layout Ends Running Commands      | `PLAN_VERSION_140_1.md` (Task 336)                     | Planned     | None (was B.107)              |
+| 337 | The Keypad Does Nothing in Text Fields      | `PLAN_VERSION_140_1.md` (Task 337)                     | Planned     | None (was B.139)              |
+| 338 | With a Shader the Terminal Is 8 Points Off  | `PLAN_VERSION_140_1.md` (Task 338)                     | Planned     | None (was B.157)              |
+| 339 | A Pane Blended Twice Under a Shader         | `PLAN_VERSION_140_1.md` (Task 339)                     | Planned     | Task 338 (was B.158)          |
+| 340 | A Cut-Off Wrapped URL Links Elsewhere       | `PLAN_VERSION_140_1.md` (Task 340)                     | Planned     | None (was B.168)              |
+| 341 | A Link's Tooltip Shows the Whole Address    | `PLAN_VERSION_140_1.md` (Task 341)                     | Planned     | None (was B.167)              |
+| 342 | `CSI 3 J` Leaves Part of a Sized-Text Block | `PLAN_VERSION_140_1.md` (Task 342)                     | Planned     | None (was B.169)              |
+| 343 | A Menu Test Fails Sometimes on macOS        | `PLAN_VERSION_140_1.md` (Task 343)                     | Planned     | None (was B.175)              |
+| 344 | Charters as Tests                           | `PLAN_CHARTERS_AND_HUBS.md` (Task 344)                 | Stub        | None                          |
+| 345 | The Hub Substitutions                       | `PLAN_CHARTERS_AND_HUBS.md` (Task 345)                 | Stub        | Task 344                      |
+| 346 | Agent Contracts Against Structural Drift    | `PLAN_CHARTERS_AND_HUBS.md` (Task 346)                 | Stub        | None                          |
+| 347 | PTY and Session Lifecycle Out of Emulator   | `PLAN_CRATE_BOUNDARIES.md` (Task 347)                  | Stub        | Task 345                      |
+| 348 | Config and Persistence Out of Common        | `PLAN_CRATE_BOUNDARIES.md` (Task 348)                  | Stub        | Tasks 344, 345                |
+| 349 | One Rule for Bounded Hand-Offs              | `PLAN_CRATE_BOUNDARIES.md` (Task 349)                  | Stub        | Tasks 345, 346                |
+| 351 | A Program Can Keep a Prompt Covered         | `PLAN_VERSION_140_2.md` (Task 351)                     | Planned     | None (was B.115)              |
+| 352 | A Prompt Answered Before It Is Visible      | `PLAN_VERSION_140_2.md` (Task 352)                     | Planned     | None (was B.109)              |
+| 353 | A Held Key Confirms Two Prompts             | `PLAN_VERSION_140_2.md` (Task 353)                     | Planned     | Task 352 (was B.135)          |
+| 350 | The Backlog Says Where Each Entry Stands    | `PLAN_VERSION_140_1.md` (Task 350)                     | Planned     | None (maintainer, 2027-01-02) |
 
 ---
 
@@ -650,7 +681,7 @@ only; a missing feed is normal), version comparison via `semver`, menu bar indic
 modal dialog for downloading updates. Requires the config system (Task 2) for the `[update]`
 section and the settings modal infrastructure (Task 3) as the UI pattern template. The release
 workflow already attaches `SHA256SUMS` (Task 19); compressing the raw binaries is the one
-release-side change left. In v0.29.0 (`PLAN_VERSION_290.md`) as an enriched stub; detail in
+release-side change left. In v0.31.0 (`PLAN_SMALL_FEATURES.md`) as an enriched stub; detail in
 `PLAN_18_UPDATE_MECHANISM.md`, re-decomposed at activation.
 
 **Task 19:** The project website at `freminal.com`, in a separate public repository
@@ -906,7 +937,7 @@ the row storage with a stable-row-number `RowStore` whose eviction is O(evicted)
 at or below both peers on every matched workload, and anchors that used to drift on eviction
 (selection, search, command blocks, placements) are stable.
 
-**AI assist (Tasks 87a/87b) is deferred, with no version** (maintainer, 2027-01-02). Freminal hosts agents (v0.17.0) and
+**AI assist (Tasks 87a/87b) is deferred, with no version** (maintainer, 2027-01-02). Freminal hosts agents (v0.19.0) and
 does not call a model. Their stubs are in `FUTURE_PLANS.md` C.9.
 
 **The control surface (Tasks 302–304) was split out of the event hook API (Task 84).** It supplies what a hook may _do_ (Task 84c),
@@ -1313,22 +1344,24 @@ Update this section as tasks complete:
 - `Documents/DECOUPLING_FRAMEWORK.md` — decision record for the egui main-window rewrite question (reopened, leaning against); not a plan document and not tracked in this file
 - `Documents/PLAN_VERSION_140_1.md` — v0.14.1 "Patch" (in progress; stub apart from Tasks 301 and 334)
 - `Documents/PLAN_VERSION_140_2.md` — v0.14.2 "Patch" (stub)
-- `Documents/PLAN_VERSION_150.md` — v0.15.0 "Control Surface" (stub)
-- `Documents/PLAN_VERSION_160.md` — v0.16.0 "Rewind" (stub)
-- `Documents/PLAN_VERSION_170.md` — v0.17.0 "Agent Host" (stub)
-- `Documents/PLAN_VERSION_180.md` — v0.18.0 "Command Blocks" (stub)
-- `Documents/PLAN_VERSION_190.md` — v0.19.0 "Remote" (stub)
-- `Documents/PLAN_VERSION_200.md` — v0.20.0 "Remote Sessions" (stub)
-- `Documents/PLAN_VERSION_210.md` — v0.21.0 "Text Input" (stub)
-- `Documents/PLAN_VERSION_220.md` — v0.22.0 "Accessibility" (stub)
-- `Documents/PLAN_VERSION_230.md` — v0.23.0 "Reflow and Scrolling" (stub)
-- `Documents/PLAN_VERSION_240.md` — v0.24.0 "Status Bar" (stub)
-- `Documents/PLAN_VERSION_250.md` — v0.25.0 "Event Hooks" (stub)
-- `Documents/PLAN_VERSION_260.md` — v0.26.0 "Hook Integrations" (stub)
-- `Documents/PLAN_VERSION_270.md` — v0.27.0 "Smoothness" (stub)
-- `Documents/PLAN_VERSION_280.md` — v0.28.0 "Panes and Windows" (stub)
-- `Documents/PLAN_VERSION_290.md` — v0.29.0 "Small Features" (stub)
-- `Documents/PLAN_VERSION_300.md` — v0.30.0 "Small Features II" (stub)
-- `Documents/PLAN_VERSION_310.md` — v0.31.0 "Terminal Conformance" (stub)
-- `Documents/PLAN_18_UPDATE_MECHANISM.md` — Client-side update mechanism (Task 18's detail document; v0.29.0 stub)
+- `Documents/PLAN_CHARTERS_AND_HUBS.md` — v0.15.0 "Charters and Hubs" (stub; premise gate cleared)
+- `Documents/PLAN_CRATE_BOUNDARIES.md` — v0.16.0 "Crate Boundaries" (stub; premise gate cleared)
+- `Documents/PLAN_CONTROL_SURFACE.md` — v0.17.0 "Control Surface" (stub)
+- `Documents/PLAN_REWIND.md` — v0.18.0 "Rewind" (stub)
+- `Documents/PLAN_AGENT_HOST.md` — v0.19.0 "Agent Host" (stub)
+- `Documents/PLAN_COMMAND_BLOCKS.md` — v0.20.0 "Command Blocks" (stub)
+- `Documents/PLAN_REMOTE.md` — v0.21.0 "Remote" (stub)
+- `Documents/PLAN_REMOTE_SESSIONS.md` — v0.22.0 "Remote Sessions" (stub)
+- `Documents/PLAN_TEXT_INPUT.md` — v0.23.0 "Text Input" (stub)
+- `Documents/PLAN_ACCESSIBILITY.md` — v0.24.0 "Accessibility" (stub)
+- `Documents/PLAN_REFLOW_AND_SCROLLING.md` — v0.25.0 "Reflow and Scrolling" (stub)
+- `Documents/PLAN_STATUS_BAR.md` — v0.26.0 "Status Bar" (stub)
+- `Documents/PLAN_EVENT_HOOKS.md` — v0.27.0 "Event Hooks" (stub)
+- `Documents/PLAN_HOOK_INTEGRATIONS.md` — v0.28.0 "Hook Integrations" (stub)
+- `Documents/PLAN_SMOOTHNESS.md` — v0.29.0 "Smoothness" (stub)
+- `Documents/PLAN_PANES_AND_WINDOWS.md` — v0.30.0 "Panes and Windows" (stub)
+- `Documents/PLAN_SMALL_FEATURES.md` — v0.31.0 "Small Features" (stub)
+- `Documents/PLAN_SMALL_FEATURES_II.md` — v0.32.0 "Small Features II" (stub)
+- `Documents/PLAN_TERMINAL_CONFORMANCE.md` — v0.33.0 "Terminal Conformance" (stub)
+- `Documents/PLAN_18_UPDATE_MECHANISM.md` — Client-side update mechanism (Task 18's detail document; v0.31.0 stub)
 - `config_example.toml` — Current config format

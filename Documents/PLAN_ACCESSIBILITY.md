@@ -1,4 +1,4 @@
-# PLAN_VERSION_220.md — v0.22.0 "Accessibility"
+# PLAN_ACCESSIBILITY.md — v0.24.0 "Accessibility"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is

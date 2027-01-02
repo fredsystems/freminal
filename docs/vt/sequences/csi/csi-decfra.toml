@@ -8,7 +8,7 @@ internal_notes = """
 `dollar()` in `csi_dispatch.rs` routes only `p` (DECRQM) and `r` (DECCARA); final byte `x` returns
 `None` and `dispatch_csi` calls `warn_unhandled`, which logs and drops it. No arm is specific to
 this sequence, so `stub` does not apply. It belongs to the VT420 rectangle set, which
-Task 331 (`Documents/PLAN_VERSION_310.md`) plans (reuse DECCARA's rectangle
+Task 331 (`Documents/PLAN_TERMINAL_CONFORMANCE.md`) plans (reuse DECCARA's rectangle
 resolution and extent walker); freminal implements only DECCARA and DECSACE of that set. DA1
 feature 28 is advertised only once the whole set works, DECRARA included.
 """

@@ -1,4 +1,4 @@
-# PLAN_VERSION_160.md — v0.16.0 "Rewind"
+# PLAN_REWIND.md — v0.18.0 "Rewind"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is
@@ -72,6 +72,12 @@ worked: move one sample below the draws in that function, and a palette test fai
 written it starts after them and ends with the drawing of the panes. `App::update` would then still take the samples itself, and the
 harnesses would still copy that step. So `App::update` could take a sample too late and no test would fail, which is the first of
 the faults listed above. The proof has the same gap: it moves a sample inside a function that holds none.
+
+**`336.C3` is folded into this task** (from Task 336's review, 2027-01-02). Nothing tests the step in `App::update`
+that applies a queued layout at the end of a frame. Task 336's tests reach it only by copying that step, which is exactly
+the fault described above: the step could be applied at another point in the frame, or never, and every one of those tests
+would still pass. It is listed here as a concrete instance rather than fixed on its own, because the harness copying the
+app is the thing that has to go.
 
 ---
 

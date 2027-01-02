@@ -1,4 +1,4 @@
-# PLAN_VERSION_240.md — v0.24.0 "Status Bar"
+# PLAN_STATUS_BAR.md — v0.26.0 "Status Bar"
 
 > **STATUS: ENRICHED STUB.** What is proposed is below. **Only what is marked as the maintainer's ruling is settled;** the rest is
 > there to be reacted to at activation. The subtasks are written then, in a session of their own, against the code as it then is
