@@ -137,8 +137,7 @@ fn protocol(protocol: ConsentProtocol) -> ConsentQueue {
 
 /// Every text of a prompt is legible, apart from the notes in the fainter
 /// colour and the warnings, which are not yet in every theme.
-#[test]
-fn what_a_prompt_says_is_legible_in_every_theme() {
+fn assert_what_a_prompt_says_is_legible(profile: StyleProfile) {
     let clipboard = ConsentProtocol::Clipboard {
         operation: ClipboardOperation::Read,
         location: ClipboardLocation::Clipboard,
@@ -149,52 +148,60 @@ fn what_a_prompt_says_is_legible_in_every_theme() {
         shown: ShownPath::new("/tmp/image.png"),
     };
     let receive = ConsentProtocol::file_receive_kinds([("/home/me/notes", RequestedKind::File)]);
-    for profile in [StyleProfile::Modern, StyleProfile::Retro] {
-        let gui_theme = profile.defaults();
-        for theme in all_themes() {
-            let visuals = build_visuals(&gui_theme, theme, 1.0);
-            let noted = [visuals.weak_text_color(), visuals.warn_fg_color];
-            for (mut queue, says) in [
-                (close(CloseScope::Window), ["has a running command", "make"]),
-                (
-                    close(CloseScope::WindowUnsavedSettings),
-                    ["unsaved changes"; 2],
-                ),
-                (broadcast(), ["You are about to broadcast"; 2]),
-                (protocol(clipboard.clone()), ["A program in tab 1"; 2]),
-                (
-                    protocol(image.clone()),
-                    ["A program in tab 1", "/tmp/image.png"],
-                ),
-                (
-                    protocol(receive.clone()),
-                    ["A program in tab 1", "/home/me/notes"],
-                ),
-            ] {
-                let ctx = egui::Context::default();
-                ctx.global_style_mut(|style| {
-                    style.visuals = visuals.clone();
-                    apply_chrome_spacing(style, &gui_theme);
-                });
-                let seen = shown(&mut queue, &ctx);
-                for text in says {
-                    let said = seen.iter().find(|seen| seen.text.contains(text));
-                    let said = said.unwrap_or_else(|| panic!("{text:?} is in {seen:?}"));
-                    assert!(!noted.contains(&said.ink), "{}: {said:?}", theme.slug);
-                }
-                for seen in seen.iter().filter(|seen| !noted.contains(&seen.ink)) {
-                    let (ink, ground) = (seen.ink, seen.ground.unwrap_or(visuals.window_fill));
-                    let contrast = contrast_ratio(
-                        (ink.r(), ink.g(), ink.b()),
-                        (ground.r(), ground.g(), ground.b()),
-                    );
-                    assert!(
-                        contrast >= LEGIBLE && ink.a() == 255,
-                        "{} {profile:?} {contrast:.2}: {seen:?}",
-                        theme.slug
-                    );
-                }
+    let gui_theme = profile.defaults();
+    for theme in all_themes() {
+        let visuals = build_visuals(&gui_theme, theme, 1.0);
+        let noted = [visuals.weak_text_color(), visuals.warn_fg_color];
+        for (mut queue, says) in [
+            (close(CloseScope::Window), ["has a running command", "make"]),
+            (
+                close(CloseScope::WindowUnsavedSettings),
+                ["unsaved changes"; 2],
+            ),
+            (broadcast(), ["You are about to broadcast"; 2]),
+            (protocol(clipboard.clone()), ["A program in tab 1"; 2]),
+            (
+                protocol(image.clone()),
+                ["A program in tab 1", "/tmp/image.png"],
+            ),
+            (
+                protocol(receive.clone()),
+                ["A program in tab 1", "/home/me/notes"],
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.global_style_mut(|style| {
+                style.visuals = visuals.clone();
+                apply_chrome_spacing(style, &gui_theme);
+            });
+            let seen = shown(&mut queue, &ctx);
+            for text in says {
+                let said = seen.iter().find(|seen| seen.text.contains(text));
+                let said = said.unwrap_or_else(|| panic!("{text:?} is in {seen:?}"));
+                assert!(!noted.contains(&said.ink), "{}: {said:?}", theme.slug);
+            }
+            for seen in seen.iter().filter(|seen| !noted.contains(&seen.ink)) {
+                let (ink, ground) = (seen.ink, seen.ground.unwrap_or(visuals.window_fill));
+                let contrast = contrast_ratio(
+                    (ink.r(), ink.g(), ink.b()),
+                    (ground.r(), ground.g(), ground.b()),
+                );
+                assert!(
+                    contrast >= LEGIBLE && ink.a() == 255,
+                    "{} {profile:?} {contrast:.2}: {seen:?}",
+                    theme.slug
+                );
             }
         }
     }
+}
+
+#[test]
+fn what_a_prompt_says_is_legible_in_every_theme_in_modern() {
+    assert_what_a_prompt_says_is_legible(StyleProfile::Modern);
+}
+
+#[test]
+fn what_a_prompt_says_is_legible_in_every_theme_in_retro() {
+    assert_what_a_prompt_says_is_legible(StyleProfile::Retro);
 }

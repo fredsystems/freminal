@@ -33,8 +33,9 @@ pub(in crate::gui) fn help_text(ui: &mut egui::Ui, text: impl Into<String>) {
 /// colour itself where none is.
 fn help_ink(visuals: &egui::Visuals) -> egui::Color32 {
     let text = visuals.text_color();
-    let [r, g, b, _] = visuals.panel_fill.to_srgba_unmultiplied();
-    let window = egui::Color32::from_rgb(r, g, b);
+    // The colour of the panel, which may be see-through where this is not: a
+    // colour cannot be told from its see-through form, least of all at 0.
+    let window = visuals.window_fill;
     let rgb = |color: egui::Color32| (color.r(), color.g(), color.b());
     STRENGTHS
         .into_iter()
@@ -104,12 +105,14 @@ mod tests {
     #[test]
     fn the_opacity_of_the_window_does_not_change_the_ink() {
         let gui_theme = StyleProfile::Modern.defaults();
-        let opaque = help_ink(&build_visuals(&gui_theme, &CATPPUCCIN_MOCHA, 1.0));
-        let clear = help_ink(&build_visuals(&gui_theme, &CATPPUCCIN_MOCHA, 0.5));
-        let close = |a: u8, b: u8| a.abs_diff(b) <= 2;
-        assert!(close(opaque.r(), clear.r()), "{opaque:?} {clear:?}");
-        assert!(close(opaque.g(), clear.g()), "{opaque:?} {clear:?}");
-        assert!(close(opaque.b(), clear.b()), "{opaque:?} {clear:?}");
-        assert_eq!(clear.a(), 255);
+        for theme in all_themes() {
+            let opaque = build_visuals(&gui_theme, theme, 1.0);
+            assert_eq!(opaque.window_fill, opaque.panel_fill, "{}", theme.slug);
+            for opacity in [0.0, 0.3, 0.8] {
+                let clear = build_visuals(&gui_theme, theme, opacity);
+                let case = format!("{} at {opacity}", theme.slug);
+                assert_eq!(help_ink(&clear), help_ink(&opaque), "{case}");
+            }
+        }
     }
 }

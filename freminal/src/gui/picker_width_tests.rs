@@ -433,25 +433,47 @@ fn a_picker_stays_inside_a_window_while_it_is_resized() {
 }
 
 /// At some scales rounding changes a list's width back and forth for ever.
-#[test]
-fn an_open_picker_comes_to_rest_at_every_scale() {
-    for picker in Picker::ALL {
-        for profile in PROFILES {
-            for scale in [1.0, 1.25, 1.5, 2.5, 2.6, 3.0] {
-                let mut live = dressed(Live::new(1), profile, 300.0);
-                live.ctx.set_pixels_per_point(scale);
-                list(&mut live, LONG, LONG);
-                open_unsettled(&mut live, picker.action());
+fn assert_comes_to_rest_at_every_scale(picker: Picker) {
+    for profile in PROFILES {
+        for scale in [1.0, 1.25, 1.5, 2.5, 2.6, 3.0] {
+            let mut live = dressed(Live::new(1), profile, 300.0);
+            live.ctx.set_pixels_per_point(scale);
+            list(&mut live, LONG, LONG);
+            open_unsettled(&mut live, picker.action());
+            live.settle();
+            for pixels in 570_u16..585 {
+                resize(&mut live, f32::from(pixels) / scale);
                 live.settle();
-                for pixels in 570_u16..585 {
-                    resize(&mut live, f32::from(pixels) / scale);
-                    live.settle();
-                    let moving = (0..6).all(|_| live.frame(Vec::new()).next_frame_in.is_zero());
-                    assert!(!moving, "{picker:?} {profile:?} {pixels} px at {scale}");
-                }
+                let moving = (0..6).all(|_| live.frame(Vec::new()).next_frame_in.is_zero());
+                assert!(!moving, "{picker:?} {profile:?} {pixels} px at {scale}");
             }
         }
     }
+}
+
+#[test]
+fn the_palette_comes_to_rest_at_every_scale() {
+    assert_comes_to_rest_at_every_scale(Picker::Palette);
+}
+
+#[test]
+fn the_layout_picker_comes_to_rest_at_every_scale() {
+    assert_comes_to_rest_at_every_scale(Picker::Layouts);
+}
+
+#[test]
+fn the_new_tab_preset_list_comes_to_rest_at_every_scale() {
+    assert_comes_to_rest_at_every_scale(Picker::NewTabPreset);
+}
+
+#[test]
+fn the_switch_preset_list_comes_to_rest_at_every_scale() {
+    assert_comes_to_rest_at_every_scale(Picker::SwitchPreset);
+}
+
+#[test]
+fn the_command_history_comes_to_rest_at_every_scale() {
+    assert_comes_to_rest_at_every_scale(Picker::History);
 }
 
 /// A palette in the widest window under 400 points that cuts `shortcut`

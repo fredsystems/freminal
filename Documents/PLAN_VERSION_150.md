@@ -301,8 +301,9 @@ Duplicate and Delete buttons still act while it asks.
 What is known:
 
 - Delete really removes the preset from the unsaved draft, so choosing Save in the prompt then persists the removal.
-- This is in released versions. Task 262 found it (subtask 262.5) and did not cause it. That subtask made the preset
-  list itself hold still behind the prompt, as the theme lists do.
+- No released version has it: presets are new in v0.14.0, which will be the first to ship it. This entry said the
+  opposite until Task 262's close-out review. Task 262 found the fault (subtask 262.5) and did not cause it. That subtask
+  made the preset list itself hold still behind the prompt, as the theme lists do.
 - It is the same family as Tasks 266 and 267 (v0.14.0): input reaching something a dialog is in front of.
 
 **Not checked:** whether other Settings controls do the same. The task is therefore an audit of the whole window and

@@ -4905,24 +4905,31 @@ mod tests {
     /// Ten tabs on a bar too narrow for them.
     const NARROW: f32 = 520.0;
 
-    #[test]
-    fn the_overflow_button_appears_exactly_when_tabs_overflow() {
+    fn assert_the_overflow_button_appears_exactly_when_tabs_overflow(count: usize) {
         let chevron = ChromeIcon::ChevronDown.glyph();
-        for count in [2, 6] {
-            for width in (300..=1500).step_by(50) {
-                let width = u16::try_from(width).map(f32::from).expect("a small width");
-                let (gui, mut win) = numbered_window(count);
-                let ctx = egui::Context::default();
-                let frame = bar_frame(&ctx, &gui, &mut win, width, Vec::new());
-                let overflowing = drawn_indices(&frame, &win).len() < count;
-                assert_eq!(
-                    shown(&frame, &chevron) == 1,
-                    overflowing,
-                    "{count} tabs in {width}: drawn {:?}",
-                    drawn_indices(&frame, &win)
-                );
-            }
+        for width in (300..=1500).step_by(50) {
+            let width = u16::try_from(width).map(f32::from).expect("a small width");
+            let (gui, mut win) = numbered_window(count);
+            let ctx = egui::Context::default();
+            let frame = bar_frame(&ctx, &gui, &mut win, width, Vec::new());
+            let overflowing = drawn_indices(&frame, &win).len() < count;
+            assert_eq!(
+                shown(&frame, &chevron) == 1,
+                overflowing,
+                "{count} tabs in {width}: drawn {:?}",
+                drawn_indices(&frame, &win)
+            );
         }
+    }
+
+    #[test]
+    fn the_overflow_button_appears_exactly_when_two_tabs_overflow() {
+        assert_the_overflow_button_appears_exactly_when_tabs_overflow(2);
+    }
+
+    #[test]
+    fn the_overflow_button_appears_exactly_when_six_tabs_overflow() {
+        assert_the_overflow_button_appears_exactly_when_tabs_overflow(6);
     }
 
     #[test]

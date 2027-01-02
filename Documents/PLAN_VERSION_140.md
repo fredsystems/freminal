@@ -5794,7 +5794,7 @@ The lead's open question (`Q262.x`), how far to go on the menu bar, is answered 
   `R262.5` from "a move, not a rewrite" to "a move, except the hover colour". 262.6 had made that colour worse in
   Settings, so it is this task's to fix, and both strips share the one rule.
 - **`R262.16` (orchestrator, 2027-01-01) — 262.7 is dropped,** because its premise is false: a field has the theme's
-  padding since egui 0.38, and 262.7 as written would make Modern's tighter and make them jump by 4 points when hovered
+  padding since egui 0.37 at the latest, and 262.7 as written would make Modern's tighter and make them jump by 4 points when hovered
   or focused. A jump is a defect and not a style. The unused function and its theme values are deleted rather than left
   as a knob that does nothing. The measurements are in 262.7.
 - **`R262.14` (orchestrator, 2027-01-01) — `262.C10` is fixed here, as an exception to the cadence contract.** It is an
@@ -6014,7 +6014,7 @@ theme. Open the command palette once first: it is what the lists should look lik
   - a value written to the log. No test looks for it; no such call exists.
 - **The second review** found Retro's ring touching the row's border on two sides at 100% scale, both being one
   colour, and the ring's test blind to it. The gap is now 2 points there, and the test checks it and the corners.
-  **That last change (`340e6e60`) is tested and not reviewed**: it came after the second review.
+  That last change (`340e6e60`) came after the second review; the close-out review looked at it and found it sound.
 - **Accepted:** a Tab pressed in the very frame of a reload only moves the focus to the selected row. A reload
   comes from another window, and the next Tab works.
 - **What the tests cannot see, left to the hand checks:** whether the selected, hovered, focused and resting
@@ -6068,7 +6068,7 @@ looks like.
   narrow strip. So is the active tab when the window gets narrower or the tabs wider, as they do in Retro. The strip
   is not pulled back when the user scrolls it.
 - **Text:** `section_heading` and `help_text` in `chrome_paint/prose.rs`. Help text is the faintest mix of the text
-  and window colours that reaches 4.5:1. It is as large as a label everywhere; the Startup tab's was smaller.
+  and window colours that reaches 4.5:1, on an opaque window (see-through is `262.C16`). It is as large as a label everywhere; the Startup tab's was smaller.
 - **Found here, and fixed for Settings: strong text is invisible in most dark themes.** egui gives it the colour for
   text on the accent, which is the window's own colour there: 1.33:1 or less in 19 of the 27 themes. It hid the
   Startup tab's three group titles and its layout names, the preset names of a managed config and the colour's name in
@@ -6129,8 +6129,8 @@ looks like.
 
 - **What it was:** apply `text_edit_margin`, which the style defined and nothing used, to every text field of the
   product except the one a tab is renamed in.
-- **Why it was dropped.** It rested on fields having no padding from the theme. Since egui 0.38 they take the theme's
-  button padding. It was built as written and measured; nothing of that was committed. A field of 180 points:
+- **Why it was dropped.** It rested on fields having no padding from the theme. Since egui 0.37 at the latest they take
+  the theme's button padding; in 0.34 they did not. It was built as written and measured; nothing of that was committed. A field of 180 points:
 
   | Profile and state       | As it is: padding, height | 262.7 as written: padding, height |
   | ----------------------- | ------------------------- | --------------------------------- |
@@ -6155,9 +6155,17 @@ looks like.
   and docs pages; the whole-branch review with every finding settled.
 - **Entries to confirm closed:** B.21 (closed by 262.1), B.124 (262.5), `261.C5` (262.2), `262.C1` to
   `262.C3`, `262.C5`, `262.C7` and `262.C9` (done). `262.C10`, the invisible
-  text in the prompts, which Task 294 filed (`R294.3`), is done too. `262.C11` to `262.C15` are old faults and go to
+  text in the prompts, which Task 294 filed (`R294.3`), is done too. `262.C11` to `262.C16` are old faults and go to
   v0.14.1 (`R262.15` for the first three). `262.C4`, planned before 262.2, was done at the close-out. `262.C6` and
   `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
+- **`262.C11` to `262.C16` are recorded only here.** They are v0.14.1's, which has no plan yet. They have to move to it, or to
+  `FUTURE_PLANS.md`, before this document is retired.
+- **The whole-branch review (2027-01-01)** found nothing blocking and five things to put right, all in the plans, the
+  changelog and the time tests take. It broke the code in 20 places, and every one was caught. Put right: two fragments
+  that reported changes to unreleased lists; a fragment and this plan promising legible text at any opacity; `276.C1` left
+  without an outcome; slow tests; and help text choosing its colour against the wrong ground in a see-through window.
+- **For the maintainer: does `R262.12` still stand?** It sent the Presets buttons that act behind the close prompt to
+  v0.15.0 (Task 295) when that entry said released versions have the fault. They do not: v0.14.0 would be the first.
 
 ### 262.1 — The Settings window's chrome font
 
@@ -6438,6 +6446,18 @@ at rest and 23.125 focused, so what is below it moves. Old.
 - **Fix:** give the focused border the profile's width.
 - **Verified by:** a test that a field is as tall focused as at rest, in both profiles.
 - **Severity: Low.** Old, so patch material. **Status: scheduled for v0.14.1 (orchestrator, 2027-01-01).**
+
+**`262.C16` — text in the Settings window is hard to read when the background is see-through.** Found by the close-out
+review. Old: the code is the same in v0.13.4.
+
+- **Cause:** the window is cleared to a fixed dark grey (`clear_color`), and its panel is painted over that with the
+  terminal's `background_opacity`. In a light theme the ground gets darker, and the dark text with it is lost.
+- **Impact:** worked out, not seen on a screen: at an opacity of 0.5 ordinary labels are between 1.80 and 3.88:1 in the
+  light themes, and at 0 as low as 1.09:1. Help text in `one-light` is 5.16:1 opaque, 3.56 at 0.8 and 1.59 at 0.5.
+- **Fix:** paint that window's panel with the opaque colour (`window_fill`): the desktop does not show through it anyway.
+- **Verified by:** the contrast test of the Settings tabs, run at several opacities, over the colour the window is
+  cleared to.
+- **Severity: Medium.** Old, so patch material. **Status: proposed for v0.14.1.**
 
 ## Task 263 — Stale Soft-Wrap Marks After an Erase
 
@@ -10393,7 +10413,7 @@ verification.
 
 ### Task 276 cleanup entries
 
-- **276.C1 — GUI tests close enough to the time limit to fail on a busy machine.** Open; Task 262 has it.
+- **276.C1 — GUI tests close enough to the time limit to fail on a busy machine.** Fixed by Task 262 (2027-01-01).
   - **Found:** 2026-12-31, when a commit of this task was refused because
     `live_window::tests::covered_dialogs::a_prompt_over_a_focused_menu_entry_leaves_it_alone` reached the 120 s limit, at
     a load of about 100 to 130 on 32 threads. It does not hang: it needs 15 to 21 s of processor time on one thread.
@@ -10406,7 +10426,11 @@ verification.
     committing, not whoever wrote the slow test.
   - **Fix:** less work for each test, by splitting its cases or sharing what it builds. Not a longer limit, not a retry.
   - **Verification:** the same cases are covered, and each test's processor time is measured, not its time on the clock.
-  - **Scheduled:** Task 262, which has the measurements and works in the GUI.
+  - **Fixed in Task 262 (2027-01-01).** The icon test was split by `262.C2`, the atlas one by `262.C4`, and the overflow
+    button's at the close-out, with two slow ones Task 293 and Task 262 had added. The cases are the same. The other four
+    were never named, so all tests of the crate were timed instead: in a
+    full run of it at a load of about 25 the slowest took 11 s on the clock, and of the slowest few alone none needs more
+    than 6 s of processor time.
 
 - **276.C2 — Leaving the alternate screen can visit every command block.** Fixed for blocks opened there; the rest is
   `FUTURE_PLANS.md` B.150.
