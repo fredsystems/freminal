@@ -1,7 +1,0 @@
-kind = "fixed"
-area = "tabs-and-panes"
-summary = "Clicking a search bar or command history list focuses the pane it belongs to, so what you type next goes there."
-prs = [756]
-details = """
-Before, the focus stayed where it was, or went to a neighbouring pane that the bar or list hung over.
-"""

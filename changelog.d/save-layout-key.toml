@@ -1,7 +1,0 @@
-kind = "fixed"
-area = "layouts"
-summary = "A key bound to Save Layout now asks for a name, as the Layouts menu does."
-details = """
-Before, it saved at once under a name made from the time.
-"""
-prs = [759]

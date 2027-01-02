@@ -1,7 +1,0 @@
-kind = "fixed"
-area = "shell-integration"
-summary = "Command history can now list commands that have scrolled out of view, and no longer adds a space where a long command wrapped."
-details = """
-A command may still be missing if its output scrolled it out of view and then paused before finishing, if it is taller
-than the screen, or if a great deal of output came at once.
-"""

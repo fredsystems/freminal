@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "search"
-prs = [770]
-summary = "Ctrl+Super+wheel no longer changes the font size while the search bar is open, as it already did not without it."

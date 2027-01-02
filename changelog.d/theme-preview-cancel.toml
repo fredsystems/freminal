@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "ui"
-summary = "Cancelling a theme preview gives every window its own theme back."
-prs = [756]
-details = """
-With `[theme] mode = "auto"`, a window that follows a different light or dark preference than the
-Settings window could keep the wrong colours after Cancel.
-"""

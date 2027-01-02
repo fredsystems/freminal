@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "search"
-prs = [753]
-summary = "Opening and closing search several times in quick succession no longer freezes the pane."
-details = """
-With a large scrollback, the pane could stop showing output and taking input until search was
-opened in it again.
-"""

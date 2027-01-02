@@ -1,7 +1,0 @@
-kind = "fixed"
-area = "tabs-and-panes"
-summary = "Dialogs are now drawn above an open search bar or command history list, which could cover them."
-prs = [756]
-details = """
-A prompt that arrives while one of these is open can be answered only once it is visible.
-"""

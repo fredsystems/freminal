@@ -1,6 +1,0 @@
-kind = "fixed"
-area = "ui"
-summary = "The prompt for dropped files is no longer held back, or left behind, in a window where nothing else is changing."
-details = """
-This helps where the system tells Freminal about dragged files. On native Wayland it does not yet, so there is no prompt there.
-"""

@@ -1,7 +1,0 @@
-kind = "fixed"
-area = "recording"
-summary = "A recording started from the menu or a key now includes the window it was started in."
-prs = [765]
-details = """
-That window was missing from the layout at the start of the file. With one window open, the layout was empty.
-"""

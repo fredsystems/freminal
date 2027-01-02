@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "tabs-and-panes"
-summary = "The layout picker opens while another pane has search or command history open, instead of staying hidden behind it."
-prs = [756]

@@ -1,9 +1,0 @@
-kind = "added"
-area = "packaging"
-summary = "Release and nightly Nix packages can be downloaded from a binary cache instead of compiled."
-details = """
-The cache is `https://freminal.cachix.org`. If freminal is an input of your own flake, add the cache to
-`nix.settings`; the installation page shows how. A flake that makes freminal follow its own nixpkgs
-still compiles it.
-"""
-prs = [784]

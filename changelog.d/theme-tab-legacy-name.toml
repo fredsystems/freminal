@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "themes"
-summary = "Settings shows a theme set with the old `[theme] name` key, and Catppuccin Mocha can be chosen over it."
-prs = [764]

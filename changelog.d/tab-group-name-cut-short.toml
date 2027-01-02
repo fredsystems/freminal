@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "tabs-and-panes"
-prs = [748]
-summary = "A collapsed tab group with a bell no longer sometimes shows a short name cut off, such as `wo…` for `work`."

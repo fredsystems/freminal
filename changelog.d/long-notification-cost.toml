@@ -1,9 +1,0 @@
-kind = "fixed"
-area = "notifications"
-prs = [754]
-summary = "A program can no longer slow freminal down by sending a very long notification."
-details = """
-The whole text was measured again for every frame while the message was on screen, even though only
-the start of it was shown. Freminal now measures only as much as can be shown. Notifications are off by default, so this
-affected only people who had turned them on.
-"""
