@@ -1,7 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "Repeating a character (`CSI b`) in insert mode now pushes text to the right instead of overwriting it."
-prs = [757]
-details = """
-The repeated characters behave like typed ones, as in xterm and kitty.
-"""

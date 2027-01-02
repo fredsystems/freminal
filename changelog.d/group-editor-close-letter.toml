@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "tabs-and-panes"
-prs = [770]
-summary = "The first letter typed right after closing the tab group editor reaches the shell."

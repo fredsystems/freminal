@@ -130,7 +130,7 @@ in this version is withheld pending the maintainer's approval.
 | 296 | A Held Pane Behaves Like a Held Pane | Small  | Complete      | Task 294 (294.C3)     |
 | 297 | The Band Around a Coloured Pane      | Small  | Complete      | None (maintainer)     |
 | 298 | A Preset Can Be Found and Used       | Small  | Complete      | Task 78               |
-| 300 | Printed Text Stays Out of the Log    | Small  | In progress   | None (nightly fuzz)   |
+| 300 | Printed Text Stays Out of the Log    | Small  | Complete      | None (nightly fuzz)   |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.

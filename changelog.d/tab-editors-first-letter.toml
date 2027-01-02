@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "tabs-and-panes"
-prs = [770]
-summary = "The first letter typed right after opening the tab rename box or the tab group editor is no longer lost."

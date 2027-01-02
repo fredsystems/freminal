@@ -1,7 +1,0 @@
-kind = "fixed"
-area = "recording"
-summary = "Starting a recording within a second of the last one no longer overwrites the earlier file."
-prs = [765]
-details = """
-Files in the recordings folder are named after the second they were started in. If the name is taken, a number is added.
-"""

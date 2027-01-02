@@ -1,5 +1,0 @@
-kind = "fixed"
-area = "tabs-and-panes"
-prs = [839]
-summary = "A pane with a background of its own fills its edges with it, instead of leaving a band of the theme's color around the text."
-details = "This covers the margin beside the pane and the strip left of its text, whether the background comes from a preset, from the program running in the pane or from reverse video. Title bars and the borders between panes keep the theme's colors."

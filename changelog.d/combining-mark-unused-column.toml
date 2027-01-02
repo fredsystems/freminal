@@ -1,9 +1,0 @@
-kind = "changed"
-area = "terminal"
-summary = "A combining mark is now dropped when the row above ends in an empty column that a wide character did not fit in."
-prs = [757]
-details = """
-Before, a mark typed at the start of the next row was added to that empty column, where it had no letter to belong to. If the
-column holds text, the mark still goes on that text. The same now holds when the text on the next row had to move past a tall
-text-sizing block and left the column empty.
-"""

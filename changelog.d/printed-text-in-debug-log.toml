@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "terminal"
-summary = "Debug logs no longer hold text that was printed on the screen."
-details = """
-The log line for an invalid or ignored escape sequence included recent output, printed text
-among it. It now records printed text as a length. This only affected the log at the `debug`
-level or finer; the default is `info`.
-"""

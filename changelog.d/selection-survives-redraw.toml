@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "selection"
-summary = "Changing ligatures, or a font setting that leaves a pane's columns and rows as they are, no longer drops its text selection."
-prs = [779]

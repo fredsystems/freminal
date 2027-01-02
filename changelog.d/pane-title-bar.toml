@@ -1,9 +1,0 @@
-kind = "added"
-area = "tabs-and-panes"
-prs = [777]
-summary = "Each pane of a split tab has a title bar by default, which takes one row; set `pane_title_bar` to `never` to turn it off."
-details = """
-The bar shows the title a shell or program gave the pane, or the name of the pane's folder when it has no
-title. The focused pane's bar is in the accent color, and clicking a bar focuses its pane. A lone pane and a
-zoomed pane have no bar. The option is under `[tabs]` in `config.toml` and in the Settings window.
-"""

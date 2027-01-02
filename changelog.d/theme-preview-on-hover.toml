@@ -1,9 +1,0 @@
-kind = "changed"
-area = "themes"
-summary = "Pointing at a theme in Settings, or moving to it with the arrow keys, previews it in your open terminals before you choose it."
-prs = [764]
-details = """
-The Theme tab of the Settings window now lists the themes, in place of the two dropdowns. Enter,
-Space or a click chooses one. The preview appears after a short pause, so that moving across the list
-does not flash your terminals. A terminal whose preset sets the theme it shows keeps it.
-"""

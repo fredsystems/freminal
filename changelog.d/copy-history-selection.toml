@@ -1,3 +1,0 @@
-kind = "performance"
-area = "selection"
-summary = "Copying a long selection from scrollback history is much faster."

@@ -1,8 +1,0 @@
-kind = "changed"
-area = "terminal"
-summary = "A combining mark typed at the start of a row is now dropped when the row above no longer wraps onto it because it was erased."
-prs = [752]
-details = """
-Before, the mark was added to the last character of the row above. That row no longer continues onto this one, so the
-mark has no base character in its line and is dropped, as on any row that starts a line.
-"""

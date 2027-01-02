@@ -1,8 +1,0 @@
-kind = "fixed"
-area = "config"
-summary = "A changed `[shell] path` now applies to newly opened tabs, panes and windows without a restart."
-prs = [756]
-details = """
-This covers both Apply in the Settings window and Reload Config. A shell given with `--shell`
-still applies for as long as freminal runs.
-"""

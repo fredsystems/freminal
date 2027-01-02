@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "tabs-and-panes"
-prs = [777]
-summary = "A pane left alone in its tab no longer stays marked as zoomed, which greyed out \"Un-Zoom Pane\" in the Pane menu."

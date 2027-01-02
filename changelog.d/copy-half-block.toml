@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "selection"
-summary = "Copying what is left of a tall character no longer copies the text of a different one above it."
-prs = [757]

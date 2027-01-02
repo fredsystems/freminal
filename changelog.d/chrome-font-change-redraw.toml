@@ -1,4 +1,0 @@
-kind = "fixed"
-area = "ui"
-prs = [777]
-summary = "In the `retro` interface style, a new font family now shows in the menu bar and tab names at once, not only after the window is next fully redrawn."

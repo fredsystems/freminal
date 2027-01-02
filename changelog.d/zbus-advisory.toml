@@ -1,5 +1,0 @@
-area = "notifications"
-prs = [760]
-kind = "security"
-summary = "Updated the D-Bus library behind desktop notifications on Linux and the BSDs to a version without a published security advisory."
-no_advisory = "The flaw is in the zbus dependency and has its own advisory, RUSTSEC-2026-0740; freminal has none for it."
