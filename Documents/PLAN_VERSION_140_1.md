@@ -179,8 +179,9 @@ reaches the search bar, tab names, the Save Layout prompt, Settings number boxes
 filter boxes.
 
 **Keypad keys as shortcuts are a separate matter and are out of scope** (maintainer, 2027-01-02). `input.rs:311`
-makes a raw key never a binding, so Ctrl+keypad-plus cannot zoom. That is absent capability rather than a defect,
-and it is a `FUTURE_PLANS.md` entry. This task fixes text fields and lists only.
+makes a raw key never a binding, so Ctrl+keypad-plus cannot zoom. That is absent capability rather than a defect.
+**This line previously claimed it was a backlog entry, and it was not** — no such entry existed, which the backlog
+migration found on 2027-01-02. It is tracked as its own issue now. This task fixes text fields and lists only.
 
 **Approach (from the plan, now ruled):** while something other than the terminal has the keyboard, give its keypad
 text and Enter to egui. The rules of Task 266 must hold: nothing of it reaches the shell, and a key held as the

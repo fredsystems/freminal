@@ -527,7 +527,7 @@ number that the table here does not show yet.
 | 327 | Drag Panes With the Mouse                   | `PLAN_PANES_AND_WINDOWS.md` (Task 327)                 | Stub        | Task 326 (was B.142)          |
 | 328 | Move Tabs and Groups Between Windows        | `PLAN_PANES_AND_WINDOWS.md` (Task 328)                 | Stub        | None (was B.63)               |
 | 329 | Keyboard Copy Mode                          | `PLAN_SMALL_FEATURES.md` (Task 329)                    | Stub        | None                          |
-| 330 | Gates That Miss Things                      | `PLAN_SMALL_FEATURES_II.md` (Task 330)                 | Stub        | None (six tooling entries)    |
+| 330 | Gates That Miss Things                      | `PLAN_SMALL_FEATURES_II.md` (Task 330)                 | Stub        | None (seven tooling entries)  |
 | 331 | The VT420 Rectangle Commands                | `PLAN_TERMINAL_CONFORMANCE.md` (Task 331)              | Stub        | None (was B.54)               |
 | 332 | Images That Start Above Row 0               | `PLAN_TERMINAL_CONFORMANCE.md` (Task 332)              | Stub        | None (was B.76)               |
 | 333 | Two Differences From xterm                  | `PLAN_TERMINAL_CONFORMANCE.md` (Task 333)              | Stub        | None (was B.68, B.77)         |
