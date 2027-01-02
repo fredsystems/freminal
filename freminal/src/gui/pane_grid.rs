@@ -228,6 +228,37 @@ pub(super) fn pane_rects(
     }
 }
 
+/// The part of the window a pane colours with its own background: its
+/// `content`, and the window's margin beside it.
+///
+/// `central_rect` is the rectangle the tab is laid out in and `panel_rect` the
+/// one the window paints, which is larger by the margin. An edge of `content`
+/// that is an edge of `central_rect` has margin beyond it and moves out to
+/// `panel_rect`'s. Any other edge stays: what is beyond it is a border or the
+/// pane's title bar, which keep the window's colours, and so does the margin
+/// beside those.
+pub(super) fn pane_surround(content: Rect, central_rect: Rect, panel_rect: Rect) -> Rect {
+    // Exact, as `pane_interior` compares: a flush edge is a copy of the
+    // rectangle's own.
+    let outward = |edge: f32, central: f32, panel: f32| {
+        if edge.to_bits() == central.to_bits() {
+            panel
+        } else {
+            edge
+        }
+    };
+    Rect::from_min_max(
+        point(
+            outward(content.min.x, central_rect.min.x, panel_rect.min.x),
+            outward(content.min.y, central_rect.min.y, panel_rect.min.y),
+        ),
+        point(
+            outward(content.max.x, central_rect.max.x, panel_rect.max.x),
+            outward(content.max.y, central_rect.max.y, panel_rect.max.y),
+        ),
+    )
+}
+
 /// Whether a pane has a title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TitleBarPresence {
@@ -474,6 +505,52 @@ mod tests {
 
         assert_eq!(layout.panes, vec![(right, central)]);
         assert_eq!(layout.borders, PaneBorders::Hidden);
+    }
+
+    // ── pane_surround ────────────────────────────────────────────────
+
+    const PANEL: Rect = Rect::from_min_max(point(0.0, 30.0), point(816.0, 646.0));
+    const INSIDE_PANEL: Rect = Rect::from_min_max(point(8.0, 38.0), point(808.0, 638.0));
+
+    #[test]
+    fn a_lone_pane_is_surrounded_to_every_edge_of_the_panel() {
+        assert_eq!(pane_surround(INSIDE_PANEL, INSIDE_PANEL, PANEL), PANEL);
+    }
+
+    #[test]
+    fn a_pane_in_a_split_reaches_out_only_where_it_has_no_neighbour() {
+        let right = rect(400.5, 38.0, 808.0, 638.0);
+        assert_eq!(
+            pane_surround(right, INSIDE_PANEL, PANEL),
+            rect(400.5, 30.0, 816.0, 646.0)
+        );
+
+        let top = rect(8.0, 38.0, 808.0, 337.5);
+        assert_eq!(
+            pane_surround(top, INSIDE_PANEL, PANEL),
+            rect(0.0, 30.0, 816.0, 337.5)
+        );
+    }
+
+    #[test]
+    fn a_pane_with_neighbours_all_round_is_its_own_surround() {
+        let middle = rect(200.5, 200.5, 399.5, 399.5);
+
+        assert_eq!(pane_surround(middle, INSIDE_PANEL, PANEL), middle);
+    }
+
+    /// The bar is the window's, and so is the margin above and beside it.
+    #[test]
+    fn the_margin_beside_a_title_bar_is_not_the_panes() {
+        let pane = rect(8.0, 38.0, 408.0, 638.0);
+        let rects = pane_rects(pane, INSIDE_PANEL, ONE_PIXEL, &BARS);
+        let bar = rects.title_bar.expect("there is room for a bar");
+
+        let surround = pane_surround(rects.content, INSIDE_PANEL, PANEL);
+
+        assert_eq!(surround.min.y, bar.max.y);
+        assert_eq!((surround.min.x, surround.max.y), (0.0, 646.0));
+        assert_eq!(surround.max.x, bar.max.x);
     }
 
     // ── pane_rects: borders ──────────────────────────────────────────

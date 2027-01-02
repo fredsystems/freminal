@@ -1631,6 +1631,14 @@ impl Drop for RenderState {
 }
 
 impl RenderState {
+    /// What the last full rebuild left the pane drawing underneath its cells.
+    pub(in crate::gui) const fn background(&self) -> PaneBackground {
+        PaneBackground {
+            opacity: self.bg_opacity,
+            base_fill: self.base_fill,
+        }
+    }
+
     /// Clear the glyph atlas, forcing all glyphs to be re-rasterised on
     /// the next frame.
     ///
@@ -5675,10 +5683,7 @@ impl FreminalTerminalWidget {
 
                 let cw = rs.cell_width_px;
                 let ch = rs.cell_height_px;
-                let background = PaneBackground {
-                    opacity: rs.bg_opacity,
-                    base_fill: rs.base_fill,
-                };
+                let background = rs.background();
                 let bg_image_opacity = rs.bg_image_opacity;
                 let bg_image_mode = rs.bg_image_mode;
                 // Split borrow: renderer + atlas are disjoint from the

@@ -26,16 +26,17 @@
 //! ```
 
 use std::cell::Cell;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use conv2::ConvUtil;
 use glow::HasContext;
 
 use crate::DamageRect;
-use crate::frame_paint::{
-    DamageHistory, FrameSurface, PaintFrameRequest, PartialPresentDecision, PartialPresentSupport,
-    paint_frame,
-};
+use crate::PresentRegion;
+use crate::frame_paint::{DamageHistory, FrameSurface, PaintFrameRequest, paint_frame};
+// What a caller in another crate gives `HarnessDriver` and reads from its
+// results.
+pub use crate::frame_paint::{PartialPresentDecision, PartialPresentSupport};
 use crate::gl_context_offscreen::OffscreenGl;
 
 /// Failures constructing a [`HarnessDriver`].
@@ -292,6 +293,9 @@ pub struct HarnessDriver {
     /// -- see [`Self::set_clear_color`] for why this is mutable rather than
     /// fixed at construction.
     clear_color: [f32; 4],
+    /// Where each frame's present region is published, if anywhere -- see
+    /// [`Self::publish_present_region_to`].
+    present_flag: Option<Arc<Mutex<PresentRegion>>>,
 }
 
 impl HarnessDriver {
@@ -336,7 +340,21 @@ impl HarnessDriver {
             // the call site below. Tests that need a non-opaque clear
             // colour (the scissored-clear tests) override this via [`Self::set_clear_color`].
             clear_color: [0.0, 0.0, 0.0, 1.0],
+            present_flag: None,
         })
+    }
+
+    /// The egui context every frame is painted in. What a frame draws with
+    /// (fonts, styles) is set on it.
+    #[must_use]
+    pub const fn context(&self) -> &egui::Context {
+        &self.ctx
+    }
+
+    /// Publish the present region of every frame from now on to `flag`, which
+    /// a window's paint callbacks read to redraw no more than that.
+    pub fn publish_present_region_to(&mut self, flag: Arc<Mutex<PresentRegion>>) {
+        self.present_flag = Some(flag);
     }
 
     /// Change the GL clear color painted through subsequent frames.
@@ -386,7 +404,7 @@ impl HarnessDriver {
                 // `set_clear_color` because their whole premise is a
                 // non-opaque clear color.
                 clear_color: self.clear_color,
-                present_flag: None,
+                present_flag: self.present_flag.as_ref(),
                 damage_history: &mut self.history,
             };
 

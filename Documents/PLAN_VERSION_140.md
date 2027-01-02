@@ -128,6 +128,7 @@ in this version is withheld pending the maintainer's approval.
 | 293 | A Picker Window Fits Its Terminal    | Small  | Complete      | None (from Task 262)  |
 | 294 | A Dead Last Pane Strands Its Window  | Medium | Complete      | None (265.C7)         |
 | 296 | A Held Pane Behaves Like a Held Pane | Small  | In progress   | Task 294 (294.C3)     |
+| 297 | The Band Around a Coloured Pane      | Small  | In progress   | None (maintainer)     |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
@@ -12013,6 +12014,150 @@ nearly all of 3, 5 and 6.
   hides the ends of the rows for that frame, and the next frame shows them. The history list is not an egui window and
   does not do this. _Scope:_ `show_list_window`. _Approach:_ draw it as an area, as the history list is, if it is worth
   that. _Verification:_ the resize test without its extra frame. _Status:_ scheduled as `FUTURE_PLANS.md` B.154.
+
+---
+
+## Task 297 — A Pane's Background Reaches the Edges Around It
+
+**In v0.14.0** (2027-01-01). The maintainer gave a running pane the preset `two` (Nord) and a band of the window's theme
+(Catppuccin Mocha) stayed around its text.
+
+**Kept in v0.14.0 as a maintainer exception.** Presets found this defect and did not cause it, so by the cadence rules it is
+patch material.
+
+**Neither word in the branch name `task-297/preset-clear-colour` is accurate:**
+
+- **It is not the clear colour.** `App::clear_color` is innocent. At opacity 1.0 egui's panel fill covers every pixel of it.
+- **It is not a preset bug.** A program that sets its own background with OSC 11 gets the same band with no preset
+  configured at all. Presets made it easy to see.
+
+### Task 297 findings
+
+Measured on `main` in a 900 by 600 window at scale 1, one pane on `two`, row 300:
+
+| Columns | Colour | What it is                              |
+| ------- | ------ | --------------------------------------- |
+| 0–7     | Mocha  | the panel's 8 pt margin                 |
+| 8–15    | Mocha  | the pane's own command-block gutter     |
+| 16–891  | Nord   | the cells                               |
+| 892–899 | Mocha  | the margin (and the same at the bottom) |
+
+OSC 11 with no preset gave the same columns. So the band is two things: the margin egui's `CentralPanel` leaves round the
+whole terminal area, painted in the window's theme, and the strip inside each pane that its base fill does not cover.
+
+### Task 297 rulings
+
+- **`R297.1`** (maintainer) Option C: each pane colours its own gutter and the margin beside it. The menu bar, tab bar,
+  pane title bars, dividers, and the margin above and beside a title bar keep the global theme. Following the focused
+  pane's colour (option B) was rejected. It moves the band to the other pane, flips with `focus_follows_mouse`, and
+  reverses the rule that the chrome does not change colour with focus (`DESIGN_DECISIONS.md`, "Themes and backgrounds").
+- **`R297.2`** (maintainer) The band follows the pane's _actual_ background, OSC 11 included, not its preset's theme.
+  **Accepted consequence: a reversed screen (DECSCNM) reverses its band too**, and a program that flashes the screen
+  flashes the band. The band is part of the pane's background, and the pane's background is reversed. A band that stayed
+  behind would be this defect again. Do not "fix" it.
+
+### Task 297 design
+
+The rectangle is `pane_grid::pane_surround`: the pane's content, with every edge that has margin beyond it moved out to the
+panel's. `pane_surround.rs` takes a place beneath the pane before it is drawn, and afterwards fills it with a scissored
+clear in the pane's base fill. A pane of the window's own colour has no base fill and costs nothing.
+
+- **Opacity needed no extra work.** The clear replaces what is beneath instead of blending with it, as the base fill already
+  does, so nothing is blended twice.
+- **Damage is its own.** A pane's damage stops at the pane, and the margin is outside it. The window compares this frame's
+  list of rectangles and colours with the last frame's and damages only what differs, so an ordinary frame presents no more
+  than before.
+- **Accepted:** the line of margin that continues a divider, and the margin beside a title bar, are the window's colour.
+
+### Task 297 measurement
+
+The real application in a headless compositor, read back from screenshots:
+
+| Case                                                      | Result                                      |
+| --------------------------------------------------------- | ------------------------------------------- |
+| One pane on `two`; OSC 11 with no preset                  | the pane's colour to all four edges         |
+| Side by side, `one` and `two`                             | each pane its own colour to its edges       |
+| Stacked, presets switched live, focus moved up and down   | no stale band at any step; focus moves none |
+| The same at scale 1.5                                     | the same, no seam                           |
+| Split at scale 1.25                                       | edges right; one pixel beside the divider   |
+|                                                           | keeps the theme's colour, `297.C4`          |
+| Back to "No preset"                                       | the band goes back to the theme             |
+| Opacity 0.5 over a red desktop                            | band and cells are the same pixel value     |
+| Background image, opacity 1.0 and 0.5                     | the image covers the cells only, as before; |
+|                                                           | the band is the pane's colour               |
+| A shader, opacity 1.0                                     | correct                                     |
+| A shader, opacity 0.5                                     | cells more opaque than the band, `297.C2`   |
+
+### Task 297 subtasks
+
+- **297.1 — The pane's surround, its damage and the pixel tests.** **Done** (2027-01-01).
+
+### Task 297 break-checks
+
+Every test that reads pixels lives in `pane_surround::pixel_harness_tests` and needs the `gl-pixel` feature. They paint the
+real panel, pane widget and damage decision through the real frame painter and read the framebuffer back. Each breakage was
+made in the production code and the tests run again:
+
+| Breakage                                      | Pixel tests that fail                           |
+| --------------------------------------------- | ----------------------------------------------- |
+| The fill is never painted, which is `main`    | all 9                                           |
+| The fill stops at the pane, not at the margin | all 9                                           |
+| The surround's damage is not reported         | the live preset switch                          |
+| The fill's alpha is as if blended             | the translucent margin                          |
+| The colour is not multiplied by the opacity   | the translucent margin                          |
+| The fill is painted over the pane             | the changed line                                |
+| The clip rectangle is ignored                 | the changed line                                |
+| Only new surrounds are damaged, not old ones  | the live preset switch (and 2 unit tests)       |
+| Edges beside a neighbour move out too         | both splits, the title bars and the live switch |
+
+**Not covered by a test:** what `App::update` itself passes, since it needs an event loop. The tests lay the panes out with
+the same functions, and leave room for dividers and title bars without drawing them. The measurement above covers the rest.
+
+**These tests do not gate a pull request.** `gl-pixel.yml` runs them weekly and on request, and the ordinary test jobs do
+not build them. Dispatch it on this branch before the merge.
+
+At first two of these went unnoticed, the fill over the pane and the ignored clip, because the test screens were blank.
+
+### Task 297 hand checks
+
+With the maintainer's presets `one` and `two`, at opacity 1.0:
+
+1. Open a window with one pane. Press Ctrl+Shift+Alt+P and choose `two`. Look at **all four edges**. **Failure:** any line or
+   band of the old colour at the left, right or bottom edge, under the tab bar, or between the edge and the text.
+2. Choose `one`, then "No preset". **Failure:** a band of the previous preset's colour that stays until something else
+   redraws the window.
+3. Split the pane, give the halves `one` and `two`, and move the focus back and forth, by key and by mouse. **Failure:** a band
+   that changes colour with the focus, or that has the other pane's colour.
+4. With no preset, run `printf '\e]11;#402020\a'`. **Failure:** a band of the theme's colour. `printf '\e]111\a'` undoes it,
+   and the band must go with it.
+5. Set the background opacity to about 0.7 and repeat step 1 over a bright desktop. **Failure:** edges more or less
+   see-through than the pane.
+
+### Task 297 cleanup entries
+
+This task caused none of these, so each is patch material for a v0.14.x patch and none is fixed here.
+
+- **`297.C1` — With any shader the terminal is drawn 8 points too far up and right.** Found in the shader run, and measured in
+  a frame where no pane has a base fill, so this task's code drew nothing. The last 8 points at the top and right are cut
+  off. **Medium. Scheduled:** a v0.14.x patch, `FUTURE_PLANS.md` B.157, which puts it before Task 290.
+- **`297.C2` — With a shader and opacity below 1.0, a pane with its own background is blended twice.** It is drawn into the
+  shader's buffer at its opacity and then over the window's fill. Before this task it also took some of the theme's colour;
+  now it takes its own. **Low. Scheduled:** the same patch as B.157, B.158.
+- **`297.C3` — A pane opened from a layout has no background image.** **Low. Scheduled:** a v0.14.x patch, B.159.
+- **`297.C4` — At some fractional scales one pixel of the theme's colour shows beside a divider.** Found in the branch
+  review. **Low. Scheduled:** a v0.14.x patch, B.160.
+
+### Task 297 branch review
+
+An independent review found no fault in the painting or the damage. Nine findings, all answered:
+
+- **R1** markdown lint: fixed. **R4** the exception was not recorded: fixed.
+- **R2** the split tests had no divider and no title bars: they now lay panes out as the app does, check the divider's pixel
+  exactly, and a new test checks the margin beside title bars.
+- **R3** the line beside a divider: confirmed on screen at scale 1.25, `297.C4`.
+- **R5** the pixel tests do not gate a pull request: stated above.
+- **R6** American spelling in the changelog, **R7** two comments that left out opacity, **R8** a rectangle reported twice,
+  **R9** the egui upgrade checklist: fixed.
 
 ---
 
