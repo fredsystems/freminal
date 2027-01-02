@@ -1,0 +1,270 @@
+⟦1⟧diff --git a/freminal-terminal-emulator/src/ansi.rs b/freminal-terminal-emulator/src/ansi.rs⟦0⟧
+⟦1⟧index 9281e838..cf83ccce 100644⟦0⟧
+⟦1⟧--- a/freminal-terminal-emulator/src/ansi.rs⟦0⟧
+⟦1⟧+++ b/freminal-terminal-emulator/src/ansi.rs⟦0⟧
+⟦36⟧@@ -228,6 +228,17 @@⟦0⟧ ⟦0⟧impl Utf8Tracker {⟦0⟧
+     }⟦0⟧
+ }⟦0⟧
+⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧/// A byte the ground state took as something other than text.⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧#[derive(Clone, Copy, Debug, Eq, PartialEq)]⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧enum GroundControl {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    /// ESC, or an 8-bit C1 control that is acted on. It is part of the trace.⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    Introducer,⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    /// A C0 control or DEL, or a C1 byte that is ignored. The⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    /// trace counts it with the text around it, so line-oriented output does⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    /// not write a label per line.⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    Standalone,⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧}⟦0⟧
+⟦32⟧+⟦0⟧
+ fn push_data_if_non_empty(data: &mut Vec<u8>, output: &mut Vec<TerminalOutput>) {⟦0⟧
+     if !data.is_empty() {⟦0⟧
+         output.push(TerminalOutput::Data(std::mem::take(data)));⟦0⟧
+⟦36⟧@@ -558,7 +569,7 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+         b: u8,⟦0⟧
+         data_output: &mut Vec<u8>,⟦0⟧
+         output: &mut Vec<TerminalOutput>,⟦0⟧
+⟦31⟧-    ) -> Result<(), ()> {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    ) -> Result<(), GroundControl> {⟦0⟧
+         // Under S8C1T every byte is fed to the UTF-8 tracker first, so a C0⟦0⟧
+         // control or ESC between a lead byte and a `0x80`–`0x9F` byte breaks⟦0⟧
+         // the character and the later byte is a C1 control again.⟦0⟧
+⟦36⟧@@ -571,38 +582,38 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+             } else {⟦0⟧
+                 self.inner = ParserInner::Escape;⟦0⟧
+             }⟦0⟧
+⟦31⟧-            return Err(());⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            return Err(GroundControl::Introducer);⟦0⟧
+         }⟦0⟧
+⟦0⟧
+         if b == b'\r' {⟦0⟧
+             push_data_if_non_empty(data_output, output);⟦0⟧
+             output.push(TerminalOutput::CarriageReturn);⟦0⟧
+⟦31⟧-            return Err(());⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            return Err(GroundControl::Standalone);⟦0⟧
+         }⟦0⟧
+⟦0⟧
+         // LF (0x0A), VT (0x0B), FF (0x0C) all produce a newline⟦0⟧
+         if b == b'\n' || b == 0x0B || b == 0x0C {⟦0⟧
+             push_data_if_non_empty(data_output, output);⟦0⟧
+             output.push(TerminalOutput::Newline);⟦0⟧
+⟦31⟧-            return Err(());⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            return Err(GroundControl::Standalone);⟦0⟧
+         }⟦0⟧
+⟦0⟧
+         if b == 0x08 {⟦0⟧
+             push_data_if_non_empty(data_output, output);⟦0⟧
+             output.push(TerminalOutput::Backspace);⟦0⟧
+⟦31⟧-            return Err(());⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            return Err(GroundControl::Standalone);⟦0⟧
+         }⟦0⟧
+⟦0⟧
+         if b == 0x07 {⟦0⟧
+             push_data_if_non_empty(data_output, output);⟦0⟧
+             output.push(TerminalOutput::Bell);⟦0⟧
+⟦31⟧-            return Err(());⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            return Err(GroundControl::Standalone);⟦0⟧
+         }⟦0⟧
+⟦0⟧
+         if b == 0x09 {⟦0⟧
+             push_data_if_non_empty(data_output, output);⟦0⟧
+             output.push(TerminalOutput::Tab);⟦0⟧
+⟦31⟧-            return Err(());⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            return Err(GroundControl::Standalone);⟦0⟧
+         }⟦0⟧
+⟦0⟧
+         // SI (0x0F) — Shift In: invoke G0 into GL.⟦0⟧
+⟦36⟧@@ -610,7 +621,7 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+         // VT52 mode ignores both (xterm `vt52_table`: SO/SI are `CASE_IGNORE`).⟦0⟧
+         if b == 0x0F || b == 0x0E {⟦0⟧
+             if self.vt52_mode == Decanm::Vt52 {⟦0⟧
+⟦31⟧-                return Err(());⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                return Err(GroundControl::Standalone);⟦0⟧
+             }⟦0⟧
+             push_data_if_non_empty(data_output, output);⟦0⟧
+             output.push(TerminalOutput::InvokeGl(if b == 0x0F {⟦0⟧
+⟦36⟧@@ -618,14 +629,14 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+             } else {⟦0⟧
+                 CharsetSlot::G1⟦0⟧
+             }));⟦0⟧
+⟦31⟧-            return Err(());⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            return Err(GroundControl::Standalone);⟦0⟧
+         }⟦0⟧
+⟦0⟧
+         // ENQ (0x05) — transmit answerback message⟦0⟧
+         if b == 0x05 {⟦0⟧
+             push_data_if_non_empty(data_output, output);⟦0⟧
+             output.push(TerminalOutput::Enq);⟦0⟧
+⟦31⟧-            return Err(());⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            return Err(GroundControl::Standalone);⟦0⟧
+         }⟦0⟧
+⟦0⟧
+         // NUL (0x00), DEL (0x7F) and the C0 controls with no meaning in ground⟦0⟧
+⟦36⟧@@ -634,7 +645,7 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+         // SUB cancel a sequence in the states that parse one; in ground state⟦0⟧
+         // there is nothing to cancel.⟦0⟧
+         if matches!(b, 0x00..=0x04 | 0x06 | 0x10..=0x1A | 0x1C..=0x1F | 0x7F) {⟦0⟧
+⟦31⟧-            return Err(());⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            return Err(GroundControl::Standalone);⟦0⟧
+         }⟦0⟧
+⟦0⟧
+         // 8-bit C1 controls (0x80–0x9F) — recognized only when S8C1T is active,⟦0⟧
+⟦36⟧@@ -659,7 +670,6 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+                 // DCS (0x90) ≡ ESC P — Device Control String⟦0⟧
+                 0x90 => {⟦0⟧
+                     self.inner = ParserInner::Dcs(self.new_dcs_parser());⟦0⟧
+⟦31⟧-                    self.seq_trace.begin_string(1);⟦0⟧
+                 }⟦0⟧
+                 // CSI (0x9B) ≡ ESC [ — Control Sequence Introducer (8-bit C1)⟦0⟧
+                 0x9B => {⟦0⟧
+⟦36⟧@@ -668,12 +678,10 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+                 // OSC (0x9D) ≡ ESC ] — Operating System Command⟦0⟧
+                 0x9D => {⟦0⟧
+                     self.inner = ParserInner::Osc(AnsiOscParser::new());⟦0⟧
+⟦31⟧-                    self.seq_trace.begin_string(1);⟦0⟧
+                 }⟦0⟧
+                 // APC (0x9F) ≡ ESC _ — Application Program Command⟦0⟧
+                 0x9F => {⟦0⟧
+                     self.inner = ParserInner::Apc(ApcParser::new());⟦0⟧
+⟦31⟧-                    self.seq_trace.begin_string(1);⟦0⟧
+                 }⟦0⟧
+                 // SS2 (0x8E) ≡ ESC N — Single Shift G2⟦0⟧
+                 0x8E => output.push(TerminalOutput::SingleShift(CharsetSlot::G2)),⟦0⟧
+⟦36⟧@@ -685,13 +693,12 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+                 // consumed up to ST and discarded⟦0⟧
+                 0x98 | 0x9E => {⟦0⟧
+                     self.inner = ParserInner::DiscardString(DiscardStringParser::new());⟦0⟧
+⟦31⟧-                    self.seq_trace.begin_string(1);⟦0⟧
+                 }⟦0⟧
+                 // ST (0x9C) — String Terminator (no-op when no string is open)⟦0⟧
+                 // Other bytes in 0x80–0x9F without defined C1 meaning — silently ignored⟦0⟧
+⟦31⟧-                _ => {}⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                _ => return Err(GroundControl::Standalone),⟦0⟧
+             }⟦0⟧
+⟦31⟧-            return Err(());⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            return Err(GroundControl::Introducer);⟦0⟧
+         }⟦0⟧
+⟦0⟧
+         Ok(())⟦0⟧
+⟦36⟧@@ -798,6 +805,21 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+         }⟦0⟧
+     }⟦0⟧
+⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    /// Trace an ESC, or a C1 control that is acted on. One that opens a string⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    /// is that string's whole introducer.⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    fn trace_introducer(&mut self, b: u8) {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧        self.seq_trace.push(b);⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧        if matches!(⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            self.inner,⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            ParserInner::Osc(_)⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                | ParserInner::Dcs(_)⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                | ParserInner::Apc(_)⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                | ParserInner::DiscardString(_)⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧        ) {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            self.seq_trace.begin_string(1);⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧        }⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    }⟦0⟧
+⟦32⟧+⟦0⟧
+     /// A string sequence (OSC, DCS or APC) just ended at a bare ESC: the ESC⟦0⟧
+     /// that preceded `b` starts a new escape sequence, and `b` is its second⟦0⟧
+     /// byte.⟦0⟧
+⟦36⟧@@ -976,19 +998,29 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+         'segments: loop {⟦0⟧
+             let segment = incoming.get(start..).unwrap_or_default();⟦0⟧
+             for (offset, &b) in segment.iter().enumerate() {⟦0⟧
+⟦31⟧-                self.seq_trace.push(b);⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                // A ground-state byte may be printed text, which must not be⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                // left in the trace, so that state decides for itself.⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                if !matches!(self.inner, ParserInner::Empty) {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                    self.seq_trace.push(b);⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                }⟦0⟧
+                 let emitted_from = output.len();⟦0⟧
+⟦0⟧
+                 match &mut self.inner {⟦0⟧
+                     ParserInner::Empty => {⟦0⟧
+⟦31⟧-                        if self⟦0⟧
+⟦31⟧-                            .ansi_parser_inner_empty(b, &mut data_output, &mut output)⟦0⟧
+⟦31⟧-                            .is_err()⟦0⟧
+⟦31⟧-                        {⟦0⟧
+⟦31⟧-                            continue;⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                        match self.ansi_parser_inner_empty(b, &mut data_output, &mut output) {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                            Ok(()) => {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                                self.seq_trace.count_text();⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                                data_output.push(b);⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                            }⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                            Err(GroundControl::Standalone) => {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                                self.seq_trace.count_text();⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                                continue;⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                            }⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                            Err(GroundControl::Introducer) => {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                                self.trace_introducer(b);⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                                continue;⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                            }⟦0⟧
+                         }⟦0⟧
+⟦31⟧-⟦0⟧
+⟦31⟧-                        data_output.push(b);⟦0⟧
+                     }⟦0⟧
+                     ParserInner::Escape => {⟦0⟧
+                         self.ansiparser_inner_escape(b, &mut data_output, &mut output);⟦0⟧
+⟦36⟧@@ -1464,6 +1496,9 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+             self.inner = ParserInner::Empty;⟦0⟧
+             if self.ansi_parser_inner_empty(b, data_output, output).is_ok() {⟦0⟧
+                 data_output.push(b);⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                // Traced as part of the character, but it is printed text.⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                self.seq_trace.drop_last_byte();⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                self.seq_trace.count_text();⟦0⟧
+             }⟦0⟧
+             return;⟦0⟧
+         }⟦0⟧
+⟦36⟧@@ -1487,6 +1522,13 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+                     // bytes after them are left for the text path to decode.⟦0⟧
+                     if let Some(rest) = prefix.as_slice().get(invalid..) {⟦0⟧
+                         data_output.extend_from_slice(rest);⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                        // They are printed text, so they leave the trace.⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                        for _ in rest {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                            self.seq_trace.drop_last_byte();⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                        }⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                        for _ in rest {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                            self.seq_trace.count_text();⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                        }⟦0⟧
+                     }⟦0⟧
+                     self.inner = ParserInner::Empty;⟦0⟧
+                 }⟦0⟧
+⟦36⟧@@ -1637,7 +1679,8 @@⟦0⟧ ⟦0⟧impl FreminalAnsiParser {⟦0⟧
+     /// Render the bytes of the sequence currently being parsed, for⟦0⟧
+     /// diagnostics. Each sub-parser renders the bytes it already holds⟦0⟧
+     /// (bounded for logging); with no sub-parser active this falls back to the⟦0⟧
+⟦31⟧-    /// top-level trace of recent input.⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    /// top-level trace of recent input. That trace holds control sequences⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    /// only: printed text and ended string bodies are in it as lengths.⟦0⟧
+     ///⟦0⟧
+     /// For an OSC, DCS or APC still in progress this is that sequence's raw⟦0⟧
+     /// body, which is program content: it must never be logged. An open SOS or⟦0⟧
+⟦36⟧@@ -4820,6 +4863,160 @@⟦0⟧ ⟦0⟧mod tests {⟦0⟧
+         }⟦0⟧
+     }⟦0⟧
+⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    // ── Diagnostics: printed text is in the trace as a length ───────────────⟦0⟧
+⟦32⟧+⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    /// The invalid sequences above, and the charset designation that is⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    /// reported through the standard parser.⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    fn failing_sequences() -> Vec<&'static [u8]> {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧        let mut all = INVALID_SEQUENCES.to_vec();⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧        all.push(b"\x1b%q");⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧        all⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    }⟦0⟧
+⟦32⟧+⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    /// No log holds `SECRET`, and a logged trace holds the text label.⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    fn assert_text_redacted(context: &str, logs: &[String]) {⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧        assert!(⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            logs.iter().all(|m| !m.contains("SECRET")),⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            "{context}: {logs:?}"⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧        );⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧        assert!(⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            logs.iter()⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧                .any(|m| m.contains("text (") && m.contains("bytes, redacted)")),⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧            "{context}: {logs:?}"⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧        );⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    }⟦0⟧
+⟦32⟧+⟦0⟧
+⟦32⟧+⟦0⟧⟦32⟧    #[test]⟦0⟧
