@@ -67,6 +67,12 @@ On 2027-01-02 the whole backlog was gone through. These entries are in a version
 | B.76                                                          | Task 332   | v0.31.0 |
 | B.68, B.77                                                    | Task 333   | v0.31.0 |
 
+v0.14.1 was activated on 2027-01-02 and its nine entries took task numbers there: B.111 is Task 335, B.107 is 336, B.139 is 337,
+B.157 is 338, B.158 is 339, B.168 is 340, B.167 is 341, B.169 is 342 and B.175 is 343. **All ten of that version's items were
+kept**, so B.167 and B.169 did not move to v0.14.2; they stand as its named relief if it runs long. Two entries went the other
+way on the same day: **B.190 and B.191 were created directly in v0.14.2**, by the restructuring audits, and were never in this
+file.
+
 These were deleted. Their text is in `git show 1c066f40:Documents/FUTURE_PLANS.md`.
 
 - **Finished, or the work of a numbered task:** A.2, B.1, B.2, B.3, B.7, B.8, B.13, B.21, B.34, B.35, B.36, B.37, B.39, B.40, B.45, B.56, B.59, B.60, B.69, B.74, B.79, B.82, B.85, B.124, B.147, C.2, C.3.
@@ -84,6 +90,11 @@ fault seen once whose cause is not known.
 ---
 
 ## Category B — Deferred Features and Defects
+
+**Next free entry number: B.192.** This line is the only source for it. **Do not work it out from the headings below:** an entry
+that has moved into a version keeps its number and its text lives in that version's plan document, not here, so the highest
+heading in this file is lower than the highest number allocated. B.190 and B.191 were allocated on 2027-01-02 straight into
+v0.14.2 and have no heading here at all. Raise this line in the same change that allocates.
 
 ### B.9 — Logging Hygiene & Targeted Filters
 
