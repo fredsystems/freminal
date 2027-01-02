@@ -3601,7 +3601,12 @@ mod tests {
             /// `dialog` open with `dev` typed in it, over a layout library
             /// that has another `dev`.
             fn typed(dialog: Dialog) -> Self {
-                let mut under = Self::opened(dialog);
+                Self::typed_in(Live::new(2), dialog)
+            }
+
+            /// [`Self::typed`] in the window `live`.
+            fn typed_in(live: Live, dialog: Dialog) -> Self {
+                let mut under = Self::opened_in(live, dialog);
                 under.live.frame(vec![text("dev")]);
                 under.live.settle();
                 assert_eq!(under.seen(), seen_open("dev"), "setup: {dialog:?}");
@@ -3609,7 +3614,10 @@ mod tests {
             }
 
             fn opened(dialog: Dialog) -> Self {
-                let live = Live::new(2);
+                Self::opened_in(Live::new(2), dialog)
+            }
+
+            fn opened_in(live: Live, dialog: Dialog) -> Self {
                 std::fs::write(live.layout_library().join("dev.toml"), THEIRS)
                     .expect("the library takes a file");
                 live.keys_sent();
@@ -4285,16 +4293,49 @@ mod tests {
             Overflow,
         }
 
+        /// More tabs than the tab bar has room for.
+        const OVERFLOWING_TABS: u64 = 32;
+
+        /// A window whose bars have the button that opens `menu`.
+        ///
+        /// The tabs that overflow the bar are the fixture's own, with no
+        /// program behind them. Opening them as the new-tab action does would
+        /// start a shell for each, and the tests of this process share one
+        /// limit on open files: past it a shell does not start, and the window
+        /// has an error toast and fewer tabs than the test means it to.
+        fn window_for(menu: Menu) -> Live {
+            match menu {
+                Menu::Bar | Menu::Tab => Live::new(2),
+                Menu::Overflow => {
+                    let mut live = Live::new(OVERFLOWING_TABS);
+                    let last = live.win.tabs.tab_count() - 1;
+                    live.win.tabs.switch_to(last).expect("there is a last tab");
+                    live.settle();
+                    live
+                }
+            }
+        }
+
+        #[test]
+        fn a_tab_bar_is_made_to_overflow_without_starting_a_program() {
+            let (under, _) = menu_over_save_layout(Menu::Overflow);
+            let (live, _) = with_menu(Menu::Overflow);
+            for live in [&under.live, &live] {
+                let started = live
+                    .win
+                    .tabs
+                    .iter()
+                    .flat_map(|tab| tab.pane_tree.iter_panes().expect("the tab has panes"))
+                    .filter(|pane| pane.child_pid.is_some())
+                    .count();
+                assert_eq!(started, 0, "programs started");
+            }
+        }
+
         /// The Save Layout prompt with `menu` open over it, and an entry the
         /// menu paints.
         fn menu_over_save_layout(menu: Menu) -> (Under, &'static str) {
-            let mut under = Under::typed(Dialog::SaveLayout);
-            if matches!(menu, Menu::Overflow) {
-                for _ in 0..30 {
-                    open_unsettled(&mut under.live, KeyAction::NewTab);
-                }
-                under.live.settle();
-            }
+            let mut under = Under::typed_in(window_for(menu), Dialog::SaveLayout);
             let shown = under.live.settle();
             let entry = match menu {
                 Menu::Bar => {
@@ -4319,7 +4360,7 @@ mod tests {
             under.live.settle();
             assert!(
                 egui::Popup::is_any_open(&under.live.ctx),
-                "setup: {menu:?} is open, {entry}"
+                "setup: {menu:?} did not open"
             );
             assert_eq!(under.seen(), seen_open("dev"), "setup: {menu:?}");
             (under, entry)
@@ -4909,13 +4950,7 @@ mod tests {
 
         /// A window with `menu` open over the terminal, and an entry of it.
         fn with_menu(menu: Menu) -> (Live, &'static str) {
-            let mut live = Live::new(2);
-            if matches!(menu, Menu::Overflow) {
-                for _ in 0..30 {
-                    open_unsettled(&mut live, KeyAction::NewTab);
-                }
-                live.settle();
-            }
+            let mut live = window_for(menu);
             live.keys_sent();
             let shown = live.settle();
             let entry = match menu {
@@ -4935,7 +4970,7 @@ mod tests {
                 }
             };
             live.settle();
-            assert!(menu_is_open(&live), "setup: {menu:?}");
+            assert!(menu_is_open(&live), "setup: {menu:?} did not open");
             (live, entry)
         }
 
