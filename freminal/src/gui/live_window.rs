@@ -4332,26 +4332,24 @@ mod tests {
         }
 
         // A toast takes the clicks on what it covers. It slides in by the
-        // clock, so where it is compared with the button, and not clicked.
+        // clock, so where it is compared with the bars, and nothing clicked.
         #[test]
-        fn an_error_toast_is_drawn_clear_of_the_overflow_button() {
+        fn an_error_toast_is_drawn_below_the_tab_bar() {
             let mut live = window_for(Menu::Overflow);
             live.gui
                 .push_error_toast("Failed to open new tab", Some("No files left".to_owned()));
-            let shown = live.settle();
-            let chevron = ChromeIcon::ChevronDown.rich_text().text().to_owned();
-            let button = shown
-                .painted
-                .iter()
-                .find(|painted| painted.text == chevron)
-                .expect("the overflow button is painted");
+            live.settle();
+            let panes = live
+                .pane(live.focused())
+                .render_cache
+                .pointer_report_inputs
+                .terminal_rect;
             let toasts = live.win.published.chrome_toast_rects();
             assert_eq!(toasts.len(), 1, "setup: the toast is shown");
             assert!(
-                toasts[0].top() > button.rect.bottom(),
-                "the toast at {:?} reaches the button at {:?}",
-                toasts[0],
-                button.rect
+                toasts[0].top() >= panes.top(),
+                "the toast at {:?} reaches above the panes at {panes:?}",
+                toasts[0]
             );
         }
 

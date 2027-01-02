@@ -1355,7 +1355,8 @@ mod tests {
         (app, ids[0], ids[1])
     }
 
-    /// The toast stack, as `App::update` draws it after the panes.
+    /// The toast stack, drawn after the panes as `App::update` draws it, but over
+    /// the whole screen rather than in the area the panes fill.
     fn draw_toasts(ctx: &egui::Context, gui: &FreminalGui, win: &mut PerWindowState) {
         win.published.clear_chrome_toast_rects();
         let mut stack = gui.toasts.borrow_mut();
