@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use egui::text::CharIndex;
 use egui::text_edit::TextEditState;
-use egui::{Id, Response, TextBuffer, Ui};
+use egui::{Event, Id, Key, Response, TextBuffer, Ui};
 
 /// Whether a control acts on keys and clicks.
 ///
@@ -63,6 +63,41 @@ impl Listening {
         }
         drawn
     }
+
+    /// Draw a number box with `add`. While held, it is given the keys that move
+    /// its cursor or select, and nothing else that was typed.
+    ///
+    /// egui draws a text box of its own in it, over a text it lets nobody see,
+    /// so [`Self::text_box`] cannot be used for it.
+    pub(super) fn number_box<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+        if self == Self::Choosing {
+            return add(ui);
+        }
+        let kept = ui.input(|input| {
+            let events = input.events.iter();
+            events
+                .filter(|event| edits_nothing(event))
+                .cloned()
+                .collect()
+        });
+        let all = ui.input_mut(|input| std::mem::replace(&mut input.events, kept));
+        let drawn = add(ui);
+        ui.input_mut(|input| input.events = all);
+        drawn
+    }
+}
+
+/// Whether `event` is known to do no more in a text box than move its cursor,
+/// select or copy.
+const fn edits_nothing(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Copy
+            | Event::Key {
+                key: Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End | Key::A,
+                ..
+            }
+    )
 }
 
 /// Whether a text box was asked to edit its text in this frame.
@@ -111,6 +146,34 @@ impl TextBuffer for HeldText<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A held box looks as it did, its cursor included.
+    #[test]
+    fn a_text_box_looks_the_same_while_held() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("box");
+        let mut text = "text".to_owned();
+        let mut draw = |listening: Listening| {
+            let input = egui::RawInput {
+                time: Some(1.0),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                listening.text_box(ui, id, &mut text, |ui, text| {
+                    let field = ui.add(egui::TextEdit::singleline(text).id(id));
+                    field.request_focus();
+                });
+            });
+            let shapes = output.shapes.clone();
+            output.drop_without_applying_deltas();
+            shapes
+        };
+        for _ in 0..3 {
+            draw(Listening::Choosing);
+        }
+        let choosing = draw(Listening::Choosing);
+        assert_eq!(draw(Listening::Held), choosing);
+    }
 
     /// egui deletes what is selected before it inserts, also where nothing is
     /// selected, so a window does not show that either alone is noticed.

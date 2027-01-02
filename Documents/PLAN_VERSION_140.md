@@ -6276,12 +6276,20 @@ looks like.
     cursor, which restoring the box every time would have undone.
   - _Impact:_ the selection only. What was typed went into a copy that was thrown away, so it could not reach the draft or
     the file. The letter typed after Cancel did, in plain sight and without the prompt.
-  - _Anywhere else:_ no. `text_box` was the only place, for every text box that is held. The theme editor also compares texts
-    (`show_name`, `show_controls`), but to ask whether there is anything to write, for which it is the right question.
+  - _Anywhere else:_ no other guard asks whether a text changed in place of whether the user typed. The theme editor compares values
+    too (`show_name`, `show_controls`, `show_component`), but to ask whether there is anything to write, for which it is
+    the right question. **The fault itself was in one more place, which was first denied here and which the review found:**
+    the number boxes of the theme editor. egui draws a text box of its own in them, over a text it shows nobody, so nothing
+    restored it: a letter typed behind the prompt stayed in sight, and the selection was gone. While held they are now
+    given only the keys that move the cursor, select or copy (`number_box`), so that what is not known to be harmless is
+    dropped.
   - _Tests:_ eight kinds of edit on both tabs, four of them putting in the same text, and that Home and End still move
     the cursor. The first failed on the old code. Of 4 deliberate breakages 3 were caught, restoring every
     time among them. The fourth, an insertion that is not noticed, cannot be seen in a window, because egui deletes before it
     inserts; the held text has a test of its own for it now.
+  - _Reviewed (2027-01-01):_ nothing blocking. The reviewer did 20 kinds of edit in 8 boxes, in the old code and the new, and
+    compared the draft and the saved file with those of a run without the edit: no difference in either, so this was no
+    loss of data. Besides the number boxes, it found that nothing checked that a held box looks as it did. A test does now.
 - **Hand check.** On the Theme tab, with a custom theme that is in use nowhere, change something and close the window. With
   the prompt up, click that theme's Delete, then Save. **Fails if** the theme is gone when Settings is opened again. Do
   the same with Reset to Defaults: **fails if** anything but your own change is different. On the Presets tab, put the cursor

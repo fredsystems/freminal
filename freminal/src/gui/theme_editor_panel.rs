@@ -562,7 +562,7 @@ fn show_component(
         let number = DragValue::new(&mut shown)
             .range(0.0..=component.max())
             .max_decimals(0);
-        let response = keep_in_view(ui.add(number));
+        let response = keep_in_view(listening.number_box(ui, |ui| ui.add(number)));
         set_name(ui, &response, called);
     });
     if listening == Listening::Choosing && shown.to_bits() != before.to_bits() {

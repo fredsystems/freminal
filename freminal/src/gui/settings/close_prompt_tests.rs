@@ -396,6 +396,64 @@ fn an_edit_behind_the_prompt_ends_no_selection() {
     }
 }
 
+/// Select all of the hue, 210, do `behind` while the prompt asks, cancel it and
+/// do `then`. Says what the hue is then.
+fn hue_after(behind: Event, then: Event) -> f64 {
+    let (mut window, id) = open(Case {
+        tab: SettingsTab::Theme,
+        control: "Cursor, hue",
+        deed: Deed::Type(""),
+    });
+    window.key_with(Key::A, Modifiers::COMMAND);
+    assert!(!window.modal.request_close(), "closing asks");
+    window.settle();
+    let hue = |window: &Window| window.node(id).numeric_value().expect("a number");
+    assert!((hue(&window) - 210.0).abs() < 0.5, "setup");
+
+    window.frame(vec![behind]);
+    window.settle();
+    window.answer("Cancel");
+    assert_eq!(window.focus(), id, "it keeps the focus");
+    assert!((hue(&window) - 210.0).abs() < 0.5, "it is not changed");
+
+    window.frame(vec![then]);
+    window.settle();
+    hue(&window).round()
+}
+
+/// The number boxes of the theme editor are text boxes too while they are typed
+/// in.
+#[test]
+fn an_edit_behind_the_prompt_ends_no_selection_in_a_number_box() {
+    for edit in [
+        Event::Text("210".to_owned()),
+        Event::Paste("210".to_owned()),
+        Event::Text("9".to_owned()),
+        // Not a number, so the box would go on showing it.
+        Event::Text("x".to_owned()),
+        Event::Ime(egui::ImeEvent::Commit("x".to_owned())),
+        Event::Cut,
+        pressed(Key::Backspace, Modifiers::NONE),
+        pressed(Key::Delete, Modifiers::NONE),
+        pressed(Key::ArrowUp, Modifiers::NONE),
+    ] {
+        let what = format!("{edit:?}");
+        let hue = hue_after(edit, Event::Text("5".to_owned()));
+        assert_eq!(hue, 5.0, "{what}");
+    }
+}
+
+#[test]
+fn the_cursor_still_moves_in_a_number_box_behind_the_prompt() {
+    let end = pressed(Key::End, Modifiers::NONE);
+    assert_eq!(
+        hue_after(end, pressed(Key::Backspace, Modifiers::NONE)),
+        21.0
+    );
+    let home = pressed(Key::Home, Modifiers::NONE);
+    assert_eq!(hue_after(home, pressed(Key::Delete, Modifiers::NONE)), 10.0);
+}
+
 /// Moving the cursor changes nothing that could be lost, and still works.
 #[test]
 fn the_cursor_still_moves_behind_the_prompt() {
