@@ -17,7 +17,7 @@ version is activated.
 holds. None of them loses work or misdirects input, and most are in the Settings window and its colours, so they can be worked on
 together.
 
-**The version is over the usual size by count:** twelve items, where the budget is about three planned tasks. A patch collects
+**The version is over the usual size by count:** fourteen items, where the budget is about three planned tasks. A patch collects
 small defects, so it holds more items than a minor holds features. That does not give it more days: the limit is the same 2–3. Six
 of them are not sized, so the count cannot say whether they fit; activation sizes them first. **If they do not fit, B.162 and
 B.165 go to the next patch first:** both are old and cosmetic.
@@ -49,6 +49,8 @@ may still need a ruling, and for B.191 so does one question of kind** — see it
 | B.190 | The queue of withheld raw keys has no bound       | Small     | Stub   | None       |
 | B.191 | A reply queue bounds how many, not how large      | Small     | Stub   | None       |
 | B.192 | The documented default log level is the wrong one | Small     | Stub   | None       |
+| B.193 | A failed start may hang the pane on older Windows | Small     | Stub   | None       |
+| B.194 | An answer can outlive the tabs it was about       | Small     | Stub   | None       |
 
 ---
 
@@ -269,3 +271,40 @@ whether the things Task 335 fixed are written at all.
 level — the user documentation under `docs/` and the generated configuration reference both describe configuration, and a figure
 stated in two places has usually been stated in three. **Verification:** the stated default and `main.rs`'s actual default are
 read from the same place, or a test holds them together. **Scope:** Small.
+
+---
+
+## B.193 — A Failed Start May Hang the Pane on Older Windows
+
+**Severity: Low, and unconfirmed** | **Reference: found in Task 335's review, `335.C3`, 2027-01-02**
+
+When a program fails to start, `run_terminal` (`freminal-terminal-emulator/src/io/pty.rs`) drops the Windows pseudoconsole
+without reading its output first. **Microsoft documents that closing a pseudoconsole this way can block before Windows 11
+24H2**, so the pane's start could freeze rather than report the failure.
+
+**Nobody has seen this happen.** It is recorded because Task 335 met the same behaviour in a *test* it had just written, fixed
+it there by answering the console's cursor request and draining its output, and then noticed that the product does the same
+thing. It predates that branch.
+
+**Approach:** read the output until the console closes, as the test now does. **Verification needs a run on an older Windows
+build** — the `windows-latest` job is 11 24H2 or later and would pass either way, which is precisely why reading the code is
+not enough here. If that run cannot be had, say so rather than claiming the fix is verified. **Scope:** Small.
+
+---
+
+## B.194 — An Answer Can Outlive the Tabs It Was About
+
+**Severity: Low** | **Reference: found in Task 336's review, `336.C2`, 2027-01-02**
+
+A broadcast-input question left waiting while a layout loads can come back and apply to **the new layout's first tab**, because
+tab identifiers restart when the tabs are replaced. The user answers a question about one tab and the answer lands on a
+different one.
+
+**It is the same class as the defect Task 336 fixed** — an answer outliving the thing it was about — and it is worth saying so,
+because a reader could reasonably assume Task 336's guard covered it. It does not: the guard stops a *layout load* from ending
+work unasked, and this is a question that was already open when the load happened.
+
+**Approach:** drop a pending question when the tabs it refers to are replaced, rather than trying to re-target it. **Check
+whether any other pending answer is keyed by tab identifier** — if one is, this is a class and not an instance, and the fix
+belongs wherever that keying lives. **Verification:** a test that opens a broadcast question, loads a layout, and shows the
+question gone rather than re-aimed. **Scope:** Small.

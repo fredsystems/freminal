@@ -73,6 +73,12 @@ written it starts after them and ends with the drawing of the panes. `App::updat
 harnesses would still copy that step. So `App::update` could take a sample too late and no test would fail, which is the first of
 the faults listed above. The proof has the same gap: it moves a sample inside a function that holds none.
 
+**`336.C3` is folded into this task** (from Task 336's review, 2027-01-02). Nothing tests the step in `App::update`
+that applies a queued layout at the end of a frame. Task 336's tests reach it only by copying that step, which is exactly
+the fault described above: the step could be applied at another point in the frame, or never, and every one of those tests
+would still pass. It is listed here as a concrete instance rather than fixed on its own, because the harness copying the
+app is the thing that has to go.
+
 ---
 
 ## Task 307 — Rewind Overlay

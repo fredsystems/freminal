@@ -150,6 +150,11 @@ What is known:
 **Not checked:** the controls still acting were not gone through one by one. The task is therefore an audit of the
 whole window (`R262.12`): with only the losses fixed the fault would look closed while it was not.
 
+**`336.C1` is folded into this task** (from Task 336's review, 2027-01-02). The Close Guard help text in
+`freminal/src/gui/settings.rs` names closing a pane, a tab and a window, and not loading a layout — which Task 336 has just
+made a thing the guard covers. It belongs here because this task already owns that file, and a reader of the Settings window
+would otherwise be told the guard is narrower than it is. Text only.
+
 ---
 
 ## Task 337 (B.139) — The Keypad Does Nothing in Lists and Text Fields
