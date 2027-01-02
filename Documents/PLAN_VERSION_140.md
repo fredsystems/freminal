@@ -96,7 +96,7 @@ in this version is withheld pending the maintainer's approval.
 | 96  | Per-Pane Title Bar                   | Medium | Complete      | Tasks 58, 261, 265    |
 | 258 | Remove the Legacy OSC 133 Marker     | Small  | Complete      | None (was B.79)       |
 | 259 | GUI-Originated Changes in Recordings | Medium | Complete      | Task 210 (was B.36)   |
-| 262 | Modern-Look Retrofit                 | Medium | In progress   | Tasks 261, 79, 83     |
+| 262 | Modern-Look Retrofit                 | Medium | Complete      | Tasks 261, 79, 83     |
 | 263 | Stale Soft-Wrap Marks After an Erase | Small  | Complete      | None                  |
 | 264 | Insert-Mode Text Never Wraps         | Small  | Complete      | Task 263              |
 | 265 | Keyboard Pane Moves                  | Medium | Complete      | None; before Task 96  |
@@ -127,9 +127,10 @@ in this version is withheld pending the maintainer's approval.
 | 292 | Repeated Toasts Are Shown Once       | Small  | Complete      | None (maintainer)     |
 | 293 | A Picker Window Fits Its Terminal    | Small  | Complete      | None (from Task 262)  |
 | 294 | A Dead Last Pane Strands Its Window  | Medium | Complete      | None (265.C7)         |
-| 296 | A Held Pane Behaves Like a Held Pane | Small  | In progress   | Task 294 (294.C3)     |
-| 297 | The Band Around a Coloured Pane      | Small  | In progress   | None (maintainer)     |
-| 298 | A Preset Can Be Found and Used       | Small  | In progress   | Task 78               |
+| 296 | A Held Pane Behaves Like a Held Pane | Small  | Complete      | Task 294 (294.C3)     |
+| 297 | The Band Around a Coloured Pane      | Small  | Complete      | None (maintainer)     |
+| 298 | A Preset Can Be Found and Used       | Small  | Complete      | Task 78               |
+| 300 | Printed Text Stays Out of the Log    | Small  | In progress   | None (nightly fuzz)   |
 
 Tasks 82 and 83 absorb `FUTURE_PLANS.md` items B.3 and B.2 respectively. Task 261 absorbs B.13.
 Task 258 absorbs B.79, Task 259 absorbs B.36 and Task 278 absorbs B.145.
