@@ -322,8 +322,8 @@ file can stop a commit.) The
 step stays in this list because a checkout whose dev shell was last
 entered before the hook existed does not have it. Without step 4 a
 change could satisfy every mandatory check here and still fail CI,
-which is what happened to Task 285: a misspelled word inside a long
-test name.
+as has happened: a misspelled word inside a long test name (see
+`DESIGN_DECISIONS.md`, "Typos gate in CI").
 
 Additionally, **before opening a PR** — especially for changes touching
 `#[cfg(windows)]` code, `portable-pty`, cross-platform paths, or

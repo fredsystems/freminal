@@ -265,7 +265,7 @@ integration-branch version, its own plan documents).
   told where the fix is. Read the message, which names the advisory:
   - *The token could not be made, or a write was refused (403).* The
     credential is wrong, not the release. The GitHub App must be exactly
-    what `Documents/PLAN_VERSION_140.md` ("what the GitHub App must be")
+    what `Documents/DESIGN_DECISIONS.md` ("What the GitHub App must be")
     says. The maintainer fixes it; then re-run only the failed job.
   - *An advisory has a different patched version, an open-ended range, a
     range that includes this release, or is not published.* That advisory

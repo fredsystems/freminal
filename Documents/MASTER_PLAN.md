@@ -29,7 +29,7 @@ and plan document maintenance rules.
 | v0.13.2 | Clipboard, Changelog & Website           | (retired — see DESIGN_DECISIONS.md)                                   | 19, 97, 160–179, 182–184                                                                      | Complete    |
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
-| v0.14.0 | Power-User Toolkit                       | `PLAN_VERSION_140.md`                                                 | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298, 300                                       | Complete    |
+| v0.14.0 | Power-User Toolkit                       | (retired — see DESIGN_DECISIONS.md)                                   | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298, 300                                       | Complete    |
 | v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86, 290, 291, 295, 299                                                                        | Stub        |
 | v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
 | v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
@@ -45,12 +45,12 @@ features on top of latent correctness debt.
 **Retiring completed plans.** Once a version is complete and nothing open still depends on its
 plan document, the document is deleted: its durable decisions move to `DESIGN_DECISIONS.md` (and
 format specs to their own reference documents), open items move to `FUTURE_PLANS.md` or a later
-stub, and the full text stays in git history. v0.3.0–v0.13.4 have been retired this way,
+stub, and the full text stays in git history. v0.3.0–v0.14.0 have been retired this way,
 including the v0.13.x overview, which was retired when v0.13.4 shipped.
 
 **Tiered planning.** Per the `freminal-version-activation` skill, plan documents are written
 in two tiers. An activated version carries a **full per-subtask breakdown**, written against the
-current code (v0.13.4's plan, since retired, was the most recent example). v0.13.2 is fully activated: Tasks 160–169 and 171–173 were decomposed between 2026-12-10
+current code (v0.14.0's plan, since retired, was the most recent example). v0.13.2 is fully activated: Tasks 160–169 and 171–173 were decomposed between 2026-12-10
 and 2026-12-12, Tasks 97, 170 and 174–179 on 2026-12-13 (Activation 2), Tasks 182 and 183 on
 2026-12-14, and Task 19 on 2026-12-14. On 2026-12-14 v0.13.2 was re-scoped to what `main` holds
 plus Task 19's freminal-side phases: Tasks 141 and 103 moved to v0.13.3, and 142–145, 180 and
@@ -62,10 +62,9 @@ plus Task 19's freminal-side phases: Tasks 141 and 103 moved to v0.13.3, and 142
   The maintainer accepted every recommendation and started 102 (Phase 0) and 104 on
   2026-12-19; 146 starts once 102's Phase 0 merges.
 
-v0.14.0 was activated on 2026-12-26: its
-version-level breakdown, the six rulings taken at activation (`R140.1`–`R140.6`) and the
-ownership map for its contended files are in `PLAN_VERSION_140.md`; each task's own subtasks are
-written by that task's lead when it starts. **Tasks 268–272 were added to v0.14.0 on
+v0.14.0 was activated on 2026-12-26 with a
+version-level breakdown, each task's own subtasks being written by its lead when it started. Its plan
+is retired (git history). **Tasks 268–272 were added to v0.14.0 on
 2026-12-30**, after a read-only audit of URL detection (commissioned to answer whether Task 83a's
 expanded detection was worth doing) found unbounded work on untrusted terminal output. Task 268 fixes
 two quadratics and adds caps; Task 269 builds the fuzzing that should have found them and did not;
@@ -208,12 +207,12 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 75  | Workspace-Scoped Environment                | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0, Task 61               |
 | 76  | Notification System (OSC 9 / OSC 777)       | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0, Task 72               |
 | 77  | Smart Paste Guard                           | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0                        |
-| 78  | Profiles + Quick Profile Switching          | `PLAN_VERSION_140.md` (Task 78)               | Complete    | Task 260                      |
-| 79  | Theme Preview + Color Picker                | `PLAN_VERSION_140.md` (Task 79)               | Complete    | Tasks 260, 261                |
-| 80  | Font Ligatures Per-Profile Toggle           | `PLAN_VERSION_140.md` (Task 80)               | Complete    | Task 78                       |
-| 81  | Search Cost, Caps and Benchmark             | `PLAN_VERSION_140.md` (Task 81)               | Complete    | None (re-scoped, R140.1)      |
-| 82  | Quick-Select / Hints Mode                   | `PLAN_VERSION_140.md` (Task 82)               | Complete    | Tasks 260, 261                |
-| 83  | Command Palette                             | `PLAN_VERSION_140.md` (Task 83)               | Complete    | Task 260                      |
+| 78  | Profiles + Quick Profile Switching          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 260                      |
+| 79  | Theme Preview + Color Picker                | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 260, 261                |
+| 80  | Font Ligatures Per-Profile Toggle           | See `DESIGN_DECISIONS.md`                     | Complete    | Task 78                       |
+| 81  | Search Cost, Caps and Benchmark             | See `DESIGN_DECISIONS.md`                     | Complete    | None (re-scoped, R140.1)      |
+| 82  | Quick-Select / Hints Mode                   | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 260, 261                |
+| 83  | Command Palette                             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 260                      |
 | 83a | Expanded Auto-Detection                     | (dropped)                                     | Dropped     | —                             |
 | 84  | Event Hook API (Lua)                        | `PLAN_VERSION_200.md` (Task 84)               | Stub        | v0.19.0 (all features)        |
 | 85  | Powerline-Capable Status Bar                | `PLAN_VERSION_170.md` (Task 85)               | Stub        | v0.8.0                        |
@@ -228,7 +227,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 93  | Config Import from Other Terminals          | `PLAN_VERSION_160.md` (Task 93)               | Stub        | None                          |
 | 94  | Tab Title Precedence (OSC vs custom)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
 | 95  | Persist Custom Tab Names in Layouts         | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1), Task 61        |
-| 96  | Per-Pane Title Bar                          | `PLAN_VERSION_140.md` (Task 96)               | Complete    | Tasks 58, 261                 |
+| 96  | Per-Pane Title Bar                          | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 58, 261                 |
 | 97  | Dynamic Tab Width & Overflow                | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
 | 98  | Block Close on Running Commands             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 72                       |
 | 99  | Kitty Desktop Notifications (OSC 99)        | See `KITTY_PROTOCOL_REFERENCE.md`             | Complete    | v0.9.0 (Task 76)              |
@@ -323,7 +322,7 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 202 | Kitty File Transmission Consent             | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 133, 146, 148, 187      |
 | 203 | Triple-Click Line Selection on Wide Words   | See `DESIGN_DECISIONS.md`                     | Complete    | Task 104                      |
 | 207 | Wide-Glyph Integrity Across Buffer Ops      | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 104, 195                |
-| 208 | Nix Binary Cache (Cachix)                   | `PLAN_VERSION_140.md` (Task 208)              | Complete    | None                          |
+| 208 | Nix Binary Cache (Cachix)                   | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
 | 209 | Website Config Reference (freminal side)    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 19                       |
 | 210 | FREC Compression                            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 59                       |
 | 211 | Click to Move the Cursor at a Prompt        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 145                      |
@@ -375,48 +374,48 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 157 | Replies While a Window Is Hidden            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 155                      |
 | 158 | Hidden-Tab Sizing (first-switch flash)      | See `DESIGN_DECISIONS.md`                     | Complete    | Task 154 (shared files)       |
 | 159 | GUI Anchors Through Reflow                  | See `DESIGN_DECISIONS.md`                     | Complete    | Task 158 (same lane)          |
-| 258 | Remove the Legacy OSC 133 Marker            | `PLAN_VERSION_140.md` (Task 258)              | Complete    | None (was B.79)               |
-| 259 | GUI-Originated Changes in Recordings        | `PLAN_VERSION_140.md` (Task 259)              | Complete    | Task 210 (was B.36)           |
-| 260 | v0.14.0 UI and Action Foundation            | `PLAN_VERSION_140.md` (Task 260)              | Complete    | None                          |
-| 261 | Chrome Painter Idiom and Chrome Font        | `PLAN_VERSION_140.md` (Task 261)              | Complete    | None (absorbs B.13)           |
-| 262 | Modern-Look Retrofit                        | `PLAN_VERSION_140.md` (Task 262)              | Complete    | Tasks 261, 79, 83             |
-| 263 | Stale Soft-Wrap Marks After an Erase        | `PLAN_VERSION_140.md` (Task 263)              | Complete    | None                          |
-| 264 | Insert-Mode Text Never Wraps                | `PLAN_VERSION_140.md` (Task 264)              | Complete    | Task 263                      |
-| 265 | Keyboard Pane Moves                         | `PLAN_VERSION_140.md` (Task 265)              | Complete    | None; before Task 96          |
-| 266 | Keys Reach the Shell Past a Surface         | `PLAN_VERSION_140.md` (Task 266)              | Complete    | Task 83 (found it)            |
-| 267 | A Covered Dialog Still Answers Keys         | `PLAN_VERSION_140.md` (Task 267)              | Complete    | Task 83 (found it)            |
-| 268 | URL Detection Cost and Caps                 | `PLAN_VERSION_140.md` (Task 268)              | Complete    | None (from the 83a audit)     |
-| 269 | Fuzz the Consumers of Stored State          | `PLAN_VERSION_140.md` (Task 269)              | Complete    | None (from Task 268)          |
-| 270 | OSC 8 Link Hashing and Comparison           | `PLAN_VERSION_140.md` (Task 270)              | Complete    | None (from Task 269)          |
-| 271 | Line Feed With Left/Right Margins           | `PLAN_VERSION_140.md` (Task 271)              | Complete    | 142, 195, 207, 213; from 269  |
-| 272 | OSC 8 Link Memory in Scrollback             | `PLAN_VERSION_140.md` (Task 272)              | Complete    | Lands in Task 270 (R270.5)    |
-| 273 | Held-Writer Recording Test Hang (macOS)     | `PLAN_VERSION_140.md` (Task 273)              | Complete    | Task 259 (its tests)          |
-| 274 | A Time Limit for a Batch of Output          | `PLAN_VERSION_140.md` (Task 274)              | Complete    | None (from Task 271)          |
-| 275 | Pane Freeze When a Program Ends in a Flood  | `PLAN_VERSION_140.md` (Task 275)              | Complete    | Task 274                      |
-| 276 | Copy and Resize of Compressed Scrollback    | `PLAN_VERSION_140.md` (Task 276)              | Complete    | Task 269 (its scaling tests)  |
-| 277 | Documentation Filter for `xtask-check`      | `PLAN_VERSION_140.md` (Task 277)              | Complete    | None (from the PCC audit)     |
-| 278 | Build Script Churn and `vergen`             | `PLAN_VERSION_140.md` (Task 278)              | Complete    | None (absorbs B.145)          |
-| 279 | Docs-Only PRs Skip the Clippy Hook          | `PLAN_VERSION_140.md` (Task 279)              | Complete    | None (from the PCC audit)     |
-| 280 | Dependency Bump Round                       | `PLAN_VERSION_140.md` (Task 280)              | Complete    | None                          |
-| 281 | A Shortcut Replaces the Default             | `PLAN_VERSION_140.md` (Task 281)              | Complete    | None (was B.147)              |
-| 282 | Font Zoom Belongs to the Tab                | `PLAN_VERSION_140.md` (Task 282)              | Complete    | None (found in validation)    |
-| 284 | Search Bar Border Left Behind               | `PLAN_VERSION_140.md` (Task 284)              | Complete    | None; before the rest of 262  |
-| 285 | Patched Versions on Advisories              | `PLAN_VERSION_140.md` (Task 285)              | Complete    | None                          |
-| 286 | Prune Superseded Build Units                | `PLAN_VERSION_140.md` (Task 286)              | Complete    | None (maintainer, 2026-12-31) |
-| 287 | A Commit Hook for the Spelling Gate         | `PLAN_VERSION_140.md` (Task 287)              | Complete    | None (from Task 285)          |
-| 288 | The Markdown Gate CI Does Not Run           | `PLAN_VERSION_140.md` (Task 288)              | Complete    | None (from Task 287)          |
-| 289 | Bounds on Reported Working Directories      | `PLAN_VERSION_140.md` (Task 289)              | Complete    | None (from Task 276)          |
+| 258 | Remove the Legacy OSC 133 Marker            | See `DESIGN_DECISIONS.md`                     | Complete    | None (was B.79)               |
+| 259 | GUI-Originated Changes in Recordings        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 210 (was B.36)           |
+| 260 | v0.14.0 UI and Action Foundation            | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 261 | Chrome Painter Idiom and Chrome Font        | See `DESIGN_DECISIONS.md`                     | Complete    | None (absorbs B.13)           |
+| 262 | Modern-Look Retrofit                        | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 261, 79, 83             |
+| 263 | Stale Soft-Wrap Marks After an Erase        | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 264 | Insert-Mode Text Never Wraps                | See `DESIGN_DECISIONS.md`                     | Complete    | Task 263                      |
+| 265 | Keyboard Pane Moves                         | See `DESIGN_DECISIONS.md`                     | Complete    | None; before Task 96          |
+| 266 | Keys Reach the Shell Past a Surface         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 83 (found it)            |
+| 267 | A Covered Dialog Still Answers Keys         | See `DESIGN_DECISIONS.md`                     | Complete    | Task 83 (found it)            |
+| 268 | URL Detection Cost and Caps                 | See `DESIGN_DECISIONS.md`                     | Complete    | None (from the 83a audit)     |
+| 269 | Fuzz the Consumers of Stored State          | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 268)          |
+| 270 | OSC 8 Link Hashing and Comparison           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 269)          |
+| 271 | Line Feed With Left/Right Margins           | See `DESIGN_DECISIONS.md`                     | Complete    | 142, 195, 207, 213; from 269  |
+| 272 | OSC 8 Link Memory in Scrollback             | See `DESIGN_DECISIONS.md`                     | Complete    | Lands in Task 270 (R270.5)    |
+| 273 | Held-Writer Recording Test Hang (macOS)     | See `DESIGN_DECISIONS.md`                     | Complete    | Task 259 (its tests)          |
+| 274 | A Time Limit for a Batch of Output          | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 271)          |
+| 275 | Pane Freeze When a Program Ends in a Flood  | See `DESIGN_DECISIONS.md`                     | Complete    | Task 274                      |
+| 276 | Copy and Resize of Compressed Scrollback    | See `DESIGN_DECISIONS.md`                     | Complete    | Task 269 (its scaling tests)  |
+| 277 | Documentation Filter for `xtask-check`      | See `DESIGN_DECISIONS.md`                     | Complete    | None (from the PCC audit)     |
+| 278 | Build Script Churn and `vergen`             | See `DESIGN_DECISIONS.md`                     | Complete    | None (absorbs B.145)          |
+| 279 | Docs-Only PRs Skip the Clippy Hook          | See `DESIGN_DECISIONS.md`                     | Complete    | None (from the PCC audit)     |
+| 280 | Dependency Bump Round                       | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 281 | A Shortcut Replaces the Default             | See `DESIGN_DECISIONS.md`                     | Complete    | None (was B.147)              |
+| 282 | Font Zoom Belongs to the Tab                | See `DESIGN_DECISIONS.md`                     | Complete    | None (found in validation)    |
+| 284 | Search Bar Border Left Behind               | See `DESIGN_DECISIONS.md`                     | Complete    | None; before the rest of 262  |
+| 285 | Patched Versions on Advisories              | See `DESIGN_DECISIONS.md`                     | Complete    | None                          |
+| 286 | Prune Superseded Build Units                | See `DESIGN_DECISIONS.md`                     | Complete    | None (maintainer, 2026-12-31) |
+| 287 | A Commit Hook for the Spelling Gate         | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 285)          |
+| 288 | The Markdown Gate CI Does Not Run           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 287)          |
+| 289 | Bounds on Reported Working Directories      | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 276)          |
 | 290 | Bundled Shaders and Picker                  | `PLAN_VERSION_150.md` (Task 290)              | Stub        | None                          |
 | 291 | Session-Scoped Settings                     | `PLAN_VERSION_150.md` (Task 291)              | Stub        | None                          |
-| 292 | Repeated Toasts Are Shown Once              | `PLAN_VERSION_140.md` (Task 292)              | Complete    | None (maintainer)             |
-| 293 | A Picker Window Fits Its Terminal           | `PLAN_VERSION_140.md` (Task 293)              | Complete    | None (from Task 262)          |
-| 294 | A Dead Last Pane Strands Its Window         | `PLAN_VERSION_140.md` (Task 294)              | Complete    | None (265.C7 exposed it)      |
+| 292 | Repeated Toasts Are Shown Once              | See `DESIGN_DECISIONS.md`                     | Complete    | None (maintainer)             |
+| 293 | A Picker Window Fits Its Terminal           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 262)          |
+| 294 | A Dead Last Pane Strands Its Window         | See `DESIGN_DECISIONS.md`                     | Complete    | None (265.C7 exposed it)      |
 | 295 | Settings Controls Behind the Close Prompt   | `PLAN_VERSION_150.md` (Task 295)              | Stub        | None (from Task 262)          |
-| 296 | A Held Pane Behaves Like a Held Pane        | `PLAN_VERSION_140.md` (Task 296)              | Complete    | Task 294 (its 294.C3)         |
-| 297 | The Band Around a Coloured Pane             | `PLAN_VERSION_140.md` (Task 297)              | Complete    | None (maintainer)             |
+| 296 | A Held Pane Behaves Like a Held Pane        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 294 (its 294.C3)         |
+| 297 | The Band Around a Coloured Pane             | See `DESIGN_DECISIONS.md`                     | Complete    | None (maintainer)             |
 | 299 | Track Held-Back Dependencies                | `PLAN_VERSION_150.md` (Task 299)              | Stub        | Task 280 (its seed list)      |
-| 298 | A Preset Can Be Found and Used              | `PLAN_VERSION_140.md` (Task 298)              | Complete    | Task 78                       |
-| 300 | Printed Text Stays Out of the Log           | `PLAN_VERSION_140.md` (Task 300)              | Complete    | None (from nightly fuzzing)   |
+| 298 | A Preset Can Be Found and Used              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 78                       |
+| 300 | Printed Text Stays Out of the Log           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from nightly fuzzing)   |
 
 ---
 
@@ -1204,7 +1203,6 @@ Update this section as tasks complete:
 - `Documents/FREC_FORMAT.md` — FREC v2 recording format reference
 - `Documents/LAYOUT_FORMAT.md` — Saved layout TOML format reference
 - `Documents/DECOUPLING_FRAMEWORK.md` — decision record for the egui main-window rewrite question (reopened, leaning against); not a plan document and not tracked in this file
-- `Documents/PLAN_VERSION_140.md` — v0.14.0 "Power-User Toolkit" (activated 2026-12-26; its tasks are in the Version Roadmap table)
 - `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stubs, Tasks 86, 290, 291, 295, 299)
 - `Documents/PLAN_VERSION_160.md` — v0.16.0 "Reach & Credibility" (stubs, Tasks 18, 88, 89, 91, 93)
 - `Documents/PLAN_VERSION_170.md` — v0.17.0 "Status Bar" (stub, Task 85)
