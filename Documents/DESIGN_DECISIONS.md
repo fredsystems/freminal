@@ -1581,7 +1581,7 @@ bash has no prompt hook that cannot be clobbered, so the script is built around 
 - **The shell tests must run in CI.** `ci.yml`'s `test` job installs zsh and fish (apt; Homebrew
   on macOS, with bash because `/bin/bash` 3.2 lacks features the tests need); the dev shells
   carry them for local and nightly runs. Interactive fish tests start with `--no-config`.
-- Windows fish joins `XDG_DATA_DIRS` with `:` after a drive-letter path: `FUTURE_PLANS.md` B.78.
+- Windows fish joins `XDG_DATA_DIRS` with `:` after a drive-letter path: Task 88c.
 
 ---
 
@@ -1983,8 +1983,8 @@ scope.
   is 4.99:1. The resize readout uses the same painter.
 - **The menu bar and context menus were left alone.** A height change there resizes every terminal and reflows its text.
 - **Do not use `.strong()` for a label in the chrome.** egui draws it in the colour meant for text on the accent, which is
-  the window's own colour in most dark themes: 1.33:1 or less in 19 of the 27. What is still wrong outside the prompts is `FUTURE_PLANS.md`
-  B.161 to B.166.
+  the window's own colour in most dark themes: 1.33:1 or less in 19 of the 27. What is still wrong outside the prompts is scheduled
+  for v0.14.2 (B.161 to B.166).
 - **No custom field margin.** egui already gives a text field the theme's padding. Setting it again shrank Modern's fields
   and made them jump 4 points on hover, so the setting was deleted and not kept unused.
 - **A painter that replaces a label sets `widget_info`.** Without it the text leaves the accessibility tree and nothing
@@ -2105,6 +2105,35 @@ resize). So:
   the idle tick compresses it again later. A decompressed-block LRU was planned and not built.
 - The visible rows and the compact rows near the viewport are never compressed.
 
+### Block-compression benchmarks measure captured output (Task 301)
+
+- **The test data was denser than real output, and that changed the answer.** Every corpus filled every row to the full width, so
+  each block came to 72 KB or more. Below 65,535 bytes `lz4_flex` uses a different hash table, and real blocks of 256 rows are
+  often below it. So every measurement was taken in the one range where two versions of the library write identical bytes. A
+  decision about the dependency rested on those numbers and had to be reversed.
+- **The benchmark says which range it measures.** It prints the serialised size of each corpus, and tests pin the side of 65,535
+  bytes on which every block it compresses falls. The sizes and times behind the reversed decision were right for the blocks that
+  were measured. What nobody could see was which range they came from.
+- **One unit for the whole group, and it is rows.** Compression works in rows: a block is up to 256 of them, and the idle budgets
+  count them. Two benchmarks had declared cells and the rest rows, all as `Throughput::Elements`, so their figures could not be
+  compared. Each count is read from its fixture and set directly before its benchmark, on every pass of a loop. A count inherited
+  from the benchmark before it had made two visible-window rates 42.67 times too high.
+- **The dense corpora are kept, and they are not a worst case.** More colour changes or a wider terminal make a larger block. They
+  are the largest that were measured, and not a bound.
+- **256 rows is a maximum, not a typical block.** Output that arrives with pauses makes smaller blocks, and the saving shrinks with
+  them. The blocks of `lz4_flex` 1.0.1, against those of the version before it:
+
+  | Rows in a block | Size          |
+  | --------------- | ------------- |
+  | 256             | 20.7% smaller |
+  | 64              | 13.3% smaller |
+  | 16              | 7.5% smaller  |
+  | 1               | 2.1% larger   |
+
+  The first row is over 903 full blocks.
+- **No test can notice `lz4_flex` moving its boundary of 65,535 bytes.** It was read from the source of both versions. A comment
+  beside the tests says to check it again with every update.
+
 ### Resize: coalesce, do not window
 
 Measured 2026-10-08: a full-scrollback reflow was ~100-190 ms at the 10k default and ~1-1.5 s at the
@@ -2123,7 +2152,8 @@ gone with them).
 - **Move, do not clone.** `reflow_to_width` consumes the rows it discards. (It once also skipped an
   image scan and recount when `image_cell_count` was zero; with no image in any cell there is
   neither. Placements follow the reflow through the remap instead, see "Graphics Placement Model".)
-- Result: 26-67 ms per resize at 10k. Windowed reflow was not built; see `FUTURE_PLANS.md` B.10.
+- Result: 26-67 ms per resize at 10k. Windowed reflow was not built: the default depth does not
+  warrant it. At very deep scrollback, unpacking rows is the larger cost, so reflowing the compact form directly comes first.
 
 Every width change reflows: font zoom, gutter toggle, pane split, zoom/unzoom, closing a pane, window
 snap or maximize, and the Settings preview. Height-only changes do not.
@@ -2162,7 +2192,7 @@ Three lifetime classes were separated, because only one was unowned:
 - **`write_input_to_terminal` is not decomposed.** Its concerns are interleaved, and the apparent
   duplicate is a trap: `control_key` maps `Space` to `Ctrl(NUL)` and has a C0 table,
   `egui_key_to_terminal_input` maps `Space` to a space and has none, and both are right for their call
-  sites. Characterisation tests pin the divergence (FUTURE_PLANS B.16). Its parameters were named
+  sites. Characterisation tests pin the divergence (resolved since by Task 137, which deleted both). Its parameters were named
   instead (`InputCarryState`, `PaneFocus`). Task 137 later deleted both functions: every key is now
   encoded by `KeyEvent::encode` from a mode-free key event.
 - **Success criterion: the pointer-motion pane-resolution chain is headlessly testable**, not line
@@ -2321,7 +2351,7 @@ a stale allowlist entry fails.
 Known boundary: `freminal-windowing` still calls `glow` directly (`GlState::clear`, `clear_scissored`,
 the offscreen context, the GPU timing source). The guard cannot see it, and the recording log omits two
 zero-byte calls (`clear_color`, `clear`) on every `Full` frame. Extending the facade needs either
-exporting `Gl` from a lower crate or duplicating it (FUTURE_PLANS B.14).
+exporting `Gl` from a lower crate or duplicating it, and is worth it only for a measurement that needs those calls.
 
 ### Zero cost is verified by reading assembly, not by benchmarking
 
@@ -2365,6 +2395,19 @@ measures what each path costs, not which path a frame takes.
 - `freminal-windowing/src/frame_paint_harness.rs` runs egui's head/band/tail split on an offscreen
   surface with a caller-chosen buffer age, which is what makes the real double-buffered case (age 2)
   testable.
+
+### What the harnesses still leave open
+
+- **A see-through pane in a partial frame.** With `background_opacity` below 1.0, a pane must blend over cleared pixels and not
+  over what an earlier frame left there. The clear is tested with a shape egui paints
+  (`a_taken_frame_scissors_the_clear_to_the_redraw_region`), and no test was found that does it with a real pane.
+  `pane_surround/pixel_harness_tests.rs` can: it draws real panes through the real frame painter, but its one see-through test
+  presents the whole frame. Write it before the next change to the paint callbacks or to the partial clear.
+- **Making `gl-pixel.yml` a required check is owed, not just possible.** It is meant to become one after a recorded period of
+  stability. No such record was found. Whether it is required today is in the branch-protection settings on GitHub and cannot be
+  read from the repository. Find the cause of any flake first; never widen the tolerance or add retries.
+- **The pointer workload was never compared with the other terminals** ("inconclusive" in Task 125's table). Run it if someone
+  reports what moving the pointer costs.
 
 ## Damage Model (Task 124)
 
@@ -2610,7 +2653,7 @@ version policy is in the `freminal-unicode-tables` skill.
   written afterwards; it cannot restore a cell already holding U+FFFD, which needs a redraw.
   Multicell text has its own budgets (Task 104).
 - Copy-on-write copies the entry list once per snapshot cycle while the table grows: O(n) per cycle,
-  bounded by the cap, accepted. Paged storage is `FUTURE_PLANS.md` B.17.
+  bounded by the cap, accepted. Paged storage (fixed-size shared pages) is the answer if a profile ever shows the copy.
 - _Rejected: `TChar::Cluster(Arc<Box<str>>)`._ It removes `Copy`, and measured 2.5–5x on hot paths
   (`bench_visible_flatten` +495%). _Also rejected: `Arc<str>`_, which makes `TChar` 24 bytes.
 
@@ -3440,7 +3483,7 @@ At 144 Hz, 3 × 30 s medians: CPU down 4–20% on every steady workload, wakeups
 peers: below Ghostty everywhere but the unpaced flood, where every terminal saturates and CPU per
 second is not a fair comparison (see "Full-Redraw Shaping and Flood Cost"); below WezTerm on idle,
 btop, htop, page scroll and sustained output; still above WezTerm on `watch` (+11%), status line
-(+73%) and spinner (+66%, 4.9 against 2.95 ms/s); see `FUTURE_PLANS.md` B.29. Keystroke latency 2.36 ms median against
+(+73%) and spinner (+66%, 4.9 against 2.95 ms/s); see Task 324. Keystroke latency 2.36 ms median against
 WezTerm 0.34 and Ghostty 7.4; 2.1 ms of it, echo arrival to frame commit, is unattributed.
 
 - Gate every hot-crate change on its own capture before the next: a new module and a `nix`
@@ -3599,8 +3642,7 @@ cells was the clue: cost scaled with cells times tags.
 
 Not taken: reusing the harfrust buffer (allocation was about 0.5%); a same-glyph memo (the whole
 glyph lookup is about 5%, so the memo's ceiling is below the bar); colour-agnostic shaping runs,
-which were conditional on the row staying above about 1.5 ms (it fell to about 1.0 ms; see
-`FUTURE_PLANS.md` B.32).
+which were conditional on the row staying above about 1.5 ms (it fell to about 1.0 ms).
 
 ### Flood cost per line (Task 163)
 
@@ -3633,7 +3675,7 @@ Declined after measuring:
   1–2% and lets scrollback exceed its limit; **shrinking `Cell` or `Row`** touches every reader;
   **memset blank fill** cannot work, because a blank cell is not all-zero bytes.
 - Pooling flatten-cache entries and reusing the output vector across reads measured 2–3.5% and
-  under 3% in the bench, adjacent to the layout-sensitive parser (`FUTURE_PLANS.md` B.32).
+  under 3% in the bench, adjacent to the layout-sensitive parser, and was not taken.
 
 ### The flood gap was saturation (Task 174)
 
@@ -3650,6 +3692,10 @@ and at equal work it uses the least CPU per line of the four terminals measured.
 gap was saturation, not inefficiency.** Paced, the consumer does not saturate, so the declined
 candidates stay declined. Unpaced, the reader (about 841,000 reads/s of about 30 bytes) and the
 consumer each sit near one core: the ceiling is a read-size question, not a parser one.
+
+**Not explained:** in an unpaced flood the GUI thread uses more CPU than v0.13.1's did, 31–62 ms/s against 22–43. Nobody has found
+the cause, so this is an open question and not an accepted cost. Look into it when a window profile shows 5% or more there, or when
+a user reports what a flood costs.
 
 ---
 
@@ -3694,8 +3740,8 @@ printable ASCII characters with one non-zero advance (unscaled units, so equalit
 - The check runs on the index build thread (about 1 µs per face), and the picker uses fontdb's flag
   alone until the index is ready, so the list can grow the next time Settings opens. Only families
   the renderer's own database can load are listed.
-- A lookup-miss regression of 8–12% with unchanged lookup code is unexplained (`FUTURE_PLANS.md`
-  B.25).
+- A lookup-miss regression of 8–12% with unchanged lookup code is unexplained and accepted: about
+  20 ns, paid once for each character that no font covers, because the result is cached.
 
 ---
 
@@ -3895,7 +3941,7 @@ line selection, copy and URL detection joined them too.
   `join`.
   A second mark for `?45` alone was rejected: the readers would disagree about where a line ends.
 - **Overwriting does not end a wrap,** as in xterm and Ghostty (`FUTURE_PLANS.md` B.89).
-- **Moving lines does not end one either, and that is a known limit** (`FUTURE_PLANS.md` B.90). IL, DL and a
+- **Moving lines does not end one either, and that is a known limit** (Task 320). IL, DL and a
   scroll inside a region can put an unrelated line below a row that wrapped. The mark stays, as in xterm;
   Ghostty resets it, for the same reflow reason as here.
 - **Real wraps still join.** Padded rows that autowrapped (a progress bar printed at full width with no
@@ -4802,8 +4848,8 @@ A DECCOLM resize is not a reply and travels the user channel, coalesced.
 
 Windows-only behaviour (the UNC refusal; the `t=s` read through `MapViewOfFile`, which requires
 `S=` and is capped at 400 MiB) compiles and passes
-`check-windows` but has never been run on Windows; it is on the manual list in
-`FUTURE_PLANS.md` B.28.
+`check-windows` but has never been run on Windows; it is on the manual list of
+Task 88c.
 
 ---
 
@@ -5320,8 +5366,8 @@ what freminal does, not what the spec describes.
   size, 0 is the display, and exact `CSI 4 t` sizes are physical pixels divided by the scale
   factor. `CSI Ps t` with Ps of 24 or more is a lines resize, never a title change.
 
-Open: a resize after a maximise in the same drain keeps the pre-maximise size (`FUTURE_PLANS.md`
-B.26).
+Accepted: a resize after a maximise in the same drain keeps the pre-maximise size. It needs an option that is off by default and
+an unlikely sequence.
 
 ---
 
@@ -5435,7 +5481,7 @@ The site is static output served by an unprivileged nginx container with no API 
 paths, behind the maintainer's proxy; it uses no JavaScript beyond the theme switch and search as a
 progressive enhancement, so the download page lists every platform rather than detecting one. Stable
 docs are at `/docs/`, nightly at `/nightly/docs/`. Emulator-rendered examples are `FUTURE_PLANS.md`
-B.22; generating the Home Manager module's options from the schema is B.34.
+B.22.
 
 ### The configuration reference table (Task 209)
 
@@ -5454,7 +5500,7 @@ Rejected alternatives and the reasons behind the reference-data design:
   workspace version; membership in the changelog's released list is a test, because test roots
   have no changelog.
 - **Home Manager stays hand-written, with a strict reader.** Declaring the path in the table was
-  rejected (redundant, drifts); generating the module is `FUTURE_PLANS.md` B.34. The export parses
+  rejected (redundant, drifts). Generating the module was dropped, since a test fails when it misses an option. The export parses
   the module's `inherit (s.<section>)` lists and must see each binding written into `result`. A
   matcher that accepts more shapes is how false paths get published, so any shape the reader does
   not know is an error: a binding counts only as a whole statement at the start of a line, writes
@@ -5737,7 +5783,8 @@ CLIPBOARD, `TextSelectionSettled` as PRIMARY; `CopyImage` is dropped). OSC 52 _q
   between a config change and the new capabilities reaching the PTY thread.
 - **Allowed** is answered by the GUI when the asynchronous read completes. A DA1 reply to a later
   query in the same output is sent at once, so the clipboard reply can follow it. This is an accepted
-  limitation (`FUTURE_PLANS.md` B.20), with a candidate fix recorded there.
+  limitation. If a program is found that misbehaves, the candidate fix is to hold a DA1 reply, with a timeout, while a query from
+  the same read still waits for the GUI.
 
 ---
 
@@ -5946,7 +5993,7 @@ operation sequences checks them:
   temporary switch the frame drain makes to deliver work to a hidden tab
   (`switch_to_without_reveal`), which must not change what the user sees.
 
-Groups are per window. Moving tabs or groups between windows is `FUTURE_PLANS.md` B.63.
+Groups are per window. Moving tabs or groups between windows is Task 328.
 
 ### Colours follow the theme
 
@@ -6632,7 +6679,7 @@ last.
 - **Delivery is not confirmed, and the rate window does not wait for it.** The plain sink is
   fire-and-forget (daemon failures never come back). "Shown" means routed somewhere or
   raising the hint. Real delivery tracking needs the reply channel that click and withdrawal
-  need (`FUTURE_PLANS.md` B.48); revisit there. A busy toast stack observes nothing, so
+  need (Task 310); revisit there. A busy toast stack observes nothing, so
   transitions wait for the next pass instead of losing the system leg.
 - **Bench seams take the sink from the caller** (`SystemSinkFactory`). The null sink exists
   outside `test-utils` only on Linux and the BSDs, so a seam that named it broke the release
@@ -6641,7 +6688,7 @@ last.
   that always have a destination.
 - Left as is on purpose: `NotificationKind` already holds GUI-derived kinds, so splitting them
   off would rewrite about 50 arms for nothing. Wrapping tricks that make a 200-character `msg`
-  look like the location line, and stacked combining marks, are `FUTURE_PLANS.md` B.49.
+  look like the location line, and stacked combining marks, are Task 311.
 
 ---
 
@@ -7260,8 +7307,13 @@ Behaviour is in `KITTY_PROTOCOL_REFERENCE.md`; this records why it is built as i
 - **Saving follows, or unscroll restores nothing (R142.3).** SU, LF, IND, NEL and the autowrap save
   the scrolled-off line under the same predicate (`region_adjoins_scrollback`). xterm agrees: its
   `scroll_all_lines` path needs `top_marg == 0` and a full-width scroll. Widening LF's save test is
-  a visible change and has a changelog entry. DL at the top row is deliberately not saved (xterm
-  does; kitty does not): FUTURE_PLANS.md B.44.
+  a visible change and has a changelog entry. DL at the top row is deliberately not saved (kitty
+  does not).
+- **Open: should DL save, as xterm's `DeleteLine` can?** That function saves the lines when its `canSave` argument allows it, the
+  cursor is on the top row and the region is full width. Nobody has checked in xterm's `charproc.c` whether `CSI Ps M` sets
+  `canSave`; if only an internal caller does, the two terminals agree and the question is gone. If xterm does save, which one to
+  follow is the maintainer's decision. Saving would be a splice of the deleted rows, as for SU. It matters when a program is found
+  to rely on either.
 - **Count cap is the region height (R142.2).** kitty caps at `max(screen, scrollback)` and loses
   the surplus off the bottom. The spec only requires "at least one screen", so freminal never
   destroys scrollback it cannot show.
@@ -7301,10 +7353,10 @@ Behaviour is in `KITTY_PROTOCOL_REFERENCE.md`; this records why it is built as i
   keeps its screen rows. Without margins everything moves with its text. Accepted consequence:
   scrollback text saved by a margined scroll keeps no image.
 - **Known gaps, scheduled.** Plain SD, RI, IL, DL rotate in place and record no remap, so marks
-  and blocks stay on their row numbers while text moves under them (B.65). A tall text-sizing
+  and blocks stay on their row numbers while text moves under them (Task 320). A tall text-sizing
   block torn at the window top by a plain scroll kept its scrollback rows (fixed by Task 246; see
   "Erasing a Text-Sizing Block Erases It Whole, History Included").
-  The fuzz targets created no blocks or placements through splices (fixed by Task 193, B.45).
+  The fuzz targets created no blocks or placements through splices (fixed by Task 193).
 - **Fuzz scheme.** `multicell_ops` tag byte 245 is a prefix: the next byte selects an extended op,
   appended and never renumbered, an out-of-range selector wraps. A test checks committed inputs
   use in-range selectors, since an appended op would silently reinterpret them. A differential
@@ -7344,7 +7396,7 @@ and each kitty difference is a documented divergence in `KITTY_PROTOCOL_REFERENC
   extent, so no row outside the extent is touched and one tag per glyph per row is kept.
 - **DA1 28 is not advertised.** 28 means the whole VT420 rectangular set (DECCRA, DECERA, DECFRA,
   DECSERA, DECRARA); a capability answer must be truthful, and kitty does not advertise it either.
-  What would make it true: B.54.
+  What would make it true: Task 331.
 - **Work per input byte.** One 256-value DECCARA over a 300x100 screen of distinct tags costs
   ~225k Ir per byte, against ~1.0M for DECALN and ~93k for ED 2 with a background: within the
   order of magnitude of whole-screen operations a program can already send, so no tighter cap.
@@ -7352,8 +7404,8 @@ and each kitty difference is a documented divergence in `KITTY_PROTOCOL_REFERENC
   it is ever wanted. Damage is row-bounded through the row epochs.
 - **Rejected.** Returning structured damage from the mutator: its siblings report damage through
   row dirty flags and epochs and return `()`. DECCARA skips only an unknown 38/48 colour type
-  (xterm continues past it); `CSI m` still stops there, a divergence tracked as B.68. A
-  narrowing resize erases a block whose row stores blanks to the screen edge: B.55.
+  (xterm continues past it); `CSI m` still stops there, a divergence tracked as Task 333. A
+  narrowing resize erases a block whose row stores blanks to the screen edge: Task 319.
 
 ---
 
@@ -7434,7 +7486,7 @@ split the draw out so the GL change had its own reviewed task. Drawing and defau
 - **Zero cost when off.** The gate is decided once per frame; off, the instance buffer is
   byte-identical. The builder is generic over a policy (`NoListed` / `Listed`): giving the shared
   emitter a second caller cost +6.2% Ir by losing its inlining; the split restored +0.03%.
-- **Open:** the pixel harness draws opaque frames with blending off, unlike production (B.46).
+- **Open:** the pixel harness draws opaque frames with blending off, unlike production (Task 322).
 
 ---
 
@@ -7869,7 +7921,7 @@ supersedes the "with DECLRMM enabled" wording in "DECSLRM Scroll Confinement and
   whole-screen region, margins not partial) replaces five separate full-screen tests. With partial
   margins an LF or autowrap at the bottom moves only the margin columns and saves nothing to
   scrollback, as xterm's `scrollInMargins` does. The confined path costs about
-  180 Ir per cell (`FUTURE_PLANS.md` B.40).
+  180 Ir per cell, until Task 271 moved the cells in place.
 - **IL and DL on the region's bottom row clear that row** (xterm clamps the amount to the rows
   left, clears, moves nothing), with the fill of the path taken. The slice primitives clear a
   one-row slice instead of skipping it; SU, SD, LF, RI and wraps on a one-row screen clear too.
@@ -8068,7 +8120,7 @@ order of authority: the VT510 manual, then xterm's code (`doublechr.c`, `charpro
 - **Mutations return `()`** and report through each row's dirty flag and epoch. `reset_line_sizes`
   follows that crate convention; changing it is its own decision.
 - **Open:** a width-changing resize makes every double line single, because reflow does not carry
-  `line_width`; how a double line reflows is a design decision (`FUTURE_PLANS.md` B.67).
+  `line_width`; how a double line reflows is a design decision (Task 318).
 
 ---
 
@@ -8315,7 +8367,7 @@ screen then loses its upper rows and keeps the lower ones, which is the remnant 
 forbid. Where the two statements meet, "a block never leaves a remnant" wins, so the earlier ruling
 is narrowed and ED 3 erases the whole block. kitty's page does not settle it: it speaks of the erased
 region of the screen and says nothing of the history. **The code does not do this yet**
-(`FUTURE_PLANS.md` B.169).
+(B.169, scheduled for v0.14.1).
 
 - **One blanking path.** Every eraser goes through `blank_tall_block_from`, which starts at the
   block's top row (or a caller's first row) and decompresses each row as it goes;
@@ -8383,7 +8435,7 @@ by the splice's shift. When the new origin would be before the first row the ses
 numbered (the primary namespace starts at 0 and is never reset), `RowNumber::checked_offset`
 returns `None` and the placement is removed, though part of it was on screen. kitty's image rows
 can be negative, so it keeps the image. Ruled R253.1 (maintainer): **document the removal now as
-a difference from kitty, and represent the position properly later** (FUTURE_PLANS B.76, which
+a difference from kitty, and represent the position properly later** (Task 332, which
 covers reflow and the placement fallback too). Rejected for now: keeping the image at origin
 row 0 with its bottom rows cut, which shows the wrong rows. The fuzz oracle excuses a
 missing straddler only when the shifted origin cannot be numbered. Only an image placed in the
@@ -8853,7 +8905,7 @@ newest. OSC 99 notifications are left out: they belong to the program and have t
 part of the identity so that the same words from two panes do not silence one of them.
 
 **The toast for a write to PRIMARY says "clipboard", and that is known and kept.** With the right word, the two writes of
-one copy would differ and be two toasts again. `FUTURE_PLANS.md` B.153 is the way out.
+one copy would differ and be two toasts again. The way out, if it is wanted, is one toast that can name both selections.
 
 ---
 
@@ -9197,8 +9249,9 @@ to exact pins too. There are two kinds of hold, and each entry must say which it
   (`glow`, `harfrust`, `smithay-client-toolkit`, `x11rb`). It clears when the blocker declares the newer version, and
   `cargo tree -i` shows that.
 - **No gain and a cost** (maintainer, 2027-01-02). The update resolves, and is declined on what it does. `cargo tree` can
-  never clear such a hold, so the entry names the event that would: for `lz4_flex`, a security advisory, or a fix that
-  lands only in 1.x. Its pin and rule are still to be added, with Task 299.
+  never clear such a hold, so the entry names the event that would, and the measurement it rests on. Nothing is held this way
+  now: `lz4_flex`, below, was the one case, and its hold was withdrawn on 2027-01-02, because the benchmark had measured blocks
+  larger than most of freminal's.
 
 An entry also says whether upstream's reason binds freminal. egui cannot move `glow` because of its wgpu backend, which
 freminal does not use; what binds freminal is that `egui_glow` takes the `glow` context by type.
@@ -9412,7 +9465,7 @@ made a 300x120 window hash 36 GB to draw once.
   **An address is never shortened**, because a shortened address is a different one.
 - **Detection stays eager**, as rows are flattened. With the limits its cost is bounded, detecting on hover would move the
   cost into the moment a user waits, and hints mode needs every link anyway. The accepted cost is that a ligature never
-  forms across a link's edge (`FUTURE_PLANS.md` B.140).
+  forms across a link's edge.
 - **A `Url` is digested once.** Hashing uses only the digest, and text is compared only when digests are equal. The key is
   **random for each process on purpose**: with a fixed one a sender could make different links share a digest and bring
   the full comparison back. Equal links sent as separate objects are still compared whole; the limit bounds that.
@@ -9537,3 +9590,104 @@ There is no Intel macOS download") and names the three flake systems. This entry
 omission is known to be a decision rather than an oversight, and so the question is not reopened
 every time a platform list is written down. The binary cache therefore publishes those same three
 systems and no others; Windows stays outside it by construction.
+
+---
+
+## The Order of the Roadmap (2027-01-02)
+
+The maintainer's decisions when the versions from v0.14.1 on were rearranged. Which release a piece of work belongs to is decided by
+the `freminal-version-cadence` skill, and not repeated here.
+
+- **Order is by importance, on two axes:** how much other work depends on it, and how good the feature is.
+- **The control surface comes before rewind, although rewind is the better feature.** Other work waits for the control surface, and
+  almost nothing waits for rewind, so rewind loses one version at most. The price is an outside surface that is defined before all
+  the features it exposes, so its formats are marked unstable.
+- **Remote comes before text input and accessibility.** This was close. Remote draws people who can already use freminal; the other
+  two decide whether others can use it at all. What settled it is that three later tasks build on the first remote one.
+- **Hooks come after the features they expose,** so that events and payloads are taken from working code.
+- **Rewind is live only.** It steps back through a running pane. Opening a saved recording is separate (`FUTURE_PLANS.md` B.177).
+- **No library and no conformance suite yet,** and no version for either. Each has a trigger (`FUTURE_PLANS.md` B.183 and B.184).
+- **Crash reporting is a log on the user's machine.** The reason is structural. An upload is a commitment to run a service, with a
+  position on holding other people's terminal state, and `freminal.com` is a static site.
+- **History lost by narrowing a pane (Task 317) waits for its own version.** It is a Medium defect, but its fix is an undecided design
+  that is too large for a patch. A defect that has a version does not count as one that is waiting for a patch.
+- **Older Medium defects get one patch after each minor,** until none is left. Clearing them all first would have put about four
+  patches in front of the control surface. Never letting them start a patch would have left them to luck.
+
+### When a Feature Turns Out to Be More
+
+The maintainer's rule for changing the order (2027-01-02). It is for a change of mind about what a feature is, and not for a defect.
+
+- **It never goes into a patch.** A patch carries work with **no new user-facing surface and no unsettled design:** defects,
+  measurements, baselines and internal improvements. It never carries a new capability. That is why it can ship with less scrutiny
+  than a minor.
+- **The test is design risk, not the kind of work.** The rule was first written as "defects only", and v0.14.1 already broke it: Task
+  334 is an improvement and Task 301 is benchmark work. Both belong in a patch, because neither gives a user anything new to learn
+  or leaves a design open. "Defects only" stood in for the real test, and failed on the contents of its own version.
+- **It applies to defects too.** One whose fix needs a design that is not settled waits for a version, as Task 317 does. A small choice
+  between ways to fix something is made when the patch is activated, and does not count as unsettled design.
+- **At each new minor the maintainer says what they think of its tasks,** and adds any new ideas. This comes before the version is
+  broken into subtasks. There is one maintainer, and no team or group of users that questions a feature before its code is written.
+  Without this talk the same review still happens, later and at a higher price, as rulings in the middle of tasks.
+- **The orchestrator then decides:** the version absorbs the change, or every later minor moves back one version and the expanded
+  scope takes the free place. Patch slots move with their minors.
+- **The budget of 2–3 days is guidance, not a gate.** There is room on purpose.
+- **Version numbers move and task numbers never do.** This is not an inconsistency. A task number is an identity: published commit
+  subjects and every cross-reference use it. A version number is a place in a queue. Moving one means editing the roadmap, renaming
+  the later plan documents and correcting what points at them, all of it in this repository and none of it published.
+
+**How to decide. This test is the orchestrator's proposal and not a ruling,** so the maintainer can overrule it without changing the
+rule above:
+
+- **Absorb** a change that stays inside the version's premise and adds no new kind of risk: more of the same work, or a better form
+  of what was planned.
+- **Shift** for a new outside surface, a new question of consent or privacy, or a design that is not settled. These are what break a
+  budget, because they are slow to review and not slow to type.
+
+**The case that produced the rule:** rewind that can also record what has already happened. That shifts. It writes the history
+freminal kept to a `.frec` file, which is a new thing on disk, and the user agrees after the bytes were captured and not before. So
+it is a second feature, and not more rewind.
+
+**The orchestrator writes down its reasons every time.** A delegated decision that is not recorded cannot be found wrong later.
+
+**A stub is a straw man to react to at activation, not a set of decisions already taken.** The maintainer was asked whether the stubs
+of distant versions should be cut to a paragraph, because a confident design for an unformed feature looks more settled than it is.
+They declined: nobody knows yet what these features are like in use, and a concrete stub is easier to react to than a blank page.
+Overturning one is expected and is meant to cost nothing, which is why moving the later versions back is a normal step and not an
+emergency exit. The risk is that a stub reads like a decision, so a lead must not treat one as settled without the maintainer's word
+at activation.
+
+### Agents Are Hosted, Not Built In
+
+Freminal does not call a model. It gives an agent that runs in a pane a way to ask for what a command printed, and it shows the
+agent's state and requests. Tasks 87a and 87b, in which freminal would have called a model itself, are deferred with their
+invariants (`FUTURE_PLANS.md` C.9). Three of those invariants bind the agent work too, and this is how each is kept:
+
+- **No bytes leave without a gesture (invariant 5).** An agent that asks for a block is not a gesture by the user. The gesture is a
+  grant: made once, explicitly, and **visibly marked on screen for as long as it is held**.
+- **Consent is per agent and per pane.** A grant to an agent alone would silently cover a pane opened later, which the user never had
+  in view when they agreed.
+- **Never run what a model decided (invariants 1 and 2).** This is kept by construction. A grant only reads. Sending text into a pane
+  is a separate permission, asked for on its own.
+
+---
+
+## What Each Outside Surface Promises
+
+Eight surfaces are used by something outside this repository: a user's file, a script, a package or the website. For each, this is
+what it promises and for how long, and what nobody has decided. Each row stands on its own, and the list schedules no work.
+
+**"Promised today" was checked** on 2027-01-02 against the code or the document it names, except the packaging formats, which were
+checked against `docs/install.md` and not against a release. **"Not decided" is a judgement:** it says that no rule was found, by a
+search of the places named here and not of every document.
+
+| Surface                       | Promised today                                                                                                                                                                                                                                                                                                       | For how long                                                                 | Not decided                                                                                                                           |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Config file                   | A renamed or retired option still loads: the old key is an alias, or is accepted and ignored (`config.rs`). Each option records the release that introduced it                                                                                                                                                       | No limit is stated                                                           | Whether an old key may ever be removed, and after how much notice. The practice is not written down as a rule                         |
+| Layout files                  | A freminal that does not know a key ignores it, so a newer layout loads in an older one without the parts that one does not understand (`LAYOUT_FORMAT.md`, "Compatibility"). Layouts from before groups load unchanged. **Not enforced:** no test holds freminal to ignoring unknown keys (`FUTURE_PLANS.md` B.187) | No limit is stated                                                           | What happens to a renamed key, and to a new value of a known key: an older freminal refuses the whole file. The format has no version |
+| FREC recordings               | The file carries its version. Freminal writes v3, its reader takes v2 and v3, and `sequence_decoder.py` takes v1 to v3 (`FREC_FORMAT.md`). The reader of an older build may refuse a newer recording of the same version, because it rejects event types it does not know                                            | No limit is stated                                                           | How long v2 stays readable in the application                                                                                         |
+| Site-data contract            | `schema_version` (2) rises with any change of shape, and a test fails otherwise. The website accepts a new version before freminal produces it, and goes on accepting the old one for older bundles                                                                                                                  | No limit is stated                                                           | When the website may stop accepting an old version                                                                                    |
+| Control commands and messages | Nothing: they do not exist yet. They ship marked unstable, with a version in the message format (Task 302)                                                                                                                                                                                                           | —                                                                            | When they stop being unstable, and how a change is announced                                                                          |
+| Hook API                      | Nothing: it does not exist yet (Tasks 84a to 84d)                                                                                                                                                                                                                                                                    | —                                                                            | Payloads, actions, a version, and what a change may break                                                                             |
+| The `xterm-freminal` name     | It is the default `TERM`, except on Windows, and the entry declares only what freminal does ("TERM Strategy")                                                                                                                                                                                                        | Not stated. Copies of the entry on remote hosts outlive any freminal release | A promise that the name stays, and that a capability is not taken away                                                                |
+| Packaging                     | `docs/install.md` lists the files of a release and their names: `.deb`, `.rpm`, AppImage, the macOS app, the Windows program, bare binaries, `freminal.ti` and `SHA256SUMS`. The flake provides `freminal` and `terminfo`                                                                                            | Not stated. Task 18's update check will depend on the names                  | Which formats and names are promised, and how a change is announced                                                                   |

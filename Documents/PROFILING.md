@@ -1857,7 +1857,7 @@ checked on the macOS and Windows machines):
   harness (`.#gl-pixel` dev shell, `pixel_harness.rs`, golden images), but it
   runs on llvmpipe in an advisory weekly workflow, not in the required test
   matrix, and nothing spans egui, the app paint callback and the windowing
-  clear (`FUTURE_PLANS.md` B.14). Render-path changes should still prefer
+  clear. Render-path changes should still prefer
   differential testing (new fast path versus the existing path, asserted
   equal) and add a pixel test where what is drawn changes.
 - **Sustained-motion cost under btop.** A pre-124.3b capture found the

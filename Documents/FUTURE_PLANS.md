@@ -2,45 +2,13 @@
 
 ## Overview
 
-This document tracks features and work items that are **not yet assigned to a version milestone**.
-Items here are either deferred pending further design thinking, or are existing tracked tasks from
-the Master Plan that have not been folded into a release.
+This document holds work that is **not in a version**. What is in a version is in `MASTER_PLAN.md` and that version's plan
+document. Completed versions' plans are retired; their durable decisions are in `DESIGN_DECISIONS.md`.
 
-For scoped, versioned work see the version roadmap in `MASTER_PLAN.md`. Completed versions'
-plan documents are retired; their durable decisions live in `DESIGN_DECISIONS.md`.
-
-### Promotion Note (post-v0.7.0 audit)
-
-Items B.1, B.2, B.3, B.7, and B.8 below have been **promoted from deferred into scheduled
-versions** as a result of the post-v0.7.0 senior-engineer audit:
-
-- **B.1 (Remote Mux)** and **B.7 (SSH Integration)** → absorbed into **Task 86** in v0.15.0.
-- **B.2 (Command Palette)** → absorbed into **Task 83** in v0.14.0.
-- **B.3 (Quick-Select / Hints)** → absorbed into **Task 82** in v0.14.0.
-- **B.8 (IME / CJK)** → absorbed into **Task 88** in v0.16.0.
-
-B.16 (reconcile the two key-encoding functions) was resolved by Task 137 (v0.13.1), which deleted
-both functions; every key is now encoded by `KeyEvent::encode`. Its entry is removed.
-
-B.83 (the command history list: stale filter, highlight out of view) was resolved by Task 78 (`78.C14`,
-`R78.25`), which moved the list onto `select_list`. Its entry is removed.
-
-### Promotion Note (v0.14.0 activation, 2026-12-26)
-
-Three further items were promoted when v0.14.0 was activated, two of them because their own
-triggers named this version (`R140.5`, `R140.2`):
-
-- **B.79 (remove the legacy `freminal=1;fid=` OSC 133 form)** → **Task 258** in v0.14.0. Its
-  trigger was "the first release after v0.13.4", and ruling R145.1 limited the compatibility
-  window to one version.
-- **B.36 (GUI-originated changes missing from recordings)** → **Task 259** in v0.14.0. Its trigger
-  was literally "v0.14.0 activation".
-- **B.13 (chrome UI font and menu-bar hover-switch)** → absorbed into **Task 261** in v0.14.0. Its
-  `UiFont` design is part of why non-tab chrome reads as generic, which Task 261 addressed; the
-  menu-bar hover-switch needed no code. Closed.
-
-Their entries below are retained for historical context but the source of truth is now the
-respective version plan document.
+- **Every entry says what would bring it back:** its trigger, or one of the patch slots below.
+- **An entry that is finished is deleted** in the pull request that finishes it (maintainer, 2027-01-02). Git keeps the text.
+- **An entry that moves into a version is removed from here.** "Entries That Left" below says where it went.
+- **Numbers are never used again,** so an old reference cannot point at a different entry.
 
 ### Severity Ratings
 
@@ -51,77 +19,71 @@ respective version plan document.
 | **Medium**   | Noticeable gap but workarounds exist; affects specific workflows   |
 | **Low**      | Polish item; absence is tolerable but presence signals maturity    |
 
----
+### Patch Slots
 
-## Deferred Features — Awaiting Design Decisions
+Older defects, grouped by the code they touch. After each minor version, and after the patches that clear the defects it caused,
+**one slot is worked through, until none is left.** A patch runs by itself only when a defect of Medium severity or higher is
+waiting. Slot 4 holds none, so its entries fill spare room in other patches.
 
-These are features present in one or more major competitors that require deeper thinking about
-scope, architecture, and whether/how they fit Freminal's direction. They are not assigned to
-any version.
+| Slot | Theme                     | Entries                                        | Highest severity    |
+| ---- | ------------------------- | ---------------------------------------------- | ------------------- |
+| 1    | Prompts                   | B.115, B.135, B.109, B.114, B.119              | Medium              |
+| 2    | Keyboard, focus and paste | B.108, B.116, B.110, B.132, B.133              | Medium              |
+| 3    | Settings                  | B.102, B.75, B.86, B.94, B.155                 | Medium              |
+| 4    | Layouts and windows       | B.120, B.91, B.101, B.112, B.148, B.154, B.187 | Low                 |
+| 5    | Output and the rest       | B.96, B.62, B.118, B.121, B.130, B.151         | Medium if confirmed |
 
----
+B.96 has to be reproduced before anything is changed. B.118 is due by its own count, in about the middle of January 2027, and
+does not wait for its slot.
 
-### B.1 — Built-in Multiplexer / Remote Mux
+### Entries That Left
 
-**Severity: Low** | **Reference: WezTerm**
+On 2027-01-02 the whole backlog was gone through. These entries are in a version now:
 
-WezTerm includes a built-in multiplexer that supports remote sessions (SSH + mux protocol),
-eliminating the need for tmux in many workflows. This is WezTerm's signature differentiator.
+| Entry                                                         | Now        | Version |
+| ------------------------------------------------------------- | ---------- | ------- |
+| B.107, B.111, B.139, B.157, B.158, B.167, B.168, B.169, B.175 | themselves | v0.14.1 |
+| B.159 to B.166, B.171                                         | themselves | v0.14.2 |
+| B.126                                                         | Task 306   | v0.16.0 |
+| B.48                                                          | Task 310   | v0.17.0 |
+| B.49                                                          | Task 311   | v0.17.0 |
+| B.131                                                         | Task 314   | v0.18.0 |
+| B.28, B.78                                                    | Task 88c   | v0.21.0 |
+| B.106                                                         | Task 316   | v0.22.0 |
+| B.100                                                         | Task 317   | v0.23.0 |
+| B.67                                                          | Task 318   | v0.23.0 |
+| B.55                                                          | Task 319   | v0.23.0 |
+| B.65, B.90                                                    | Task 320   | v0.23.0 |
+| B.46, B.87                                                    | Task 322   | v0.27.0 |
+| B.19                                                          | Task 323   | v0.27.0 |
+| B.29                                                          | Task 324   | v0.27.0 |
+| B.11, B.152                                                   | Task 325   | v0.27.0 |
+| B.123, B.125, B.138                                           | Task 326   | v0.28.0 |
+| B.142                                                         | Task 327   | v0.28.0 |
+| B.63                                                          | Task 328   | v0.28.0 |
+| B.98, B.99, B.129, B.143, B.144, B.156                        | Task 330   | v0.30.0 |
+| B.84                                                          | Task 290   | v0.30.0 |
+| B.54                                                          | Task 331   | v0.31.0 |
+| B.76                                                          | Task 332   | v0.31.0 |
+| B.68, B.77                                                    | Task 333   | v0.31.0 |
 
-**Note:** The _local_ multiplexing portion (split panes, navigation, resize, zoom) is now
-covered by Task 58 in v0.5.0. B.1 remains as a placeholder for the _remote_ mux features:
-SSH domains, detach/reattach, session persistence across network connections, and a mux
-wire protocol. These are very large scope and deferred until core features are solid.
+These were deleted. Their text is in `git show 1c066f40:Documents/FUTURE_PLANS.md`.
 
-**Scope:** Very Large. Requires a mux protocol, session persistence, and SSH transport.
+- **Finished, or the work of a numbered task:** A.2, B.1, B.2, B.3, B.7, B.8, B.13, B.21, B.34, B.35, B.36, B.37, B.39, B.40, B.45, B.56, B.59, B.60, B.69, B.74, B.79, B.82, B.85, B.124, B.147, C.2, C.3.
+  B.34 was solved differently: it asked for the Home Manager module to be generated. The module is still written by hand, and a test
+  finds what it leaves out (B.188).
+- **Open points moved to `DESIGN_DECISIONS.md`:** B.14 ("What the harnesses still leave open", Task 123), B.32 ("The flood gap was
+  saturation", Task 174) and B.44 ("Unscroll and Saving From Top-Anchored Regions", Task 142).
+- **Too vague to act on:** B.12, C.1.
+- **Real, but not worth an entry:** small costs, accepted limits, and ideas that nothing has called for. Not every cost was
+  measured. B.10, B.15, B.17, B.20, B.25, B.26, B.30, B.57, B.92, B.103, B.122, B.134, B.137, B.140, B.153.
 
----
-
-### B.2 — Command Palette
-
-**Status: delivered by Task 83 (v0.14.0).** See `DESIGN_DECISIONS.md`, "Command Palette and Filterable Lists".
-
----
-
-### B.3 — Quick-Select / Hints Mode
-
-**Status: delivered by Task 82 (v0.14.0).** See `DESIGN_DECISIONS.md`, "Hints Mode".
-
----
-
-### B.7 — SSH Integration
-
-**Severity: Low** | **Reference: WezTerm**
-
-Direct SSH connection from the terminal (connection dialog, key management, session
-persistence) without requiring an external SSH client. Often paired with the multiplexer
-(B.1).
-
-**Scope:** Very Large. Recommend deferring.
-
----
-
-### B.8 — IME Support for CJK Input
-
-**Severity: Medium** | **Reference: WezTerm, Ghostty, Kitty**
-
-Input Method Editor support for Chinese, Japanese, Korean text input. This is a hard
-requirement for CJK users — without it, Freminal is unusable for a significant portion of
-the global developer population.
-
-egui has partial IME support. The degree to which it works with Freminal's custom renderer
-needs investigation.
-
-**Scope:** Medium-Large. Requires:
-
-- Verify egui's IME events are correctly forwarded
-- Position the IME candidate window at the cursor location
-- Handle pre-edit (composing) text display
-- Wide character (fullwidth) cell handling in the buffer
-
-**Primary files:** `freminal/src/gui/terminal/`, `freminal/src/gui/input.rs`
+**A measurement that is owed is not an accepted cost.** An entry for one stays until the result is recorded. So does the record of a
+fault seen once whose cause is not known.
 
 ---
+
+## Category B — Deferred Features and Defects
 
 ### B.9 — Logging Hygiene & Targeted Filters
 
@@ -165,171 +127,7 @@ calls. Two related problems make the current state useless for actual debugging:
 `freminal-terminal-emulator/src/`, `freminal-buffer/src/buffer/`, `freminal/src/gui/`,
 and `freminal/src/io/`.
 
-**Scope:** Medium (mostly mechanical reclassification but spans every crate).
-
----
-
-### B.10 — Windowed / Lazy Scrollback Reflow
-
-**Severity: Low** | **Reference: internal (former Task 120 design, deferred 2026-10-08)**
-
-Make width-resize reflow cost proportional to what is visible rather than to total
-scrollback depth. This was Task 120 ("Compression-Aware Windowed Reflow") until a
-2026-10-08 measurement showed a single full reflow costs ~100–190 ms at the 10k default and
-~1–1.5 s at the 100k maximum, with LZ4 decompression adding only ~25–50%. Task 120 was
-re-scoped to the cheaper fixes (resize coalescing and reflow constant-factor work); this
-entry preserves the windowed design in case the post-Task-120 numbers still show an
-unacceptable single-resize latency, most likely only at very large configured scrollback.
-
-**Design principle (from the former Task 120):** on a width resize,
-
-1. reflow only the visible region plus a small scroll-headroom margin synchronously,
-   decompressing only the blocks that band needs;
-2. publish that snapshot immediately;
-3. reflow the remaining scrollback lazily on the existing PTY idle tick and/or on demand as
-   the user scrolls into not-yet-reflowed history, then let normal deferred
-   compaction/compression follow.
-
-**Why it is hard:** the buffer must track which regions are reflowed to the current width
-and which are stale, handle scrolling into a stale and/or compressed region, and keep the
-`command_blocks` / `prompt_rows` / placement remaps correct across a buffer with mixed
-widths and mixed compression states.
-
-**Open questions:** per-row or per-region target width; scroll-offset mapping over a
-mixed-width buffer; `visible_window_start` and snapshot bounds mid-reflow; how the single idle
-driver orders compaction, compression and reflow-tail work; and how a partially-reflowed
-snapshot is represented without violating the lock-free snapshot model.
-
-**Post-Task-120 numbers (120.4, 2026-10-08):** after resize coalescing (120.2) and the
-reflow constant-factor work (120.3), one width change costs 26–67 ms at 10k (live to
-compressed) and ~0.28 s / ~0.64 s / ~0.88 s at 100k (live / compacted / compressed). A drag
-no longer queues a backlog; it refreshes about once per reflow. The 120.4 recommendation is
-that this design is not warranted at the default depth, and that at very deep scrollback the
-dominant remaining cost is decompaction and LZ4 decompression, so reflowing directly from the
-compact run representation should be tried first.
-
-**Trigger to revisit:** a user report of resize latency at 50k+ configured scrollback, and
-only after the compact-path lever above has been measured.
-
-**Scope:** Large.
-
----
-
-### B.11 — Render Residuals After Task 124
-
-**Severity: Low** | **Reference: Task 124 post-merge triage (2026-10-08)**
-
-Three residual render costs left after Task 124's damage-model work. Each is small in
-absolute terms; they are recorded so they are not lost, and each must be measured before it
-is fixed (the Task 121 Group D lesson: four of six candidates were refuted by their own
-verification step).
-
-1. **No-change frames cost a full egui run.** Under btop with mouse reporting, the
-   maintainer observes ~0.1% (0.2% on a slower laptop) CPU where WezTerm shows none. The
-   mouse path itself is already efficient (reports only on cell change; 99.9% of motion
-   events schedule no frame). The likely cost, inferred from 124.3's capture, is PTY wakes
-   where the TUI rewrote identical cells: 110 of 240 frames ran the full UI (~491 µs) and
-   presented `FrameDamage::None`. Candidate fix: when a wake carries no input and the new
-   snapshot's row epochs are unchanged, skip the egui run entirely. **First step:** a
-   matched btop capture with and without mouse motion to confirm the attribution. This
-   applies to every TUI that redraws identical content, not just btop.
-2. **`tab_title_changed` forces the whole window `Full`.** A title spinner or progress title
-   can fire this at ~10 Hz indefinitely. Bound it to the tab-bar rect. Saves present
-   bandwidth more than CPU (the UI still runs).
-3. **`text_blink_changed` forces the whole pane `Full`** on every ~167 ms blink tick while
-   any blinking text is on screen, including ticks where only the phase that is not on
-   screen changed. Cheapest step: report a change only when a phase actually present on
-   screen flips; fuller step: bound damage to the rows carrying blinking text (needs a
-   per-row signal; today `has_blinking_text` is one whole-snapshot bool).
-
-**Not included, deliberately:** the other BOUNDABLE-WITH-WORK triggers in 124.21 (bell,
-kitty animation, scrollbar transitions, overlays, layout, focus) are one-shot, rare, or
-interactive-only, and remain `Full`.
-
-**Scope:** Small to Medium, per item.
-
----
-
-### B.12 — Close-Guard and Multi-Pane Follow-ups (from Task 98)
-
-**Severity: Low** | **Reference: Tasks 74, 76, 98 (v0.9.0)**
-
-- "Close Other Panes" button (closes only panes without a running command) on the tab/window
-  close dialog.
-- Optional auto-confirm timer; show the real command text (needs `CommandBlock` to capture it).
-- Cross-tab/cross-window broadcast with explicit pane selection; notification batching; command
-  history search across panes.
-
-**Scope:** Small to Medium, per item.
-
----
-
-### B.13 — Chrome UI Font and Menu-Bar Hover-Switch (from Task 112)
-
-**Severity: Low** | **Reference: Task 112 (v0.10.0), subtasks 112.3b and 112.15, never delivered**
-
-**Status: closed by Task 261 (v0.14.0, 2026-12-27).** The chrome font is delivered: IBM Plex Sans in
-Modern and the terminal's own font in Retro (the Settings window followed in Task 262). The menu-bar
-half needed no code: on the current egui, hovering a sibling while a menu is open switches to it, and
-hovering with none open opens nothing. A headless test over the real menu bar pins both
-(`hovering_a_menu_opens_it_only_while_another_menu_is_open`). The original findings, for history:
-
-- **Chrome font.** egui chrome text uses epaint's built-in proportional font (Ubuntu Light), because
-  `setup_font_files` only overrides `FontFamily::Monospace`. Intended design: a toolkit-agnostic
-  `UiFont` on `GuiTheme` (Modern = proportional, Retro = monospace), mapped to egui families in
-  `fonts.rs`. A proportional face must clear the bundled-font licence gate.
-- **Menu-bar hover-switch.** Clicking one top-level menu then hovering a sibling does not switch:
-  egui's `SubMenuButton` opens on hover only when no menu is open. Re-check on the current egui;
-  otherwise the fix is a custom armed-menu-bar state machine.
-
-**Scope:** Small per item.
-
----
-
-### B.14 — Render Measurement-Surface Residuals
-
-**Severity: Low** | **Reference: Tasks 123-125**
-
-Each is worth doing only if its trigger fires.
-
-1. **`Gl` facade across the `freminal-windowing` boundary.** The windowing crate calls `glow` directly,
-   so the recording harness omits two calls per `Full` frame and the raw-call guard is blind to that
-   crate. Trigger: a measurement that needs the windowing-layer calls recorded.
-2. **An instrument spanning egui, the app paint callback and the windowing clear.** No test reproduces
-   blend-against-stale at `background_opacity < 1.0` through the full-draw arm, and the full-draw scissor
-   is covered only by structure (`HeadlessRenderer` issues no `glClear` and hardcodes opacity 1.0).
-   Trigger: any change to the paint callbacks or the partial-present clear.
-3. **Promote `gl-pixel.yml` to a required check** after a recorded stability period. Root-cause any
-   flake; never widen the tolerance or add retries.
-4. **Pointer-workload parity.** The Task 125 interactive pointer screen was never run. Run it only if a
-   pointer-cost report arrives.
-
-**Scope:** Small each.
-
----
-
-### B.15 — Dynamic Scrollback Compaction Pacing
-
-**Severity: Low** | **Reference: Task 118 follow-up (`TODO` in `freminal/src/gui/pty.rs`)**
-
-Idle compaction and compression run at a fixed interval and budget, chosen small so a per-tick
-burst stays cheap on weak hardware. The price is a slow catch-up after a very large dump (about
-25 s to settle 100k lines). A dynamic pacer (larger budget or shorter interval while a large
-backlog exists, decaying once caught up) would give fast catch-up without a large fixed burst.
-**Trigger:** a report of memory staying high after a large dump. Measure first. **Scope:** Small.
-
----
-
-### B.17 — Paged Cluster-Table Storage
-
-**Severity: Low** | **Reference: Unicode width and segmentation conformance (cluster table)**
-
-The per-pane cluster table keeps its entries in one shared list that a snapshot's view holds;
-the first new entry interned after a snapshot copies the list of entry handles, so a table that
-keeps growing while snapshots are taken costs O(n) per snapshot cycle (bounded by the 1 MiB
-table cap). Paged storage (fixed-size shared pages, a view sharing every full page) would make
-that O(page). **Trigger:** a profile showing cluster-table copy cost in a real workload, or a
-fuzz or trust-boundary finding that drives it. **Scope:** Small to medium.
+**Trigger:** a bug report whose debug log is unusable. **Scope:** Medium (mostly mechanical reclassification but spans every crate).
 
 ---
 
@@ -347,69 +145,12 @@ state. **Trigger:** a user report of a wrong echo state that persists until the 
 
 ---
 
-### B.19 — Hitch Hunt: Operations Over 1 ms
-
-**Severity: Low** | **Reference: Task 156 (maintainer, 2026-12-09)**
-
-Task 156 measured steady per-frame cost; the hitches a user feels are single operations that take
-more than 1 ms on the GUI thread or delay the next frame: a width-changing reflow at full
-scrollback, a large paste, a font or size change (atlas rebuild and placement rescale), loading a
-layout, the first frame of a new tab or pane (GL programs and atlas built lazily), session
-restore, opening the Settings window, a big kitty image upload. Profile each (the
-`frame-profiling` feature, `perf` with frame-pointer builds as in Task 156), list every one over
-1 ms with its cause, and rank them. Task 156's per-phase frame-time breakdown is the starting
-point; it found isolated frames of 1.1–2.1 ms under an output flood and one 1.5 ms spinner frame,
-each with a different dominant phase. **Trigger:** maintainer request, or a reported hitch. **Scope:** Medium (investigation);
-fixes are scheduled per finding into a version, or left here.
-
----
-
-### B.20 — OSC 52 Clipboard Reply Can Follow a Later DA1 Reply
-
-**Severity: Low** | **Reference: Task 160.C5 (accepted limitation, maintainer, 2026-12-11)**
-
-With `[security] allow_clipboard_read = true`, an OSC 52 query is answered by the GUI when the
-clipboard read completes, and a read of another Wayland client's selection completes later (it
-crosses a pipe). A DA1 sent after the query in the same read is answered on the PTY thread at
-once, so its reply can arrive **before** the clipboard reply. The ordering rule in
-`freminal-reply-path` is therefore not met for a permitted query. This was already true in kind,
-because the GUI has always answered the query; making the read asynchronous (Task 160) widened the
-gap. The default configuration is unaffected: a denied query is answered on the PTY thread, in
-stream order. Candidate fix: hold a DA1 reply while a GUI-answered query from the same read is
-still outstanding, with a timeout so a stalled selection owner cannot hold the DA1 reply back
-for ever. **Trigger:** a real application that sends an OSC 52 query followed by DA1 (as a
-terminal-capability probe does) and misbehaves because the replies arrive in the other order.
-**Scope:** Small to medium (the reply path in `freminal-terminal-emulator` and the GUI's
-`QueryClipboard` handling).
-
-The same limitation covers an OSC 52 query and an OSC 52 write in one read: the read is started
-from `pending_ops` and the copy is routed from egui's output, so their relative order is not
-guaranteed (raised in the PR #622 review).
-
----
-
-### B.21 — Settings Font Preview Ignores the Drafted Family
-
-**Severity: Low** | **Reference: Task 167.C4 correction (PR #622 review, 2026-12-13)**
-
-**Status: closed by Task 262 (262.1, v0.14.0).** The Settings window has its own chrome fonts, and they
-follow the drafted family while the window is open. The original finding, for history:
-
-The Settings window runs in its own egui context, which never receives the chrome fonts, so the
-font tab's sample is drawn in the window's default monospace face, not in the family being
-drafted. Candidate fix: hand the Settings context the same chrome fonts (and the drafted family)
-the main window uses, rebuilding them when the draft changes. **Trigger:** maintainer request.
-**Scope:** Small to medium (egui font definitions for a second context; tests through a headless
-pass).
-
----
-
 ### B.22 — Escape-Sequence Examples Rendered by the Emulator
 
 Deferred from Task 19. Feed each escape-sequence entry's example to a headless
 `TerminalEmulator`, turn the resulting snapshot into HTML, and export it in the `site-data`
-bundle, so each example on freminal.com shows exactly what freminal draws. **Trigger:** the
-website is live and the text examples prove insufficient. **Scope:** Medium (a snapshot-to-HTML
+bundle, so each example on freminal.com shows exactly what freminal draws. **Trigger:** Task 313
+(export a block), which supplies the HTML renderer. **Scope:** Medium (a snapshot-to-HTML
 renderer in xtask, colours from the theme data, one new bundle file).
 
 ---
@@ -445,146 +186,36 @@ dependency).
 
 ---
 
-### B.25 — Font Fallback Lookup Miss About 8–12% Slower (cause unknown)
-
-**Severity: Low** | **Reference: Task 178 (`DESIGN_DECISIONS.md`, "System Font Fallback")**
-
-After the last Task 178 commits (the uniform-ASCII Settings font picker), the
-`fallback_index/lookup/miss` row of `freminal/benches/font_fallback_bench.rs` measured +12.1% and
-+8.2% in two interleaved passes (about 185 → 205 ns), against −4.9% / +0.4% at the earlier gate;
-`lookup/hit` was flat (+0.5% / +0.3%) and `build/200_faces` +9.2% / +8.5% (an accepted build-time
-cost). The lookup code and `IndexedFace` did not change; the later commits added only build-time
-state (the family set and the direct ASCII bitmap). The likely cause is the allocation layout of
-each face's ranges after a busier build, since a miss binary-searches every face's ranges, but it
-is not confirmed. **Impact:** about 20 ns per lookup of a code point no font covers, paid once,
-because the result is cached (`system_fallback_cache`). **Investigate:** compare instruction
-counts before and after (equal counts mean layout, not code) before changing anything.
-**Trigger:** a fallback-heavy profile that shows the miss path, or a later change to
-`fallback_index`. **Scope:** Small.
-
----
-
-### B.26 — A Resize After a Maximise in the Same Drain Keeps the Old Size
-
-**Severity: Low** | **Reference: Task 183 (`DESIGN_DECISIONS.md`, "Escape-Sequence Reference as Data")**
-
-When one frame's window-manipulation drain holds a maximise or fullscreen request (XTWINOPS)
-followed by a resize that omits an axis, the omitted axis resolves from the last queued resize,
-not from the maximised size, which xterm would use. freminal learns the maximised size only after
-the window manager applies it, a frame later, so matching xterm means holding a resize with an
-omitted axis that follows a maximise or fullscreen in the same drain until the next frame's
-measured size, then resolving it. Both operations are behind `[security] allow_window_ops`, off
-by default, and the sequence is unlikely. **Trigger:** a report from a program that relies on
-it. **Scope:** Small to Medium (a deferred-resize state in the window-command drain).
-
----
-
-### B.27 — `config.json` Embeds a Website URL Path
+### B.27 — `config.json` Embeds Website URL Paths
 
 **Severity: Low** | **Reference: Task 19 (`DESIGN_DECISIONS.md`, "Website and the Site-Data Bundle")**
 
-The `site-data` `config.json` keybindings section description embeds the site path
-`/docs/keybindings/` (`KEYBINDINGS_POINTER` in `xtask/src/site_data/config.rs`), tying
-freminal's published data to the website's URL layout. **Fix when taken up:** export a
-structured cross-reference (for example `reference: "keybindings"`) instead of a URL in the text,
-with a `manifest.json` `schema_version` bump and the website's schema changed in step
-(`freminal-site-data`). **Trigger:** the website's URL layout changes, or a second cross-reference
-is needed. **Scope:** Small, in both repositories.
+Three descriptions in the published `config.json` hold a path on the website: `/docs/keybindings/`,
+`/docs/configuration/#presets` and `/docs/configuration/#custom-themes` (`SECTION_POINTERS` in `xtask/src/site_data/config.rs`).
+If the website moves a page or renames a heading, the link breaks and nothing in this repository notices. The website's repository
+cannot see that freminal depends on its paths.
 
----
-
-### B.28 — Windows Manual Verification Backlog
-
-**Severity: Low** | **Reference: Tasks 148, 149, 281 (`281.C4`)**
-
-Behaviour that compiles and passes `cargo xtask check-windows` but has never been run on
-Windows, because no Windows machine was available to those tasks and no CI job exercises it:
-
-- the kitty graphics `t=s` read on Windows (`MapViewOfFile`; `S=` required; capped at 400 MiB):
-  an oversize or missing `S=` is refused;
-- the refusal of Windows UNC and device paths before any filesystem call
-  (`freminal_common::windows_path`: kitty file transmission, `HISTFILE`);
-- the Windows notification toast (OSC 9 and the Settings "Test Notification" button): title,
-  body, silent, short, the PowerShell app id, and an `Error` toast that is no longer a reminder;
-- shortcuts on paste keys: with an action set to Shift+Insert, or to it with another key held, the
-  action runs and nothing is pasted, and Settings can record the combination.
-
-**Trigger:** the first Windows manual run, which Task 88 (v0.16.0) needs for 137.C16 anyway; run
-this list in the same session and file any failure as a fix. **Scope:** Small (a manual run).
-
----
-
-### B.29 — Steady-Load Residuals Against WezTerm
-
-**Severity: Low** | **Reference: Task 156 (`DESIGN_DECISIONS.md`, "Steady-Load CPU")**
-
-After Task 156, freminal is below Ghostty on every steady workload except the flood, but still
-above WezTerm on small updates: `watch` +11%, a status line +73%, a spinner +66% (4.9 against
-2.95 ms/s). Left open when the task closed:
-
-- the egui chrome pass (menu and tab bar) is laid out on every drawn frame, about a quarter of
-  the per-frame pass; the earlier chrome cache was deleted in Task 124, so a fresh design is
-  needed;
-- of the 2.36 ms keystroke latency (WezTerm 0.34 ms), 2.1 ms from the echo's PTY read to the
-  frame commit is unattributed;
-- the pointer-motion workload (`run-matrix.sh pointer-screen`) was never run against the peers
-  (skipped by maintainer ruling); its per-event cost runs with no frame.
-
-**Trigger:** a user report of small-update CPU or typing latency, or a chrome-layout design.
-**Scope:** Medium (investigation first; each lever gated on the parity harness).
-
----
-
-### B.30 — Skip the Previous-Cell Lookup for Plain ASCII Runs
-
-**Severity: Low** | **Reference: Task 134 (`DESIGN_DECISIONS.md`, "Unicode Width and
-Segmentation")**
-
-Each `Data` chunk looks up the previous cell once, because a new code point may continue its
-cluster. Deferring the lookup past the first code point is unsafe (a Prepend cell continues with
-ASCII), so the remaining idea is a per-row "all cells ASCII" summary that would let a plain run
-skip the lookup. It is a representation change and was not taken while the hot paths were already
-faster than their base. **Trigger:** a profile showing the lookup on a text-heavy path. **Scope:**
-Small to Medium (a row summary kept in step by every cell writer, gated on the parser and buffer
-benchmarks).
+**Approach:** export a structured cross-reference (for example `reference: "keybindings"`) in place of a URL in the text, and let
+the website make the link. It needs a new `schema_version` in `manifest.json` and the website's schema changed with it
+(`freminal-site-data`). **Trigger:** the website's URL layout changes, or the next change to the shape of `config.json`.
+**Scope:** Small, in both repositories.
 
 ---
 
 ### B.31 — `fuzz-replay` Once Failed to Find `target/debug/xtask`
 
-**Severity: Low** | **Reference: Task 159 (seen once, 2026-12-08)**
+**Severity: Low** | **Reference: Task 159. Seen once, on 2026-12-08**
 
-One `nix develop .#fuzz --command cargo xtask fuzz-replay` run failed with ENOENT on
-`target/debug/xtask` and passed on re-run. The suspected cause, unconfirmed, is the `default` and
-`fuzz` dev shells building the same xtask binary with different toolchains into one target
-directory, so one shell's build replaces the binary while the other runs it. ENOENT on exec
-also fits a binary whose ELF interpreter is missing in the other shell. **Trigger:** a second
-occurrence. **Approach:** reproduce by alternating the two shells' `cargo xtask` runs in one
-checkout; if confirmed, give the `fuzz` shell its own `CARGO_TARGET_DIR` for xtask
-(`flake-dev-shell-discipline`). Per `flaky-tests-are-bugs`, a recurrence is root-caused, not
-retried. **Scope:** Small.
+**This entry is the record of the first time.** One run of `nix develop .#fuzz --command cargo xtask fuzz-replay` failed with
+ENOENT on `target/debug/xtask`, and passed when it was run again.
 
----
+**Suspected, not confirmed:** the `default` and `fuzz` dev shells build the same xtask binary with different toolchains into one
+target directory, so one shell's build replaces the binary while the other runs it. ENOENT on exec also fits a binary whose ELF
+interpreter is missing in the other shell.
 
-### B.32 — Flood and Full-Redraw Residuals
-
-**Severity: Low** | **Reference: Tasks 162, 163, 174 (`DESIGN_DECISIONS.md`, "Full-Redraw Shaping
-and Flood Cost")**
-
-Measured candidates that fell under the 5% bar, kept so they are not re-discovered from scratch:
-
-- colour-agnostic shaping runs (split runs on face and ligature properties only, not colour); it
-  was conditional on a full btop-like redraw staying above about 1.5 ms, and it fell to about
-  1.0 ms. Needs a read-only study first: a ligature that spans a colour change is the risk;
-- pooling flatten-cache entries at eviction, and keeping one output vector across reads (2–3.5% and
-  under 3% of the flood bench, next to the layout-sensitive parser);
-- under an unpaced flood the GUI thread uses more CPU than v0.13.1's (31–62 against 22–43 ms/s),
-  unattributed;
-- the unpaced flood ceiling is set by the reader (about 841,000 reads/s of about 30 bytes), a
-  read-size question.
-
-**Trigger:** a window profile (not a bench) showing one of these at 5% or more, or a user report of
-flood or redraw cost. **Scope:** Small to Medium per item, each gated on the parity harness.
+**Trigger:** a second time. It is then root-caused and not retried (`flaky-tests-are-bugs`). **Approach:** reproduce it by running
+`cargo xtask` from the two shells in turn in one checkout. If that confirms it, give the `fuzz` shell its own `CARGO_TARGET_DIR`
+for xtask (`flake-dev-shell-discipline`). **Scope:** Small.
 
 ---
 
@@ -602,57 +233,6 @@ reach and heat")**
 
 ---
 
-### B.34 — Generate the Home Manager Module's Options From the Schema
-
-**Severity: Low** | **Reference: Task 19**
-
-`nix/home-manager-module.nix` mirrors the configuration options by hand, while the website's
-configuration reference is generated from `Config`'s JSON schema. Generating the module's option
-list from the same schema would stop the two drifting. **Trigger:** a config option missed in the
-module. **Scope:** Medium (a generator in xtask, plus a check that the committed module is current).
-
----
-
-### B.35 — CAN and SUB Do Not Cancel a CSI
-
-**Severity: Low** | **Reference: Task 170**
-
-The parser's CSI state executes CAN and SUB as C0 controls and continues the sequence; the DEC
-VT100/VT500 behaviour, and xterm's, is that they abort a control sequence in progress (OSC, DCS,
-APC and VT52 already cancel). The escape-sequence data (`docs/vt/sequences/c0/c0-can.toml`,
-`c0-sub.toml`) states that they cancel, which is false for CSI until this is fixed; correcting
-those entries to `partial` is the first step, ahead of the parser fix. **Approach:**
-confirm the exact semantics in the VT510 / DEC STD 070 text (including whether SUB shows the error
-character), then abort to ground, with parser tests, `fuzz-replay` and the parser benchmark gate;
-correct the two data entries in the same change. **Trigger:** the next parser-conformance task.
-**Scope:** Small.
-
----
-
-### B.36 — GUI-Originated Changes Are Missing From Recordings
-
-**Severity: Low** | **Reference: Task 170**
-
-**Status: delivered by Task 259 (v0.14.0).** See `DESIGN_DECISIONS.md`, "Recording Layout Changes".
-This entry is kept for its history.
-
-Reset Terminal and Clear Scrollback change emulator state on the PTY thread with no FREC event, so
-a recording that spans either no longer explains the screen that follows. **Approach:** a FREC event
-for each (or one "user action" event), emitted where the consumer handles them as `PaneResize` is,
-with `FREC_FORMAT.md` and `sequence_decoder.py` updated. **Trigger:** v0.14.0 activation, or Task
-210's format change if it lands first. **Scope:** Small (a format change).
-
----
-
-### B.37 — Mouse Reporting Edge Cases
-
-**Status: promoted to Task 243** (maintainer, 2026-12-23), complete in v0.13.4; see
-`DESIGN_DECISIONS.md`, "Mouse Reporting Edge Cases". Unpaired
-releases, the encoding of motion with no button held, and the held-pane Reset Terminal toast are
-tracked there, with rulings R243.1 and R243.2.
-
----
-
 ### B.38 — Manual Checks Never Recorded
 
 **Severity: Low** | **Reference: Tasks 160, 161, 178, 179**
@@ -661,52 +241,13 @@ tracked there, with rulings R243.1 and R243.2.
 - The first `wayland`-flagged coverage upload: dispatch `wayland-test.yml` with `--coverage` and
   confirm Codecov shows the Wayland guest covered.
 - On macOS and Windows, a middle click does nothing and logs no error (PRIMARY is inert there); run
-  with B.28 and Task 212's macOS session.
+  with Task 88c's Windows session and Task 212's macOS session.
 - GNOME and KDE rows of the clipboard and PRIMARY checklists in `PROFILING.md`, including that a copy
   the compositor rejects is not kept.
 
 **Trigger:** the next session on each platform. **Scope:** Small (manual runs).
 
 ---
-
-### B.39 — Semantic-Prompts Fresh-Line (OSC 133 `L`, and on `A` / `N`)
-
-**Status: done in Task 237 (2026-12-24).** `OSC 133 ; L` does the fresh-line; `A` and `N`
-deliberately do not, as kitty, foot and Konsole do not. See `DESIGN_DECISIONS.md`, "The OSC 133
-marker convention", for the decision and its reason.
-
----
-
-### B.40 — Move Cells in Place in the Column-Confined Scroll
-
-**Severity: Low** | **Reference: Task 213 (cleanup entry 213.C3)**
-
-A scroll confined to DECLRMM left/right margins narrower than the screen (SU, SD, IL, DL, LF/IND
-and RI at the region edge, an autowrap at the region bottom) goes through
-`Buffer::copy_margin_columns` (`freminal-buffer/src/buffer/scroll.rs`), which collects each
-row's margin cells into a new `Vec<Cell>` before writing them back: about 180 instructions per
-cell moved, a third of it building the vectors. A whole-row scroll moves row pointers instead.
-Since Task 213 a full-screen region with partial margins also takes this path, as xterm's
-`scrollInMargins` does, where it used to push a row into the scrollback (wrongly).
-
-Measured with callgrind on a 100×30 screen with margins 2–99, against `main` at `a7f8e091`
-(each figure is the mode's whole count divided by its operations, so it includes the cursor
-moves and text around them):
-
-- LF at the bottom of the full-screen region: about 2.7 k instructions per line feed before
-  (the wrong row push), about 540 k after (2,940 cells moved).
-- Autowrap at the bottom of the same region (ten characters written across it): about 12 k
-  per wrap before, about 547 k after.
-- SU by 2 in a 21-row region: about 378 k per SU, unchanged by Task 213.
-
-**Approach:** move each row's margin cells in place (a copy within the destination row from the
-source row, or a rotate for a single row) without collecting them, keeping the straddler
-blanking and the placement handling exactly as they are. **Trigger:** a program that uses
-DECLRMM with narrower margins showing scroll cost in a profile, or the next pass over the
-scroll primitives. **Scope:** Small (`copy_margin_columns` and its callers; no behaviour change,
-verified by the existing confinement tests, the `bench_region_scroll_declrmm` group and the
-callgrind modes `su_m`, `sd_m`, `il_m`, `dl_m` and `lf_full_mi`, the line feed with the cursor
-inside the margins; `lf_full_m` starts outside them, does not scroll, and is only a control).
 
 ### B.41 — Take Runs of Plain Body Bytes in APC and DCS Strings
 
@@ -753,164 +294,6 @@ clipboard throughput becoming a user-visible limit, or the next pass over `base6
 
 ---
 
-### B.46 — Pixel Harness Opaque Frames Blend Like Production
-
-**Severity: Low** | **Reference: Task 225 (cleanup entry 225.C2)**
-
-The `gl-pixel` harness draws opaque frames with blending off (`set_blend_for` in
-`freminal/src/gui/renderer/pixel_harness.rs`), but production always enters a pane's paint
-callback with blending on (egui_glow's `prepare_painting`: `ONE, ONE_MINUS_SRC_ALPHA` for colour).
-Content with fractional alpha (glyph edges, images with alpha, decorations) is therefore checked
-under a different blend state than it is drawn with. Task 225 made the harness always set the
-blend function, but enabling blending for opaque frames too fails three existing tests (an
-image-below-text golden, a Region-versus-Full comparison and a decoration-buffer reuse check),
-whose expectations were derived with blending off.
-
-**Approach:** enable blending for every harness frame, then re-derive the affected goldens and
-expectations one by one, confirming each new value is what production draws (a translucent and an
-opaque window at the same pixel). **Trigger:** the next change to the renderer's blend handling or
-to those three tests. **Scope:** Small (`pixel_harness.rs` and the three tests' expectations).
-
-The SGR decoration pixel tests (`decoration_pixel_tests` in `pixel_harness.rs`, Task 200 cleanup
-entry 200.C4) render at 99 % opacity to get blending on, because with it off a glyph quad
-overwrites the frame and circle under its bounding box. Once blending is on for every frame,
-return their `plain()` frame to the default opacity.
-
----
-
-### B.44 — Should DL at the Top of the Screen Save to the Scrollback (xterm)
-
-**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C2)**
-
-xterm's `DeleteLine` (`util.c`) saves the deleted lines to the scrollback when the cursor is on
-the top row of a full-width scroll region whose top margin is the first row, on the main screen,
-and its `canSave` argument allows it. kitty's `screen_delete_lines` never saves, and freminal
-follows kitty: DL rotates the region and discards. Task 142 aligned SU, LF, IND, NEL and the
-autowrap with both terminals (they agree there); DL is where they differ.
-
-**Open question:** which terminal to follow. First confirm from xterm's `charproc.c` whether
-`CSI Ps M` reaches `DeleteLine` with `canSave` set, since an internal caller may be the only
-one that does. **Approach if xterm wins:** DL with the cursor on row 0 of a region that adjoins
-the scrollback becomes a save splice (`splice_below_region`) of the deleted count, as SU is.
-**Trigger:** a maintainer decision, or an application found to rely on either behaviour.
-**Scope:** Small (`delete_lines` in `freminal-buffer/src/buffer/lines.rs`, its tests, the
-`csi-dl` entry and a changelog fragment).
-
-### B.45 — Fuzz Command Blocks and Placements Through Row Splices
-
-**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C4)**
-
-**Status: done.** Absorbed into Task 193 as subtask 193.7 (R193.4, 2026-12-22), complete in
-v0.13.4. The entry is kept for its history.
-
-The `multicell_ops` target's differential oracle followed row content and prompt marks through
-every remap a scroll splice records, but had no operation that created a command block or an
-image placement, so the splice's remap of those two was pinned only by the deterministic
-equivalence test (`freminal-buffer/src/buffer/splice_remap_tests.rs`), not fuzzed.
-
-**What was done:** extended operations (the 245 escape) open and close a command block at the
-cursor and place a small image, and an oracle checks that each surviving block boundary and
-placement sits on the content it was on (`fuzz/src/multicell_ops/row_holders.rs`).
-
-### B.54 — The VT420 Rectangle Set, and DA1 Feature 28
-
-**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C1)**
-
-DA1 feature 28 ("rectangular editing" in xterm's control sequences) means the whole VT420
-rectangle set: DECCRA (`CSI … $ v`), DECERA (`$ z`), DECFRA (`$ x`), DECSERA (`$ {`), DECCARA,
-DECRARA (`$ t`) and DECSACE. freminal implements DECCARA and DECSACE only, and DECRARA is not
-planned, so 28 is not advertised; a capability answer must be truthful.
-
-**Approach:** reuse DECCARA's rectangle resolution (origin mode, margins, clamping) and its
-extent walker. DECFRA and DECERA follow xterm's `ScrnFillRectangle` / `ScrnWipeRectangle`,
-including the wide-glyph repair at the rectangle's edges; DECSERA honours DECSCA. Then add 28
-to the DA1 reply and its pinned tests. **Trigger:** a maintainer decision to implement the set
-(DECRARA would need to be scoped in). **Scope:** Medium (buffer, parser, docs, fuzzing).
-
-### B.55 — Narrowing Erases a Text-Sizing Block Whose Row Stores Blanks to the Edge
-
-**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C2)**
-
-Reproduction, with no DECCARA involved: a 10×5 screen; row 0 is `ab`, a 2×2 text-sizing block
-(scale 2, width 1) at columns 2–3, then `cd`; row 1 is `ef` plus the block's lower row. Set a
-red background, move the cursor to column 6 of row 0 and send ECH 4, so row 0 stores 10 cells.
-Resize to 8 columns: the block's cells go blank. Without the erase, the block survives.
-
-**Cause:** row 0 is wider than the new width, so the reflow splits it and inserts a
-continuation row, which lands between the block's two rows. The resize rule then blanks the
-block because it is no longer kept whole (documented at the top of `multicell/resize.rs`).
-
-**Approach:** in `multicell/resize.rs`, or in how trailing coloured blanks are rewrapped
-(whether blanks past the new width may be dropped, or carried without splitting a block's
-rows); check kitty's rewrap of trailing coloured blanks for behaviour. DECCARA's rectangle
-mode stores blanks out to the rectangle's right edge, so it makes this easier to hit.
-**Verification:** the reproduction keeps its block through the narrowing. **Scope:** Small to
-medium (`freminal-buffer` reflow).
-
-### B.57 — Recover a Cluster Table Whose Slots Are All Retired
-
-**Severity: Low** | **Reference: Task 193 (ruling R193.7)**
-
-Each slot of a pane's cluster table can be reused 8,191 times; after that it is retired so a
-raw id is never issued twice. A hostile stream that interns and frees every slot repeatedly
-(about 8.6 GB of output) retires them all. From then on that pane shows long grapheme clusters
-and long text-sizing block text as U+FFFD (the block keeps its size), through the ordinary
-refusal path. Nothing
-crashes or leaks, other panes are unaffected, and a new pane recovers. RIS does not, because it
-keeps the table.
-
-**Approach:** rebuild the table once no published view can name an old id. For example, when
-every slot is retired and no `ClusterTableView` but the table's own is alive (an `Arc` count
-check on the PTY thread), re-intern the live entries into a fresh table, rewrite the ids in
-rows and block summaries (decompressing blocks that hold clusters), and start generations
-again. Alternatively widen the generation by taking bits from the width field, if a layout
-change is cheaper. **Trigger:** a maintainer decision, or a report of a pane that stopped
-drawing long clusters. **Scope:** Medium (`freminal-common` cluster table, `freminal-buffer`
-id rewrite, fuzzing).
-
-### B.67 — A Width-Changing Resize Makes Every Line Single Size
-
-**Severity: Low** | **Reference: Task 220 (cleanup entry 220.C4)**
-
-Make a line double width (`ESC # 6`) or double height (`ESC # 3` / `ESC # 4`), then resize the
-window so the column count changes (or switch columns with `?3`): every double-size line, on
-screen and in the scrollback, is drawn single size afterwards. The reflow in `Buffer::set_size`
-rebuilds the rows and never carries `line_width`. A resize that keeps the width keeps the sizes.
-xterm does not reflow, so its line attributes survive a resize.
-
-**Approach:** decide how a double-size line reflows. Either keep it as its own unwrapped
-logical line at half the width (its cells past half the new width are lost, as when a line is
-made double), or carry the attribute to the first rebuilt row of its logical line. kitty has no
-double-size lines and xterm does not reflow, so neither breaks the tie: this is a design
-decision. Anything that keys on line width across a reflow (the halved wrap column, block
-scale limits, `ReflowRemap`) must agree. **Verification:** a narrowing and a widening resize
-keep a double line double, on screen and in the scrollback. **Scope:** Small to medium
-(`freminal-buffer` reflow).
-
-### B.60 — Erase the Scrollback Rows of a Text-Sizing Block a Scroll Tears
-
-**Promoted to Task 246** (maintainer, 2026-12-23), complete in v0.13.4. See `DESIGN_DECISIONS.md`,
-"Erasing a Text-Sizing Block Erases It Whole, History Included".
-Cell edits and line-size changes, which the task leaves alone, are Task 249 (R246.5).
-
-### B.65 — Marks and Blocks Follow Text Through a Rotating Scroll
-
-**Severity: Low** | **Reference: Task 142 (cleanup entry 142.C7)**
-
-SD, RI at the top margin, IL, DL, and a line feed or IND in a region that does not adjoin the
-scrollback rotate the region's rows in place (`freminal-buffer/src/buffer/scroll.rs`,
-`lines.rs`) and record no `ReflowRemap`. Prompt marks and command blocks are held by row number,
-so after such a scroll they name whatever text rotated under them, and the GUI's anchors are not
-told either. Task 142's splices (the scrollback save and unscroll's restore) record their
-renumbering; unscroll's blank-line tail is plain SD and shares this deficiency.
-
-**Approach:** record a rotation as splice stages (remove the rows leaving at one edge, insert the
-blank rows at the other) through the existing remap path, so marks, blocks and GUI anchors follow
-the text; check the cost against `bench_region_scroll` and the callgrind region modes.
-**Trigger:** a report of a misplaced prompt mark or command block after a region scroll, or the
-next pass over the scroll primitives. **Scope:** Medium (the rotating paths, remap recording,
-tests per scroll kind).
-
 ### B.66 — Searches Dropped by Output That Scrolls Both Ways
 
 **Severity: Low** | **Reference: Task 142 (cleanup entry 142.C8), narrowed by Task 81 (81.C14)**
@@ -942,34 +325,6 @@ than one frame. **Trigger:** a report of search results flickering or not arrivi
 
 ---
 
-### B.68 — SGR: an Unknown 38/48 Colour Type Consumes Like xterm Instead of Stopping
-
-**Severity: Low** | **Reference: Task 143 (cleanup entry 143.C9)**
-
-freminal's `CSI m` stops at an unknown extended colour type: `CSI 1;38;9;4 m` applies bold and
-drops the trailing underline (`handle_semicolon_color` / `handle_colon_color` return
-`SgrFlow::Stop`, `freminal-terminal-emulator/src/ansi_components/csi_commands/sgr.rs`). xterm
-415 consumes only the `38`/`48` and its type value and carries on: in `parse_extended_colors`
-(`charproc.c`), an unknown type gives `need = 0`, so `next` is the type's own index, and the
-SGR loop's `++item` resumes after it; the colon form consumes the code's sub-parameters.
-
-**Approach:** switch `CSI m` to the skip mode DECCARA already uses: the SGR parser takes a
-named mode for an unknown colour type (stop the sequence, or skip only the colour), so the
-change is one line at `CSI m`'s call plus its tests (`sgr_unknown_color_type_drops_rest_of_sequence`,
-`csi_unknown_colour_type_emits_nothing_and_drops_rest` invert), the `sgr` VT entry and a
-changelog fragment. **Trigger:** an application relying on xterm's behaviour, or the next SGR
-conformance pass. **Scope:** Small.
-
----
-
-### B.69 — Seeded Random Source for the Clipboard Fuzz Harness
-
-**Promoted to Task 247 (2026-12-23), complete in v0.13.4.** See `DESIGN_DECISIONS.md`, "Seeded
-Paste Password for the Clipboard Fuzz Harness", for the
-maintainer's ruling (R247.1) and the work.
-
----
-
 ### B.70 — Shell Integration for macOS's Built-in Bash as a Login Shell
 
 **Severity: Low** | **Reference: Task 219 (cleanup entry 219.C21, ruling R219.5)**
@@ -988,25 +343,6 @@ because the shell would not be a login shell (`shopt login_shell` off, `logout` 
 principle. **Trigger:** user demand for integration in macOS's built-in bash, or a launch that
 makes Apple's bash a login shell while still loading the script. **Scope:** Small to medium
 (the launch choice, the script's login-file step for a non-login shell, macOS-only tests).
-
----
-
-### B.74 — Refresh the Search Corpus After In-Place Edits
-
-**Severity: Low** | **Reference: Task 246 (cleanup entry 246.C3)**
-
-**Status: done in Task 81 (81.8, v0.14.0, 2026-12-27)**, with a generation advanced by every change of
-text. This entry is kept for its history and describes the code before that task.
-
-The GUI's search corpus is refreshed only when the buffer's extent changes
-(`freminal/src/gui/search.rs`), so while a search is open, a match on text that an in-place edit
-removed (an erase, an overwrite, or erasing a torn text-sizing block's scrollback rows) stays
-highlighted until something else triggers a refresh. Highlights only; nothing is written.
-
-**Approach:** refresh the corpus when rows it covers change content (for example through a
-content generation bumped by row edits), not only on an extent change, and check the cost with
-a large scrollback. **Trigger:** a user report of a stale match, or the next change to the
-search corpus. **Scope:** Small (the refresh trigger, a GUI test).
 
 ---
 
@@ -1102,256 +438,34 @@ cap for both fields and both layout keys).
 
 ---
 
-### B.76 — Image Placements Whose Origin Lies Before Row 0
-
-**Severity: Low** | **Reference: Task 253 (ruling R253.1, 2026-12-24)**
-
-A placement's origin is a `RowNumber`. The primary screen's numbers start at 0 and the alternate
-screen's at `RowNumber::ALTERNATE_BASE`, and `RowNumber::checked_offset` refuses to go below
-either. kitty's image rows can be negative, so it keeps an image whose top lies above the first
-line the terminal ever had. freminal cannot, and three places handle that case differently, each
-documented in `KITTY_PROTOCOL_REFERENCE.md` as a difference from kitty. Unscroll exists only on
-the primary screen; reflow and placement hit the limit on both screens:
-
-- **Unscroll** (`Buffer::remap_placements_by_screen` in `freminal-buffer/src/buffer/images.rs`):
-  an image straddling the window's top (or wholly below the region) keeps its screen rows by
-  moving its origin up by the rows the unscroll restored. When that origin would be before row 0
-  the image is removed, although part of it was on screen. Found by the `multicell_ops` fuzz
-  target (`fuzz/regressions/multicell_ops/placement_straddling_window_top_origin_before_row_0`).
-- **Reflow** (`Buffer::remap_placements`, same file): a placement whose origin, moved back up
-  from the first row it still shows, would be before row 0 is removed.
-- **Placement** (`Buffer::make_room_for_inline_image`, same file): an image taller than the room
-  in a scroll region is aligned to the bottom margin, but when its top row would be before row 0
-  it is placed at the region's top row instead and cut at the bottom, so its top part shows
-  rather than its bottom part.
-
-**Approach (design open):** make such an origin representable, so all three keep the image where
-kitty does. Two candidates: a source-row offset on the placement (the origin stays at row 0 and
-the first rows of the image are skipped when drawn; it interacts with the row clip, the pixel
-conversion of the clip on a cell-size change, deletes by geometry and damage; it covers both
-screens at once), or namespaces that do not start at their first row (a large base for the
-primary screen and headroom above `ALTERNATE_BASE` for the alternate one, so an origin can go
-below the first row ever numbered on either; it touches every place that assumes the primary
-screen starts at `RowNumber::ZERO` or the alternate at `ALTERNATE_BASE`, and the two must stay
-disjoint). Decide at activation. The oracle in
-`fuzz/src/multicell_ops/row_holders.rs` excuses the unscroll removal only when the moved origin
-cannot be numbered; that excuse goes when this lands. **Trigger:** a report of an image vanishing
-or showing the wrong part early in a session, or other work on placement anchoring. **Scope:**
-Medium (the placement model, its three users, renderer and damage, tests for each site).
-
----
-
-### B.77 — Chorded Drags Report the Lowest Held Button
-
-**Severity: Low** | **Reference: Task 243 (cleanup entry 243.C7)**
-
-The window keeps one held press (`PerWindowState::held_pointer_button`, a single `HeldPress`):
-the last button pressed wins, and releasing it while an earlier button is still down sets the
-state to "nothing held". Motion is then reported as a hover (`CSI < 35`) although a button is
-down. xterm keeps a mask of held buttons and reports a drag of the lowest one
-(`EditorButton`, `FirstBitN(screen->mouse_button)` in `button.c`), so a left+right chord whose
-right button comes up first still drags as button 1 (`CSI < 32`). **Approach:** make the held
-state a per-button set, each with its own press origin and Shift state, and report the lowest
-held button whose press the pane reported. **Trigger:** a report of a chorded drag in a mouse
-program, or the next change to the held-button state. **Scope:** Small to medium (the held
-state, its two readers, `next_held_pointer_button` tests).
-
----
-
-### B.78 — Fish on Windows: the XDG_DATA_DIRS Separator
-
-**Severity: Low** | **Reference: Task 237 (cleanup entry 237.C13)**
-
-freminal's fish injection joins its resources directory to `XDG_DATA_DIRS` with `:` on every
-platform. On Windows the directory starts with a drive letter (`C:\...`), so a fish that splits the
-variable on `:` would see `C` and `\...` instead of one path. This predates Task 237 and was not
-introduced by it.
-
-**Open question:** which separator a Windows fish (MSYS2, Cygwin, native builds) expects in
-`XDG_DATA_DIRS`, and whether it converts paths.
-
-**Approach:** check on a real Windows fish, then pick the separator per platform in the injection
-and in the fish restore's fallback branch, with tests. **Why deferred:** no user report, and the
-semantics need a Windows fish to check. **Trigger:** a report of fish integration not loading on
-Windows. **Scope:** Small (the separator in the injection and the restore script, plus tests).
-
----
-
-### B.79 — Remove the Legacy `freminal=1;fid=` OSC 133 Form
-
-**Severity: Low** | **Reference: Task 145 (cleanup entry 145.C2, ruling R145.1)**
-
-**Status: delivered by Task 258 (v0.14.0), which removed the form.** See `DESIGN_DECISIONS.md`, "The
-OSC 133 marker convention". This entry is kept for its history and describes the code before that
-task.
-
-Since Task 145 freminal's shell scripts mark their OSC 133 sequences with `aid=freminal-<pid>`.
-`parse_ftcs_params` still accepts the older `freminal=1` with `fid=<id>` form, as freminal's own
-marker with `aid = fid`, so a shell that loaded the previous scripts keeps working across an
-upgrade. R145.1 limits that to one version; no script emits the old form any more.
-
-**Approach:** delete the legacy branch in `parse_ftcs_params`, its tests (reversed: the old form
-is then a foreign marker) and its mention in `DESIGN_DECISIONS.md` ("The OSC 133 marker
-convention") and the user docs. **Trigger:** as the retired plan scheduled it, "the first
-release after v0.13.4; the maintainer gives it a task number when that version is activated". **Scope:** Small.
-
----
-
 ### B.80 — Desktop Flood Parity Run Across the Wakeable PTY Reader
 
 **Severity: Low** | **Reference: Task 199 (ruling R199.5, as amended 2026-12-21)**
 
-Task 199 merged on the callgrind gate and timed runs on a quiet machine (the wait costs about
-0.5 µs per read, `pipe_io/poll_read_4x4k`). The maintainer moved the desktop parity `flood` run
-off the merge path: compare CPU per line on the commit before Task 199's merge and the one after,
-under `Documents/PROFILING.md`'s quiet-machine rules. No record shows it was run before v0.13.4
-shipped.
+**A measurement that is owed.** Task 199 merged on instruction counts and on timed runs on a quiet machine: the wait costs about
+0.5 µs per read (`pipe_io/poll_read_4x4k`). The maintainer allowed the desktop parity `flood` run to come after the merge. No
+record shows that it was ever run.
 
-**Approach:** the parity harness in `assets/profiling/parity/` (maintainer-run; it drives real
-windows), `flood` workload, both commits, CPU per line recorded in the Task 199 section of
-`DESIGN_DECISIONS.md`. **Trigger:** the maintainer's next parity session. **Scope:** Small (a
-measurement; a regression past the 15% threshold becomes a task).
+**Only the maintainer can run it:** the harness in `assets/profiling/parity/` drives real windows on the maintainer's desktop.
+
+**Approach:** the `flood` workload on the commit before Task 199's merge and on the one after, by the quiet-machine rules of
+`PROFILING.md`. Compare CPU per line and record it in the Task 199 section of `DESIGN_DECISIONS.md`. A regression past 15% becomes
+a task. **Trigger:** the maintainer's next parity session. **Scope:** Small.
 
 ---
 
-### B.81 — Quiet-Machine Timing for `sweep_clusters/10000`
+### B.81 — `sweep_clusters/10000` Has No Baseline
 
 **Severity: Low** | **Reference: Task 193 (cleanup entry 193.C8)**
 
-193.C8 fixed `build_reclaim_buffer` in `freminal-buffer/benches/buffer_row_bench.rs`, which had
-built about 3,100 scrollback rows instead of 10,000, so `sweep_clusters/10000` now sweeps about
-three times the rows and at last includes compact rows. No timing was recorded after the fix (the
-machine was loaded), and the benchmark has no earlier counterpart, so it has no baseline.
+193.C8 corrected a fixture in `buffer_row_bench.rs` that had built about 3,100 scrollback rows instead of 10,000. So
+`sweep_clusters/10000` now sweeps about three times the rows, and compact rows are among them for the first time. No time has been
+recorded since, because the machine was loaded then. `freminal-bench-table` lists the benchmark, but **the 15% gate has nothing
+recorded to compare it with**, so a regression there would not be noticed.
 
-**Approach:** one quiet-machine run of `bench_cluster_reclaim` (interleaved passes, per
-`performance-benchmarks`), recorded as the baseline in the Task 193 section of
-`DESIGN_DECISIONS.md`. **Trigger:** the next change to cluster reclamation, or any quiet-machine
-benchmark session. **Scope:** Small.
-
----
-
-### B.82 — Pending Skill Edits From v0.13.4
-
-**Severity: Low** | **Reference: Tasks 145–256 (cleanup entries below)**
-
-**Status: done (2026-12-26).** Every entry below was applied to its skill or to `agents.md`, each
-checked against the code first and adjusted where the proposed text no longer matched it. The
-entry is kept for its history.
-
-Skills and `agents.md` are maintainer-owned, so v0.13.4's task leads proposed these edits instead
-of making them, and none was applied before the release. The proposed text lives in the retired
-plan: `git show 75ec9052:Documents/PLAN_VERSION_130_4.md` (line numbers below are in that file).
-
-`freminal-bench-table`, missing catalogue rows:
-
-- **193.C5:** `bench_cluster_text`, `bench_cluster_reclaim`, `cluster_clock_probe` (line 5492).
-- **200.C5:** `bench_parse_sgr_decorations`, `render_sgr_decorations` and the `instanced_bg`
-  warm-buffer note (line 7424).
-- **201.C15:** the program-status watch benchmarks (line 7877).
-- **202.C29b (and R202.12):** a section for `pty_read_channel_benches.rs` (`drain_batch64_4k`),
-  saying the micro-bench is not a gate; the flood tests are (line 8463).
-- **210.C2 (part):** a section for `recording_benches.rs` (`write_pty_output/4MiB`,
-  `write_tui_redraw/4MiB`, `write_mixed_small/10k`, `emit_accepted/4KiB`, `emit_under_load/4KiB`;
-  `write_*` measures writer-thread drain time) (line 10805).
-- **215.C2:** `bench_scrolled_back_output` (line 12512).
-- **225.C1:** `instanced_bg_indexed/build_bg_instances_transparent_colours` and
-  `bench_parse_osc_heavy/transparent_colours` (line 2325).
-- **180 (R22):** `tab_bar/groups/12` and `tab_bar/overflow_groups/40` (lines 4128 and 4486).
-
-Other skills:
-
-- **202.C29a, `freminal-trust-boundary`:** list `allow_kitty_file_transfer` as `ask`, not `off`
-  (line 8463).
-- **209.C1, `freminal-site-data`:** any change to an exported file's shape bumps
-  `SCHEMA_VERSION` (now 2), and the website accepts both versions first; today it says adding a
-  field is not breaking (line 10250).
-- **209.C2, `freminal-config-options` and `freminal-site-data`:** a new option needs its
-  `config_reference.rs` row (Settings location, `since`, the Home Manager `inherit` list); the
-  `config.json` fields `settings`, `home_manager`, `since` (line 10262).
-- **209.C3, `freminal-release`:** at the changelog fold, add the release's option count to
-  `ROWS_PER_RELEASE` in `xtask/src/site_data/config.rs`; the pinning test fails until it is added.
-  This also surfaced when v0.13.4 was cut (line 10275).
-- **210.C2, `freminal-frec-decoder`:** describe FREC v3 (compressed blocks; a footer-less file
-  decodes to its last complete block; `--summary` reports blocks, sizes and dropped events)
-  (line 10805).
-- **219.C15, `freminal-shell-integration`:** bash injection is `--posix --login` with `ENV` for a
-  login shell and `--rcfile` otherwise, not the old argv (line 13433).
-- **243.C2, `freminal-toast-options`:** eight freminal toast categories, adding `KittyFileImages`
-  and `HeldPaneReset`, not six (line 16920).
-- **228 (201.C25), `freminal-windows-crosscheck`:** the lib/bin-only pass with dev-dependency
-  features off, and what it catches (line 17529).
-- **`freminal-user-docs`:** a row for `docs/tabs.md` (Task 180, R22; line 4486).
-
-References to the retired plans:
-
-- **`agents.md:434`:** "Task 194's stub in `Documents/PLAN_VERSION_130_4.md` carries
-  `175.C10`–`175.C14`" becomes "Task 212's stub in `FUTURE_PLANS.md` C.8 carries `152.C2` and
-  `137.C17` from earlier tasks".
-- **`freminal-kitty-protocol-work`, line 10:** the cross-milestone decisions are in
-  `DESIGN_DECISIONS.md`, "Kitty Protocol Compliance: Scope and Cross-Milestone Decisions
-  (v0.13.x)".
-- **`freminal-plan-status-lifecycle`, lines 88–99:** drop the overview-table and Milestone-row
-  clauses; no v0.13.x plan remains.
-- **`freminal-changelog`, line 115:** the example plan name `PLAN_VERSION_130_4` becomes
-  one that does not go stale when a plan is retired.
-- **`freminal-retire-plan`, line 29:** the example `PLAN_VERSION_130_N.md` becomes
-  `PLAN_VERSION_NNN_N.md`.
-
-Maintainer rulings:
-
-- **256.C18:** `agents.md` says `freminal-buffer` mutations "return a structured description of
-  what changed", but the comparable `Buffer` setters (`set_cursor_pos`, `set_tab_stop` and
-  others) return `()`. Either the rule is narrowed or the setters change (line 16721).
-  **Ruled (maintainer, 2026-12-26): narrow the rule.** Mutations whose effects other layers must
-  react to (damage, scrolling, reflow, eviction) produce a structured description of what
-  changed; plain state setters (cursor position, tab stops and the like) may return `()`.
-  `agents.md` and `freminal-architecture` now say so, naming what the buffer actually hands
-  over: per-row content epochs, the `ReflowRemap` from `take_reflow_remap`, and outcome types
-  such as `ReclaimOutcome`.
-- **Task 216's two open website questions** (redirect `/nightly/` URLs while the nightly is
-  hidden; a "No changes since" line in the changelog): **ruled not tracked** (maintainer,
-  2026-12-26). Neither becomes an entry.
-
-**Trigger:** the maintainer's next skill pass. **Scope:** Small (text edits; each entry's
-verification is that the skill names what the entry lists).
-
----
-
-### B.84 — A Theme Colour for Warnings
-
-**Severity: Low** | **Reference: Task 261 (ruling R261.5)**
-
-The pane borders and the "BROADCAST" label shown while input goes to every pane are hard-coded
-yellows (`freminal/src/gui/chrome_paint/pane_border.rs`), because a theme has no warning colour.
-They ignore the theme, and on light themes the focused border contrasts the background by only 1.42
-to 1.54, while the unfocused ones contrast it more (about 2.5), so the wrong borders stand out. A
-`warning` role in `ChromeRole` was declined for v0.14.0.
-
-**Approach:** add `ChromeRole::Warning` (`freminal-common/src/themes.rs`), authored where a theme
-defines one and taken from its yellow otherwise. Draw the broadcast borders and the label from it,
-the focused borders held to at least 3:1 against the background and the others faded to at most 2:1,
-as `pane_border_colors` does. Tests: both limits over every bundled theme.
-**Trigger:** the next chrome surface that needs a warning colour, or a report that broadcast mode is
-hard to see on a light theme.
-**Scope:** Small.
-
----
-
-### B.85 — Bulk Decompression Costs Rows Times Blocks
-
-**Severity: Low** | **Reference: Task 81 (cleanup entry 81.C4)**
-
-`Buffer::ensure_decompressed` (`freminal-buffer/src/buffer/compression.rs`) loops over every row of
-the buffer once for each compressed block it restores, looking for the rows that belong to it. A
-range covering the whole scrollback therefore costs rows times blocks: about 39 million steps at the
-100,000-row maximum, with 256 rows to a block. A full-width reflow takes this path. Restoring one or
-two blocks, as scrolling does, is not affected in practice.
-
-**Approach:** walk the block map once, decoding each block when its first row is reached and restoring
-rows as they are visited. Keep the recovery for a corrupt block and the debug check on live row
-counts. Measure with `bench_scroll_into_compressed_region` and the `compressed` IDs of
-`reflow_full_depth` and `reflow_full_depth_100k`. **Trigger:** the next change to reflow or scrollback
-compression, or a report of a slow resize with a large scrollback. **Scope:** Small.
+**Approach:** one run of `bench_cluster_reclaim` on a quiet machine, in interleaved passes (`performance-benchmarks`), recorded in
+the Task 193 section of `DESIGN_DECISIONS.md`. **Trigger:** the same as B.186, before new baselines are next taken for
+`buffer_row_bench.rs`; one session settles both. A change to cluster reclamation needs it sooner. **Scope:** Small.
 
 ---
 
@@ -1369,43 +483,6 @@ configuration, so this is wasted work and not a hole.
 verdict and recomputes it only when the text changes. Choose the limit against real patterns: 1 MiB,
 which the OSC 99 filter uses, already refuses `(?i)\w{0,60}zq`. **Trigger:** the next change to the
 paste guard or its Settings section. **Scope:** Small.
-
----
-
-### B.87 — The Pixel Gate Catches a Toolchain Change Only Weekly
-
-**Severity: Low** | **Reference: the nixpkgs bump that moved Mesa to 23.1.7**
-
-The GL pixel harness compares each golden against its recorded renderer name before comparing
-pixels, so a Mesa or LLVM update invalidates the goldens even when the rendering is unchanged. With
-`FREMINAL_REQUIRE_GL` set, as `.github/workflows/gl-pixel.yml` sets it, that mismatch fails loudly —
-the gate is not silent. But two gaps remain. `gl-pixel.yml` runs **weekly and advisory, not on pull
-requests**, so a bump that changes the renderer name merges green and fails at the next weekly run;
-and a local run **without** the variable prints a skip and passes, even inside the `gl-pixel` shell.
-The Mesa 23.1.7 bump demonstrated both: its recaptured goldens were byte-identical (0 of 80,000 and
-0 of 48,000 pixels differed), so only the `.renderer` sidecars needed rewriting, and nothing on the
-pull request would have said so.
-
-**Approach:** two halves, both needed. Run the pixel job on pull requests that touch `flake.lock`,
-the renderer or the goldens — that is what catches a bump which genuinely changes pixels (making the
-job a _required_ check is a separate decision; the workflow's own header says it must stay advisory
-until it has proved stable). And compare pixels **before** checking the renderer name, so identical
-pixels pass whatever the name says — that is what stops needless recaptures. Also fix the failure
-message, which blames a golden regenerated under the wrong renderer even when the cause is a
-toolchain update.
-
-**Rejected, with reasons:** a comparison tolerance (could hide a real regression, and the workflow
-comment records that the tolerance is not to be widened), and a "goldens are stale" escape hatch
-(recreates a silent gap, and `UPDATE_GOLDEN=1` already covers deliberate updates).
-
-**What makes this larger than it looks:** the harness cannot simply fail everywhere. Real GPUs
-legitimately differ — a code comment records 9,648 of 80,000 pixels on a Radeon — and the pre-commit
-hook runs these tests, so a developer on real hardware must not be blocked. Setting
-`FREMINAL_REQUIRE_GL` in the `gl-pixel` dev shell would close the local gap, but `wayland-test`
-shares that environment and would then fail when run without `xvfb-run`.
-
-**Trigger:** the next `flake.lock` bump that moves Mesa or LLVM, or the next change to the renderer
-or the goldens. **Scope:** Small (one workflow trigger, one reordered comparison, one message).
 
 ---
 
@@ -1430,29 +507,6 @@ place keeps its wrap.
 already tracks writes to the last column.
 **Scope:** Medium.
 
-### B.90 — Moving Lines Leaves a Stale Wrap Mark
-
-**Severity: Low** | **Reference: Task 263 (cleanup entry 263.C1)**
-
-Found by Task 263's branch review; older than that task.
-
-IL, DL and a scroll inside a region keep the mark that says the region's top row continues the row above it.
-When an unrelated line lands on that row, the two join on widening, and in line selection and copy: at 10
-columns, `abcdefghijklm`, `two`, then deleting the second row gives `abcdefghijtwo`.
-
-- **Impact:** programs that delete, insert or scroll lines directly below a wrapped line. Cosmetic until a
-  resize, a copy or a line selection.
-- **Peers:** xterm keeps the flag and does not reflow. Ghostty resets it because it reflows
-  (`Terminal.zig`, `rowClearWrap`), and its comment says VTE and iTerm2 do the same.
-- **Decision needed:** depart from xterm, as `R263.1` did for EL 2. `?45` changes with it.
-- **Approach:** end the wrap into the region's top row in place of `Buffer::restore_slot_join`, and decide the
-  row below the region's bottom the same way. A scroll of the whole screen must not split a line that
-  continues into the scrollback.
-- **Verification:** reflow tests for IL, DL, SU, SD and region line feeds, and `multicell_ops` replayed.
-
-**Trigger:** the maintainer rules on departing from xterm, or a report of lines joined after a line delete,
-insert or region scroll. **Scope:** Small to Medium.
-
 ---
 
 ### B.91 — A Pane That Cannot Start Takes Its Layout Neighbors With It
@@ -1474,20 +528,6 @@ pane. That the incomplete session is then saved over the complete one is not par
 `265.C5`.
 **Trigger:** a report of a layout or session that loads with panes missing, or the next change to how
 layouts spawn panes.
-**Scope:** Small.
-
----
-
-### B.92 — Measure a Toast's Text Once
-
-A toast's text is measured again on every frame while it is on screen, though it changes only when a
-program updates the notification. Task 265 (`265.C7`) limited how much is measured, so the cost is
-bounded; this would remove it for a toast that has not changed. Key the fitted lines by toast, scale
-and width, and drop them when `replace_keyed` changes the text.
-
-Measured after that limit, for one error toast: 50 chars a frame for a 40-char detail, 1,602 for 200
-chars, and 2,211 for anything from 1,024 chars up. That took about 2, 31 and 44 µs in a release
-build on a shared machine, so the times are approximate. Judge from that whether it is worth doing.
 **Scope:** Small.
 
 ---
@@ -1587,6 +627,17 @@ option already gives: a `FREMINAL_CONFIG` file outside the store. Three things t
 **Considered and rejected: the same warning for a preset's `env`.** freminal cannot tell a secret from
 an ordinary variable, so it would fire at every launch on the documented example,
 `AWS_PROFILE = "work"`, and teach people to ignore it.
+
+**Not patch work (maintainer, 2027-01-02).** Taken out of patch slot 3. It fails the patch rule twice: it
+adds a warning users have never seen, which is a new user-facing surface, and all three points above are
+unsettled design. Neither half is urgent -- it is Small and Low -- so it waits for a version slot rather
+than being forced into a patch.
+
+**The exposure that matters in practice is the Nix store one**, because a config generated by Home Manager
+lands in a world-readable path while holding what amounts to a credential, and that is the documented
+route. A `FREMINAL_CONFIG` file outside the store avoids it entirely, which is a documentation sentence
+rather than code and does not wait for this entry.
+
 **Trigger:** a report of an exposed password, or the next change to how config warnings are shown.
 **Scope:** Small.
 
@@ -1635,39 +686,6 @@ tab can be reached.
 
 ---
 
-### B.103 — A Fuzz Check That No Config Value Is Quoted
-
-**Severity: Low** | **Reference: `R78.22`**
-
-A layout's `env` and `[layout.variables]` both once quoted a mistyped value in a load error or in `Debug`
-output, and a value there can be a secret. The `config_toml` and `layout_toml` fuzz targets cannot notice
-that: they discard the error unread, so their seeds find panics and hangs only.
-
-**Most of the need is already met.** `ParseDetail`, which every config and layout parse error goes
-through, drops the quoted value whatever the field (`78.C9`), and unit tests guard it. What a fuzz check
-would add is mainly `Debug` output, where each secret needs its own type and nothing notices a new field
-without one.
-
-**Two ways were considered:**
-
-- **Build the TOML from structured input**, so the target knows which strings are values. Both targets
-  take raw bytes, so this rewrites them and their seeds.
-- **Markers on raw bytes.** If the input is valid TOML, parse it again as a plain tree, replace each value
-  with a unique marker, load the result, and check that no marker is shown. Roughly 100 to 150 lines and
-  a `toml` dependency in `fuzz/Cargo.toml`.
-  `ParseDetail` already walks a parsed file to name the key that is wrong, but that saves little here: it
-  is private, borrows the source, and looks for the one entry at an error's position. The check has to
-  visit every value, replace it and write the file out again.
-
-**Why it is deferred: the list it needs.** "No value may appear" is false today. Validation errors quote
-values on purpose (`"draculaa" is not a recognized theme slug`), and a layout's `Debug` output shows its
-commands and folders. So the check needs a list of the fields that may be shown, kept up to date by hand.
-A new field failing until someone lists it is the useful part, and also the upkeep.
-**Trigger:** another secret found in `Debug` output, or a config section that holds several secrets.
-**Scope:** Small to build, with lasting upkeep.
-
----
-
 ### B.104 — Refuse a Value That Is Not a Table Where a Table Belongs
 
 **Severity: Low** | **Reference: `R78.23`**
@@ -1698,64 +716,8 @@ and still let dates through. The check has to look at the TOML type of the parse
 reads it. Keep the message ("must be a table") and the key path. The cost: a config that writes a section
 as a list loads today and would stop loading, so it needs a changelog entry. Tests: every section given a
 list and a date, found by walking the config's fields so that a new section is covered without a new
-test. **Trigger:** a config section that holds a token or password (Tasks 86 and 87a are likely).
+test. **Trigger:** a config section that holds a token or password (Task 86a is likely).
 **Scope:** Small.
-
----
-
-### B.106 — A Keyboard Way Into the Menus
-
-**Severity: Medium** (every feature should work without a mouse) | **Reference: `R78.26`**
-
-No key action opens the menu bar or the menu of all tabs. While no menu or dialog is open, the active pane
-takes the focus on every frame and keeps Tab for the program in it, so egui's own focus never reaches the
-window's bars. Many menu entries have a key action of their own; some, such as Keybindings and About in the
-Help menu, do not.
-
-**A second fault waits behind it, in a window with tab groups:** Tab does not get past the first visible
-group label (chip). `show_group_chip` in `menu.rs` registers the chip twice in a frame under one egui id:
-first the frame it paints, which cannot take the focus, then `.interact(sense)`, which can. egui takes the
-focus from a widget that is registered as unable to hold it (`Memory::ignore_focus`), so the chip gets the
-focus, loses it in the next frame, and Tab starts again from the first widget. Everything drawn after that
-chip is cut off from Tab: the tabs behind it, the `+` button and the menu of all tabs. Shift+Tab still
-reaches that menu from the other end. It shows only once a menu has been opened with the mouse, and it
-arrived with the chips in Task 180 (v0.13.4).
-
-**What was measured:** in a test over the real tab bar, with the chip's clickable part given an id of its
-own, Tab passed through the chip and every entry of the menu. The state before that change was not measured
-again for this entry: it rests on an earlier test run in which Tab never reached the menu, and on egui's
-source. The application itself was not tried.
-
-**Approach:** first the chip: `ui.interact` with its own id over the painted rect, about three lines, as
-`item_row` in `chrome_paint/row.rs` does. Then a key action that opens the menu bar and one that opens the menu of
-all tabs, with the focus on the first entry, arrows to move, Escape to return to the terminal, and a decision
-on what they do when the bar is hidden. Give the entries without a key action one, or accept that the menu is
-their only route. Tests: Tab visits every widget of a bar with groups; each menu opened by key can be used
-and left without a mouse.
-**Trigger:** the next work on the menu bar or tab bar. **Scope:** Medium; the chip alone is Trivial.
-
----
-
-### B.107 — Loading a Layout Ends Running Commands Without Asking
-
-**Severity: High** (loses running work) | **Reference: `R78.26`**
-
-**This is a defect.** Closing a pane, a tab or a window that has a running command asks first, by default
-(`[close_guard] enabled`). Loading a layout replaces every tab of the window without that check
-(`apply_layout_to_window` in `layout_ops.rs` assigns the new tabs over the old ones), both from the Layouts
-menu and from the layout picker. Whatever was running in the window is ended, and nothing asks at any point.
-Found by reading; not tried in the application. The documentation says "no confirmation", which describes
-the tabs being replaced but not that running commands are lost.
-
-**Approach:** use the existing check and its settings, as a window close does: gather the running commands of
-the window, and if there are any, ask with the existing close prompt, naming them, before the layout is
-applied. Both routes go through `queue_layout_load`, so one place can cover them. **Do not ask on every
-load:** a window with nothing running loads as it does now. The startup layout and a restored session replace
-nothing and must never ask. Decide what the prompt holds on to if the layout file changes while it is open.
-Update `docs/layouts.md`, which says "no confirmation" twice, and the `[close_guard]` documentation. Tests:
-each route with and without a running command, with the guard off, and with the prompt declined, which must
-leave every tab as it was.
-**Trigger:** the maintainer may schedule it at any time. **Scope:** Small to Medium.
 
 ---
 
@@ -1821,7 +783,7 @@ for protocol prompts, which leaves close prompts alone today: a pane by its id, 
 the last of the tabs it named has gone. The list of running commands it shows can be out of date for the same
 reason; decide whether it follows. Tests: each kind of target goes while the prompt is open; another tab or
 pane going leaves it open.
-**Trigger:** the next work on the consent prompts; B.107 uses the same prompt. **Scope:** Small, except the early
+**Trigger:** the next work on the consent prompts; B.107 (v0.14.1) uses the same prompt. **Scope:** Small, except the early
 key: medium, for its tests.
 
 ---
@@ -1855,29 +817,6 @@ the application:
 
 **Trigger:** the next work on pane overlays; the command palette (Task 83) adds a surface here. **Scope:** Small
 for each.
-
----
-
-### B.111 — `portable-pty` Writes the User's Environment Values to the Log
-
-**Severity: High (secrets in a log)** | **Reference: `78.C20`; found by reading, not run on Windows**
-
-**On Windows, with the log at trace level, `get_base_env` (`portable-pty/src/cmdbuilder.rs`) logs the name and
-the value of nearly every environment variable in the system's and the user's Windows settings** (`adding SYS
-env`, `adding USER env`; only `Path` and the system's `USERNAME` are skipped). People keep access tokens and
-passwords there. A log at that level is what a user turns on to report a bug and then attaches to a public
-issue. None of these variables needs to have anything to do with freminal.
-
-The same file has a smaller case on Linux and macOS: `CommandBuilder::get_shell` warns with the value of `SHELL`,
-which a pane's `env` can set, when it is not executable. That is the path of a program, and rarely more.
-
-**Approach:** log the names only, never a value, which is the rule everywhere else in freminal. For `SHELL`, say
-that it does not name an executable file. Look through the rest of the crate, and `filedescriptor`, for other
-values while there. The crate is vendored, so `freminal-vendored-crates` applies: a version bump, a numbered
-`vendored.md` entry, and the workspace lints with no `#[allow]`. The change needs a changelog fragment for
-Windows. Tests: capture the log with a marker value and assert that it is absent; the Windows half needs the
-registry reading apart from what is logged, or a test on the Windows CI job.
-**Trigger:** soon, as a task of its own. **Scope:** Small.
 
 ---
 
@@ -1978,13 +917,16 @@ by itself, does work. The command palette leaves the action out for the same rea
 drawn. Or remove the action, if Ctrl+Enter is enough: say so in the changelog, and keep a configuration file that
 binds it loading. Test: with the key bound and the prompt shown, the key closes what the prompt names; with a paste
 prompt shown it does nothing.
-**Trigger:** the next work on the consent prompts (B.107, B.109). **Scope:** Small.
+**Trigger:** the next work on the consent prompts (B.109, or B.107 in v0.14.1). **Scope:** Small.
 
 ---
 
 ### B.120 — The Save Layout Prompt Belongs to the Application, Not to a Window
 
-**Severity: Low to Medium** | **Reference: Task 83; older than Task 83, found by reading, not tried**
+**Severity: Low** | **Reference: Task 83; older than Task 83, found by reading, not tried**
+
+Low, because it needs two windows, closing the prompt in one clears both, and the text lost is what is typed within one frame. Raise
+it if trying it shows more.
 
 `pending_save_layout` is a field of `FreminalGui`, and every window draws the prompt while it is set. With two windows
 open, asking for it in one opens it in both, and each holds its terminals back. It has been so since the prompt was
@@ -2046,30 +988,6 @@ Greying Paste would need the clipboard read on every frame.
 
 ---
 
-### B.140 — URL Detection Splits a Shaped Run, So Ligatures Stop at a Link
-
-**Severity: Low** | **Reference: found while answering `R140.7`, by reading the code, not seen**
-
-Shaping treats two cells as part of the same run only if their formatting matches, and
-`a.url == b.url` is part of that comparison (`same_format` at
-`freminal/src/gui/shaping.rs:1144`, the run split at `:1214-1217`, the link hashed at `:1044`). A detected or declared link therefore ends a
-shaped run at each of its edges, so an OpenType ligature can never form across the boundary
-between linked and unlinked text. Where a link begins or ends mid-word — ordinary for a bare
-`example.com/a` followed by punctuation — a font's ligatures are silently suppressed at that join.
-
-The comparison exists for a reason: cells carrying different links must not be shaped as one run,
-because the run is also what a click and a hover resolve against. The fix is not to drop it but to
-split on a link's identity only where that identity changes, which needs the identity to be cheap
-to compare — Task 270 made it so.
-
-**Approach:** first decide whether ligature continuity across a link edge is wanted at all; a link
-that visually merges with the text around it may be worse than one that does not. If it is, compare
-link identity rather than splitting at every edge, and add a shaping test with a font whose
-ligature spans the join. **Trigger:** a report of a missing ligature beside a link, or the next
-change to run splitting. **Scope:** Small to Medium.
-
----
-
 ### B.141 — Queued Output Keeps Drawing After Ctrl-C
 
 **Severity: Low** | **Reference: Task 274, `274.C1`**
@@ -2092,26 +1010,6 @@ several queue lengths. Making the line feed itself cheaper would also shorten it
 
 ---
 
-### B.137 — Writing a Link's `id` or `url` Would Make Link Equality Wrong
-
-**Severity: Low (latent)** | **Reference: Task 270 (`270.C2`, `R270.7`)**
-
-`Url` (`freminal-common/src/buffer_states/url.rs`) stores a digest of its text when it is built. Hashing uses
-only the digest, and comparing rejects on it before reading any text. Its `id` and `url` fields are public, so
-code that wrote either one would leave the digest describing the old text: two links with the same text would
-compare as different, and a changed link would hash as the old one, so a line on screen could keep the old link.
-
-**Nothing does this today.** Every use of the two fields was checked and is a read; a link is always replaced
-whole. Only a comment on the fields prevents it.
-
-**Approach:** make both fields private with accessors, so that a stale digest cannot be written. The readers to
-convert are two places in `freminal/src/gui/terminal/widget.rs`, one in `coords.rs` beside it, and a few in
-`freminal-buffer` and tests.
-**Trigger:** the next change to `Url`, or the first code that wants to alter a link in place.
-**Scope:** Small.
-
----
-
 ### B.130 — Stopping a Recording Waits Without Limit for a Stuck Disk
 
 **Severity: Low** | **Reference: Task 259 (cleanup entry 259.C12); older than that task; read, not run**
@@ -2123,19 +1021,6 @@ wait; stopping has none.
 **Approach:** wait on another thread, and raise the "stopped" or "failed" toast when it reports. A recording started
 in the meantime must not be confused with the one still finishing. **Trigger:** a report of a freeze on stopping, or the
 next change to how a recording is finished. **Scope:** Small to medium.
-
----
-
-### B.129 — The Dev Shells Load `msgpack` for a Different Python
-
-**Severity: Low** | **Reference: Task 259 (cleanup entry 259.C9)**
-
-`flake.nix` takes `msgpack` from `python313Packages`, and `python3` in both the default and the `ci` shell is 3.14.
-The compiled part of the package does not load there, so `sequence_decoder.py` uses its slower Python code. The
-output is the same. `fonttools`, in the default shell, is taken from the same set.
-
-**Approach:** name the Python version once in `flake.nix`, take `python3` and both packages from it, and check that
-`msgpack` loads its compiled part. **Trigger:** the next change to `flake.nix`. **Scope:** Small.
 
 ---
 
@@ -2157,109 +1042,8 @@ only.
 
 **Approach:** record the appearance when a recording starts and when it changes, as one event holding the
 resulting settings, and add tab names and groups to `TabSnapshot`, whose readers ignore fields they do not know.
-Then write or remove each of the six types. **Trigger:** a bug report that needs a recording's
+Then write or remove each of the six types. **Trigger:** opening saved recordings in the application (B.177), a bug report that needs a recording's
 colours or cursor, or the next change to the recording format. **Scope:** Small.
-
----
-
-### B.131 — Show the Running Command in a Pane's Title Bar
-
-**Severity: Medium** | **Reference: Task 96, `R96.6`. From reading the code, not run**
-
-The pane title bar shows a pane's title or its folder. A pane running `htop` or `cargo watch` shows neither
-name unless something set a title for it, although telling such panes apart was the reason the bar was
-first proposed. freminal does not know the text of a running command:
-
-- `extract_command_text` (`freminal/src/gui/command_history.rs`) reads it from the visible rows, and is
-  called only when a command finishes. A program on the alternate screen has replaced those rows, and fast
-  output scrolls them away.
-- kitty's `cmdline_url` on the OSC 133 `C` marker carries the text. The parser accepts it and drops it
-  (`freminal-common/src/buffer_states/ftcs.rs`), and freminal's bash, zsh and fish scripts do not send it.
-
-**Do not test `end_row: None` to find a running command.** An idle prompt has an open block with no end row
-too. The test is `CommandBlock::is_open()` and `CommandBlock::executed()`.
-
-**Approach:** send `cmdline_url` from all three scripts, with a new version marker; parse it under a named
-length cap, drop control characters, and never log it; keep it on the command block, which the snapshot
-already shares; and show it in the bar while the command runs. Read kitty's shell-integration page first
-for the encoding and for `cmdline`. **Decide:** whether it goes before or after a title a program set, and
-whether it needs an option, as a command line can hold a secret that the bar would keep on screen after it
-has scrolled away.
-**Trigger:** a request for it, or the maintainer's validation of Task 96. **Scope:** Medium (parser,
-snapshot benchmark, three shell scripts, bar, docs, changelog, fuzz seeds).
-
----
-
-### B.142 — Rearrange Panes by Dragging Them With the Mouse
-
-**Severity: Low** | **Reference: issue #750 (second idea), `R265.2`, Task 96. From reading the code, not run**
-
-Issue #750 asked for two ways to rearrange a tab's panes: more keyboard shortcuts, and dragging a pane with the
-mouse. Task 265 built the keyboard half and `R265.2` deferred the mouse half to "a separate entry, triggered by
-Task 96" — this is that entry, written after Task 96 shipped the pane title bar.
-
-**It adds convenience, not reach.** A model of the split tree searched every arrangement of two, three and four
-named panes: the four moves plus Stack Pane with Neighbor reach all 4, all 36 and all 528 of them (Task 265
-recon). So nothing is unreachable from the keyboard, and a drag would be a faster way to do what can already be
-done — which is why it is Low and why the keyboard half shipped alone.
-
-**What it would need, and the hazards already known:**
-
-- **A grab handle.** The pane title bar is the obvious one, and it is deliberately read-only today except that a
-  click focuses its pane (`R96.4`). A bar that is both a click target and a drag source needs the press
-  disambiguated, and `never` is a supported value of the title-bar option (`R96.1`), so a tab with no bars needs
-  either another handle or no drag at all.
-- **Drop targets and their feedback.** A drag has to say where the pane will land — swap with the pane under the
-  pointer, or take a side of it and make a split. The keyboard moves answer this with geometry one level deep
-  (`R265.6`); a pointer can name a half or a quarter of a pane instead, which is a different model, not the same
-  one with a mouse.
-- **Two live defects in the drag machinery.** B.123 (a divider drag can stop when a program exits, because drag
-  sensors are numbered by position) and B.138 (one press both resizes a pane and acts on the command gutter) are
-  both in the code a pane drag would build on. Fixing or accounting for them comes first.
-- **Sizes.** `R265.7` keeps sizes with the slot so a move back is an exact undo, and `R265.8` makes a new split
-  even. A drag should follow both, so that dragging a pane out and back leaves the tab as it was.
-
-**Decide:** whether a drag swaps or splits, and whether a pane can be dragged to another tab or window, which is
-a larger question that meets B.63 (move tabs and tab groups between windows).
-**Trigger:** a request for it, or the maintainer's validation of Tasks 96 and 265. **Scope:** Medium (hit
-testing, drag state, drop feedback, damage, tests from synthetic pointer events, docs, changelog).
-
----
-
-### B.143 — Clippy Does Not Run for a `Cargo.toml` or Toolchain-Only Commit
-
-**Severity: Low** | **Reference: the pre-commit audit, 2026-12-31. Measured from the evaluated hook config**
-
-The `cargo-clippy` hook is gated to `\.rs$`, so a commit that changes only `Cargo.toml`,
-`clippy.toml` or `rust-toolchain.toml` runs no clippy at all — although lint levels live in exactly
-those files, and the workspace lints in the root `Cargo.toml` are what every crate inherits. A commit
-raising a lint to `deny` therefore passes its own hooks and fails later.
-
-**Why it is low:** CI runs clippy over everything, so nothing reaches `main` unlinted; the cost is a
-surprise after the commit rather than a defect in the product.
-
-**Approach:** extend the hook's `files` to include those three paths — the merge form is
-`cargo-clippy // { files = "(\\.rs|^Cargo\\.toml$|^clippy\\.toml$|^rust-toolchain\\.toml$)$"; }`.
-Note this widens rather than narrows, so nothing can slip past that does not already.
-**Trigger:** the next time a lint-level change surprises someone. **Scope:** Small.
-
----
-
-### B.144 — No Hook Lints the Fuzz Crate
-
-**Severity: Low** | **Reference: the pre-commit audit, 2026-12-31. Measured**
-
-`fuzz/` holds 62 Rust files, and editing one triggers `cargo-fmt`, `cargo-clippy` and `xtask-check`
-— **none of which lint it**, because `fuzz/` is a separate workspace. So the hooks pay full price for
-a fuzz-only change and check none of it. CI's `fuzz-replay` builds the targets, which is the only
-reason this is not worse.
-
-**Approach:** either lint `fuzz/` explicitly (a hook that runs clippy with its own manifest) or
-exclude `fuzz/` from the three cargo hooks so the cost matches the coverage. **Do not simply
-exclude it** without deciding where its linting then happens — the first option is the better one if
-fuzz code is worth linting at all, and it is: `freminal-fuzz-coverage` treats the targets as real
-code.
-**Trigger:** the next change to a fuzz target. **Scope:** Small.
 
 ---
 
@@ -2346,51 +1130,6 @@ later, a pane title bar's redraw would land at the wrong height.
 
 ---
 
-### B.138 — One Press Both Resizes a Pane and Acts on the Command Gutter
-
-**Severity: Low** | **Reference: Task 96, `R96.27`. Older than Task 96. Measured in a real egui context**
-
-A press in a pane's command gutter within 3 points of a divider's centre goes to both: the divider starts a
-resize, and the gutter acts on the press too. The gutter reads the raw press by position
-(`freminal/src/gui/terminal/widget.rs`) and does not ask whether a divider has it. It happens beside a vertical
-divider and below a horizontal one.
-
-**The family:** a divider and another interactive element overlap, and each decides on its own who has the
-press. There are two known cases, and they differ in how they go wrong:
-
-- **The gutter:** both act, within the divider's own sensor. egui's extra reach plays no part, because the
-  gutter senses clicks.
-- **A pane title bar, before `96.C8`:** the divider alone acted, over 7.5 points of the bar, because egui widens
-  a sensor by 5 points where nothing else senses a press.
-
-A new element beside a divider should be checked for both.
-
-**Approach:** the gutter ignores a press inside a divider's sensor. Verify with presses at literal distances
-from both kinds of divider. **Trigger:** the next change to the gutter's press handling, or a report.
-**Scope:** Small.
-
----
-
-### B.139 — The Keypad Does Nothing in Lists and Text Fields
-
-**Severity: Medium** | **Reference: Task 267, `R267.7`; from reading, not tested**
-
-Keypad keys appear to do nothing in the search bar, a tab's name and the Save Layout prompt. If so, a user with a keypad
-cannot type a digit with it into any text field freminal has, and keypad Enter neither confirms a dialog nor chooses a list
-entry. That is a fault of daily use, not an edge case.
-
-**Why, by reading:** the windowing layer takes every keypad digit, operator and Enter before egui sees it (`is_blocked_key`,
-`freminal-windowing/src/event_loop.rs`), because egui cannot tell them from the main-row keys and a program in the terminal
-must be able to. They wait in a queue that only the terminal reads, and while something else has the keyboard the queue is
-emptied and dropped.
-
-**First: reproduce it** in those three places. **Approach, not ruled:** while something other than the terminal has the
-keyboard, give its keypad text and Enter to egui. The rules of Task 266 must hold: nothing of it reaches the shell, and a
-key held as the surface closes stays quiet.
-**Trigger:** none needed; schedule it. **Scope:** Small to Medium.
-
----
-
 ### B.135 — A Held Key Can Confirm Two Prompts in a Row
 
 **Severity: Medium, ruled (`R267.2`), not started** | **Reference: Task 267, `267.C3`; also on `main`, by reading**
@@ -2408,38 +1147,6 @@ prompts and not the second; a new press confirms that one.
 close prompt and also closes About. Reproduced by probe; nothing is lost. Draw About and Welcome disabled under a prompt,
 as the dialogs of Task 267 are.
 **Trigger:** the next change to the prompts. **Scope:** Small.
-
----
-
-### B.134 — Two Long Tests Have Thin Headroom Under Their Time Limit
-
-**Severity: Low** | **Reference: Task 267. Not a flaky test and not a fault in the test**
-
-`instances_sample_their_own_glyph_from_a_small_gpu_atlas` (`freminal/src/gui/terminal/widget/atlas_gpu_texture_tests.rs`)
-was killed once at nextest's 120-second limit. **The cause was load from other lanes:** five were building on one machine,
-with a load average of 129 on 32 cores, and every long test in that run took about four times its usual time.
-
-**Measured:** 38 seconds run by itself, with other lanes still building (load average 67 afterwards), and 29 seconds
-inside a full suite run earlier that day. Later runs under lighter load took 20 to 22 seconds. The headroom is three times or more, enough on a machine that is not
-overloaded.
-
-**A second test, the same cause** (Task 284, 2026-12-31): `a_prompt_over_a_focused_menu_entry_leaves_it_alone`
-(`freminal/src/gui/live_window.rs`) was killed once in a full run while the load average went from 40 to 133. It runs a
-fixed matrix of cases one after another, about 25 seconds of CPU time, and nothing in it waits on a clock. Run with its 39 neighbours
-at a load of about 50 it took 21, 21 and 26 seconds, and the next full suite passed. To win the time back, split the matrix
-into several tests.
-
-**Both seen again on 2026-12-31 (Task 82),** in a full suite run beside a fuzz replay at a load average of 158. By themselves
-they use 22 and 16 seconds of processor time. The whole suite passed when it was run alone at a load of 72 to 86. Task 262
-has since split the second test into six (`262.C2`, PR #797).
-
-**What to keep from it:** these are the first tests to be killed when a machine is overloaded, so look at the load before
-looking at the test. If it is killed at low load, that is a new finding, and is root-caused then.
-
-**Approach, only if the time is wanted back:** it runs 24 cases, eight seeds in three atlas sizes. **Not** a longer limit
-and not a retry. `.config/nextest.toml` says the slowest test takes about 2 seconds; several take 10 to 30, so correct
-that comment.
-**Trigger:** the next change to these tests or the nextest settings. **Scope:** Small.
 
 ---
 
@@ -2495,188 +1202,6 @@ the release if the surface closes first. A program that did not ask for releases
 
 ---
 
-### B.126 — The Palette's Tests Cannot See a Wiring Mistake in `App::update`
-
-**Severity: Medium** | **Reference: Task 83, whole-branch review; the test harness is new in Task 83**
-
-The test harness in `live_window.rs` (`Live`) draws a window frame by frame, terminals included, but it **copies the
-order of `App::update` by hand** instead of running it. Every test there inherits that. They exercise the real
-functions, joined up by the harness and not by the app.
-
-**A green run there means** that the palette, the lists, the dialogs and the terminals behave when called in the right
-order with the right values. **It does not mean the app calls them so.** These faults in `App::update` pass every one of
-those tests:
-
-- a sample taken too late (an overlay cover, or which overlays were open as the frame began, read after one has drawn);
-- a surface drawn in another place in the order, or not drawn;
-- a wrong or stale value passed to `keyboard_owner`, `hold_terminals` or the terminal widget;
-- a queued or deferred action applied at another point in the frame, or never.
-
-It also has no pane-border sensors, and drops the answers of the consent prompts. The order had already drifted once: the harness drew command history before the terminal, the reverse of the
-app. It was found by reading; no test noticed.
-
-The harness in `window_overlay.rs` sees less still: it draws no terminal, so a green run there says who has the
-keyboard, never what reaches the shell.
-
-**The gap is not only the palette's.** `cargo xtask coverage` on 2026-12-30 found 1,396 measured lines in `App::update`
-and none run by any test, so what the app passes to the hover-focus check, for one, is untested too. Measured lines are
-those the coverage tool counts; comments, blank lines and some others are not among them, so the function is longer.
-
-**Approach:** move the part of `App::update` between the start-of-frame samples and the drawing of the panes into a
-function that needs neither a GL context nor a window handle, and have the app and both harnesses call it. Proof that it
-worked: move one sample below the draws in that function, and a palette test fails.
-**Trigger:** the next change to what is drawn, or who has the keyboard, in `App::update`. **Scope:** Medium.
-
----
-
-### B.122 — Why the Full Repaint After a Pane Move Is Not Worth Bounding
-
-**Severity: Low (cost only; what is drawn is right)** | **Reference: Task 265 (265.6); older than Task 265. From
-reading the code, not from measurement**
-
-**The cost.** A key press that moves a pane costs one full present for the change of layout, and nothing on the
-next frame, which a test pins. Bounding that signal alone would save little: a pane whose grid changed reports
-`PaneFrameDamage::Full` (`dims_changed`), and one such pane makes the whole window `Full` in
-`decide_frame_damage`. The moved pane really does have to be drawn again in full.
-
-**The only real saving is the panes that did not move, and the bars.** It shrinks as the split that holds the
-move grows. When the move spans the whole tab, as it always does with two panes, only the bars are left.
-
-**Why the layout signal is `Full`.** `ChromeDamage` has two values, `Changed` and `Unchanged`, and the pane
-layout is one of its inputs. `FrameDamage` does have `None` and `Partial`, but any chrome change overrides them
-(`compose_with_chrome_damage`).
-
-**All three of these are needed before a move that resizes a pane saves anything:**
-
-1. Split `pane_layout_changed` in two. It also fires when the menu bar or the tab bar moves, which is GLOBAL.
-2. Give `ChromeDamage` a value that carries rectangles, united with the panes' own. Any other signal on the same
-   frame still has to force `Full`.
-3. Have a resized pane report its own rectangle instead of `Full`.
-
-**The bound is known; the plumbing is the hard part.** It is the smallest split that contains everything that
-moved, with the borders around it, because the active-pane highlight is drawn there. The change is
-BOUNDABLE-WITH-WORK, none of the eight global categories in the `freminal-damage-model` skill. That judgement is
-older than this entry: the comment on `ChromeLayoutSample` in `chrome_damage.rs` makes it for a moved divider,
-for the same reason.
-
-**First step: a measurement, not an implementation.** A change of layout that repeats on many frames, such as
-dragging a divider, is the one to measure. If a bound is built, `the_frame_after_a_move_is_presented_in_full_once`
-may change: its `Full` records today's behaviour. That the move reaches the screen, and that the next frame does
-not repeat it, must stay.
-**Trigger:** a measurement that shows a repeating layout change costs too much. **Scope:** Medium.
-
----
-
-### B.123 — A Divider Drag Can Stop When a Program Exits, Because Drag Sensors Are Numbered by Position
-
-**Severity: Low (rare; releasing and pressing again recovers)** | **Reference: Task 265 (`265.C10`, `R265.32`);
-the numbering is older than Task 265. From reading the code, not tried**
-
-**Identity versus position, one level down.** Task 265 made a drag name its split by the panes on each side
-(`R265.23`, `SplitMembers`), so an exiting program no longer confuses which split is resized. The invisible drag
-sensors are still numbered by their place in the list of dividers (`pane_border_sensor` with `border_idx`, in
-`app_impl.rs`), and egui knows a drag by that number. This was left out on purpose, not missed: it is the same on
-older versions, and it fails safe.
-
-**What happens.** When a program exits during a drag and takes a divider earlier in the list with it, the later
-ones move up one number. If the dragged divider was the last, its number is gone and it stops moving. egui keeps the
-drag alive all the same, so it resumes if a sensor with that number comes back before the release. If the dragged
-divider was not the last, its number now belongs to the next one, and the drag goes on. Either way the wrong
-split is never resized, because the split is looked up by its panes; the pointer may show the other divider's
-arrow.
-
-**Related, both older than Task 265:**
-
-- A drag keeps the size its split had when it began (`parent_extent`). If an exit makes the split larger, the
-  divider no longer keeps pace with the pointer until the next drag.
-- Escape ends a drag while the button is still down, because egui reports `drag_stopped` for it. The pane under
-  the pointer is then focused, as on a release, and the held button is no longer kept from the terminals.
-
-**Approach:** give each sensor an id that stays with its split while panes exit. The first pane of each side is
-not enough, since it changes when that pane exits; the dragged divider can keep the id it started with, found
-through `SplitMembers`. Read the size from the current layout at each step. Tests: with real egui frames, close
-the pane that owns an earlier divider while the last one is dragged.
-**Trigger:** the next work on pane dividers. **Scope:** Small.
-
----
-
-### B.125 — Every Divider Is Named on Every Frame, Though Only a Drag's Start Needs It
-
-**Severity: Low (cost only)** | **Reference: Task 265 (265.2, `R265.23`, `R265.34`)**
-
-**What the code does.** `PaneNode::split_borders` names each divider's split by the first pane of each side
-(`SplitId`), and so walks down both sides of every split. A frame with several panes and none zoomed calls it
-once to draw the dividers and, unless something holds the terminals back, once more for the drag sensors. The
-name is read in one place: when a drag starts, to collect the panes of each side (`PaneTree::split_members`).
-Before Task 265 one side was named, for the same purpose.
-
-**Measured cost.** Callgrind, `280ae43a` against `a0d66c7d`: freminal's own code runs 13 more instructions per
-call with 2 panes, 48 with 4, 127 with 8 and 294 with 16, whichever pane is active. For the whole call that is
-+5.7% with 4 panes and up to +9.9% with 16, over the +5% at which a change is fixed or escalated. The full
-table was in Task 265's plan, now in git history.
-
-**Approach:** leave the names out of `SplitBorder`, and find the dragged split when the drag starts, by its place
-in that frame's list of dividers. That should cost less than before Task 265, since neither side would be walked.
-
-**Why it was not done at the end of Task 265:** together with B.123 it is one design, not two. Both decide how a
-divider is known, and when: B.123 asks for a sensor id that stays with its split while panes exit, and that may
-need a name on every frame, which is what this entry removes. A place in the list is safe only within the frame
-that made it. A drag already remembers its panes and its split's size from its start, and the size is one of
-B.123's faults, so nothing more should be remembered there without answering B.123.
-**Trigger:** B.123, or the next work on pane dividers. **Scope:** Small, together with B.123.
-
----
-
-### B.59 — Notification Backend Errors Logged by Kind
-
-**Severity: Low** | **Reference: Task 241 (cleanup entry 241.C3)**
-
-Promoted to Task 245 (2026-12-23), complete in v0.13.4. See `DESIGN_DECISIONS.md`, "Notification
-Errors Are Logged by Kind", for the rulings (R245.1–R245.3).
-
----
-
-### B.48 — Program-Status Notifications: Click to Focus and Withdrawal
-
-**Severity: Low** | **Reference: Task 201 (rulings R201.9, R201.10)**
-
-A program-status notification (OSC 7501 `blocked`, `done` or `error`) is a plain notification:
-freminal keeps no handle to it. So clicking the desktop notification or the toast does nothing,
-and a notification stays up after its record has cleared or the user has looked at the pane.
-Only OSC 99 notifications are tracked today (the OSC 99 registry, with activation on the
-Linux/BSD D-Bus leg).
-
-**Approach:** track program-status notifications per pane and record `id`, as the OSC 99
-registry does. A click focuses the window, tab and pane. The notification is withdrawn when the
-record leaves the state that raised it, or when the user acknowledges it under R186.3's model,
-on every platform whose backend can close a notification. Toasts gain the same click and
-withdrawal. With more than one window open, "In tab N, pane M" does not say which window, and
-the toast stack is shared by every window. The tracked notification should name the window, and
-its toast should show in it (cleanup entry 201.C11). Confirming delivery before the
-watch records a notification as fired (`last_fire`) was declined in Task 201 (201.C24) and is
-revisited with this registry, which is the first thing able to report delivery. **Trigger:** a user asking to jump to the
-waiting program, or the next notification task. **Scope:** Medium (the notification backends'
-close and activation paths, a registry in the GUI, tests per backend).
-
----
-
-### B.49 — Program Text Shown Outside the Grid: Combining Marks and Layout
-
-**Severity: Low** | **Reference: Task 201 (cleanup entry 201.C7)**
-
-Program-status `title` and `msg` text is sanitised before freminal shows it in the tab tooltip
-or a notification: control, format and invisible characters are removed. But a grapheme can
-still carry a long stack of combining marks, which draws over the lines around it. And a
-200-character message can wrap so that its end looks like the notification's own
-`In tab N, pane M` line.
-
-**Approach:** cap combining marks per grapheme in `sanitize_for_display`, for the tooltip and for
-notifications. Ask the maintainer whether the location line should come first in the body,
-since R201.7 ruled it last. **Trigger:** a report of a misleading or garbled program-status
-notification, or B.48. **Scope:** Small (the sanitiser, its tests and the notice body).
-
----
-
 ### B.61 — Bound the Scrollbar's Hover and Visibility Damage
 
 **Severity: Low** | **Reference: Task 215 (cleanup entries 215.C1, 215.C15)**
@@ -2715,70 +1240,6 @@ test with a fold, a full scrollback and a pinned view).
 
 ---
 
-### B.63 — Move Tabs and Tab Groups Between Windows
-
-**Severity: Low** | **Reference: Task 180 (ruling R180.10)**
-
-Tabs and tab groups belong to one window. Freminal has no way to move a tab, or a whole group,
-to another window or out into a new one; browsers offer both, from a tab's or group's menu and by
-dragging out of the strip. Task 180 ruled groups per window and left this out.
-
-**Approach:** a "Move Tab to Window" / "Move Group to Window" menu entry (and a "New Window"
-target) that hands the `Tab` values `TabManager::close_tab` already returns to the target
-window's manager, with the group recreated there under the same name and colour. The panes'
-PTY threads and snapshot handles move with their `Tab`; hidden-tab sizing and the window's chrome
-samples must pick them up on the target's next frame. Dragging a tab out of the strip is a second
-step: it needs a cross-window drag the windowing layer does not offer today. **Trigger:** a user
-request, or multi-window work that already touches tab ownership. **Scope:** Medium (the menu
-path); Large with drag-out.
-
----
-
-### B.56 — Double-Click Word Class
-
-**Status: Promoted to Task 244 (2026-12-23), complete in v0.13.4.** See `DESIGN_DECISIONS.md`,
-"Selection Units: Logical Lines and Word Characters", for the
-rulings (kitty's model: Unicode letters and numbers plus `[selection] word_characters` and
-`word_characters_forward`). One correction to what this entry said: kitty's code does keep
-`https://` together, because it counts a `:` followed by `//` as a word character (R244.3).
-
----
-
-### A.2 — Split Panes
-
-**Status: Subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.**
-
-Task 58 (see `DESIGN_DECISIONS.md`, "Built-in Multiplexer / PaneTree") implements built-in terminal multiplexing with a binary pane
-tree, directional navigation, resize, zoom, and all the functionality described below. See
-Task 58 for the full design.
-
-<!-- markdownlint-disable MD033 -->
-
-<details>
-<summary>Original description (for reference)</summary>
-
-Severity: Medium. No horizontal or vertical split pane support. Users who want side-by-side terminals must use
-OS window tiling or tmux.
-
-Less critical than tabs because tmux/zellij are common workarounds, but expected by users coming
-from iTerm2, WezTerm, or Windows Terminal.
-
-**Scope:** Large. Requires:
-
-- Pane layout engine (tree of horizontal/vertical splits)
-- Per-pane PTY ownership
-- Focus tracking across panes
-- Keyboard shortcuts for split/navigate/resize
-- Pane border rendering
-
-**Primary files:** `freminal/src/gui/mod.rs`, new `freminal/src/gui/panes.rs`
-
-</details>
-
-<!-- markdownlint-enable MD033 -->
-
----
-
 ### B.96 — Output Can Stall After a Dropped Consent Request
 
 **Severity: Medium if confirmed** | **Reference: Task 81 (cleanup entry 81.C18)**
@@ -2795,78 +1256,6 @@ Nothing was found that arms a timer afterwards, so the held output waits for the
 shows that the output does not arrive with no further event. If it does arrive, close this entry with what
 delivers it. If it does not, resume held output after a refusal. **Trigger:** the next change to consent or
 to the PTY thread's loop. **Scope:** Small.
-
----
-
-### B.98 — Local Gates Miss What CI Builds
-
-**Severity: Low** | **Reference: Task 81 (cleanup entry 81.C24)**
-
-Four gaps. The first three were found when every platform failed on a pull request whose branch had passed
-every check on the list:
-
-- **Nothing builds the merge result.** CI builds the branch merged with `main`. A method removed on one side
-  and called on the other merges without a conflict and does not compile.
-- **`cargo xtask check-msrv` does not check the minimum version locally.** It runs whichever compiler is on
-  the path: 1.101.0 in the dev shell, not 1.96.0. It passes there whatever the code needs.
-- **`cargo xtask check-macos` leaves out `freminal` and `freminal-notify`**, since one build script needs
-  Apple's headers. A stand-in C compiler that writes empty files is enough to lint both from Linux.
-- **A merge can compile and still fail lint.** Two branches each added lines to one function, and together
-  they passed the 100-line limit. `cargo check` on the merge result passes there, so checking it is not
-  enough.
-
-**Approach:** an `xtask` command that writes out the merge of `HEAD` and `origin/main` (`git merge-tree
---write-tree`, `git archive`) and runs `cargo xtask lint` and the fuzz crate's clippy on it, added
-to the list of checks before a pull request in `agents.md`; a 1.96.0 toolchain in the dev shell
-that `check-msrv` selects, and a failure when the compiler is not the declared version; the stand-in
-compiler for `check-macos`. **Trigger:** the next change to `xtask` or the dev shell. **Scope:** Small.
-
----
-
-### B.99 — Two Branches Can Give Different Entries the Same Number
-
-**Severity: Low** | **Reference: Task 81 (`R81.44`, `R81.45`)**
-
-Entries here are numbered by hand on each branch. Two branches that take the same number merge without a
-conflict, and one identifier then names two entries. Tasks 81 and 265 both took B.92; it was found by reading
-all the branches. **This entry collided too, while it was being written:** it and the one above were numbered
-B.98 and B.97, and Task 78 took B.97 on its own branch at about the same time.
-
-**Approach:** a check that no `### B.N` or `### C.N` heading in this file repeats. Run by CI, which builds the
-merge result, it catches a collision with anything already on `main`. Two open branches still collide unseen
-until the first one merges. **Trigger:** the next collision, or work on the documentation checks. **Scope:**
-Small.
-
----
-
-### B.100 — Narrowing a Pane Loses Text, and a Minimum Width Cannot Fix It
-
-**Severity: Medium** | **Reference: Task 81 (cleanup entry 81.C26)**
-
-**History.** A narrow pane wraps each long line into many rows, and every row counts against the scrollback limit. Rows
-over the limit are dropped, oldest first, and widening the pane does not bring them back. Measured with 5,000
-lines of 44 characters and the default limit of 10,000 rows, taken from 80 columns to a narrow width and back:
-
-| Narrow width | Lines left of 5,000 |
-| ------------ | ------------------- |
-| 1 column     | 228                 |
-| 2 columns    | 456                 |
-| 10 columns   | 2,005               |
-
-**Enlarged text.** A text sizing block (OSC 66) that is wider than the pane is blanked in the reflow. A
-character at three times the size is lost at 2 columns and survives at 3 (reproduced).
-
-**Why a bigger minimum is not the fix.** Resizes now stop at 2 columns, enough for an ordinary wide character
-and no more. The history loss follows from the row count at any width. A block can be up to 49 columns wide
-(scale 7, width 7), so a minimum that kept every block would be wider than many real panes. The fix has to be
-to stop dropping text.
-Nested splits can leave a pane this narrow in a window of ordinary size (shown by a test of the layout code).
-
-**Approach, undecided:** count whole lines and not rows against the limit, or put off dropping rows after a
-narrowing until new output arrives. Both raise the memory a narrow pane may hold, so either needs a bound.
-Keep a block that does not fit in the stored row and leave it undrawn, rather than blank it.
-**Trigger:** a report of history lost after a resize, or the next change to the scrollback limit or to
-reflow (B.10). **Scope:** Medium.
 
 ---
 
@@ -2913,6 +1302,8 @@ between queries, from finished text to the copy of the buffer, and with it the m
 **Trigger:** a user who sees "Older rows not searched" with real text, which long grapheme clusters make
 plausible, or a second consumer of the search text that needs all of it. **Scope:** Medium.
 
+---
+
 ### B.113 — Wrap Marks Stay Put When a Margin Scroll Moves the Text
 
 **Severity: Low** | **Reference: Task 264 (subtask 264.6, `R264.13`, `R264.15`, `R264.19`)**
@@ -2953,6 +1344,8 @@ selection all read the mark. xterm also leaves line flags alone in such a scroll
 **Trigger:** a program that uses left and right margins with combining characters, or other work on wrap marks inside margins.
 **Scope:** Medium.
 
+---
+
 ### B.117 — A Character That Widens Later Overwrites Text in Insert Mode
 
 **Severity: Low** | **Reference: Task 264 (`R264.21`)**
@@ -2973,6 +1366,8 @@ decision, so it is the maintainer's to make. The case for it: what is on the scr
 (`widen_attached` and `place_widened` in `freminal-buffer/src/buffer/attach.rs`), only inside the margins, as for typed text.
 
 **Trigger:** a user who types Thai or emoji in a program that uses insert mode. **Scope:** Small.
+
+---
 
 ### B.118 — Return `multicell_ops` to 4 Nightly Fuzz Minutes
 
@@ -2996,38 +1391,8 @@ says little about them. The four extra minutes were added to the plan, not taken
   of its speed, measured by replaying saved inputs, so 4 minutes now do less than they did. It also gained an operation, an
   EL 0 on wrapped lines.
 
-**The change:** in `fuzz/nightly-plan.txt`, set `multicell_ops` to 4, and remove the two notes marked TEMPORARY. The total then returns from 97
-to 93 minutes. **Scope:** Small.
-
----
-
-### B.124 — Each Preset in the Settings List Is Its Own Tab Stop
-
-**Status: closed by Task 262 (v0.14.0, subtask 262.5).** The list is one Tab stop, and moving in it with the arrow
-keys also selects (`R262.3`). The shared code is now in `one_stop_list.rs`.
-
-**Severity: Low** | **Reference: Task 79 (`R79.18`), found by reading**
-
-The Presets tab draws its list with one `selectable_label` per preset (`show_list` in `settings_presets.rs`),
-so passing the list by keyboard takes one Tab press for each, and egui's arrow keys can run off its end to
-another control.
-
-**This is mild.** The list holds only the presets the user made. The Theme tab had the same fault with 27
-built-in themes in each of two lists, about 55 presses, which is why it was fixed there and recorded here.
-
-**Approach:** a conversion, not new capability. Task 79 built it for the Theme tab: `item_row_with_stop` in
-`chrome_paint/row.rs`, and `one_stop_list` and `keys_in_lists` in `settings_theme.rs`, which make a list one
-Tab stop with the arrow keys moving inside it and know nothing about themes. Move them somewhere both tabs can
-use them, and convert `show_list` from `selectable_label`. Decide whether moving also selects, since selecting a preset here only shows it.
-**Trigger:** the next work on that list. Task 262 may take it if it rewrites the list anyway.
-**Scope:** Small.
-
----
-
-### B.147 — A Configured Shortcut Adds to the Default Instead of Replacing It
-
-**Status: closed by Task 281 (v0.14.0, PR #800).** Found as `82.C5`. What a configured shortcut does now is in
-`DESIGN_DECISIONS.md`, "A Configured Shortcut Replaces the Default".
+**The change:** in `fuzz/nightly-plan.txt`, set `multicell_ops` to 4, and remove the two notes marked TEMPORARY. The total then returns from 113
+to 109 minutes. **Scope:** Small.
 
 ---
 
@@ -3064,93 +1429,6 @@ pane, and it is not kept per command block, so it does not multiply as the worki
 ignored, never shortened. **Verification:** a test at the limit and one byte over it, and the OSC 1338 entry under
 `docs/vt/` updated. **Trigger:** the next change to OSC 1338 or to the command-history seed. **Scope:** Small.
 
-### B.153 — The Toast for a Write to PRIMARY Says "Clipboard"
-
-**Severity: Low** | **Reference: Task 292, `292.C1`, `R292.6`, 2027-01-01**
-
-A program can write PRIMARY with OSC 52 (`p`) as well as the clipboard (`c`). Both show "Clipboard updated" and "An
-application copied N bytes to the clipboard.", which is wrong for PRIMARY alone.
-
-**Decided for now (`R292.6`):** the wording stays. Naming the selection makes the two texts differ, so an application that
-writes both for one copy would show two toasts where it now shows one. The maintainer chose one toast, knowing that on Linux
-a user is not told that their primary selection was written too. **Proposed text:** "Primary selection updated" and "An application copied N bytes to
-the primary selection." **Where:** `Osc52ToastEvent::Wrote` and `osc52_toast_text`. **Verification:** a test of the text for
-each selection, and the end-to-end test of three writes for one copy. **Trigger:** the next change to the OSC 52 toasts, above
-all one that could name both selections in a single toast. **Scope:** Small.
-
----
-
-### B.152 — A Steady or Hidden Cursor Is Still Presented as if It Blinked
-
-**Severity: Low** | **Reference: Task 262, `262.C8`, 2027-01-01. Measured**
-
-In the focused pane, `effective_cursor_blink_phase` lets the blink phase run whatever the cursor's style, and also when
-the cursor is hidden. Each flip, twice a second, counts as a change of the cursor, so its cell is reported as damage.
-
-**It does not wake an idle window.** The scheduler decides separately and correctly (`cursor_blink_wants_repaint`). In 10
-simulated seconds of an idle window, a blinking cursor drew 20 frames; a steady one, and a hidden one of either style,
-drew 1. The cost falls only on frames drawn for another reason: of 100 such frames in 10 seconds, about 20 presented one
-cell where they would have presented nothing.
-It can be more than one cell where another part of the window changed in the same frame: what is redrawn is one box round
-all the damage, so a needless cell far from the real change enlarges it.
-
-**Approach, not ruled:** hold the phase for a cursor that does not blink or is not shown, by the same test the scheduler
-uses, so that the two cannot disagree. **Verification:** a focused pane with a steady cursor, and one with a hidden one,
-present nothing across a blink boundary; a blinking one still does. **Trigger:** the next change to cursor damage.
-**Scope:** Small.
-
-### B.157 — With a Shader the Terminal Is Drawn 8 Points Too Far Up and Right
-
-**Severity: Medium** | **Reference: Task 297, `297.C1`, 2027-01-01. Measured**
-
-With any `[shader] path` set, even one that changes nothing, the whole terminal is 8 points too high and too far right, and
-the last 8 points at the top and the right are cut off. Gutters, title bars and borders stay in place, so text no longer
-lines up with them, and a click lands 8 points from what it points at. The last is read from the code, not tried.
-
-**Cause, read from the code:** the shader's buffer is the size of the terminal area without the window's margin, but each
-pane keeps the viewport egui gave it, which counts from the window's corner. The margin, 8 points, is added twice. A menu
-bar or tab bar does not add to it, because OpenGL counts from the bottom, unless the tab bar is at the bottom.
-
-**Approach, not ruled:** draw each pane at its place in the buffer, or make the buffer the size of the window.
-**Verification:** pixels of a frame with a shader that changes nothing equal those of a frame with none, tab bar at the top
-and at the bottom. **Trigger:** a v0.14.x patch, before Task 290 ships shaders and a
-picker for them. **Scope:** Small.
-
-### B.158 — A Translucent Pane With Its Own Background Is Blended Twice Under a Shader
-
-**Severity: Low** | **Reference: Task 297, `297.C2`, 2027-01-01. Measured**
-
-With a shader and a window opacity below 1.0, a pane whose background is not the window's (a preset, OSC 11) is more opaque
-than asked: at 0.5 it is 0.75. The pane is drawn into the shader's buffer at its opacity, and that is blended over a fill
-that is already at that opacity. Its margin has the right opacity, so the two differ. Without a shader both are right.
-
-**Approach, not ruled:** under an active shader, clear the pane's rectangle to transparent in the window before the shader's
-buffer is drawn there. **Verification:** pixels of the cells and the margin are equal at opacity 0.5 with a shader that
-changes nothing. **Trigger:** the same v0.14.x patch as B.157, which
-decides where that rectangle is. **Scope:** Small.
-
-### B.159 — A Pane Opened From a Layout Has No Background Image
-
-**Severity: Low** | **Reference: Task 297, `297.C3`, 2027-01-01. Measured**
-
-With a background image configured, starting with `--layout` shows none, in any pane; starting without it does. The image
-is given to the first pane of a window, to a pane made by a split, and to every pane when settings are applied. No other
-place gives it. A new tab looks affected too; that was read, not tried.
-
-**Approach:** give the image wherever a pane's render state is made, not at each place that opens one. **Verification:** a
-test that every way of opening a pane leaves it with the configured image pending. **Trigger:** a v0.14.x patch. **Scope:** Small.
-
-### B.160 — At Some Fractional Scales a Line of the Theme's Colour Shows Beside a Divider
-
-**Severity: Low** | **Reference: Task 297, `297.C4`, 2027-01-01. Measured at scale 1.25**
-
-Two panes with backgrounds of their own, split side by side at scale 1.25, have one pixel of the window's colour between the
-divider and the right-hand pane. Each pane stops half a point short of the divider. That gap rounds to two or three pixels,
-and the divider, 1.25 pixels wide, does not fill it. Scales 1 and 1.5 show none. By calculation 1.1, 1.2, 1.33 and 2.25 can.
-
-**Approach, not ruled:** round the divider's width and place to whole pixels and give the panes the rest. **Verification:**
-pixels of a split at scale 1.25, across four neighbouring divider positions. **Trigger:** a v0.14.x patch. **Scope:** Small.
-
 ---
 
 ### B.155 — The Settings Window Stays Stretched After a Resize While Unfocused
@@ -3160,125 +1438,6 @@ pixels of a split at scale 1.25, across four neighbouring divider positions. **T
 In a tiling compositor, resizing the terminal window beside an unfocused Settings window resizes Settings too. It does not
 redraw: its last frame is shown scaled to the new size. Seen under a headless sway, where it was still wrong 6 seconds
 later. Whether focusing the window repairs it was not checked. Cosmetic.
-
----
-
-### B.156 — `nix flake check` Cannot Pass
-
-**Severity: Low** | **Reference: Task 280, `280.C2`, 2027-01-01**
-
-The `pre-commit-check` output runs every hook inside the Nix sandbox, which has no network. The `cargo clippy` hook then
-fails to fetch the crates.io index, after about 25 minutes of retries. No workflow runs `nix flake check`, and the hooks pass in the
-dev shell, where CI runs them, so the cost is a command that looks useful and always fails.
-
-**Approach, not ruled:** leave the cargo hooks out of the sandboxed check, or give it vendored crates as the package build
-has. The check comes from the shared `pre-commit-checks` flake, so the first choice may belong there. **Verification:**
-`nix flake check` exits 0. **Trigger:** the next change to the hook setup in `flake.nix`. **Scope:** Small.
-
----
-
-### B.161 — Faint and Warning Text Is Illegible Outside the Settings Tabs
-
-**Severity: Medium** | **Reference: Task 262, `262.C11`, 2027-01-01** | **Scheduled: v0.14.1**
-
-Found by 262.6, by calculation.
-
-- **Where:** egui's weak text is still used in the prompts, the welcome text, the pickers and the menus. The warning
-  colour as text is used there and in Settings. Hints inside empty text boxes are weak too.
-- **Also:** in the tab bar, the lock icon and the badge of a program that waits for the user have the warning colour. On
-  a hovered tab that is 1.37 to 2.34:1 in the seven light themes.
-- **Also:** every text in Settings when the config file cannot be changed, as with home-manager. Disabled controls are
-  faded, and so are the labels and values beside them, which a user still wants to read: about 2:1 in light themes.
-- **Impact:** weak text is under 4.5:1 in 15 of the 27 themes, 2.37 at worst. Warning text is 2.05 to 3.06:1 in seven
-  light themes. Old, and in released versions.
-- **Fix:** use `help_text`'s colour, given the ground it is on; choose a legible warning colour for text.
-- **Verified by:** a contrast test over every theme for each surface.
-
----
-
-### B.162 — Two Footer Buttons of Settings Overlap in a Very Narrow Window
-
-**Severity: Low** | **Reference: Task 262, `262.C12`, 2027-01-01** | **Scheduled: v0.14.1 if there is room**
-
-Found by 262.6: in Retro at 300 points
-"Reset to Defaults" and "Cancel" are painted over each other. At 400 they are not. Old.
-
-- **Impact:** cosmetic, in a window no one has reason to make. The window has no minimum size.
-- **Fix:** a minimum size, or a footer that wraps.
-- **Verified by:** the overlap test of 262.6 at 300 points.
-
----
-
-### B.163 — A Saved Layout's Long Description Hides Its Delete Button
-
-**Severity: Low** | **Reference: Task 262, `262.C13`, 2027-01-01** | **Scheduled: v0.14.1 if there is room**
-
-Found by the review of 262.6: on the Startup
-tab, in Retro at 600 points, the button is pushed out of sight to the right. Old.
-
-- **Impact:** the tab has to be scrolled sideways to delete that layout.
-- **Fix:** lay the button out first, from the right, and the name and description in the room it leaves, cut with an
-  ellipsis (`show_layout_library_group`). Tried here and it works; taken out again, because this task did not cause it.
-- **Verified by:** a test that name, description and button are all in sight and apart, in both profiles at 600 points.
-
----
-
-### B.164 — What a Cut Label's Tooltip Costs Is Set by Text the Terminal Does Not Control
-
-**Severity: Low** | **Reference: Task 262, `262.C14`, 2027-01-01** | **Scheduled: v0.14.1**
-
-Found by the review of
-262.3. Old: a cut command in the history had the same tooltip before. Apply `freminal-trust-boundary`.
-
-- **The fault:** the row and its tooltip each lay out the whole entry, however long that is: work in proportion to input
-  that something else chose. An entry comes from two places a program in the terminal can reach:
-  - a history file. A program can name one (OSC 1338), and up to 8 MiB is read. No entry in it has a limit of its own, so
-    one entry can be nearly all of that;
-  - the command line read from the screen when shell integration reports that a command ended. That is at most 256 KiB.
-
-  Both limits protect memory. Neither was chosen for what it costs to draw.
-- **Impact, measured in a release build:** the GUI thread stalls once, not on every frame, because egui keeps a text it
-  has laid out while it is in use. For an entry of 1 MB the row takes 70 ms when the list first shows it, and the tooltip
-  115 and then 37 ms in the two frames it opens in. Later frames take 0.2 ms. For 50 KB it is 4 ms each. Pointing away
-  and back, or opening the list again, stalls it again. By calculation, a file of 8 MiB in long entries would hold
-  the window up for about half a second each time the list opens. The tooltip is also taller than the window, at 60
-  lines already, and its end cannot be seen.
-- **Fix:** a named cap on the text a tooltip is given, applied before it is laid out, in `item_row` and `label_within`,
-  with "…" where it was cut. The same cap on the row's own label, which shows far less than it lays out. What is chosen
-  and sent to the shell stays whole.
-- **Verified by:** tests at the cap and one past it; and a test that counts the characters laid out for a 1 MB entry,
-  not the time, for the row and for its tooltip.
-
----
-
-### B.165 — In Retro a Text Field Grows by a Point When It Takes the Focus
-
-**Severity: Low** | **Reference: Task 262, `262.C15`, 2027-01-01** | **Scheduled: v0.14.1**
-
-Measured for 262.7: 22.125 points tall
-at rest and 23.125 focused, so what is below it moves. Old.
-
-- **Cause:** egui keeps the border's width as a whole number of points in its padding. Retro's border is 1.5 points and
-  the focused one is 1. Modern's are both 1, and it does not move.
-- **Fix:** give the focused border the profile's width.
-- **Verified by:** a test that a field is as tall focused as at rest, in both profiles.
-
----
-
-### B.166 — Text in the Settings Window Is Hard to Read When the Background Is See-Through
-
-**Severity: Medium** | **Reference: Task 262, `262.C16`, 2027-01-01** | **Scheduled: v0.14.1**
-
-Found by the close-out
-review. Old: the code is the same in v0.13.4.
-
-- **Cause:** the window is cleared to a fixed dark grey (`clear_color`), and its panel is painted over that with the
-  terminal's `background_opacity`. In a light theme the ground gets darker, and the dark text with it is lost.
-- **Impact:** worked out, not seen on a screen: at an opacity of 0.5 ordinary labels are between 1.80 and 3.88:1 in the
-  light themes, and at 0 as low as 1.09:1. Help text in `one-light` is 5.16:1 opaque, 3.56 at 0.8 and 1.59 at 0.5.
-- **Fix:** paint that window's panel with the opaque colour (`window_fill`): the desktop does not show through it anyway.
-- **Verified by:** the contrast test of the Settings tabs, run at several opacities, over the colour the window is
-  cleared to.
 
 ---
 
@@ -3319,56 +1478,6 @@ one drag by hand. **Trigger:** the next change to window creation or to any of t
 
 ---
 
-### B.167 — A Link's Tooltip Shows the Whole Address
-
-**Severity: Low** | **Reference: Task 268, `268.C3`, 2026-12-30** | **Scheduled: v0.14.1**
-
-Confirmed in the code. Hovering a link, detected or declared, shows its address in a tooltip that lays out all of it. The
-8,192-byte limit on addresses (`MAX_URL_BYTES`) bounds the cost: before it, a 410 KB address took 71 to 86 ms to lay out.
-What is left is a tooltip of up to 8 KB that can fill the window.
-
-**Where:** the tooltip with the id `freminal_url_hover_tooltip` in `freminal/src/gui/terminal/widget.rs`.
-**Approach:** shorten only the text shown, with a visible ellipsis, never the address that opens. Keep the host in view, since
-that is what a user checks. **Verification:** a test that a long address is shown shortened and opened whole.
-**Scope:** Small.
-
----
-
-### B.168 — A Wrapped URL Cut Off by the Window's Bottom Edge Links to a Shorter Address
-
-**Severity: Medium** | **Reference: Task 268, `268.C4`, 2026-12-30** | **Scheduled: v0.14.1**
-
-**Found by reading only. Reproduce it before fixing it.** Older than Task 268.
-
-URL detection joins the rows of a wrapped line, but sees only the rows in the window. When the view is scrolled back so that
-the last rows of a URL are below the window, the part in view should be a link of its own, which opens the wrong address.
-The address opened is the text in view. A URL over the 8,192-byte limit, which has no link at the bottom, can gain such a
-link when scrolled back.
-
-**Where:** `redetect_urls_for_group` in `freminal-buffer/src/buffer/flatten.rs`. **Approach:** give no link to a match that
-reaches the window's end when the next row continues the line, or join the rows below. Hints mode already leaves such a
-target out. **Verification:** a test that scrolls a wrapped URL partly out of view. **Scope:** Small; it changes when links
-appear.
-
----
-
-### B.169 — `CSI 3 J` Can Leave the Lower Rows of a Sized-Text Block on Screen
-
-**Severity: Low (cosmetic)** | **Reference: Task 276, `276.C3`, ruling `R276.8`** | **Scheduled: v0.14.1**
-
-**Ruled (maintainer, 2027-01-02): ED 3 erases the whole block.** When a block straddles the history and the screen, ED 3
-drops its upper rows with the history and leaves the lower ones: at most six rows of text that cannot be copied, until they are
-written over. Older than v0.14.0. No panic.
-
-The ruling narrows an earlier one that listed ED 3 among the controls that do not erase blocks. Why is in
-`DESIGN_DECISIONS.md`, "Erasing a Text-Sizing Block Erases It Whole, History Included".
-
-**Approach:** erase a straddling block through the one path every other eraser uses (`blank_tall_block_from`) before the history
-is dropped. **Verification:** a test with a straddling block; the fuzz oracle for straddlers (`straddling_tear.rs`) covers ED 3
-as well; the `ED 3` entry under `docs/vt/` says what it does to blocks. **Scope:** Small.
-
----
-
 ### B.170 — The Settings Window Has Many Tabs
 
 **Severity: Low (navigation)** | **Reference: raised by the maintainer during v0.14.0. Ideas, not a plan**
@@ -3388,20 +1497,6 @@ Settings has 15 tabs (`SettingsTab::ALL`), each drawn by one method behind `draw
 across the tabs checks it.
 
 **Trigger:** the next complaint about finding an option, or the next new tab. **Scope:** Small (1) to Large (3).
-
----
-
-### B.171 — The Nightly Fuzz Job's Build Time Is an Old Figure
-
-**Severity: Low** | **Reference: Tasks 269 and 276, `269.C6` and 276.6** | **Scheduled: v0.14.1**
-
-The time budget in `fuzz-nightly.yml` rests on builds of about 5 minutes, measured before some targets had counted builds of
-their own, one of which links the GUI crate. The comment there says so. It has to be measured: take the figure from a nightly
-run that has those targets, with `fuzz-report`, and compare it with the 50 minutes allowed for work around the fuzzing, and
-with the time `consumer_work` spends loading its corpus. A run that starts late is scaled down; its log says by how much.
-
-That same run is the first live check of the step that judges the night's own log (targets never fuzzed, lost coverage),
-which was tested on made-up logs only. **Verification:** the run's log. **Scope:** Small.
 
 ---
 
@@ -3438,22 +1533,6 @@ can use a preset without its command. **Trigger:** the ruling, or the next work 
 
 ---
 
-### B.175 — A Menu Test Fails Sometimes on macOS
-
-**Severity: Medium (it stops a release job)** | **Reference: the v0.14.0 tag's Deploy run, 2027-01-02** | **Scheduled: v0.14.1**
-
-`covered_dialogs::a_key_that_answers_a_prompt_over_a_menu_leaves_the_menu` (`freminal/src/gui/live_window.rs`) failed in the
-package build of the job "Nix cache / Push aarch64-darwin", in an assertion that checks its own setup. The nightly passed the
-same job on the same test code, so the test is flaky. The package's tests run before the push, so the failure also kept
-v0.14.0 for macOS out of the cache (C.7).
-
-**The cause is not known.** The setup opens a menu with simulated clicks, then a prompt over it, and expects the menu to be open
-still. The place to start is which setup assertion it was, and for which menu: the job's log has the message.
-**Approach:** find the cause and fix that. Not a retry, a longer wait or an ignored test. **Verification:** the failure is
-made to happen on demand first, and then no longer happens. **Scope:** Small to Medium.
-
----
-
 ### B.176 — `DESIGN_DECISIONS.md` Is Too Large
 
 **Severity: Low** | **Reference: the v0.14.0 plan's retirement, 2027-01-02** | **Needs scoping**
@@ -3470,33 +1549,228 @@ a broken reference is caught, for example by a check that each quoted title exis
 
 ---
 
-## Category C — Remaining Master Plan Tasks
+### B.177 — Open Saved Recordings in the Application
 
-These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are
-not assigned to a version milestone.
+**Severity: Low** | **Reference: the roadmap rearrangement, 2027-01-02**
 
----
+Show a FREC recording in freminal and move through it, as Task 307 does for a running pane. `sequence_decoder.py` and a fuzzed Rust
+reader (`parse_recording`) exist; what is missing is showing one. A recording does not hold the user's theme or cursor (B.128), so
+that entry comes with it. Left out of v0.16.0 by decision: rewind there is live only. It is the strongest candidate to add next.
 
-### C.1 — Performance Plan Task 11: Dead Code Cleanup
-
-**Status:** Largely completed during Task 8 (FairMutex elimination) and Task 31 (Dead Code
-Audit). May need a final verification pass.
+**Trigger:** v0.16.0 has shipped.
 
 ---
 
-### C.2 — Task 18: Client-Side Update Mechanism
+### B.178 — Export as FREC or Asciicast
 
-**Status:** Moved to v0.16.0 on 2026-12-21, as an enriched stub (`PLAN_VERSION_160.md`,
-Task 18; detail in `PLAN_18_UPDATE_MECHANISM.md`). Task 19 has published the feed it reads.
+**Severity: Low** | **Reference: the roadmap rearrangement, 2027-01-02**
+
+Export a block or a session so that it can be played back. It needs the timing of the output, which is kept only while recording: a
+block stores when it started, ran and finished, and not when each part was printed.
+
+**Trigger:** a request, or work that keeps the timing of output for another reason.
+
+---
+
+### B.179 — Compare Two Blocks
+
+**Severity: Low** | **Reference: the roadmap rearrangement, 2027-01-02**
+
+Show what changed between the output of two commands, such as two runs of one test.
+
+**Trigger:** Task 312 has shipped.
 
 ---
 
-### C.3 — Task 19: Website & Update Feed
+### B.180 — A Command Index Across Sessions
 
-**Status:** Complete (2026-12-17); no longer a backlog item. freminal.com is live and its
-freminal-side phases shipped in v0.13.2.
+**Severity: Low** | **Reference: the roadmap rearrangement, 2027-01-02**
+
+Find a command and its output from an earlier session. It stores output on disk, so what is kept, for how long and how it is erased
+has to be designed first.
+
+**Trigger:** a privacy design the maintainer accepts.
 
 ---
+
+### B.181 — Editing Gestures on the Input Line
+
+**Severity: Low** | **Reference: the roadmap rearrangement, 2027-01-02**
+
+Select and edit the line being typed with the mouse, as in a text field. Clicking to move the cursor has shipped (Task 211). The
+rest needs a design for each shell.
+
+**Trigger:** a request. B.71 belongs with it.
+
+---
+
+### B.182 — A Dropdown Window
+
+**Severity: Low** | **Reference: the roadmap rearrangement, 2027-01-02**
+
+A window that slides in from the edge of the screen on a global shortcut. It is separate work on every platform, and whether winit can
+support it was not checked.
+
+**Trigger:** a request, and a check of what winit supports.
+
+---
+
+### B.183 — `libfreminal`: The Emulator as a Library
+
+**Severity: Low** | **Reference: the roadmap rearrangement, 2027-01-02**
+
+Publish the emulator crates with an API that others can rely on. Deferred with no version (maintainer, 2027-01-02). It is more than
+a promise about an API: `freminal-terminal-emulator` depends on `portable-pty`, `nix` and `windows-sys`. libghostty-vt already
+offers a stable C interface.
+
+**Trigger:** **someone asks to embed the crates**, and the crates have been separated from operating-system code.
+
+---
+
+### B.184 — A Conformance Suite for Any Terminal
+
+**Severity: Low** | **Reference: the roadmap rearrangement, 2027-01-02**
+
+Run freminal's conformance tests against other terminals. Deferred with no version (maintainer, 2027-01-02). **It needs a new
+driver:** the tests read freminal's own buffer, and another terminal can be judged only by its replies or its pixels. So this is not
+packaging of what exists. terminfo.dev already publishes results for many terminals.
+
+**Trigger:** the maintainer wants it as a version of its own.
+
+---
+
+### B.185 — More Bundled Shaders
+
+**Severity: Low** | **Reference: Task 290, its former part B**
+
+Task 290 bundles the example shaders and adds a picker. Growing the set toward shaders someone would use all day has no natural
+end, and every bundled shader is a standing obligation: it has to compile on every GL version and platform freminal supports.
+So this never holds a release.
+
+Leaning on usability, as asked, with fun kept deliberately rather than by accident:
+
+- **Colour-vision-deficiency correction** (daltonisation for deuteranopia, protanopia,
+  tritanopia). The strongest usability candidate by some distance, a real accessibility feature,
+  and related to Task 89. Also the one most easily done badly: it must be a correct transform,
+  not a plausible-looking tint.
+- **Warm / night tint** — reduce blue without a separate screen-tinting tool.
+- **Contrast or gamma lift** for a bright room, and a dim pass for a dark one.
+- **Text sharpening** — a light unsharp mask for crispness at small sizes.
+- **Vignette** — draw the eye to the centre.
+- **Restrained phosphor glow** — the subtle half of `crt.frag`, usable all day.
+- Fun, kept: film grain, and the existing demos stay.
+
+**Trigger:** Task 290 has shipped, and someone wants a particular shader. **Scope:** Small for each.
+
+---
+
+### B.186 — Buffer Benchmarks That Count Work They Do Not Do
+
+**Severity: Low** | **Reference: Task 301's audit of the 25 `throughput` calls in `buffer_row_bench.rs`, 2027-01-02**
+
+The audit fixed two calls and found 19 correct. The other four declare a count that is slightly wrong, so the rate Criterion
+prints for them is wrong by as much. The times are right.
+
+| Benchmark                                | Declared          | Real   | Error     |
+| ---------------------------------------- | ----------------- | ------ | --------- |
+| `bench_scrollback_flatten`               | 81,920 cells      | 83,040 | 1.3% low  |
+| `bench_flatten_wrapped_url_heavy`        | 4,000 cells       | 3,940  | 1.5% high |
+| `bench_scrollback_render`, at offset 0   | 1,920 cells       | 1,904  | 0.8% high |
+| `bench_lf_eviction_long_run`             | 20,462 line feeds | 20,400 | 0.3% high |
+
+**The cause that matters more than the percentages: a `TChar::NewLine` inside inserted text is an ordinary cell and does not end
+a row.** A fixture that puts one after every 80 characters is one long wrapped line, and not the separate lines it reads as. That
+is why the "1,024-row" fixture of `bench_scrollback_flatten` holds 1,038 rows, and why the last row of `bench_scrollback_render`
+is not full. The fixtures of `bench_scroll_into_compressed_region` and of the idle-tick benchmarks are built the same way.
+
+**The other two have causes of their own.** The URL in `bench_flatten_wrapped_url_heavy` is 4,020 cells long, so it runs into a
+51st row and leaves the last one mostly empty. `bench_lf_eviction_long_run` runs whole bursts of 200 line feeds, and 20,462 is not
+a multiple of 200.
+
+**Also:** the `wrap_at_region_bottom` case of `bench_region_scroll` writes 100 rows and should scroll 99 times, because the last
+wrap stays pending.
+
+**Approach:** end rows with `handle_lf` and `handle_cr`, as `bench_flatten_url_heavy` does and explains, and take each count from
+what the benchmark does instead of writing it beside it. Keep **rows** as the unit of the scroll group: Task 301 chose it because
+compression works in rows (a block is 256 rows, and the idle budgets count rows). **Verification:** an assertion in each setup
+that the declared count is the real one.
+
+**Why it was not fixed in Task 301:** correcting a fixture changes the measured times and makes saved baselines useless. It wants
+a change of its own, with a capture before and after.
+
+**Trigger:** the next work that needs new baselines for `buffer_row_bench.rs`, before they are taken. B.81 owes a baseline for the
+same file, so take both in one session. **Scope:** Small.
+
+---
+
+### B.187 — No Test Holds Layouts to Their Compatibility Promise
+
+**Severity: Low** | **Reference: the surfaces list in `DESIGN_DECISIONS.md`, 2027-01-02**
+
+`LAYOUT_FORMAT.md`, "Compatibility", tells users that a freminal from before tab groups ignores the keys it does not know, and so
+loads a grouped layout without its groups. **The behaviour is right. Nothing keeps it so.** It is what serde does by default, and
+no test was found that looks for it: one `#[serde(deny_unknown_fields)]` on a layout type, added for tidiness, would break the
+promise for every later format change, and nothing would say so.
+
+Presets and custom themes have such a test, in the same crate (`an_unknown_key_in_a_preset_is_ignored`,
+`an_unknown_key_in_a_theme_is_ignored`). So do the protocols that promise the same (`unknown_keys_are_ignored` in
+`kitty_graphics.rs`, `empty_value_for_unknown_key_is_ignored` in `osc_notify_99.rs`).
+
+**Approach:** a test in `freminal-common/src/layout.rs` that loads a layout with an unknown key in each of its tables (the
+metadata, a window, a tab, a tab group, a pane) and an unknown table, and finds every known part intact.
+**Verification:** with `deny_unknown_fields` on any one of the layout types, the test fails.
+
+**Trigger:** the next change to the layout format, before it is made, or spare room in a patch (slot 4). **Scope:** Small.
+
+---
+
+### B.188 — No Test Shows That a Home Manager Option Left Out Is Noticed
+
+**Severity: Low** | **Reference: the audit of the backlog, 2027-01-02**
+
+`nix/home-manager-module.nix` is written by hand, and `every_live_option_has_its_home_manager_path_and_keybindings_is_one_option`
+(`xtask/src/site_data/config.rs`) is what keeps it in step with the configuration. From reading the code, it does fail for an
+option the module leaves out: `key_option` then gives no path, and the test demands one. **No test shows that.** The opposite case
+has one (`a_module_key_the_configuration_does_not_have_is_an_error`). If a later change stopped the check from looking, it would
+still pass.
+
+**Approach:** move the check into a function that names the options without a path. Call it for the real module, and for a made-up
+module that leaves one option out, which has to be named. **Trigger:** the next change to the module's reader or to this test, or
+spare room in a patch. **Scope:** Small.
+
+---
+
+### B.189 — Record What Came Before the Recording Started
+
+**Severity: Low** | **Reference: the maintainer's feedback on rewind, 2027-01-02**
+
+**The idea.** `ToggleRecording` writes the windows, tabs and panes as they are into the header, and records events from then on. What
+was already on the screen is not in the file. With what came before it, a `.frec` could be used to diagnose something that has
+already happened.
+
+**The constraint, which is why this entry exists.** FREC stores the bytes a program sent (`PtyOutput`, 0x01), and a reader rebuilds
+the screen by replaying them. The scrollback is what freminal made of those bytes. Writing it out would record freminal's own
+reading and lose the input, which is the wrong evidence when that reading is what is in doubt. So this needs the raw bytes to have
+been kept.
+
+**So the way rewind stores its history (Task 305) decides whether this is ever possible:**
+
+- kept bytes with a saved state from time to time: this becomes a writer over a buffer that exists;
+- saved screen states, or the differences between them: this is impossible, because input cannot be worked out from output. **If
+  rewind ships that way, this entry is closed, not deferred.**
+
+**Two consequences, recorded and not solved:**
+
+- It would be an exception to keeping the history in memory only and never on disk, which is what v0.16.0 recommends.
+- The user agrees after the bytes were captured and not before, and they include whatever was echoed in the meantime.
+
+**Trigger:** the activation of v0.16.0. The storage question has to be answered with this entry in view.
+
+---
+
+## Category C — Deferred Master Plan Tasks
+
+These have a row in `MASTER_PLAN.md` and no version.
 
 ### C.4 — Task 105: Kitty Drag & Drop (OSC 72)
 
@@ -3654,7 +1928,7 @@ push and CI's check of what the cache serves say nothing about whether the progr
 - **If it does not start,** that is a new defect with its own entry, not a reopening of Task 208.
 
 **v0.14.0 itself may not be in the cache for macOS.** The tag's push and pin ran for both Linux systems, but its
-`aarch64-darwin` job failed on a test (B.175), before the push. Until that job is run again for the tag, a Mac compiles
+`aarch64-darwin` job failed on a test (B.175, in v0.14.1), before the push. Until that job is run again for the tag, a Mac compiles
 v0.14.0, and "nothing is compiled" can only be checked with a build that was pushed.
 
 ---
@@ -3718,12 +1992,127 @@ Decomposed after the run, from its result.
 
 ---
 
-## Notes
+### C.9 — Tasks 87a and 87b: AI Assist (Advisory and Generative)
 
-- B.1 (Remote Mux) remains deferred — local muxing is Task 58 (v0.5.0); remote mux is Task 86.
-- B.2 and B.3 shipped in v0.14.0. B.7 and B.8 are scheduled, as Tasks 86 (v0.15.0) and 88 (v0.16.0).
-- B.9 (Logging Hygiene) was added 2026-05-17 from a `bugs.txt` audit item.
-- A.2 (Split Panes) is subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.
-- Task 56 (Session Restore) is subsumed by Task 61 (Saved Layouts) in v0.7.0.
-- Category C items remain tracked in `MASTER_PLAN.md`. C.2 and C.3 are kept only as pointers:
-  Task 18 is now in v0.16.0 and Task 19 is complete.
+**Status:** Deferred on 2027-01-02 (maintainer), with no version. Freminal hosts agents (v0.17.0, Tasks 308 to 311) and does not
+call a model itself. The stubs are kept whole because the invariants in them still bind the agent work: see `DESIGN_DECISIONS.md`,
+"Agents Are Hosted, Not Built In". **Trigger:** the maintainer wants freminal to call a model.
+
+87a depends on Task 72 (complete). 87b depends on 87a. Neither depends on hooks (Task 84).
+
+#### Task 87a — AI Assist — Advisory
+
+Read-only AI features, all triggered by an explicit user gesture, all producing reviewable
+text:
+
+- **Output analysis & remediation** — a command exited (OSC 133 gives exact block
+  boundaries and exit code); feed the block's output to the endpoint for analysis.
+- **Explain-this-error** — on a non-zero exit, a quiet, **local** gutter affordance offers
+  "Ask AI about this?"; clicking it (a user gesture) sends the block.
+- **Summarization** — summarize a long output block, a `git diff`/`git log`, or the last N
+  commands.
+
+##### Shared AI foundation (built by 87a, reused by 87b)
+
+This comes first: every later AI feature sits on it.
+
+- **One OpenAI-compatible chat client.** Config: `base_url`, `model`, `api_key`. Ollama,
+  llama.cpp, LM Studio, OpenAI, OpenRouter, etc. all speak this dialect, so there is **one
+  client, not a provider matrix**. (Ollama exposes `/v1/chat/completions`.)
+- **Default-off, default-local.** Ships pointing at nothing (or example Ollama localhost);
+  the user must deliberately configure a remote endpoint + key. No preconfigured cloud.
+- **Blocking request + spinner + cancel** at first (streaming is a
+  consideration for 87b if it earns its keep).
+- **Key storage — layered tagged reference** in `config.toml`:
+  - `api_key = { keychain = "..." }` — OS keychain via the `keyring` 4.x crate.
+  - `api_key = { env = "..." }` — env-var reference (universal; the GUI round-trips the
+    reference, never the secret).
+  - `api_key = { literal = "..." }` — discouraged; **the settings GUI never writes this**.
+  - **macOS** `use_apple_keychain_store`; **Windows** `use_windows_native_store`.
+  - **Linux ladder, persistence-first, never the auto-picker:** Secret Service (zbus) →
+    kernel keyutils (with a visible "won't survive reboot" warning) → env-ref/literal.
+    Rationale: Secret Service is persistent; keyutils is session-scoped (silent key loss
+    on reboot), so it is a warned fallback, not a default.
+  - **No SQLite store** (`use_sqlite_store`) — encrypted-with-what-key theater; rejected.
+  - Pull only the needed store crates, target-gated, full-semver pinned (`keyring` 4.x +
+    per-platform store crates).
+- **Privacy = legibility, not redaction.** See invariants below.
+
+##### Open questions for 87a
+
+- Which Advisory features ship in this first cut vs slip (error-explain is the anchor;
+  summarization is cheap; full output-analysis prompt design needs care).
+- Payload-preview UX: the three-button consent (below) is decided; the exact rendering of
+  the preview is not.
+- Key storage: ship the full tagged-reference (`keychain`/`env`/`literal`) now, or start
+  `env`+`literal` (local Ollama needs no key) and add `keychain` with 87b? (Advisory
+  against localhost needs no auth, so the key UI can follow later.)
+- The proactive gutter affordance's exact placement (ties into Task 73 command gutters).
+
+---
+
+#### AI Invariants (NON-NEGOTIABLE — apply to 87a and 87b)
+
+These are durable design decisions, not open questions. They apply to both tasks.
+
+1. **Never auto-execute.** AI output never runs on its own. It populates the prompt line
+   or a scratch buffer; the human presses the key. (Relevant mostly to 87b's generation,
+   but stated globally.)
+2. **No agentic interaction.** freminal will never run LLM-decided commands in a loop. An
+   agent that auto-runs commands is a different product and is explicitly out of scope.
+3. **No redaction — byte-for-byte send.** freminal sends exactly what the user asked for,
+   unmodified. A scrubber is rejected: it cannot reliably catch secrets and it manufactures
+   false trust that makes the user less careful. The honest contract keeps the user's own
+   vigilance engaged.
+4. **Explicit privacy warnings** on both the AI config page (persistent) and the confirm
+   dialog: AI sends terminal output to the configured endpoint, exactly as shown, with no
+   filtering; if pointed at a remote service, that service receives whatever is on screen,
+   including any visible secrets; freminal does not and cannot scrub this.
+5. **Local detection, gestured send.** Proactive _offers_ (e.g. an "Ask AI?" gutter
+   affordance on a non-zero exit) are 100% local — detecting the failure and showing the
+   affordance sends zero bytes. The network call happens only on a user gesture (a
+   keybinding or clicking the affordance). No bytes leave the machine without a gesture in
+   _this_ interaction. No background traffic, no model pre-warming, no telemetry.
+6. **First-time-per-endpoint consent**, three-button: `[Send & don't ask again for this
+endpoint] [Send once] [Cancel]`. Adding a new remote endpoint re-triggers the prompt.
+   The payload preview shows the exact bytes to be sent. (Lean: preview always for remote
+   endpoints; localhost may skip — decide at activation.)
+7. **Adults make the decision.** freminal does not police endpoint choice. Its job is to
+   make the data flow legible (visible preview, no surprise traffic), not to restrict it.
+
+#### Task 87b — AI Assist — Generative
+
+Generation features, all producing runnable text into a reviewable surface:
+
+- **Command generation (NL→command)** — the highest daily-driver value ("generate a
+  command to push this repo to GitHub"). Output lands at the prompt for review; the user
+  presses enter. The "I forget the git/rsync syntax" case.
+- **Script generation** — "parse this dir and sort by X"; output lands in a scratch buffer
+  / `$EDITOR`, never executed.
+- **Regex / jq / awk / sed builder** — "jq to extract `.name` from this array", with the
+  actual JSON from scrollback as context. This is where terminal-context AI beats a
+  generic chatbot: it sees the real data.
+- **Commit message generation** from the staged diff — narrow, beloved, low-risk.
+- **Pipeline explanation (reverse)** — explain a gnarly pasted one-liner before running it
+  (sits between advisory and generative; include here or in 87a at activation).
+
+##### Open questions for 87b
+
+- Which generation features ship first (command-gen is the anchor).
+- Where generated commands land: prompt line vs a reviewable inline widget. Whichever, it
+  is **populate-then-user-triggers**, never auto-run (invariant 1).
+- Whether streaming responses (typewriter effect) are added here vs kept blocking. (Lean:
+  consider streaming now that the foundation is proven; weigh SSE-parsing + cancel-mid-
+  stream complexity.)
+- Whether `keychain` key storage (if deferred from 87a) is completed here.
+- Prompt templates / customization surface (without inventing the event hook API).
+
+#### Design decisions for 87a and 87b
+
+- **Advisory first, then generative.** 87a only produces text to read, so it carries no risk of running anything, and it builds the
+  endpoint client, consent and key storage that 87b uses.
+- **The place where generated text lands is the safety model.** Everything generated goes somewhere the user edits and then
+  triggers.
+- **Out of scope for both:** inline autocomplete as ghost text, suggesting the next command (it would call ahead of a gesture,
+  against invariant 5), and agentic execution (against invariants 1 and 2).
+- Any consent, preview or review overlay is focusable and MUST follow `freminal-modal-input-suppression`.

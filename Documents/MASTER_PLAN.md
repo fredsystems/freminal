@@ -30,12 +30,52 @@ and plan document maintenance rules.
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
 | v0.14.0 | Power-User Toolkit                       | (retired — see DESIGN_DECISIONS.md)                                   | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298, 300                                       | Complete    |
-| v0.15.0 | Remote                                   | `PLAN_VERSION_150.md`                                                 | 86, 290, 291, 295, 299                                                                        | Stub        |
-| v0.16.0 | Reach & Credibility                      | `PLAN_VERSION_160.md`                                                 | 18, 88, 89, 91, 93                                                                            | Stub        |
-| v0.17.0 | Status Bar                               | `PLAN_VERSION_170.md`                                                 | 85                                                                                            | Stub        |
-| v0.18.0 | AI Assist — Advisory                     | `PLAN_VERSION_180.md`                                                 | 87a                                                                                           | Stub        |
-| v0.19.0 | AI Assist — Generative                   | `PLAN_VERSION_190.md`                                                 | 87b                                                                                           | Stub        |
-| v0.20.0 | Event Hook API                           | `PLAN_VERSION_200.md`                                                 | 84                                                                                            | Stub        |
+| v0.14.1 | Patch                                    | `PLAN_VERSION_140_1.md`                                               | 295, 301, 334; B.107, B.111, B.139, B.157, B.158, B.167–B.169, B.175                          | In progress |
+| v0.14.2 | Patch                                    | `PLAN_VERSION_140_2.md`                                               | B.159–B.166, B.171                                                                            | Stub        |
+| v0.15.0 | Control Surface                          | `PLAN_VERSION_150.md`                                                 | 302–304                                                                                       | Stub        |
+| v0.16.0 | Rewind                                   | `PLAN_VERSION_160.md`                                                 | 305–307                                                                                       | Stub        |
+| v0.17.0 | Agent Host                               | `PLAN_VERSION_170.md`                                                 | 308–311                                                                                       | Stub        |
+| v0.18.0 | Command Blocks                           | `PLAN_VERSION_180.md`                                                 | 312–315                                                                                       | Stub        |
+| v0.19.0 | Remote                                   | `PLAN_VERSION_190.md`                                                 | 86a, 86b                                                                                      | Stub        |
+| v0.20.0 | Remote Sessions                          | `PLAN_VERSION_200.md`                                                 | 86c, 86d                                                                                      | Stub        |
+| v0.21.0 | Text Input                               | `PLAN_VERSION_210.md`                                                 | 88a–88c                                                                                       | Stub        |
+| v0.22.0 | Accessibility                            | `PLAN_VERSION_220.md`                                                 | 89a, 89b, 316                                                                                 | Stub        |
+| v0.23.0 | Reflow and Scrolling                     | `PLAN_VERSION_230.md`                                                 | 317–320                                                                                       | Stub        |
+| v0.24.0 | Status Bar                               | `PLAN_VERSION_240.md`                                                 | 85, 321                                                                                       | Stub        |
+| v0.25.0 | Event Hooks                              | `PLAN_VERSION_250.md`                                                 | 84a, 84b                                                                                      | Stub        |
+| v0.26.0 | Hook Integrations                        | `PLAN_VERSION_260.md`                                                 | 84c, 84d                                                                                      | Stub        |
+| v0.27.0 | Smoothness                               | `PLAN_VERSION_270.md`                                                 | 322–325                                                                                       | Stub        |
+| v0.28.0 | Panes and Windows                        | `PLAN_VERSION_280.md`                                                 | 326–328                                                                                       | Stub        |
+| v0.29.0 | Small Features                           | `PLAN_VERSION_290.md`                                                 | 18, 91a, 93, 329                                                                              | Stub        |
+| v0.30.0 | Small Features II                        | `PLAN_VERSION_300.md`                                                 | 290, 291, 299, 330                                                                            | Stub        |
+| v0.31.0 | Terminal Conformance                     | `PLAN_VERSION_310.md`                                                 | 331–333                                                                                       | Stub        |
+
+**The roadmap from v0.14.1 on was rearranged on 2027-01-02.** What a version may hold, and when a patch runs, is in the
+`freminal-version-cadence` skill: about three planned tasks, and patches after a minor until the defects it left are gone. Further
+patches therefore appear in this table as they are needed. A patch's items keep their `FUTURE_PLANS.md` numbers until it is
+activated, and get task numbers then. Why the versions are in this order is in `DESIGN_DECISIONS.md`, "The Order of the Roadmap
+(2027-01-02)". The table ends where the ranked work does; more versions follow as work appears.
+
+**The order is a queue, not a commitment** (maintainer, 2027-01-02). When a feature turns out to be more than its stub says, the
+orchestrator either lets the version absorb it or moves every later minor back one version to make room. It never goes into a
+patch, which carries only work with no new user-facing surface and no unsettled design.
+**So a task's version can change, and its number cannot.** A stub is there to be reacted to at activation, and only what it
+marks as the maintainer's ruling is settled before then. The rule and the test are in `DESIGN_DECISIONS.md`, "When a Feature Turns Out to Be More".
+
+**Decided in advance, for when a version turns out too large** (maintainer, 2027-01-02):
+
+- **v0.14.1 holds ten items besides Tasks 301 and 334, which is over budget.** If it overflows, B.167 and B.169 move to v0.14.2
+  first. Neither is a fault that misleads or loses anything: B.169 is cosmetic and older than v0.14.0, and B.167 limits a cost and
+  corrects nothing.
+- **v0.23.0 holds four tasks, and that is accepted.** If it overflows, Task 318 is the one to drop. Nothing depends on it, and it
+  waits for a design decision with no peer to copy.
+
+**Worked out from the same budget on the same day:**
+
+- **v0.14.2 holds nine items, which is over budget by count.** If it overflows, B.162 and B.165 move to the next patch first. Both
+  are old and cosmetic.
+- **v0.29.0 and v0.30.0 hold four tasks each, which is within budget,** because one in each is Small. If v0.29.0 overflows, Task 93
+  comes out first; if v0.30.0 does, Task 330.
 
 **v0.8.0 is a hard gate.** No work on v0.9.0 or later begins until v0.8.0 (Tasks 70 and 71)
 is complete. v0.8.0 closes every correctness and hygiene gap identified in the post-v0.7.0
@@ -71,8 +111,8 @@ two quadratics and adds caps; Task 269 builds the fuzzing that should have found
 Task 270 fixes OSC 8 hyperlink hashing and comparison, and absorbed Task 272's
 scrollback-memory fix when the caps alone proved insufficient (`R270.5`; Task 272 keeps its number); Task 271 fixes line
 feeds inside left/right margins. Three carry security advisories, drafted and published with their
-fixes. The audit's own answer came on 2026-12-31 and **Task 83a was declined and dropped** on the strength of it. **Task 208 (the Nix binary cache) was added to v0.14.0 on 2026-12-31**, from `FUTURE_PLANS.md` C.7, once the maintainer had created the cache and added its token. Every version not yet activated (v0.15.0 onward) is an
-**enriched stub**: goal, task summary, and every durable design decision captured, but **no subtask
+fixes. The audit's own answer came on 2026-12-31 and **Task 83a was declined and dropped** on the strength of it. **Task 208 (the Nix binary cache) was added to v0.14.0 on 2026-12-31**, from `FUTURE_PLANS.md` C.7, once the maintainer had created the cache and added its token. Every version not yet activated (v0.14.2 onward, and v0.14.1 apart from Tasks 301 and 334) is an
+**enriched stub**: goal, task summary, the rulings made so far and a proposed design, but **no subtask
 decomposition** — that happens in a dedicated session when the version is activated, against
 the code as it then exists. Capturing a durable decision in a far-term stub is expected;
 inventing its subtasks early is not.
@@ -81,7 +121,7 @@ inventing its subtasks early is not.
 beautification pass (theme-consistent modals/toasts, bundled glyph assets) and the bundled-font
 overhaul (ligature + powerline coverage out of the box) solve the same problem — the bare-bones
 visual baseline — from different angles, and are highly intertwined, so they ship together. They
-land **before** the AI-assist versions (v0.18.0–v0.19.0) deliberately: those versions introduce
+landed early deliberately: later versions introduce
 more modals and overlays, and every new modal inherits whatever visual baseline exists. Paying
 down the visual debt first means later work is styled by construction rather than retrofitted.
 See `DESIGN_DECISIONS.md`, "UI Chrome Styling and Bundled Assets".
@@ -107,7 +147,7 @@ and 19 are pending below everything). Versions, not numbers, carry execution ord
 and 124 are therefore **not** blocked behind Task 120. On 2026-10-08 Task 120 was re-scoped
 from "Compression-Aware Windowed Reflow" to "Resize Coalescing and Reflow Cost" after
 measurement refuted the windowed-reflow premise at the default scrollback depth; the
-windowed design moved to `FUTURE_PLANS.md` B.10. The re-scoped task landed in v0.12.0
+windowed design was recorded, and dropped on 2027-01-02 as not worth its cost. The re-scoped task landed in v0.12.0
 (merged 2026-10-08 via PR #532), completing the version.
 
 **Full kitty protocol compliance (v0.13.x).** v0.13.0 was re-activated and re-scoped on
@@ -132,9 +172,8 @@ in `FUTURE_PLANS.md` Category C.
 were dropped during the post-v0.9.0 roadmap review. See the "Dropped Tasks" section below for
 rationale.
 
-See `FUTURE_PLANS.md` for deferred items (B.1, B.2, B.3, B.7, B.8 have now been absorbed
-into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 18 moved to v0.16.0; Task 19 is complete). A.2
-(Split Panes) was subsumed by Task 58. Task 56 (Session Restore) was subsumed by Task 61.
+See `FUTURE_PLANS.md` for deferred items. Its whole backlog was gone through on 2027-01-02, and it lists which entries moved into
+a version and which were deleted. Split panes were subsumed by Task 58. Task 56 (Session Restore) was subsumed by Task 61.
 
 ---
 
@@ -150,44 +189,56 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 
 ## Task Summary
 
+**Next free task number: 335.** This line is the only source for it. Do not work it out from the table: another lane may hold a
+number that the table here does not show yet.
+
+- **The orchestrator allocates a number before it starts a lane,** and raises this line in the same change. **A lane never picks
+  its own.** A lane that needs one stops and asks.
+- **A number belongs to the task and stays with it** when the task moves to another version. Tasks move often, so numbers counted
+  per version would turn every move into a rename, and subtasks, cleanup entries and published commits all carry the number
+  (maintainer, 2027-01-02).
+- **A bare number whose rows have letters means the whole group:** "Task 84" is Tasks 84a to 84d.
+
 | #   | Task                                        | Plan Document                                 | Status      | Dependencies                  |
 | --- | ------------------------------------------- | --------------------------------------------- | ----------- | ----------------------------- |
-| 1   | Custom Terminal Renderer                    | `PLAN_01_GLYPH_ATLAS.md`                      | Complete    | None                          |
-| 2   | CLI Args + TOML Config                      | `PLAN_02_CLI_CONFIG.md`                       | Complete    | None                          |
-| 3   | Settings Modal                              | `PLAN_03_SETTINGS_MODAL.md`                   | Complete    | Task 2                        |
-| 4   | Deployment Flake                            | `PLAN_04_DEPLOYMENT_FLAKE.md`                 | Complete    | Task 2                        |
-| 5   | Font Ligatures                              | `PLAN_05_FONT_LIGATURES.md`                   | Complete    | Task 1                        |
-| 6   | Test Gap Coverage                           | `PLAN_06_TEST_GAPS.md`                        | Complete    | None                          |
-| 7   | Escape Sequence Coverage                    | `PLAN_07_ESCAPE_SEQUENCES.md`                 | Complete    | None                          |
-| 8   | Primary Screen Scrollback                   | `PLAN_08_SCROLLBACK.md`                       | Complete    | None                          |
-| 9   | tmux Compat + Logging                       | `PLAN_09_TMUX_COMPAT_AND_LOGGING.md`          | Complete    | None                          |
-| 10  | vttest Cursor Movement                      | `PLAN_10_VTTEST_CURSOR_MOVEMENT.md`           | Complete    | None                          |
-| 11  | Theming                                     | `PLAN_11_THEMING.md`                          | Complete    | Tasks 2, 3                    |
-| 12  | Terminfo Audit                              | `PLAN_12_TERMINFO.md`                         | Complete    | None                          |
-| 13  | Image Protocol Support                      | `PLAN_13_IMAGE_PROTOCOL.md`                   | Complete    | Task 1                        |
-| 14  | Bug Fixes: Modes/URL/Selection              | `PLAN_14_MODE_NOISE_URL_HOVER_SELECTION.md`   | Complete    | None                          |
-| 15  | Launch program from arg                     | `PLAN_15_LAUNCH_PROGRAM_FROM_ARG.md`          | Complete    | None                          |
-| 16  | Github Action for building and releasing    | `PLAN_16_GITHUB_ACTIONS.md`                   | Complete    | None                          |
-| 17  | Update readme                               | `PLAN_17_UPDATE_README.md`                    | Complete    | None                          |
-| 18  | Client-Side Update Mechanism                | `PLAN_VERSION_160.md` (Task 18)               | Stub        | Tasks 2, 3, 19                |
+| 1   | Custom Terminal Renderer                    | (retired; in git history)                     | Complete    | None                          |
+| 2   | CLI Args + TOML Config                      | (retired; in git history)                     | Complete    | None                          |
+| 3   | Settings Modal                              | (retired; in git history)                     | Complete    | Task 2                        |
+| 4   | Deployment Flake                            | (retired; in git history)                     | Complete    | Task 2                        |
+| 5   | Font Ligatures                              | (retired; in git history)                     | Complete    | Task 1                        |
+| 6   | Test Gap Coverage                           | (retired; in git history)                     | Complete    | None                          |
+| 7   | Escape Sequence Coverage                    | (retired; in git history)                     | Complete    | None                          |
+| 8   | Primary Screen Scrollback                   | (retired; in git history)                     | Complete    | None                          |
+| 9   | tmux Compat + Logging                       | (retired; in git history)                     | Complete    | None                          |
+| 10  | vttest Cursor Movement                      | (retired; in git history)                     | Complete    | None                          |
+| 11  | Theming                                     | (retired; in git history)                     | Complete    | Tasks 2, 3                    |
+| 12  | Terminfo Audit                              | (retired; in git history)                     | Complete    | None                          |
+| 13  | Image Protocol Support                      | (retired; in git history)                     | Complete    | Task 1                        |
+| 14  | Bug Fixes: Modes/URL/Selection              | (retired; in git history)                     | Complete    | None                          |
+| 15  | Launch program from arg                     | (retired; in git history)                     | Complete    | None                          |
+| 16  | Github Action for building and releasing    | (retired; in git history)                     | Complete    | None                          |
+| 17  | Update readme                               | (retired; in git history)                     | Complete    | None                          |
+| 18  | Client-Side Update Mechanism                | `PLAN_VERSION_290.md` (Task 18)               | Stub        | Tasks 2, 3, 19                |
 | 19  | Website & Update Feed (freminal.com)        | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 182, 183; separate repo |
-| 20  | DEC Private Mode Coverage                   | `PLAN_20_DEC_MODE_COVERAGE.md`                | Complete    | None                          |
-| 21  | Tab Stop Correctness                        | `PLAN_21_TAB_STOPS.md`                        | Complete    | None                          |
-| 22  | vttest Integration Test Suite               | `PLAN_22_VTTEST_INTEGRATION.md`               | Complete    | None                          |
-| 23  | Blinking Text                               | `PLAN_23_BLINKING_TEXT.md`                    | Complete    | None                          |
-| 24  | Benchmark Improvements                      | `PLAN_24_BENCHMARK_IMPROVEMENTS.md`           | Complete    | None                          |
-| 25  | Code Quality Refactoring                    | `PLAN_25_CODE_QUALITY.md`                     | Complete    | None                          |
-| 26  | Bool-to-Enum Mode Refactor                  | `PLAN_26_BOOL_TO_ENUM.md`                     | Complete    | None                          |
-| 27  | FIXME/TODO Audit                            | `PLAN_27_FIXME_AUDIT.md`                      | Complete    | None                          |
-| 28  | Code Comment Audit                          | `PLAN_28_COMMENT_AUDIT.md`                    | Complete    | None                          |
-| 29  | God File Refactoring                        | `PLAN_29_GOD_FILE_REFACTOR.md`                | Complete    | All other tasks               |
-| 30  | Clippy Allow Audit                          | `PLAN_30_CLIPPY_ALLOW_AUDIT.md`               | Complete    | None                          |
-| 31  | Dead Code Audit                             | `PLAN_31_DEAD_CODE_AUDIT.md`                  | Complete    | None                          |
-| 32  | Playback Feature Flag                       | `PLAN_32_PLAYBACK_FEATURE_FLAG.md`            | Complete    | None                          |
-| 33  | WezTerm & Ghostty Palettes                  | `PLAN_33_WEZTERM_GHOSTTY_PALETTES.md`         | Complete    | None                          |
-| 34  | Window Background Opacity                   | `PLAN_34_BACKGROUND_OPACITY.md`               | Complete    | None                          |
-| 35  | Kitty Keyboard Protocol                     | `PLAN_35_KITTY_KEYBOARD_PROTOCOL.md`          | Complete    | None                          |
+| 20  | DEC Private Mode Coverage                   | (retired; in git history)                     | Complete    | None                          |
+| 21  | Tab Stop Correctness                        | (retired; in git history)                     | Complete    | None                          |
+| 22  | vttest Integration Test Suite               | (retired; in git history)                     | Complete    | None                          |
+| 23  | Blinking Text                               | (retired; in git history)                     | Complete    | None                          |
+| 24  | Benchmark Improvements                      | (retired; in git history)                     | Complete    | None                          |
+| 25  | Code Quality Refactoring                    | (retired; in git history)                     | Complete    | None                          |
+| 26  | Bool-to-Enum Mode Refactor                  | (retired; in git history)                     | Complete    | None                          |
+| 27  | FIXME/TODO Audit                            | (retired; in git history)                     | Complete    | None                          |
+| 28  | Code Comment Audit                          | (retired; in git history)                     | Complete    | None                          |
+| 29  | God File Refactoring                        | (retired; in git history)                     | Complete    | All other tasks               |
+| 30  | Clippy Allow Audit                          | (retired; in git history)                     | Complete    | None                          |
+| 31  | Dead Code Audit                             | (retired; in git history)                     | Complete    | None                          |
+| 32  | Playback Feature Flag                       | (retired; in git history)                     | Complete    | None                          |
+| 33  | WezTerm & Ghostty Palettes                  | (retired; in git history)                     | Complete    | None                          |
+| 34  | Window Background Opacity                   | (retired; in git history)                     | Complete    | None                          |
+| 35  | Kitty Keyboard Protocol                     | (retired; in git history)                     | Complete    | None                          |
 | 53  | Multiple Windows                            | See `DESIGN_DECISIONS.md`                     | Complete    | Task 36 (Tabs)                |
+| 54  | Background Images                           | (retired; in git history)                     | Complete    | Task 34                       |
+| 55  | Custom Shaders                              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 1                        |
 | 58  | Built-in Multiplexer (Split Panes)          | See `DESIGN_DECISIONS.md`                     | Complete    | Task 36 (Tabs)                |
 | 59  | FREC v2: Recording Overhaul                 | See `FREC_FORMAT.md`, `DESIGN_DECISIONS.md`   | Complete    | Task 58                       |
 | 61  | Saved Layouts (Session Templates)           | See `LAYOUT_FORMAT.md`, `DESIGN_DECISIONS.md` | Complete    | Tasks 36, 58                  |
@@ -214,17 +265,27 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 82  | Quick-Select / Hints Mode                   | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 260, 261                |
 | 83  | Command Palette                             | See `DESIGN_DECISIONS.md`                     | Complete    | Task 260                      |
 | 83a | Expanded Auto-Detection                     | (dropped)                                     | Dropped     | —                             |
-| 84  | Event Hook API (Lua)                        | `PLAN_VERSION_200.md` (Task 84)               | Stub        | v0.19.0 (all features)        |
-| 85  | Powerline-Capable Status Bar                | `PLAN_VERSION_170.md` (Task 85)               | Stub        | v0.8.0                        |
-| 86  | SSH Integration + Remote Mux                | `PLAN_VERSION_150.md` (Task 86)               | Stub        | v0.8.0                        |
-| 87a | AI Assist — Advisory (opt-in)               | `PLAN_VERSION_180.md` (Task 87a)              | Stub        | Task 72                       |
-| 87b | AI Assist — Generative (opt-in)             | `PLAN_VERSION_190.md` (Task 87b)              | Stub        | Task 87a                      |
-| 88  | IME / CJK Input Support                     | `PLAN_VERSION_160.md` (Task 88)               | Stub        | v0.8.0                        |
-| 89  | Accessibility Hooks (AT-SPI, NSA)           | `PLAN_VERSION_160.md` (Task 89)               | Stub        | v0.8.0                        |
+| 84a | Hooks: Event List and Payloads              | `PLAN_VERSION_250.md` (Task 84a)              | Stub        | Tasks 72, 76, 86a, 86c        |
+| 84b | Hooks: Lua Runtime, First Events            | `PLAN_VERSION_250.md` (Task 84b)              | Stub        | Task 84a                      |
+| 84c | Hooks: What a Hook May Do                   | `PLAN_VERSION_260.md` (Task 84c)              | Stub        | Tasks 84b, 303                |
+| 84d | Hooks: Status Bar and Notifications         | `PLAN_VERSION_260.md` (Task 84d)              | Stub        | Tasks 84c, 85                 |
+| 85  | Powerline-Capable Status Bar                | `PLAN_VERSION_240.md` (Task 85)               | Stub        | None                          |
+| 86a | SSH Launch and Terminfo                     | `PLAN_VERSION_190.md` (Task 86a)              | Stub        | Task 151                      |
+| 86b | Layouts on a Remote Host                    | `PLAN_VERSION_190.md` (Task 86b)              | Stub        | Task 86a                      |
+| 86c | Remote Detach and Reattach                  | `PLAN_VERSION_200.md` (Task 86c)              | Stub        | Task 86b                      |
+| 86d | Predictive Echo                             | `PLAN_VERSION_200.md` (Task 86d)              | Stub        | Task 86c                      |
+| 87a | AI Assist — Advisory (opt-in)               | `FUTURE_PLANS.md` (C.9)                       | Deferred    | Task 72                       |
+| 87b | AI Assist — Generative (opt-in)             | `FUTURE_PLANS.md` (C.9)                       | Deferred    | Task 87a                      |
+| 88a | Input Methods (IME)                         | `PLAN_VERSION_210.md` (Task 88a)              | Stub        | Task 88b                      |
+| 88b | A CJK Face for the Chrome                   | `PLAN_VERSION_210.md` (Task 88b)              | Stub        | None                          |
+| 88c | Windows Session: AltGr, Fish, Manual Checks | `PLAN_VERSION_210.md` (Task 88c)              | Stub        | Windows machine (B.28, B.78)  |
+| 89a | Connect the Accessibility Tree              | `PLAN_VERSION_220.md` (Task 89a)              | Stub        | None                          |
+| 89b | Expose Commands, Output and Exit Codes      | `PLAN_VERSION_220.md` (Task 89b)              | Stub        | Task 89a                      |
 | 90  | Windows Platform Quality Pass               | (dropped)                                     | Dropped     | —                             |
-| 91  | Crash Reporting (opt-in)                    | `PLAN_VERSION_160.md` (Task 91)               | Stub        | Task 19                       |
+| 91a | Local Crash Log                             | `PLAN_VERSION_290.md` (Task 91a)              | Stub        | None                          |
+| 91b | Crash Log Upload                            | (dropped)                                     | Dropped     | —                             |
 | 92  | Terminfo Self-Install                       | (dropped)                                     | Dropped     | —                             |
-| 93  | Config Import from Other Terminals          | `PLAN_VERSION_160.md` (Task 93)               | Stub        | None                          |
+| 93  | Config Import from Other Terminals          | `PLAN_VERSION_290.md` (Task 93)               | Stub        | None                          |
 | 94  | Tab Title Precedence (OSC vs custom)        | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1)                 |
 | 95  | Persist Custom Tab Names in Layouts         | See `DESIGN_DECISIONS.md`                     | Complete    | v0.8.0 (71.1), Task 61        |
 | 96  | Per-Pane Title Bar                          | See `DESIGN_DECISIONS.md`                     | Complete    | Tasks 58, 261                 |
@@ -405,17 +466,51 @@ into v0.14.0–v0.16.0 and v0.20.0) and remaining Category C housekeeping (Task 
 | 287 | A Commit Hook for the Spelling Gate         | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 285)          |
 | 288 | The Markdown Gate CI Does Not Run           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 287)          |
 | 289 | Bounds on Reported Working Directories      | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 276)          |
-| 290 | Bundled Shaders and Picker                  | `PLAN_VERSION_150.md` (Task 290)              | Stub        | None                          |
-| 291 | Session-Scoped Settings                     | `PLAN_VERSION_150.md` (Task 291)              | Stub        | None                          |
+| 290 | Bundled Shaders, Picker, Warning Colour     | `PLAN_VERSION_300.md` (Task 290)              | Stub        | B.157 (absorbs B.84)          |
+| 291 | Session-Scoped Settings                     | `PLAN_VERSION_300.md` (Task 291)              | Stub        | None                          |
 | 292 | Repeated Toasts Are Shown Once              | See `DESIGN_DECISIONS.md`                     | Complete    | None (maintainer)             |
 | 293 | A Picker Window Fits Its Terminal           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from Task 262)          |
 | 294 | A Dead Last Pane Strands Its Window         | See `DESIGN_DECISIONS.md`                     | Complete    | None (265.C7 exposed it)      |
-| 295 | Settings Controls Behind the Close Prompt   | `PLAN_VERSION_150.md` (Task 295)              | Stub        | None (from Task 262)          |
+| 295 | Settings Controls Behind the Close Prompt   | `PLAN_VERSION_140_1.md` (Task 295)            | Stub        | None (from Task 262)          |
 | 296 | A Held Pane Behaves Like a Held Pane        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 294 (its 294.C3)         |
 | 297 | The Band Around a Coloured Pane             | See `DESIGN_DECISIONS.md`                     | Complete    | None (maintainer)             |
-| 299 | Track Held-Back Dependencies                | `PLAN_VERSION_150.md` (Task 299)              | Stub        | Task 280 (its seed list)      |
+| 299 | Track Held-Back Dependencies                | `PLAN_VERSION_300.md` (Task 299)              | Stub        | Task 280 (its seed list)      |
 | 298 | A Preset Can Be Found and Used              | See `DESIGN_DECISIONS.md`                     | Complete    | Task 78                       |
 | 300 | Printed Text Stays Out of the Log           | See `DESIGN_DECISIONS.md`                     | Complete    | None (from nightly fuzzing)   |
+| 301 | Block Compression on Captured Output        | See `DESIGN_DECISIONS.md`                     | Complete    | Task 280 (the lz4_flex hold)  |
+| 302 | Control Socket and Read Commands            | `PLAN_VERSION_150.md` (Task 302)              | Stub        | None (split from Task 84)     |
+| 303 | Commands That Act                           | `PLAN_VERSION_150.md` (Task 303)              | Stub        | Task 302                      |
+| 304 | Shell Completions and Man Page              | `PLAN_VERSION_150.md` (Task 304)              | Stub        | Tasks 302, 303                |
+| 305 | Screen History                              | `PLAN_VERSION_160.md` (Task 305)              | Stub        | None                          |
+| 306 | A Main Frame Function Tests Can Run         | `PLAN_VERSION_160.md` (Task 306)              | Stub        | None (was B.126)              |
+| 307 | Rewind Overlay                              | `PLAN_VERSION_160.md` (Task 307)              | Stub        | Tasks 305, 306                |
+| 308 | An Agent Asks for a Block                   | `PLAN_VERSION_170.md` (Task 308)              | Stub        | Task 302                      |
+| 309 | An Agent's Approval Request in the Chrome   | `PLAN_VERSION_170.md` (Task 309)              | Stub        | Task 308                      |
+| 310 | Status Notifications Lead to Their Pane     | `PLAN_VERSION_170.md` (Task 310)              | Stub        | None (was B.48)               |
+| 311 | Program Text Stays Within Its Own Lines     | `PLAN_VERSION_170.md` (Task 311)              | Stub        | Task 310 (was B.49)           |
+| 312 | Session Outline and Pager                   | `PLAN_VERSION_180.md` (Task 312)              | Stub        | None                          |
+| 313 | Export a Block                              | `PLAN_VERSION_180.md` (Task 313)              | Stub        | None                          |
+| 314 | The Running Command's Text                  | `PLAN_VERSION_180.md` (Task 314)              | Stub        | None (was B.131)              |
+| 315 | Sticky Command Header                       | `PLAN_VERSION_180.md` (Task 315)              | Stub        | Task 314                      |
+| 316 | A Keyboard Way Into the Menus               | `PLAN_VERSION_220.md` (Task 316)              | Stub        | None (was B.106)              |
+| 317 | Narrowing a Pane Keeps Its History          | `PLAN_VERSION_230.md` (Task 317)              | Stub        | None (was B.100)              |
+| 318 | Double-Size Lines Survive a Resize          | `PLAN_VERSION_230.md` (Task 318)              | Stub        | Task 317 (was B.67)           |
+| 319 | Sized Text Survives a Narrowing             | `PLAN_VERSION_230.md` (Task 319)              | Stub        | Task 317 (was B.55)           |
+| 320 | Marks Move With Their Text                  | `PLAN_VERSION_230.md` (Task 320)              | Stub        | None (was B.65, B.90)         |
+| 321 | Agent Pane Segment                          | `PLAN_VERSION_240.md` (Task 321)              | Stub        | Task 85                       |
+| 322 | Pixel Tests on Pull Requests                | `PLAN_VERSION_270.md` (Task 322)              | Stub        | None (was B.46, B.87)         |
+| 323 | Operations Over 1 ms                        | `PLAN_VERSION_270.md` (Task 323)              | Stub        | Task 322 (was B.19)           |
+| 324 | Keystroke Latency and Small Updates         | `PLAN_VERSION_270.md` (Task 324)              | Stub        | Task 323 (was B.29)           |
+| 325 | Redraws That Change Nothing                 | `PLAN_VERSION_270.md` (Task 325)              | Stub        | Task 322 (was B.11, B.152)    |
+| 326 | Divider Faults                              | `PLAN_VERSION_280.md` (Task 326)              | Stub        | None (B.123, B.125, B.138)    |
+| 327 | Drag Panes With the Mouse                   | `PLAN_VERSION_280.md` (Task 327)              | Stub        | Task 326 (was B.142)          |
+| 328 | Move Tabs and Groups Between Windows        | `PLAN_VERSION_280.md` (Task 328)              | Stub        | None (was B.63)               |
+| 329 | Keyboard Copy Mode                          | `PLAN_VERSION_290.md` (Task 329)              | Stub        | None                          |
+| 330 | Gates That Miss Things                      | `PLAN_VERSION_300.md` (Task 330)              | Stub        | None (six tooling entries)    |
+| 331 | The VT420 Rectangle Commands                | `PLAN_VERSION_310.md` (Task 331)              | Stub        | None (was B.54)               |
+| 332 | Images That Start Above Row 0               | `PLAN_VERSION_310.md` (Task 332)              | Stub        | None (was B.76)               |
+| 333 | Two Differences From xterm                  | `PLAN_VERSION_310.md` (Task 333)              | Stub        | None (was B.68, B.77)         |
+| 334 | Compressed Scrollback Uses Less Memory      | `PLAN_VERSION_140_1.md` (Task 334)            | In progress | Task 301                      |
 
 ---
 
@@ -546,7 +641,7 @@ only; a missing feed is normal), version comparison via `semver`, menu bar indic
 modal dialog for downloading updates. Requires the config system (Task 2) for the `[update]`
 section and the settings modal infrastructure (Task 3) as the UI pattern template. The release
 workflow already attaches `SHA256SUMS` (Task 19); compressing the raw binaries is the one
-release-side change left. Moved to v0.16.0 as an enriched stub on 2026-12-21; detail in
+release-side change left. In v0.29.0 (`PLAN_VERSION_290.md`) as an enriched stub; detail in
 `PLAN_18_UPDATE_MECHANISM.md`, re-decomposed at activation.
 
 **Task 19:** The project website at `freminal.com`, in a separate public repository
@@ -595,8 +690,7 @@ missing context to retained markers.
 
 **Task 28:** Independent. Complete — all 10 subtasks done. Fixes incorrect comments,
 removes stale/noise comments, adds missing doc comments to all public APIs across all crates, and
-adds depth/design comments to complex algorithms. See `PLAN_28_COMMENT_AUDIT.md` for the full
-subtask list.
+adds depth/design comments to complex algorithms. Its plan is in git history.
 
 **Task 29:** Depends on all other tasks. The final structural refactor: split god files
 (`terminal_handler.rs` at ~9,098 lines, `buffer.rs` at ~6,624 lines, and any other files that
@@ -710,8 +804,8 @@ compact form, driven by the same idle tick — LZ4-only, no zstd tier. Task 120 
 compression-aware windowed reflow stub; on 2026-10-08 measurement showed a full reflow is a
 ~100–190 ms hitch at the 10k default with compression adding only ~25–50%, and that the real
 defect is uncoalesced drag resizes. It was re-scoped to **resize coalescing and reflow
-constant-factor work** and decomposed (120.1–120.4); the windowed design is deferred as
-`FUTURE_PLANS.md` B.10. Task 120 merged 2026-10-08 (PR #532). The memory tasks share no seams with Task 121 (they live in `freminal-buffer`;
+constant-factor work** and decomposed (120.1–120.4); the windowed design was not
+built, and was dropped on 2027-01-02 (`DESIGN_DECISIONS.md`, "Resize: coalesce, do not window"). Task 120 merged 2026-10-08 (PR #532). The memory tasks share no seams with Task 121 (they live in `freminal-buffer`;
 Task 121 lives in the GUI and windowing frame path) and are fully parallelizable.
 
 **Task 121 (v0.12.0, performance remediation):** the umbrella for all CPU work arising from
@@ -803,19 +897,22 @@ the row storage with a stable-row-number `RowStore` whose eviction is O(evicted)
 at or below both peers on every matched workload, and anchors that used to drift on eviction
 (selection, search, command blocks, placements) are stable.
 
-**AI assist (Tasks 87a/87b) no longer depends on the event hook API.** Earlier planning had
-AI assist driven by scripting (then Task 84). AI assist needs only OSC 133 command blocks
-(Task 72, complete) and a configured endpoint; the scripting dependency was aspirational and
-is dropped. The event hook API (Task 84) instead lands last (v0.20.0) and may _add_ an AI hook
-among its event integrations.
+**AI assist (Tasks 87a/87b) is deferred, with no version** (maintainer, 2027-01-02). Freminal hosts agents (v0.17.0) and
+does not call a model. Their stubs are in `FUTURE_PLANS.md` C.9.
 
-**Status bar (Task 85) no longer depends on the event hook API.** It ships self-contained
-(built-in segments + a shell-out segment type) in v0.17.0 and gains hook-driven segments later
-when Task 84 lands.
+**The control surface (Tasks 302–304) was split out of the event hook API (Task 84).** It supplies what a hook may _do_ (Task 84c),
+and not the events or the runtime. Agent requests (Tasks 308 and 309) are built on it too.
+
+**The status bar (Task 85) does not depend on hooks.** It ships with its own segments and one that runs a command. Segments driven
+by hooks are Task 84d.
 
 ---
 
 ## Dropped Tasks
+
+**Task 91b — Crash Log Upload (dropped, 2027-01-02).** Crash reporting is a log on the user's own machine (Task 91a). The reason is
+not the cost of writing an upload. Receiving one is a service that somebody has to run, and `freminal.com` is a static site. It also
+needs a position on holding other people's terminal state.
 
 **Task 83a — Expanded Auto-Detection (dropped, 2026-12-31).** Detecting absolute file paths,
 schemeless URLs behind a TLD allow-list, and explicit `./` and `../` paths was declined by the
@@ -1192,6 +1289,8 @@ Update this section as tasks complete:
 | 280  | 2027-01-01 | 2027-01-01 | ten of twelve updates taken; four crates pinned with their blocker and a clearing test; PR #835           |
 | 297  | 2027-01-01 | 2027-01-02 | a pane colours its own gutter and the margin beside it; C1-C4 (B.157-B.160), R297.1-R297.2                |
 | 300  | 2027-01-01 | 2027-01-02 | printed text reached the debug log through the parser trace; it is now a length, in ANSI and VT52 mode    |
+| 301  | 2027-01-02 | 2027-01-02 | compression measured on captured output, not full-width rows; 25 throughput calls audited; B.186; PR #847 |
+| 334  |            |            | `lz4_flex` 1.0.1; reverses the decision of #815 on Task 301's measurement                                 |
 
 ---
 
@@ -1203,11 +1302,24 @@ Update this section as tasks complete:
 - `Documents/FREC_FORMAT.md` — FREC v2 recording format reference
 - `Documents/LAYOUT_FORMAT.md` — Saved layout TOML format reference
 - `Documents/DECOUPLING_FRAMEWORK.md` — decision record for the egui main-window rewrite question (reopened, leaning against); not a plan document and not tracked in this file
-- `Documents/PLAN_VERSION_150.md` — v0.15.0 "Remote" (stubs, Tasks 86, 290, 291, 295, 299)
-- `Documents/PLAN_VERSION_160.md` — v0.16.0 "Reach & Credibility" (stubs, Tasks 18, 88, 89, 91, 93)
-- `Documents/PLAN_VERSION_170.md` — v0.17.0 "Status Bar" (stub, Task 85)
-- `Documents/PLAN_VERSION_180.md` — v0.18.0 "AI Assist — Advisory" (stub, Task 87a)
-- `Documents/PLAN_VERSION_190.md` — v0.19.0 "AI Assist — Generative" (stub, Task 87b)
-- `Documents/PLAN_VERSION_200.md` — v0.20.0 "Event Hook API" (stub, Task 84)
-- `Documents/PLAN_18_UPDATE_MECHANISM.md` — Client-side update mechanism (Task 18's detail document; v0.16.0 stub)
+- `Documents/PLAN_VERSION_140_1.md` — v0.14.1 "Patch" (in progress; stub apart from Tasks 301 and 334)
+- `Documents/PLAN_VERSION_140_2.md` — v0.14.2 "Patch" (stub)
+- `Documents/PLAN_VERSION_150.md` — v0.15.0 "Control Surface" (stub)
+- `Documents/PLAN_VERSION_160.md` — v0.16.0 "Rewind" (stub)
+- `Documents/PLAN_VERSION_170.md` — v0.17.0 "Agent Host" (stub)
+- `Documents/PLAN_VERSION_180.md` — v0.18.0 "Command Blocks" (stub)
+- `Documents/PLAN_VERSION_190.md` — v0.19.0 "Remote" (stub)
+- `Documents/PLAN_VERSION_200.md` — v0.20.0 "Remote Sessions" (stub)
+- `Documents/PLAN_VERSION_210.md` — v0.21.0 "Text Input" (stub)
+- `Documents/PLAN_VERSION_220.md` — v0.22.0 "Accessibility" (stub)
+- `Documents/PLAN_VERSION_230.md` — v0.23.0 "Reflow and Scrolling" (stub)
+- `Documents/PLAN_VERSION_240.md` — v0.24.0 "Status Bar" (stub)
+- `Documents/PLAN_VERSION_250.md` — v0.25.0 "Event Hooks" (stub)
+- `Documents/PLAN_VERSION_260.md` — v0.26.0 "Hook Integrations" (stub)
+- `Documents/PLAN_VERSION_270.md` — v0.27.0 "Smoothness" (stub)
+- `Documents/PLAN_VERSION_280.md` — v0.28.0 "Panes and Windows" (stub)
+- `Documents/PLAN_VERSION_290.md` — v0.29.0 "Small Features" (stub)
+- `Documents/PLAN_VERSION_300.md` — v0.30.0 "Small Features II" (stub)
+- `Documents/PLAN_VERSION_310.md` — v0.31.0 "Terminal Conformance" (stub)
+- `Documents/PLAN_18_UPDATE_MECHANISM.md` — Client-side update mechanism (Task 18's detail document; v0.29.0 stub)
 - `config_example.toml` — Current config format
