@@ -55,6 +55,9 @@ pub mod win;
 
 pub mod serial;
 
+#[cfg(test)]
+mod log_capture;
+
 /// Represents the size of the visible display area in the pty
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]

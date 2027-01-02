@@ -204,3 +204,9 @@
 31. `Cargo.toml` — version 0.11.1; the Windows-only `bitflags` dependency is removed, since
     nothing in the crate uses it (cargo's unused-dependency lint reported it). A caller can
     observe: nothing.
+32. `cmdbuilder.rs`, `lib.rs`, `log_capture.rs` — version 0.11.2; environment variable values
+    are no longer logged. The trace lines written while reading the Windows system and user
+    environment from the registry hold the scope and the name only (both loops now go through
+    `insert_registry_variable`), and the warning for an unusable `SHELL` no longer quotes its
+    value. `log_capture.rs` is a test-only helper. Freminal's own change. A caller can observe:
+    the log text only; the environment passed to the child is unchanged.

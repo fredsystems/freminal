@@ -179,6 +179,39 @@ fn reg_value_to_string(value: &winreg::RegValue) -> anyhow::Result<OsString> {
     }
 }
 
+/// Which registry environment a variable was read from.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug)]
+enum RegistryScope {
+    /// The machine-wide settings.
+    System,
+    /// The current user's settings.
+    User,
+}
+
+/// Adds a variable read from the registry to `env`.
+///
+/// Only the scope and the name are logged, never the value: people keep tokens
+/// and passwords in these settings, and a trace log is what gets attached to a
+/// bug report.
+#[cfg(any(windows, test))]
+fn insert_registry_variable(
+    env: &mut BTreeMap<OsString, EnvEntry>,
+    scope: RegistryScope,
+    name: String,
+    value: OsString,
+) {
+    log::trace!("adding {scope:?} env: {name:?}");
+    env.insert(
+        EnvEntry::map_key(name.clone().into()),
+        EnvEntry {
+            source: EnvSource::BaseEnv,
+            preferred_key: name.into(),
+            value,
+        },
+    );
+}
+
 /// Merge the system and user environment from the registry into `env`,
 /// so a spawned shell sees variables set since this process started.
 #[cfg(windows)]
@@ -207,15 +240,7 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
                         registry_path = Some(merge_path_units(None, &to_units(&value)));
                         continue;
                     }
-                    log::trace!("adding SYS env: {name:?} {}", value.display());
-                    env.insert(
-                        EnvEntry::map_key(name.clone().into()),
-                        EnvEntry {
-                            source: EnvSource::BaseEnv,
-                            preferred_key: name.into(),
-                            value,
-                        },
-                    );
+                    insert_registry_variable(env, RegistryScope::System, name, value);
                 }
             }
         }
@@ -234,15 +259,7 @@ fn add_windows_registry_env(env: &mut BTreeMap<OsString, EnvEntry>) {
                         continue;
                     }
 
-                    log::trace!("adding USER env: {name:?} {}", value.display());
-                    env.insert(
-                        EnvEntry::map_key(name.clone().into()),
-                        EnvEntry {
-                            source: EnvSource::BaseEnv,
-                            preferred_key: name.into(),
-                            value,
-                        },
-                    );
+                    insert_registry_variable(env, RegistryScope::User, name, value);
                 }
             }
         }
@@ -760,8 +777,8 @@ impl CommandBuilder {
             match access(shell, AccessFlags::X_OK) {
                 Ok(()) => return shell.into(),
                 Err(err) => log::warn!(
-                    "$SHELL -> {shell:?} which is \
-                     not executable ({err:#}), falling back to password db lookup"
+                    "$SHELL does not name an executable file ({err:#}), \
+                     falling back to password db lookup"
                 ),
             }
         }
@@ -1038,6 +1055,75 @@ fn is_cwd_relative_path<P: AsRef<Path>>(p: P) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log_capture::capture;
+
+    #[test]
+    fn a_registry_variable_is_logged_by_name_and_not_by_value() {
+        let marker = "marker-secret-value";
+        for scope in [RegistryScope::System, RegistryScope::User] {
+            let mut env = BTreeMap::new();
+            let messages = capture(|| {
+                insert_registry_variable(&mut env, scope, "Api_Token".into(), marker.into());
+            });
+            assert!(
+                messages.iter().any(|message| message.contains("Api_Token")),
+                "{scope:?}: {messages:?}"
+            );
+            assert!(
+                messages.iter().all(|message| !message.contains(marker)),
+                "{scope:?}: {messages:?}"
+            );
+            assert_eq!(
+                env.get(&EnvEntry::map_key("Api_Token".into())),
+                Some(&EnvEntry {
+                    source: EnvSource::BaseEnv,
+                    preferred_key: "Api_Token".into(),
+                    value: marker.into(),
+                }),
+                "{scope:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unusable_shell_variable_is_reported_without_its_value() {
+        let unusable = "/nonexistent/marker-secret-value";
+        let mut cmd = CommandBuilder::new("dummy");
+        cmd.env("SHELL", unusable);
+        let mut shell = String::new();
+        let messages = capture(|| shell = cmd.get_shell());
+        assert_ne!(shell, unusable);
+        assert!(
+            messages.iter().any(|message| message.contains("SHELL")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .all(|message| !message.contains("marker-secret-value")),
+            "{messages:?}"
+        );
+    }
+
+    // Reads the real registry without writing to it. Every Windows machine has
+    // a system `ComSpec` setting whose value ends in `cmd.exe`.
+    #[cfg(windows)]
+    #[test]
+    fn reading_the_registry_environment_logs_names_and_not_values() {
+        let messages = capture(|| {
+            get_base_env();
+        });
+        let messages: Vec<String> = messages.iter().map(|m| m.to_lowercase()).collect();
+        assert!(
+            messages.iter().any(|message| message.contains("comspec")),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().all(|message| !message.contains("cmd.exe")),
+            "a registry value reached the log"
+        );
+    }
 
     #[cfg(unix)]
     #[test]
