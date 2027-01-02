@@ -17,8 +17,9 @@
 //!    injected as `Event::Paste`, with no key record. A lone Ctrl+V is forwarded
 //!    as a key alone, with the paste shortcuts off: the terminal's own paste is
 //!    the application's key binding. A physical key in the blocked set (keypad, media, print, pause,
-//!    menu) goes to the raw-key queue; it never reaches egui-winit, and its
-//!    record is built like a forwarded key's, with no egui event emitted.
+//!    menu) goes to the raw-key queue while the terminal has the keyboard; it
+//!    then never reaches egui-winit, and its record is built like a forwarded
+//!    key's, with no egui event emitted.
 //! 3. [`egui_events`] is egui-winit 0.38's `on_keyboard_input`: an `Event::Key`
 //!    when the key has an egui name, then an `Event::Text` for printable text,
 //!    except that a lone Ctrl+C or Ctrl+X becomes a clipboard event and Ctrl
@@ -662,7 +663,8 @@ fn paste_shortcut(logical: &WinitKey, physical: PhysicalKey, mods: Modifiers) ->
 }
 
 /// The windowing layer's blocked set: the physical keys the pinned egui cannot
-/// deliver, routed to the raw-key queue instead of egui-winit.
+/// deliver, routed to the raw-key queue instead of egui-winit (the keypad only
+/// while the terminal has the keyboard, see [`KeypadRecipient`]).
 const fn is_blocked_key(code: KeyCode) -> bool {
     matches!(
         code,
@@ -810,8 +812,23 @@ fn emitted(events: &[Event]) -> EmittedEvents {
     emitted
 }
 
-/// Everything the windowing layer does with the key event `event`.
+/// Who the windowing layer gives a keypad key to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeypadRecipient {
+    /// The raw-key queue, as while the terminal has the keyboard.
+    RawQueue,
+    /// egui, as while a text field has focus.
+    Egui,
+}
+
+/// Everything the windowing layer does with the key event `event` while the
+/// terminal has the keyboard.
 pub(super) fn deliver(event: &KeyEvent) -> Delivery {
+    deliver_keypad_to(event, KeypadRecipient::RawQueue)
+}
+
+/// [`deliver`], with the keypad going to `keypad`.
+pub(super) fn deliver_keypad_to(event: &KeyEvent, keypad: KeypadRecipient) -> Delivery {
     let winit = match identify(event) {
         Ok(winit) => winit,
         Err(reason) => return Delivery::Unrepresentable(reason),
@@ -870,6 +887,7 @@ pub(super) fn deliver(event: &KeyEvent) -> Delivery {
     };
     if let PhysicalKey::Code(code) = winit.physical_key
         && is_blocked_key(code)
+        && (keypad == KeypadRecipient::RawQueue || winit.location != KeyLocation::Numpad)
     {
         return Delivery::Raw(RawKeyEvent {
             record: record(EmittedEvents::default()),

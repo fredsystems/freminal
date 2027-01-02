@@ -605,10 +605,12 @@ impl SettingsModal {
         &self.committed_preview
     }
 
-    /// Whether the next key press is being recorded as a shortcut.
+    /// Whether the next key press is being recorded as a shortcut. A recording
+    /// left running on its tab takes no keys while another tab is shown.
     #[must_use]
     pub const fn is_recording_shortcut(&self) -> bool {
-        matches!(self.key_recording, KeyRecordingState::Recording { .. })
+        matches!(self.active_tab, SettingsTab::Keybindings)
+            && matches!(self.key_recording, KeyRecordingState::Recording { .. })
     }
 
     /// Keep `record` for the recorder, if a shortcut is being recorded.
@@ -627,6 +629,7 @@ impl SettingsModal {
     /// Start recording a shortcut for `action`, as its row's button does.
     #[cfg(test)]
     pub(super) fn start_recording(&mut self, action: KeyAction) {
+        self.active_tab = SettingsTab::Keybindings;
         self.key_recording = KeyRecordingState::Recording { action };
     }
 
@@ -5742,7 +5745,7 @@ mod tests {
         records: Vec<KeyRecord>,
     ) -> Vec<String> {
         let ctx = egui::Context::default();
-        modal.key_recording = KeyRecordingState::Recording { action };
+        modal.start_recording(action);
         keybindings_frame(&ctx, modal, Vec::new());
         for record in records {
             modal.note_key_record(record);

@@ -16,7 +16,7 @@ use freminal_common::keybindings::KeyCombo;
 use freminal_common::term_name::{TermName, TermPlatform};
 use freminal_notify::PlainSink;
 use freminal_terminal_emulator::snapshot::TerminalSnapshot;
-use freminal_windowing::{GlContextState, PasteKeyUse, WindowId};
+use freminal_windowing::{GlContextState, KeypadKeyUse, PasteKeyUse, WindowId};
 use tracing::{debug, error, trace, warn};
 
 use super::actions::PendingClosePane;
@@ -2038,6 +2038,22 @@ impl freminal_windowing::App for FreminalGui {
         } else {
             PasteKeyUse::Paste
         }
+    }
+
+    /// The Settings window has no terminal, so its keypad is all its own. But
+    /// not while it records a shortcut: a keypad key runs none, and egui would
+    /// have it recorded as its main-row twin, a shortcut that the key pressed
+    /// for it could never run. Left raw in that window, the key does nothing.
+    fn keypad_key_use(&self, window_id: WindowId, ctx: &egui::Context) -> KeypadKeyUse {
+        if self.settings_window_id == Some(window_id) {
+            if self.settings_modal.is_recording_shortcut() {
+                return KeypadKeyUse::Raw;
+            }
+            return KeypadKeyUse::Interface;
+        }
+        self.windows
+            .get(&window_id)
+            .map_or(KeypadKeyUse::Raw, |win| self.keypad_key_use_in(win, ctx))
     }
 
     fn on_key_record(&mut self, window_id: WindowId, record: freminal_windowing::KeyRecord) {
@@ -12685,7 +12701,7 @@ mod frameless_pass_tests {
     }
 
     use freminal_common::keybindings::KeyAction;
-    use freminal_windowing::PasteKeyUse;
+    use freminal_windowing::{KeypadKeyUse, PasteKeyUse};
 
     /// What the app wants of a paste press, under `keybindings`.
     fn paste_key_use_of(
@@ -12750,6 +12766,45 @@ mod frameless_pass_tests {
 
         gui.settings_window_id = Some(window_id(WINDOW));
         assert_eq!(paste_key_use_of(&gui, egui::Key::V, CMD), PasteKeyUse::Key);
+    }
+
+    /// What the app wants of a keypad press in the window.
+    fn keypad_key_use_of(gui: &FreminalGui) -> KeypadKeyUse {
+        let ctx = egui::Context::default();
+        freminal_windowing::App::keypad_key_use(gui, window_id(WINDOW), &ctx)
+    }
+
+    #[test]
+    fn a_keypad_press_is_the_terminals_until_a_dialog_opens() {
+        let (mut gui, _input_rx, _feed) = one_pane(&Config::default());
+        let _ = gui.welcome.dismiss();
+        assert_eq!(keypad_key_use_of(&gui), KeypadKeyUse::Raw);
+        gui.about_window_open = true;
+        assert_eq!(keypad_key_use_of(&gui), KeypadKeyUse::Interface);
+    }
+
+    #[test]
+    fn the_settings_window_takes_the_keypad_except_while_it_records() {
+        let (mut gui, _input_rx, _feed) = one_pane(&Config::default());
+        let _ = gui.welcome.dismiss();
+        gui.settings_modal.start_recording(KeyAction::NewTab);
+        gui.settings_window_id = Some(window_id(WINDOW));
+        assert_eq!(keypad_key_use_of(&gui), KeypadKeyUse::Raw);
+
+        // The recording is still there, but this tab neither shows nor feeds it.
+        gui.settings_modal
+            .set_active_tab(crate::gui::settings::SettingsTab::Font);
+        assert_eq!(keypad_key_use_of(&gui), KeypadKeyUse::Interface);
+
+        gui.settings_modal = crate::gui::SettingsModal::new(None);
+        assert_eq!(keypad_key_use_of(&gui), KeypadKeyUse::Interface);
+    }
+
+    #[test]
+    fn a_keypad_press_in_an_unknown_window_is_raw() {
+        let (mut gui, _input_rx, _feed) = one_pane(&Config::default());
+        gui.windows.clear();
+        assert_eq!(keypad_key_use_of(&gui), KeypadKeyUse::Raw);
     }
 
     #[test]

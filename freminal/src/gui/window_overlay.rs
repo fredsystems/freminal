@@ -59,6 +59,8 @@
 //! Letters typed while a menu is open over the Save Layout prompt go into the
 //! name, since the menu uses none.
 
+use freminal_windowing::KeypadKeyUse;
+
 use super::FreminalGui;
 use super::chrome_damage::{MenuDropdown, TabBarDragState, TabBarPopup};
 use super::group_editor::editor_layer;
@@ -740,6 +742,35 @@ impl FreminalGui {
             TerminalHold::HeldForThisFrame
         } else {
             TerminalHold::Free
+        }
+    }
+
+    /// Who a keypad key pressed in `win` is for, asked between frames.
+    ///
+    /// Nothing is sampled for it. An overlay, a pane's surface and its
+    /// right-click menu are open in the state they live in, and every menu of
+    /// the menu bar and the tab bar is an egui popup, which `ctx` knows of.
+    /// All of that is as the last frame left it. A menu that opens in the
+    /// coming frame may come after a key queued raw for it, which is dropped
+    /// there as the menu holds the terminals back.
+    pub(super) fn keypad_key_use_in(
+        &self,
+        win: &PerWindowState,
+        ctx: &egui::Context,
+    ) -> KeypadKeyUse {
+        let context_menu_open = win
+            .tabs
+            .active_tab()
+            .active_pane()
+            .is_some_and(|pane| pane.view_state.context_menu_pos.is_some());
+        if self.modal_open(win)
+            || pane_overlay_open(win)
+            || context_menu_open
+            || egui::Popup::is_any_open(ctx)
+        {
+            KeypadKeyUse::Interface
+        } else {
+            KeypadKeyUse::Raw
         }
     }
 

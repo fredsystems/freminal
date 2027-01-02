@@ -115,10 +115,10 @@ pub(super) fn live_commands(has: impl Fn(&str) -> bool) -> (Vec<LiveCommand>, Ve
             )],
         ),
         (
-            "the Wayland clipboard test",
+            "the live Wayland tests",
             "sway",
             vec![plain(
-                "test --no-run -p freminal-windowing --test wayland_clipboard",
+                "test --no-run -p freminal-windowing --test wayland_clipboard --test wayland_keypad",
             )],
         ),
         ("the Windows check", CROSS_CARGO_WINDOWS, windows.into()),

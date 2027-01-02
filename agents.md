@@ -221,7 +221,7 @@ The full architecture invariants and what-not-to-leak rules live in the
 - **`xtask`** -- build/CI orchestration. Subcommands: `ci`, `build`,
   `check`, `check-windows`, `check-macos`, `check-gl-pixel`, `check-docs`, `lint`,
   `lint-markdown`, `test`, `test-wayland` (the live Wayland clipboard
-  test under headless sway; needs `nix develop .#wayland-test`),
+  and keypad tests under headless sway; need `nix develop .#wayland-test`),
   `test-x11` (the live X11 clipboard test under `xvfb-run`; needs
   `nix develop .#gl-pixel` or `.#wayland-test`), `coverage`, `deny`, `machete`, `terminfo`,
   `prune-target`, `fuzz`, `fuzz-smoke`,

@@ -194,6 +194,7 @@ unicode-segmentation = "=1.13.3"
 wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable"] }
+wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
 # The one `windows-sys` version for the Windows FFI freminal controls: the
 # vendored `filedescriptor` and `portable-pty`, and the kitty graphics file and
 # shared-memory code. 0.101 is also the version `polling`, `dirs-sys`,

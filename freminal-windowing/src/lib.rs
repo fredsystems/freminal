@@ -61,6 +61,7 @@ mod frame_pacing;
 pub mod frame_paint_harness;
 mod input_since_frame;
 mod key_record;
+mod keypad_route;
 mod modifier_tracker;
 mod monitor_placement;
 mod monitor_size;
@@ -108,6 +109,7 @@ pub use freminal_clipboard::{
 pub use key_record::{
     ClipboardEvent, EmittedEvents, EventIndex, KeyOrigin, KeyRecord, KeyRepeat, KeyTransition,
 };
+pub use keypad_route::KeypadKeyUse;
 pub use modifier_tracker::{ModifierSide, SideModifiers};
 pub use monitor_placement::{
     DesktopUnits, MonitorArea, MonitorPlacement, MonitorTarget, place_on_monitor,
@@ -654,7 +656,9 @@ pub trait App {
     /// Called for keyboard keys that egui cannot deliver (keypad
     /// operators/directional, media, print/pause/menu keys).
     /// Delivered BEFORE egui-winit and only for that narrow blocked set; all
-    /// other keys reach the app through egui as usual.
+    /// other keys reach the app through egui as usual. A keypad key pressed
+    /// while an egui text field has focus, or that the app claims through
+    /// [`App::keypad_key_use`], reaches the app through egui as well.
     ///
     /// `event` carries the key's [`KeyRecord`], built by the same recorder as
     /// the records of forwarded keys: the physical key, location, logical key,
@@ -703,6 +707,27 @@ pub trait App {
         _modifiers: egui::Modifiers,
     ) -> PasteKeyUse {
         PasteKeyUse::Paste
+    }
+
+    /// Asked when a keypad key is pressed in `window_id` and no egui text
+    /// field has focus. Answer [`KeypadKeyUse::Interface`] while something
+    /// other than the terminal has the keyboard (a list, a dialog's buttons)
+    /// to have the key reach egui as an ordinary digit, operator or Enter.
+    ///
+    /// The answer holds for the whole keystroke: the key's repeats and its
+    /// release go where its press went, whatever has the keyboard by then.
+    /// Not asked while a text field has focus, which always gets the key.
+    ///
+    /// This is asked between frames. `ctx` is the window's egui context as its
+    /// last frame left it, so a menu that frame opened is open in it and one
+    /// it closed is not; input still waiting for the next frame has had no
+    /// effect yet.
+    ///
+    /// egui cannot tell the key from its main-row twin, so an app that reads
+    /// the key itself (to record a shortcut, say) must answer
+    /// [`KeypadKeyUse::Raw`], or it takes one key for the other.
+    fn keypad_key_use(&self, _window_id: WindowId, _ctx: &egui::Context) -> KeypadKeyUse {
+        KeypadKeyUse::Raw
     }
 
     /// Synchronous, PTY-agnostic pointer-motion observation,

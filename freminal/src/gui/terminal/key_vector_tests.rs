@@ -45,6 +45,23 @@ fn every_key_vector_matches_or_is_a_listed_gui_deviation() {
     assert!(failures.is_empty(), "{}", report(&failures));
 }
 
+/// A keypad key typed into a field that closes at once reaches the terminal
+/// through egui. The program must not be able to tell.
+#[test]
+fn a_keypad_key_is_encoded_alike_through_egui_and_past_it() {
+    let mut compared = 0;
+    for vector in &vectors::all_vectors() {
+        if let Some((raw, through_egui)) = driver::run_keypad_both_ways(vector) {
+            assert_eq!(raw, through_egui, "{vector:?}");
+            compared += 1;
+        }
+    }
+    assert!(
+        compared > 50,
+        "only {compared} keypad vectors were compared"
+    );
+}
+
 mod driver_tests {
     //! The driver and the platform model, on single keys, so a defect in either
     //! cannot hide behind the shipped lists.
