@@ -1178,7 +1178,7 @@ Update this section as tasks complete:
 | 281  | 2026-12-31 | 2027-01-01 | a configured shortcut replaces the default instead of adding to it; closes B.147; PR #800                 |
 | 282  | 2026-12-31 | 2027-01-01 | one zoom per tab; a focus change resizes nothing, a split keeps the zoom; PR #817                         |
 | 284  | 2026-12-31 | 2027-01-01 | two faults: top and left edges never damaged; a resize misplaced; R284.1-R284.4; PR #801                  |
-| 285  | 2026-12-31 | 2027-01-01 | a release sets `patched_versions` on the advisories it fixes; 285.4 unrun live; PR #818                   |
+| 285  | 2026-12-31 | 2027-01-01 | a release sets `patched_versions` on the advisories it fixes; first run at the v0.14.0 tag; PR #818       |
 | 287  | 2027-01-01 | 2027-01-01 | a typos commit hook beside codespell; the whole tree, no filenames; PR #823                               |
 | 288  | 2027-01-01 | 2027-01-01 | CI runs the repository markdown config, and so does the hook; MD060 back; PR #823                         |
 | 289  | 2027-01-01 | 2027-01-01 | a reported directory is refused over 4096 bytes and shared; 2.69 GiB -> 9.6 MiB; PR #827                  |

@@ -1963,7 +1963,8 @@ scope.
   bundled IBM Plex Sans) and `Monospace` in Retro (the user's terminal font, or the bundled one).
   `apply_chrome_spacing` maps it onto the text styles. A user's terminal font is never used for
   proportional text. Plex was chosen over Inter because its average advance matches the face it
-  replaced (5.99 against 5.98 points at 13), so no tab-width bound moved; Retro has wider bounds of its own.
+  replaced (5.99 against 5.98 points at 13), so no tab-width bound moved; Retro has wider bounds of
+  its own.
 - **Proportional text takes its icons from the Propo variant of the bundled face.** The terminal variant
   advances every icon by one cell but draws most of them wider, so in proportional text an icon covers
   the narrower space after it. Correct metrics in the font fix that everywhere a title is drawn; spacing
@@ -1982,7 +1983,7 @@ scope.
   is 4.99:1. The resize readout uses the same painter.
 - **The menu bar and context menus were left alone.** A height change there resizes every terminal and reflows its text.
 - **Do not use `.strong()` for a label in the chrome.** egui draws it in the colour meant for text on the accent, which is
-  dark on dark in most dark themes (down to 1.33:1). What is still wrong outside the prompts is `FUTURE_PLANS.md`
+  the window's own colour in most dark themes: 1.33:1 or less in 19 of the 27. What is still wrong outside the prompts is `FUTURE_PLANS.md`
   B.161 to B.166.
 - **No custom field margin.** egui already gives a text field the theme's padding. Setting it again shrank Modern's fields
   and made them jump 4 points on hover, so the setting was deleted and not kept unused.
@@ -7995,6 +7996,13 @@ by unsetting `__NIXOS_SET_ENVIRONMENT_DONE` and its siblings. zsh reads `/etc/zs
 - **Host files that still run in tests are accepted** where nothing depends on them: a login
   bash's `SYS_BASH_LOGOUT` at exit, zsh's global `zshenv`.
 
+### Tests do not wait for a named pipe to end (Task 273)
+
+Six recording tests hung on macOS, each joined to a thread reading a named pipe to its end. macOS can lose
+that end: if the last writer closes while a read has briefly let go of the lock, nothing wakes the reader
+again. This was read from Apple's published source, and the hang was reproduced on Linux by forcing that
+outcome; it was not run on a Mac. The tests hold the writer back in memory instead.
+
 ### Typos gate in CI (Task 242)
 
 `typos` had stopped `cargo xtask ci` on `main` with nobody noticing: the pre-commit bundle runs
@@ -8805,8 +8813,8 @@ still turn out to change nothing. `OnlyExplains` is an action that only says why
 
 Auto-save writes to the file the last session is restored from. When that file could not be read, or some panes did not
 start, the next save replaced the only record of the arrangement. It is now copied first, beside the original, and the
-newest five copies are kept. The save as the last window closes is skipped only when a restored session's programs all
-ended by themselves and none of them ever received input. Skipping wrongly costs the changes since the last timed save;
+newest five copies are kept. The save as the last window closes is skipped only when a session was restored and the
+programs of every restored pane, and of every pane still open, ended by themselves without ever receiving input. Skipping wrongly costs the changes since the last timed save;
 saving wrongly costs the session.
 
 ---

@@ -252,8 +252,8 @@ The maintainer's `nixos` repository already does this for upstream fixes, and th
 
 ### The manifest starts with these entries
 
-From Task 280. Each was checked on 2027-01-01 by raising the pin: all four put two versions in the graph. A fifth,
-`lz4_flex`, is held for another reason; see "Two kinds of hold" below.
+Four of the five come from Task 280. Each was checked on 2027-01-01 by raising the pin: all four put two versions in the
+graph. The fifth, `lz4_flex`, is held for another reason; see "Two kinds of hold" below.
 
 | Held crate               | Pin       | Blocked by              | Clears when the blocker declares |
 | ------------------------ | --------- | ----------------------- | -------------------------------- |

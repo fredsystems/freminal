@@ -79,34 +79,13 @@ wire protocol. These are very large scope and deferred until core features are s
 
 ### B.2 — Command Palette
 
-**Severity: Low** | **Reference: WezTerm**
-
-A searchable command palette (Ctrl+Shift+P or similar) listing all available actions. Useful
-for discoverability and for users who prefer keyboard-driven workflows.
-
-**Scope:** Medium. Requires:
-
-- Action registry (all keybinding-able actions as an enum)
-- Fuzzy search UI (text input + filtered list)
-- Action dispatch
-
-**Primary files:** `freminal/src/gui/mod.rs`, new `freminal/src/gui/command_palette.rs`
+**Status: delivered by Task 83 (v0.14.0).** See `DESIGN_DECISIONS.md`, "Command Palette and Filterable Lists".
 
 ---
 
 ### B.3 — Quick-Select / Hints Mode
 
-**Severity: Low** | **Reference: WezTerm, Kitty**
-
-A mode where detected patterns (URLs, file paths, git hashes, IP addresses) are highlighted
-with letter labels. Typing the label copies or opens the target. Eliminates mouse usage for
-common selection tasks.
-
-**Scope:** Medium. Requires:
-
-- Pattern detection engine (regex-based, configurable)
-- Overlay rendering with labels
-- Label dispatch (copy to clipboard, open URL, etc.)
+**Status: delivered by Task 82 (v0.14.0).** See `DESIGN_DECISIONS.md`, "Hints Mode".
 
 ---
 
@@ -516,7 +495,7 @@ is needed. **Scope:** Small, in both repositories.
 
 ### B.28 — Windows Manual Verification Backlog
 
-**Severity: Low** | **Reference: Tasks 148, 149**
+**Severity: Low** | **Reference: Tasks 148, 149, 281 (`281.C4`)**
 
 Behaviour that compiles and passes `cargo xtask check-windows` but has never been run on
 Windows, because no Windows machine was available to those tasks and no CI job exercises it:
@@ -526,7 +505,9 @@ Windows, because no Windows machine was available to those tasks and no CI job e
 - the refusal of Windows UNC and device paths before any filesystem call
   (`freminal_common::windows_path`: kitty file transmission, `HISTFILE`);
 - the Windows notification toast (OSC 9 and the Settings "Test Notification" button): title,
-  body, silent, short, the PowerShell app id, and an `Error` toast that is no longer a reminder.
+  body, silent, short, the PowerShell app id, and an `Error` toast that is no longer a reminder;
+- shortcuts on paste keys: with an action set to Shift+Insert, or to it with another key held, the
+  action runs and nothing is pasted, and Settings can record the combination.
 
 **Trigger:** the first Windows manual run, which Task 88 (v0.16.0) needs for 137.C16 anyway; run
 this list in the same session and file any failure as a fix. **Scope:** Small (a manual run).
@@ -1907,7 +1888,7 @@ registry reading apart from what is logged, or a test on the Windows CI job.
 In a layout pane, `directory = ""` logs a warning and also stops `--working-directory` from applying to the
 pane, and `title = ""` gives a blank title in place of "Terminal". Both are older than Task 78. Task 78 made an
 empty `shell`, `TERM` and `preset` count as not set. (`preset` had the same fault, and was fixed there because
-Task 78 had introduced it.) An empty `command` is a separate question, see `R78.31`.
+Task 78 had introduced it.) An empty `command` is a separate question: B.174.
 
 **Approach:** treat both as not set, and say so in `docs/layouts.md` and `Documents/LAYOUT_FORMAT.md`. Decide it
 where the leaf is resolved, so that a variable that turns out empty is covered too.
@@ -3446,6 +3427,17 @@ next question, because it unwraps the failed send. Seen in 1 run of 82. It loses
 
 ---
 
+### B.174 — An Empty `command` in a Layout Pane Presses Enter
+
+**Severity: Low** | **Reference: Task 78, `R78.31`, 2026-12-29** | **Needs a maintainer ruling**
+
+`command = ""` in a layout pane replaces its preset's command and presses Enter once in the shell. That is documented in
+`docs/layouts.md`. **Proposed, not ruled:** it types nothing at all and still replaces the preset's command, so that a pane
+can use a preset without its command. **Trigger:** the ruling, or the next work on layouts, with B.112.
+**Scope:** Small.
+
+---
+
 ## Category C — Remaining Master Plan Tasks
 
 These are tracked in `Documents/MASTER_PLAN.md` and their respective plan documents. They are
@@ -3672,6 +3664,9 @@ Notification" button show a system notification; an OSC 99 notification with a t
 a transmitted icon (`p=icon`) shows it; and a standard icon name shows its glyph tile. The known
 platform limits (no activation or close reports on macOS) are in `docs/kitty-protocols.md`.
 
+Also in the same session (281.C4): set `paste` to another shortcut and press Cmd+Shift+V, which must
+no longer paste; then set another action to Cmd+Shift+V, which must run. Only tests have covered this.
+
 Also in the same session (210.C16): start freminal with `--recording-path`, quit with Cmd+Q, and
 check that `sequence_decoder.py --summary` reports a complete file (a footer, no truncation).
 Then do the same with a recording started from the toggle.
@@ -3693,7 +3688,7 @@ Decomposed after the run, from its result.
 ## Notes
 
 - B.1 (Remote Mux) remains deferred — local muxing is Task 58 (v0.5.0); remote mux is Task 86.
-- B.2, B.3, B.7, and B.8 are deferred pending design decisions — not rejected.
+- B.2 and B.3 shipped in v0.14.0. B.7 and B.8 are scheduled, as Tasks 86 (v0.15.0) and 88 (v0.16.0).
 - B.9 (Logging Hygiene) was added 2026-05-17 from a `bugs.txt` audit item.
 - A.2 (Split Panes) is subsumed by Task 58 (Built-in Multiplexer) in v0.5.0.
 - Task 56 (Session Restore) is subsumed by Task 61 (Saved Layouts) in v0.7.0.
