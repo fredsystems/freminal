@@ -17,40 +17,50 @@ use super::live_window::{Live, open_unsettled};
 use super::paste_guard::{PasteAnalysis, PasteTarget};
 use super::test_support::{fields_of, is_padded};
 
-#[derive(Debug, Clone, Copy)]
-enum Shows {
-    /// What a key action opens.
-    Action(KeyAction),
-    /// The prompt for a paste, which shows it or lets it be edited.
-    Paste { editing: bool },
+/// What the prompt for a paste does with the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasteStage {
+    /// It shows it.
+    Preview,
+    /// It lets it be edited.
+    Editing,
 }
 
-const ALL: [Shows; 10] = [
-    Shows::Action(KeyAction::OpenSearch),
-    Shows::Action(KeyAction::OpenCommandPalette),
-    Shows::Action(KeyAction::LoadLayout),
-    Shows::Action(KeyAction::NewTabWithPreset),
-    Shows::Action(KeyAction::SwitchPreset),
-    Shows::Action(KeyAction::ShowCommandHistory),
-    Shows::Action(KeyAction::SaveLayout),
-    Shows::Action(KeyAction::AddTabToNewGroup),
-    Shows::Paste { editing: false },
-    Shows::Paste { editing: true },
+/// What has a text field over the terminal.
+#[derive(Debug, Clone, Copy)]
+enum FieldSurface {
+    /// What a key action opens.
+    Action(KeyAction),
+    /// The prompt for a paste.
+    Paste(PasteStage),
+}
+
+const ALL: [FieldSurface; 10] = [
+    FieldSurface::Action(KeyAction::OpenSearch),
+    FieldSurface::Action(KeyAction::OpenCommandPalette),
+    FieldSurface::Action(KeyAction::LoadLayout),
+    FieldSurface::Action(KeyAction::NewTabWithPreset),
+    FieldSurface::Action(KeyAction::SwitchPreset),
+    FieldSurface::Action(KeyAction::ShowCommandHistory),
+    FieldSurface::Action(KeyAction::SaveLayout),
+    FieldSurface::Action(KeyAction::AddTabToNewGroup),
+    FieldSurface::Paste(PasteStage::Preview),
+    FieldSurface::Paste(PasteStage::Editing),
 ];
 
 #[test]
 fn every_field_over_the_terminal_has_the_profiles_padding() {
     for profile in [StyleProfile::Modern, StyleProfile::Retro] {
-        for shows in ALL {
+        for surface in ALL {
             let mut live = Live::new(2);
             let theme = profile.defaults();
             let _fonts = ChromeFonts::without_system_fonts(&live.ctx, None);
             apply_chrome(&live.ctx, &theme, &CATPPUCCIN_MOCHA, 1.0);
             live.gui.gui_theme = theme;
             live.ctx.enable_accesskit();
-            match shows {
-                Shows::Action(action) => open_unsettled(&mut live, action),
-                Shows::Paste { editing } => {
+            match surface {
+                FieldSurface::Action(action) => open_unsettled(&mut live, action),
+                FieldSurface::Paste(stage) => {
                     let target = PasteTarget {
                         tab_id: live.win.tabs.active_tab().id,
                         pane_id: live.focused(),
@@ -63,7 +73,7 @@ fn every_field_over_the_terminal_has_the_profiles_padding() {
                         analysis,
                         target,
                     ));
-                    if editing {
+                    if stage == PasteStage::Editing {
                         let edit = live.settle().at("Edit and Paste");
                         live.click(edit);
                         assert!(
@@ -78,7 +88,7 @@ fn every_field_over_the_terminal_has_the_profiles_padding() {
                 }
             }
             let shown = live.settle();
-            let case = format!("{profile:?} {shows:?}");
+            let case = format!("{profile:?} {surface:?}");
             let fields = fields_of(shown.accessibility.as_ref().expect("a tree"));
             assert_eq!(fields.len(), 1, "{case}: {fields:?}");
             let padding = live.ctx.global_style().spacing.button_padding;
@@ -97,7 +107,7 @@ fn every_field_over_the_terminal_has_the_profiles_padding() {
 #[test]
 fn a_field_of_modern_is_as_large_hovered_and_focused_as_at_rest() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum State {
+    enum FieldInteraction {
         Resting,
         Hovered,
         Focused,
@@ -114,8 +124,8 @@ fn a_field_of_modern_is_as_large_hovered_and_focused_as_at_rest() {
     let mut text = "text".to_owned();
     let mut draw = |state| {
         let at = match state {
-            State::Hovered => egui::pos2(30.0, 15.0),
-            State::Resting | State::Focused => egui::pos2(500.0, 500.0),
+            FieldInteraction::Hovered => egui::pos2(30.0, 15.0),
+            FieldInteraction::Resting | FieldInteraction::Focused => egui::pos2(500.0, 500.0),
         };
         let mut drawn = None;
         for _ in 0..3 {
@@ -125,7 +135,7 @@ fn a_field_of_modern_is_as_large_hovered_and_focused_as_at_rest() {
             };
             ctx.run_ui(input, |ui| {
                 let field = ui.text_edit_singleline(&mut text);
-                if state == State::Focused {
+                if state == FieldInteraction::Focused {
                     field.request_focus();
                 }
                 let below = ui.label("below").rect;
@@ -134,12 +144,12 @@ fn a_field_of_modern_is_as_large_hovered_and_focused_as_at_rest() {
             .drop_without_applying_deltas();
         }
         let (hovered, focused, field, below) = drawn.expect("it was drawn");
-        assert_eq!(hovered, state == State::Hovered, "setup");
-        assert_eq!(focused, state == State::Focused, "setup");
+        assert_eq!(hovered, state == FieldInteraction::Hovered, "setup");
+        assert_eq!(focused, state == FieldInteraction::Focused, "setup");
         (field, below)
     };
-    let resting = draw(State::Resting);
-    for state in [State::Hovered, State::Focused] {
+    let resting = draw(FieldInteraction::Resting);
+    for state in [FieldInteraction::Hovered, FieldInteraction::Focused] {
         assert_eq!(draw(state), resting, "{state:?}");
     }
 }

@@ -267,7 +267,7 @@ fn set_name(ui: &Ui, response: &Response, name: String) {
 fn text_box(
     ui: &mut Ui,
     id: Id,
-    text: &mut String,
+    text: &mut dyn egui::TextBuffer,
     (place, focus): (ThemeBox, EditorFocus),
 ) -> Response {
     let mut output = TextEdit::singleline(text)
@@ -278,7 +278,7 @@ fn text_box(
     if focus == EditorFocus::Box(place) {
         let all = egui::text::CCursorRange::two(
             egui::text::CCursor::new(0),
-            egui::text::CCursor::new(text.chars().count()),
+            egui::text::CCursor::new(text.as_str().chars().count()),
         );
         output.state.cursor.set_char_range(Some(all));
         output.state.store(ui.ctx(), response.id);

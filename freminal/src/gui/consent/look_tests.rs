@@ -30,7 +30,7 @@ const LEGIBLE: f32 = 4.5;
 
 /// A text as it is painted.
 #[derive(Debug)]
-struct Seen {
+struct PromptTextLook {
     text: String,
     /// The colour of its glyphs.
     ink: Color32,
@@ -38,7 +38,7 @@ struct Seen {
     ground: Option<Color32>,
 }
 
-fn look_at(shape: &Shape, fills: &mut Vec<(egui::Rect, Color32)>, seen: &mut Vec<Seen>) {
+fn look_at(shape: &Shape, fills: &mut Vec<(egui::Rect, Color32)>, seen: &mut Vec<PromptTextLook>) {
     match shape {
         Shape::Rect(rect) if rect.fill.a() == 255 => fills.push((rect.rect, rect.fill)),
         Shape::Text(text) => {
@@ -50,7 +50,7 @@ fn look_at(shape: &Shape, fills: &mut Vec<(egui::Rect, Color32)>, seen: &mut Vec
             let own = corner.map(|corner| corner.color);
             let middle = text.visual_bounding_rect().center();
             let under = fills.iter().rev().find(|(rect, _)| rect.contains(middle));
-            seen.push(Seen {
+            seen.push(PromptTextLook {
                 text: text.galley.text().to_owned(),
                 ink: text
                     .override_text_color
@@ -70,7 +70,7 @@ fn look_at(shape: &Shape, fills: &mut Vec<(egui::Rect, Color32)>, seen: &mut Vec
 }
 
 /// Every text of the prompt once it is fully shown and can be answered.
-fn shown(queue: &mut ConsentQueue, ctx: &egui::Context) -> Vec<Seen> {
+fn shown(queue: &mut ConsentQueue, ctx: &egui::Context) -> Vec<PromptTextLook> {
     let mut seen = Vec::new();
     for time in [0.0, 1.0, 2.0, 3.0] {
         let raw = egui::RawInput {

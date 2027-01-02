@@ -307,35 +307,103 @@ fn no_preset_edited_behind_the_prompt_is_in_what_its_save_writes() {
     assert_nothing_is_done(&cases);
 }
 
-/// Typing behind the prompt leaves a box as it was, with what was selected.
-#[test]
-fn a_box_typed_in_behind_the_prompt_keeps_its_selection() {
-    for (tab, name) in [
-        (SettingsTab::Theme, "Theme name"),
-        (SettingsTab::Presets, "Name:"),
-    ] {
-        let (mut window, id) = open(Case {
-            tab,
-            control: name,
-            deed: Deed::Type(""),
-        });
-        window.key_with(Key::A, Modifiers::COMMAND);
-        assert!(!window.modal.request_close(), "closing asks");
-        window.settle();
-        window.frame(vec![Event::Text("z".to_owned())]);
-        window.settle();
-        window.answer("Cancel");
-        assert_eq!(window.focus(), id, "{name}: it keeps the focus");
-
-        window.frame(vec![Event::Text("Q".to_owned())]);
-        window.settle();
-
+/// Select all of a name, do `behind` while the prompt asks, cancel it and type
+/// "Q". Says what the theme or the preset is called then.
+fn renamed_after(tab: SettingsTab, behind: impl Fn(NodeId) -> Event) -> String {
+    let (name, called) = match tab {
+        SettingsTab::Theme => ("Theme name", "mine"),
+        _ => ("Name:", "work"),
+    };
+    let (mut window, id) = open(Case {
+        tab,
+        control: name,
+        deed: Deed::Type(""),
+    });
+    window.key_with(Key::A, Modifiers::COMMAND);
+    assert!(!window.modal.request_close(), "closing asks");
+    window.settle();
+    let names = |window: &Window| -> Vec<String> {
         let draft = &window.modal.draft;
-        let named = match tab {
-            SettingsTab::Theme => draft.custom_themes.get("Q").is_some(),
-            _ => draft.presets.get("Q").is_some(),
+        match tab {
+            SettingsTab::Theme => draft.custom_themes.names().map(str::to_owned).collect(),
+            _ => draft
+                .presets
+                .iter()
+                .map(|(name, _)| name.to_owned())
+                .collect(),
+        }
+    };
+    let before = names(&window);
+    assert!(before.contains(&called.to_owned()), "setup: {before:?}");
+
+    window.frame(vec![behind(id)]);
+    window.settle();
+    assert_eq!(names(&window), before, "{tab:?}: nothing is renamed");
+    window.answer("Cancel");
+    assert_eq!(window.focus(), id, "{tab:?}: it keeps the focus");
+    assert_eq!(names(&window), before, "{tab:?}: nothing is renamed");
+
+    window.frame(vec![Event::Text("Q".to_owned())]);
+    window.settle();
+    let now = names(&window);
+    now.into_iter()
+        .find(|name| !before.contains(name))
+        .expect("it has a new name")
+}
+
+fn pressed(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+const NAMED: [(SettingsTab, &str); 2] =
+    [(SettingsTab::Theme, "mine"), (SettingsTab::Presets, "work")];
+
+/// Whatever is typed behind the prompt, what was selected still is, so that the
+/// next letter replaces it. Putting in the very text that is there is such an
+/// edit too, though the text is the same after it.
+#[test]
+fn an_edit_behind_the_prompt_ends_no_selection() {
+    for (tab, same) in NAMED {
+        let replace = |id: NodeId| {
+            Event::AccessKitActionRequest(ActionRequest {
+                action: Action::ReplaceSelectedText,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: Some(egui::accesskit::ActionData::Value(same.into())),
+            })
         };
-        assert!(named, "{name}: all of the old name was still selected");
+        let edits: [(&str, &dyn Fn(NodeId) -> Event); 8] = [
+            ("the same typed", &|_| Event::Text(same.to_owned())),
+            ("the same pasted", &|_| Event::Paste(same.to_owned())),
+            ("the same by a screen reader", &replace),
+            ("the same by an input method", &|_| {
+                Event::Ime(egui::ImeEvent::Commit(same.to_owned()))
+            }),
+            ("another typed", &|_| Event::Text("z".to_owned())),
+            ("cut", &|_| Event::Cut),
+            ("Backspace", &|_| pressed(Key::Backspace, Modifiers::NONE)),
+            ("Delete", &|_| pressed(Key::Delete, Modifiers::NONE)),
+        ];
+        for (what, edit) in edits {
+            assert_eq!(renamed_after(tab, edit), "Q", "{tab:?}: {what}");
+        }
+    }
+}
+
+/// Moving the cursor changes nothing that could be lost, and still works.
+#[test]
+fn the_cursor_still_moves_behind_the_prompt() {
+    for (tab, name) in NAMED {
+        let end = renamed_after(tab, |_| pressed(Key::End, Modifiers::NONE));
+        assert_eq!(end, format!("{name}Q"), "{tab:?}");
+        let home = renamed_after(tab, |_| pressed(Key::Home, Modifiers::NONE));
+        assert_eq!(home, format!("Q{name}"), "{tab:?}");
     }
 }
 

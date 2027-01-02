@@ -6266,6 +6266,22 @@ looks like.
   breakages that survived: a preset's open list no longer marking the entry in use, and the Shell and Command boxes of
   all presets being one box, so that undo could bring in another preset's command. The code was right in both; both have
   a test now, which fails on them. The texts are corrected.
+- **Found on the pull request (2027-01-01): an edit that left the same text ended the selection.** With "mine" selected in
+  a name box, typing or pasting "mine" behind the prompt and cancelling it left the cursor at the end, so that the next
+  letter was added and did not replace the name. The guard asked whether the text had changed, which is not whether the user typed,
+  and the test of the selection typed another text, so it passed.
+  - _Fix:_ while held, the box gets a text that refuses every edit and remembers that it was asked for one (`HeldText`).
+    egui makes every edit through that text, whether it comes from a key, a paste, undo, an input method or a screen
+    reader, so there is no list of events to keep complete. Arrow keys and clicks edit nothing and still move the
+    cursor, which restoring the box every time would have undone.
+  - _Impact:_ the selection only. What was typed went into a copy that was thrown away, so it could not reach the draft or
+    the file. The letter typed after Cancel did, in plain sight and without the prompt.
+  - _Anywhere else:_ no. `text_box` was the only place, for every text box that is held. The theme editor also compares texts
+    (`show_name`, `show_controls`), but to ask whether there is anything to write, for which it is the right question.
+  - _Tests:_ eight kinds of edit on both tabs, four of them putting in the same text, and that Home and End still move
+    the cursor. The first failed on the old code. Of 4 deliberate breakages 3 were caught, restoring every
+    time among them. The fourth, an insertion that is not noticed, cannot be seen in a window, because egui deletes before it
+    inserts; the held text has a test of its own for it now.
 - **Hand check.** On the Theme tab, with a custom theme that is in use nowhere, change something and close the window. With
   the prompt up, click that theme's Delete, then Save. **Fails if** the theme is gone when Settings is opened again. Do
   the same with Reset to Defaults: **fails if** anything but your own change is different. On the Presets tab, put the cursor
