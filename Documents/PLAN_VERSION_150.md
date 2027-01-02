@@ -312,7 +312,8 @@ What is known:
 - **Still acting:** the text boxes, lists, checkboxes and sliders of every other setting. Emptying a box there removes its
   value. So do OK and Apply, which save without an answer to the prompt; the button that adds a paste guard pattern; and
   Accept in the dialog that assigns a shortcut, which can take the shortcut from another action, but is drawn over the
-  prompt and asks first. These are all in v0.13.4 too.
+  prompt and asks first. Almost all of it is in v0.13.4 too; the Tabs tab's list for the pane title bar is new in v0.14.0,
+  and nothing the user made is lost by it.
 - The lists of both tabs hold still behind the prompt already.
 - It is the same family as Tasks 266 and 267 (v0.14.0): input reaching something a dialog is in front of.
 

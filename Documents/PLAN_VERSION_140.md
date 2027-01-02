@@ -6240,7 +6240,7 @@ looks like.
   buttons of every tab and of the bottom row were read in the code, and so was every statement that removes, clears or
   resets. Only the controls listed above are tested. **Left to Task 295, and known to act behind the prompt:** the text
   boxes, lists, checkboxes and sliders of all other settings. Emptying a box there removes its value, and Save keeps that:
-  a shell path, a background image, the text of a paste guard pattern. All of them are in v0.13.4 as well. So do OK and
+  a shell path, a background image, the text of a paste guard pattern. Those are in v0.13.4 as well. So do OK and
   Apply, which save without an answer to the prompt; the button that adds a paste guard pattern; and Accept in the dialog
   that assigns a shortcut, which can take the shortcut from another action, but is drawn over the prompt and asks first.
 - **Reviewed (2027-01-01)** with 262.8, 262.9 and the merge of `main`. One blocking finding, two to put right and three
@@ -6257,10 +6257,15 @@ looks like.
   - `Listening` had outgrown the module of the lists. Moved.
 - **The merge with Tasks 297 and 298 (2027-01-01)** needed `settings_presets.rs` put together by hand. Task 298 added no
   control that edits a preset: what it added to the tab is text and the shortcuts it names. Its explanations now have the
-  look 262.6 gave all others (`help_text`), and its rule for the highlight is in the preset list's own module, which the tab
-  does not use. Two things git merged without a conflict did not fit together: Task 298's tests called the preset list
+  look 262.6 gave all others (`help_text`), and its rule for the highlight is in `select_list.rs`, which the pickers use and the
+  tab does not. Two things git merged without a conflict did not fit together: Task 298's tests called the preset list
   without the shape 262.3 gave it, and a test of 262.3 expected Switch Preset to open on "No preset", which `R298.1`
   changed.
+- **Reviewed (2027-01-01):** the merge, and what settled the first review. Nothing was lost from either side and nothing
+  blocks. Five nits: two tests were missing, and three texts said too much. The missing tests showed as the 2 of 25
+  breakages that survived: a preset's open list no longer marking the entry in use, and the Shell and Command boxes of
+  all presets being one box, so that undo could bring in another preset's command. The code was right in both; both have
+  a test now, which fails on them. The texts are corrected.
 - **Hand check.** On the Theme tab, with a custom theme that is in use nowhere, change something and close the window. With
   the prompt up, click that theme's Delete, then Save. **Fails if** the theme is gone when Settings is opened again. Do
   the same with Reset to Defaults: **fails if** anything but your own change is different. On the Presets tab, put the cursor

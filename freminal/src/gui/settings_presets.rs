@@ -1895,6 +1895,46 @@ mod tests {
         }
     }
 
+    /// The entry in use is the only one marked in an open list.
+    #[test]
+    fn an_open_list_marks_the_entry_the_preset_has() {
+        for (set, marked) in [("", GLOBAL_CHOICE), ("bell = \"both\"\n", "Both")] {
+            let mut window = Window::open(&format!("[presets.a]\n{set}"));
+            window.press("Bell:");
+            let tree = window.tree.as_ref().expect("an accessibility tree");
+            let marks: Vec<&str> = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.toggled() == Some(egui::accesskit::Toggled::True))
+                .filter_map(|(_, node)| node.label())
+                .filter(|label| *label != "a" && *label != "Presets")
+                .collect();
+            assert_eq!(marks, [marked], "{set:?}");
+        }
+    }
+
+    /// Undo in one preset's box does not bring back what another's held.
+    #[test]
+    fn each_preset_has_shell_and_command_boxes_of_its_own() {
+        for name in ["Shell:", "Command:"] {
+            let mut window = Window::open("[presets.a]\n[presets.b]\n");
+            window.pick("a");
+            window.set(name, "only-in-a");
+            // egui keeps a text to go back to once it has stood for a second.
+            for _ in 0..90 {
+                window.frame(Vec::new());
+            }
+            window.pick("b");
+            window.tab_to(name);
+            assert_eq!(window.focused_value(), "", "{name}: setup");
+
+            window.key_with(Key::Z, Modifiers::COMMAND);
+            window.settle();
+
+            assert_eq!(window.focused_value(), "", "{name}");
+        }
+    }
+
     /// Cancelling the prompt gives the buttons back.
     #[test]
     fn the_buttons_act_again_once_the_close_prompt_is_gone() {

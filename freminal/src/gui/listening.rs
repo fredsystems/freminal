@@ -33,7 +33,8 @@ impl Listening {
     }
 
     /// Draw the text box `id` over `text` with `add`. While held, what is typed
-    /// is dropped, and the cursor and the selection stay as they were.
+    /// is dropped and does not move the cursor or end a selection. An arrow key
+    /// or a click still does.
     pub(super) fn text_box<R>(
         self,
         ui: &mut Ui,
