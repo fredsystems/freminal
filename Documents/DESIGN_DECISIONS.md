@@ -1703,6 +1703,13 @@ re-prompted. The dialog shows the pane title, because `CommandBlock` carries no 
   once refused to close without drawing the frame that showed the question, and could not be closed
   at all. A question whose reason has gone is withdrawn. Settings being open with nothing unsaved is
   not such a reason: a slider dragged past its saved value would close the window in mid-drag.
+- **Loading a layout is guarded as a window close is** (Task 336), because it replaces every tab. The
+  prompt holds the layout as it was parsed when it opened, and a Yes applies exactly that: the user
+  answers about the thing they asked for, and a file broken in the meantime cannot fail a load after the
+  commands were given up. Reading the file again on the answer, and asking again when it changed, were
+  both declined. While the prompt holds the saved session, the periodic session save waits, so a copy
+  made because one of its panes did not start is still a copy of that session. Startup replaces nothing,
+  so it never asks.
 
 ## Tab Titles, Focus and the Active-Pane Highlight (Tasks 94, 109, 110)
 
@@ -6632,9 +6639,9 @@ parameter and ignores extra ones; freminal deliberately does not.
 ### Layout picker
 
 The layout picker is a floating overlay drawn in `update()`, so a hidden menu bar does not
-affect it. It loads into the window it was opened in, with no confirmation, through the same
-load function as the menu, lists the cached discovered layouts, and yields to any open
-dialog, search bar or history palette. The layouts directory is injected into the GUI so
+affect it. It loads into the window it was opened in, through the same load function as the
+menu (which asks first when a command is running there; see "Close guard"), lists the cached
+discovered layouts, and yields to any open dialog, search bar or history palette. The layouts directory is injected into the GUI so
 tests never touch the real one.
 
 ### Program-status attention: how transitions are found (Task 201)

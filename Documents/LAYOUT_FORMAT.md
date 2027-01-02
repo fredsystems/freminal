@@ -436,8 +436,10 @@ Layouts can be applied in two ways:
    launch. This is the primary use case.
 
 2. **On-demand replace:** Menu bar > "Layouts" > the layout's name replaces the
-   current window's tabs and panes with the layout, with no confirmation
-   prompt. Further windows in the layout open as new windows.
+   current window's tabs and panes with the layout. If a command is running in
+   the window, the close guard (`[close_guard]`) asks first; the prompt holds the
+   layout as it was read when it opened, and confirming applies exactly that.
+   Further windows in the layout open as new windows.
 
 There is no append mode: a layout cannot be added as extra tabs next to the
 existing ones.
@@ -492,8 +494,8 @@ program that is spawned, and `env` is exported into the pane's environment. A
 `preset` name applies the shell, command and environment of that preset in the
 user's own config in the same way.
 
-A layout can reach Freminal from several places, and all of them apply it
-without asking:
+A layout can reach Freminal from several places, and none of them asks about
+what the layout runs (the close guard asks only about commands a load would end):
 
 - Any file in the layout library (`~/.config/freminal/layouts/` or your
   platform's equivalent), including `last_session.toml`, which auto-save

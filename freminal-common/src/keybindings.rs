@@ -925,8 +925,8 @@ pub enum KeyAction {
     SplitHorizontal,
     /// Close the focused pane (last pane closes the tab).
     ClosePane,
-    /// Resolve the close-on-running-command guard dialog as "Force Close",
-    /// bypassing the running-command check. No-op when no dialog is open.
+    /// Confirm the close guard's question about running commands: force the
+    /// close, or load the layout. No-op when no such dialog is open.
     ForceClose,
     /// Move focus to the pane to the left.
     FocusPaneLeft,

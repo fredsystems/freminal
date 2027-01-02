@@ -286,8 +286,18 @@ also has a Default Layout picker, which lists layouts by name and saves the file
 file's full path, when its name without `.toml` would itself read as a path).
 
 To open a layout from a running window, use the **Layouts** menu and click its name. The layout
-replaces the current window's tabs and panes, with no confirmation, and any extra windows in the
-layout open as new windows. There is no way to add a layout's tabs next to your existing ones.
+replaces the current window's tabs and panes, and any extra windows in the layout open as new
+windows. There is no way to add a layout's tabs next to your existing ones.
+
+If a command is still running in the window, freminal lists what is running and asks first, because
+loading the layout would end it. Choose **Load Anyway** or press Ctrl+Enter to load the layout, or
+press Escape to keep your tabs as they are. Freminal reads the file before it asks, so a change you
+make to the file while the question is open is not picked up. With nothing running, the layout loads
+straight away. Freminal knows what is running from
+[shell integration](shell-integration.md); the `[close_guard]` options in
+[the configuration reference](/docs/config/) turn the question off, or make freminal also ask about
+panes it knows nothing about. A layout opened when freminal starts replaces nothing, so it never
+asks.
 
 You can also open the layout picker from the keyboard, which works even when the menu bar is
 hidden. It has no default key. To bind one, add it to `config.toml`; see
@@ -303,7 +313,7 @@ menu, with each layout's description beside its name. Type to filter the list by
 and Down to move the highlight, and press Enter or click a layout to load it. Escape closes the
 picker without loading anything. If you have no layouts yet, the picker tells you which folder to
 put them in. Loading from the picker works like the menu: it replaces the current window's tabs
-and panes with no confirmation.
+and panes, and asks first if a command is still running in the window.
 
 Layouts run what they contain: `command`, `shell` and `env` take effect as soon as the layout
 loads, with no prompt. So do the command, shell and environment of a preset the layout names. Read a

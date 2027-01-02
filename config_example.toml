@@ -732,17 +732,18 @@ limit = 10000
 # osc99_filters = ["app:^slack$", "type:^im\\.", "title:(?i)spam"]
 
 ## ##############################################################################
-# CLOSE GUARD (block close on running commands)
+# CLOSE GUARD (ask before ending running commands)
 ## ##############################################################################
 [close_guard]
 # Master switch. When false, no close-guard checks run and every pane / tab /
 # window close proceeds immediately. When true, closing a scope that contains
 # a running foreground command (per OSC 133 markers) shows a confirmation
-# dialog listing what is running.
+# dialog listing what is running. Loading a layout into a window replaces all
+# of its tabs, so it asks in the same way.
 # Default: true.
 # enabled = true
 
-# When true, also block close for panes whose command status is unknown
+# When true, also ask about panes whose command status is unknown
 # (no OSC 133 markers ever received — e.g. a raw `sh` without shell
 # integration, or a directly-launched `vim`).
 # Default: false (unknown panes close freely, matching pre-v0.9.0 behavior).
@@ -1041,8 +1042,9 @@ limit = 10000
 #     split_vertical   = "Ctrl+Shift+Pipe"   (split focused pane left | right)
 #     split_horizontal = "Ctrl+Shift+Minus"  (split focused pane top / bottom)
 #     close_pane       = "Ctrl+Shift+W"      (close focused pane; last pane closes tab)
-#     force_close      = (unbound)           (resolve the close-on-running-command
-#                                             guard dialog as "Force Close")
+#     force_close      = (unbound)           (confirm the close guard's question about
+#                                             running commands: force the close, or
+#                                             load the layout)
 #     focus_pane_left  = "Ctrl+Shift+H"      (move focus left)
 #     focus_pane_down  = "Ctrl+Shift+J"      (move focus down)
 #     focus_pane_up    = "Ctrl+Shift+K"      (move focus up)
