@@ -6073,7 +6073,8 @@ looks like.
   narrow strip. So is the active tab when the window gets narrower or the tabs wider, as they do in Retro. The strip
   is not pulled back when the user scrolls it.
 - **Text:** `section_heading` and `help_text` in `chrome_paint/prose.rs`. Help text is the faintest mix of the text
-  and window colours that reaches 4.5:1, on an opaque window (see-through is `262.C16`). It is as large as a label everywhere; the Startup tab's was smaller.
+  and window colours that reaches 4.5:1, on an opaque window (see-through is `262.C16`). It is as large as a label
+  everywhere; the Startup tab's was smaller.
 - **Found here, and fixed for Settings: strong text is invisible in most dark themes.** egui gives it the colour for
   text on the accent, which is the window's own colour there: 1.33:1 or less in 19 of the 27 themes. It hid the
   Startup tab's three group titles and its layout names, the preset names of a managed config and the colour's name in
@@ -6163,8 +6164,8 @@ looks like.
   text in the prompts, which Task 294 filed (`R294.3`), is done too. `262.C11` to `262.C16` are old faults and go to
   v0.14.1 (`R262.15` for the first three). `262.C4`, planned before 262.2, was done at the close-out. `262.C6` and
   `262.C8` moved to `FUTURE_PLANS.md` (C.4, B.152). B.101 stays open for its `pty.rs` part.
-- **`262.C11` to `262.C16` are recorded only here.** They are v0.14.1's, which has no plan yet. They have to move to it, or to
-  `FUTURE_PLANS.md`, before this document is retired.
+- **`262.C11` to `262.C16` are in `FUTURE_PLANS.md`** as B.161 to B.166, because this document is retired before v0.14.1 has
+  a plan.
 - **The whole-branch review (2027-01-01)** found nothing blocking and five things to put right, all in the plans, the
   changelog and the time tests take. It broke the code in 20 places, and every one was caught. Put right: two fragments
   that reported changes to unreleased lists; a fragment and this plan promising legible text at any opacity; `276.C1` left
@@ -6410,80 +6411,15 @@ of the close prompt; ruled into this task and into v0.14.0 by `R294.3`. It is on
   the clipboard, which asks by default: `printf '\e]5522;type=read;dGV4dC9wbGFpbg==\e\\'`. **Fails if** the first
   line under any prompt's title is missing or hard to read.
 
-**`262.C11` — faint and warning text is illegible outside the Settings tabs.** Found by 262.6, by calculation.
+**`262.C11` to `262.C16` are old faults, for v0.14.1** (`R262.15` for the first three, and the orchestrator for the rest,
+2027-01-01). That version has no plan yet, so each is a `FUTURE_PLANS.md` entry, where all of its detail is:
 
-- **Where:** egui's weak text is still used in the prompts, the welcome text, the pickers and the menus. The warning
-  colour as text is used there and in Settings. Hints inside empty text boxes are weak too.
-- **Also:** in the tab bar, the lock icon and the badge of a program that waits for the user have the warning colour. On
-  a hovered tab that is 1.37 to 2.34:1 in the seven light themes.
-- **Also:** every text in Settings when the config file cannot be changed, as with home-manager. Disabled controls are
-  faded, and so are the labels and values beside them, which a user still wants to read: about 2:1 in light themes.
-- **Impact:** weak text is under 4.5:1 in 15 of the 27 themes, 2.37 at worst. Warning text is 2.05 to 3.06:1 in seven
-  light themes. Old, and in released versions.
-- **Fix:** use `help_text`'s colour, given the ground it is on; choose a legible warning colour for text.
-- **Verified by:** a contrast test over every theme for each surface.
-- **Severity: Medium.** Old, so patch material. **Status: scheduled for v0.14.1 (`R262.15`).**
-
-**`262.C12` — two footer buttons of Settings overlap in a very narrow window.** Found by 262.6: in Retro at 300 points
-"Reset to Defaults" and "Cancel" are painted over each other. At 400 they are not. Old.
-
-- **Impact:** cosmetic, in a window no one has reason to make. The window has no minimum size.
-- **Fix:** a minimum size, or a footer that wraps.
-- **Verified by:** the overlap test of 262.6 at 300 points.
-- **Severity: Low.** Old, so patch material. **Status: scheduled for v0.14.1 if there is room (`R262.15`).**
-
-**`262.C13` — a saved layout's long description hides its Delete button.** Found by the review of 262.6: on the Startup
-tab, in Retro at 600 points, the button is pushed out of sight to the right. Old.
-
-- **Impact:** the tab has to be scrolled sideways to delete that layout.
-- **Fix:** lay the button out first, from the right, and the name and description in the room it leaves, cut with an
-  ellipsis (`show_layout_library_group`). Tried here and it works; taken out again, because this task did not cause it.
-- **Verified by:** a test that name, description and button are all in sight and apart, in both profiles at 600 points.
-- **Severity: Low.** Patch material. **Status: scheduled for v0.14.1 if there is room (`R262.15`).**
-
-**`262.C14` — what a cut label's tooltip costs is set by text the terminal does not control.** Found by the review of
-262.3. Old: a cut command in the history had the same tooltip before. Apply `freminal-trust-boundary`.
-
-- **The fault:** the row and its tooltip each lay out the whole entry, however long that is: work in proportion to input
-  that something else chose. An entry comes from two places a program in the terminal can reach:
-  - a history file. A program can name one (OSC 1338), and up to 8 MiB is read. No entry in it has a limit of its own, so
-    one entry can be nearly all of that;
-  - the command line read from the screen when shell integration reports that a command ended. That is at most 256 KiB.
-
-  Both limits protect memory. Neither was chosen for what it costs to draw.
-- **Impact, measured in a release build:** the GUI thread stalls once, not on every frame, because egui keeps a text it
-  has laid out while it is in use. For an entry of 1 MB the row takes 70 ms when the list first shows it, and the tooltip
-  115 and then 37 ms in the two frames it opens in. Later frames take 0.2 ms. For 50 KB it is 4 ms each. Pointing away
-  and back, or opening the list again, stalls it again. By calculation, a file of 8 MiB in long entries would hold
-  the window up for about half a second each time the list opens. The tooltip is also taller than the window, at 60
-  lines already, and its end cannot be seen.
-- **Fix:** a named cap on the text a tooltip is given, applied before it is laid out, in `item_row` and `label_within`,
-  with "…" where it was cut. The same cap on the row's own label, which shows far less than it lays out. What is chosen
-  and sent to the shell stays whole.
-- **Verified by:** tests at the cap and one past it; and a test that counts the characters laid out for a 1 MB entry,
-  not the time, for the row and for its tooltip.
-- **Severity: Low.** Old, so patch material. **Status: scheduled for v0.14.1 (orchestrator, 2027-01-01).**
-
-**`262.C15` — in Retro a text field grows by a point when it takes the focus.** Measured for 262.7: 22.125 points tall
-at rest and 23.125 focused, so what is below it moves. Old.
-
-- **Cause:** egui keeps the border's width as a whole number of points in its padding. Retro's border is 1.5 points and
-  the focused one is 1. Modern's are both 1, and it does not move.
-- **Fix:** give the focused border the profile's width.
-- **Verified by:** a test that a field is as tall focused as at rest, in both profiles.
-- **Severity: Low.** Old, so patch material. **Status: scheduled for v0.14.1 (orchestrator, 2027-01-01).**
-
-**`262.C16` — text in the Settings window is hard to read when the background is see-through.** Found by the close-out
-review. Old: the code is the same in v0.13.4.
-
-- **Cause:** the window is cleared to a fixed dark grey (`clear_color`), and its panel is painted over that with the
-  terminal's `background_opacity`. In a light theme the ground gets darker, and the dark text with it is lost.
-- **Impact:** worked out, not seen on a screen: at an opacity of 0.5 ordinary labels are between 1.80 and 3.88:1 in the
-  light themes, and at 0 as low as 1.09:1. Help text in `one-light` is 5.16:1 opaque, 3.56 at 0.8 and 1.59 at 0.5.
-- **Fix:** paint that window's panel with the opaque colour (`window_fill`): the desktop does not show through it anyway.
-- **Verified by:** the contrast test of the Settings tabs, run at several opacities, over the colour the window is
-  cleared to.
-- **Severity: Medium.** Old, so patch material. **Status: proposed for v0.14.1.**
+- **`262.C11` — faint and warning text is illegible outside the Settings tabs.** Moved to `FUTURE_PLANS.md` **B.161**.
+- **`262.C12` — two footer buttons of Settings overlap in a very narrow window.** Moved to `FUTURE_PLANS.md` **B.162**.
+- **`262.C13` — a saved layout's long description hides its Delete button.** Moved to `FUTURE_PLANS.md` **B.163**.
+- **`262.C14` — what a cut label's tooltip costs is set by text the terminal does not control.** Moved to `FUTURE_PLANS.md` **B.164**.
+- **`262.C15` — in Retro a text field grows by a point when it takes the focus.** Moved to `FUTURE_PLANS.md` **B.165**.
+- **`262.C16` — text in the Settings window is hard to read when the background is see-through.** Moved to `FUTURE_PLANS.md` **B.166**.
 
 ## Task 263 — Stale Soft-Wrap Marks After an Erase
 
