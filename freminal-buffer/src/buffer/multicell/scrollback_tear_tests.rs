@@ -11,13 +11,19 @@
 //! scroll, a reverse index, an insert or delete of lines, or an unscroll that
 //! cuts such a block in two must not leave the scrollback rows behind as a
 //! stub of it: the block goes on every row it covers, compressed rows
-//! included, and a block the move does not reach is left alone.
+//! included, and a block the move does not reach is left alone. ED 3 parts the
+//! scrollback from the screen in the same place, so it is held to the same rule.
 
-use freminal_common::buffer_states::{
-    cell_width::WidthSource,
-    modes::{declrmm::Declrmm, irm::Irm},
-    tchar::TChar,
-    text_sizing::TextSizing,
+use freminal_common::{
+    buffer_states::{
+        cell_width::WidthSource,
+        cursor::StateColors,
+        format_tag::FormatTag,
+        modes::{declrmm::Declrmm, irm::Irm},
+        tchar::TChar,
+        text_sizing::TextSizing,
+    },
+    colors::TerminalColor,
 };
 
 use super::{
@@ -404,4 +410,211 @@ fn su_erases_a_whole_block_crossing_the_bottom_edge_of_the_region() {
     buf.scroll_region_up_n(1);
 
     assert_eq!(screen_block_cells(&buf), []);
+}
+
+/// Assert that ED 3 left a screen with no scrollback and no cell of a block.
+fn assert_ed_3_left_no_block(buf: &Buffer) {
+    assert_eq!(buf.visible_window_start(0), 0, "no scrollback is left");
+    assert_eq!(buf.rows.len(), HEIGHT, "the screen rows are kept");
+    assert_eq!(block_rows(buf), Vec::<usize>::new());
+}
+
+#[test]
+fn ed_3_erases_a_block_straddling_the_window_top_on_every_row() {
+    let (mut buf, _) = straddling_pair();
+
+    buf.erase_scrollback();
+
+    assert_ed_3_left_no_block(&buf);
+}
+
+#[test]
+fn ed_3_erases_a_block_with_two_rows_in_the_scrollback() {
+    let (mut buf, _) = straddling(scaled(4), &block(b'b', 1), 2);
+
+    buf.erase_scrollback();
+
+    assert_ed_3_left_no_block(&buf);
+}
+
+#[test]
+fn ed_3_erases_a_block_with_one_row_in_the_scrollback_and_several_on_screen() {
+    let (mut buf, _) = straddling(scaled(4), &block(b'b', 1), 1);
+
+    buf.erase_scrollback();
+
+    assert_ed_3_left_no_block(&buf);
+}
+
+#[test]
+fn ed_3_erases_a_block_whose_scrollback_rows_are_compressed() {
+    let (mut buf, top) = straddling(scaled(4), &block(b'b', 1), 2);
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+    let _ = buf.compress_idle_scrollback(usize::MAX);
+    assert!(
+        buf.rows[top].is_evicted() && buf.rows[top + 1].is_evicted(),
+        "setup: both scrollback rows of the block are compressed"
+    );
+
+    buf.erase_scrollback();
+
+    assert_ed_3_left_no_block(&buf);
+    assert!(buf.blocks.is_empty(), "no compressed history is left");
+}
+
+/// A compressed row can be left inside the window, as defence in depth, so
+/// the window is widened over one here, as no resize does.
+#[test]
+fn ed_3_erases_a_block_whose_first_screen_row_is_compressed() {
+    let (mut buf, top) = straddling_pair();
+    // Both rows of the block leave the screen and are compressed, then the
+    // window reaches back over the lower one.
+    line_feed(&mut buf);
+    let _ = buf.compact_idle_scrollback(usize::MAX);
+    let _ = buf.compress_idle_scrollback(usize::MAX);
+    buf.height += 1;
+    let seam = buf.visible_window_start(0);
+    assert_eq!(seam, top + 1, "setup: the block straddles the window top");
+    assert!(
+        buf.rows[top].is_evicted() && buf.rows[seam].is_evicted(),
+        "setup: both rows of the block are compressed"
+    );
+
+    buf.erase_scrollback();
+
+    buf.ensure_decompressed(0..buf.rows.len());
+    assert_eq!(buf.visible_window_start(0), 0, "no scrollback is left");
+    assert_eq!(block_rows(&buf), Vec::<usize>::new());
+}
+
+#[test]
+fn ed_3_erases_what_is_left_of_a_straddling_block_whose_top_row_was_evicted() {
+    // Three rows with room for one row of scrollback: the top row is evicted,
+    // one row is left in the scrollback and one is on the screen.
+    let mut buf = Buffer::new(WIDTH, HEIGHT).with_scrollback_limit(1);
+    for _ in 0..PREFIX_LINES {
+        buf.insert_text(&[TChar::Ascii(b'p')]);
+        line_feed(&mut buf);
+    }
+    buf.insert_multicells(scaled(3), &[block(b'b', 1)], Irm::Replace);
+    for _ in 0..HEIGHT * 4 {
+        if block_rows(&buf).len() == 2 {
+            break;
+        }
+        line_feed(&mut buf);
+    }
+    assert_eq!(buf.visible_window_start(0), 1, "setup: one row of history");
+    assert_eq!(
+        block_rows(&buf),
+        vec![0, 1],
+        "setup: the block's top row is gone"
+    );
+
+    buf.erase_scrollback();
+
+    assert_ed_3_left_no_block(&buf);
+}
+
+#[test]
+fn ed_3_leaves_a_block_whose_top_row_is_the_first_screen_row() {
+    let mut buf = prefixed_buffer();
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+    assert!(buf.visible_window_start(0) > 0, "setup: there is history");
+    let before = screen_block_cells(&buf);
+    assert_eq!(before.len(), 4, "setup: the block is whole");
+
+    buf.erase_scrollback();
+
+    assert_eq!(screen_block_cells(&buf), before);
+}
+
+#[test]
+fn ed_3_erases_only_the_straddling_block_and_keeps_the_text_beside_it() {
+    let (mut buf, _) = straddling_pair();
+    // Text beside the straddler on its screen row, and a block wholly on the
+    // screen below it.
+    buf.set_cursor_pos(Some(5), Some(0));
+    buf.insert_text(&[TChar::Ascii(b'k')]);
+    buf.set_cursor_pos(Some(8), Some(1));
+    buf.insert_multicells(scaled(2), &[block(b'w', 1)], Irm::Replace);
+
+    buf.erase_scrollback();
+
+    assert_eq!(
+        screen_block_cells(&buf),
+        [(1, 8, 0), (1, 9, 0), (2, 8, 1), (2, 9, 1)]
+    );
+    assert_eq!(*buf.rows[0].cells()[5].tchar(), TChar::Ascii(b'k'));
+}
+
+/// The upper rows of a block can be gone from above its lower rows without
+/// the block reaching across the top of the window. They are blanked by hand
+/// here.
+#[test]
+fn ed_3_leaves_a_lower_remnant_that_does_not_reach_into_the_scrollback() {
+    let (mut buf, top) = straddling(scaled(3), &block(b'b', 1), 1);
+    let geometry = buf.rows[top].cells()[0]
+        .multicell()
+        .expect("setup: the block's top row");
+    let tag = buf.erase_tag();
+    buf.rows[top].blank_block_row(0, geometry, Some(&tag));
+    let before = screen_block_cells(&buf);
+    assert_eq!(before.len(), 6, "setup: two lower rows of three columns");
+
+    buf.erase_scrollback();
+
+    assert_eq!(screen_block_cells(&buf), before);
+}
+
+#[test]
+fn ed_3_blanks_a_straddling_block_with_the_current_background() {
+    let (mut buf, _) = straddling_pair();
+    let colors = StateColors::default().with_background_color(TerminalColor::Red);
+    buf.set_format(FormatTag {
+        colors,
+        ..FormatTag::default()
+    });
+
+    buf.erase_scrollback();
+
+    for col in 0..2 {
+        assert_eq!(
+            buf.rows[0].cells()[col].tag().colors.background_color,
+            TerminalColor::Red,
+            "column {col}"
+        );
+    }
+}
+
+#[test]
+fn ed_3_leaves_the_blocks_of_the_alternate_screen() {
+    let mut buf = prefixed_buffer();
+    buf.switch_to_alternate_cleared();
+    buf.set_cursor_pos(Some(0), Some(0));
+    buf.insert_multicells(scaled(2), &[block(b'b', 1)], Irm::Replace);
+    let before = screen_block_cells(&buf);
+    assert_eq!(before.len(), 4, "setup");
+
+    buf.erase_scrollback();
+
+    assert_eq!(screen_block_cells(&buf), before);
+}
+
+#[test]
+fn ed_3_gives_the_blanked_screen_row_a_new_epoch() {
+    let (mut buf, _) = straddling_pair();
+    let _ = buf.visible_as_tchars_and_tags(0);
+    let before = buf.visible_row_epochs(0, 0);
+    for row in &mut buf.rows {
+        row.dirty = false;
+    }
+
+    buf.erase_scrollback();
+
+    assert!(buf.any_visible_dirty(0), "the blanked row is dirty");
+    let _ = buf.visible_as_tchars_and_tags(0);
+    let after = buf.visible_row_epochs(0, 0);
+    assert_ne!(before[0], after[0], "the blanked row has changed");
+    assert_eq!(before[1..], after[1..], "no other screen row has");
 }

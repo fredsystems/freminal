@@ -3835,15 +3835,16 @@ decreasing precedence:
   (SU, SD, LF, IND, RI or the wrap scroll in a region, IL, DL, unscroll's plain scroll
   down and its restore); the cell edits (ICH, DCH, ECH, EL 0, 1 and 2, ED 0, 1 and 2, IRM
   insert, including the columns a block opens in insert mode and an OSC 66 block drawn in
-  insert mode); DECDWL and DECDHL; the prompt that Reset Terminal puts back at the top of
+  insert mode); ED 3, which drops the scrollback, for a block reaching from it onto the
+  screen; DECDWL and DECDHL; the prompt that Reset Terminal puts back at the top of
   the cleared screen when shell integration has an open prompt; and text that takes a
   block apart, which does so on all its rows. For a block straddling the top of the window
   only a VS16-widened pair can reach it: ordinary text and OSC 66 meet only its lower
   rows, where rule 4 skips past it. Rows of the scrollback that the
   block does not cover are untouched, and a row above the first one the buffer still holds
   (the block's top was evicted) is skipped. A block wholly on the screen behaves as it
-  always did. ED 3 drops the scrollback and ED 22 moves the screen into it with its blocks
-  intact; neither erases a block.
+  always did. A block wholly in the scrollback is dropped by ED 3 with the rest of it. ED 22
+  moves the screen into the scrollback with its blocks intact and erases none.
 - The kitty specification (0.51.1) says only that these controls erase the character and is
   silent on the scrollback. Erasing the whole character is freminal's choice, consistent
   with "erase the character"; freminal does not claim kitty does the same.

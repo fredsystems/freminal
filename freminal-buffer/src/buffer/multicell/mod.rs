@@ -969,9 +969,10 @@ impl Buffer {
     }
 
     /// Erase, whole, every block more than one row tall that has rows on both
-    /// sides of the seam between the live rows `seam - 1` and `seam`, before
-    /// rows are put in at `seam`: the new rows would cut it in two. The block
-    /// goes on every row it covers, rows in the scrollback included.
+    /// sides of the seam between the rows `seam - 1` and `seam`, before the
+    /// two are parted: by rows put in at `seam`, or by dropping the rows above
+    /// it. Either would cut the block in two. The block goes on every row it
+    /// covers, rows in the scrollback included.
     pub(in crate::buffer) fn erase_blocks_crossing_seam(&mut self, seam: usize) {
         let above_is_tall = seam
             .checked_sub(1)
@@ -980,6 +981,8 @@ impl Buffer {
         if !above_is_tall {
             return;
         }
+        // The seam row's cells are read next, and it can be a compressed row.
+        self.restore_tall_neighbour(seam);
         let hits = self.tall_block_hits(seam, 0..self.width);
         if !hits.is_empty() {
             self.restore_tall_neighbour(seam - 1);

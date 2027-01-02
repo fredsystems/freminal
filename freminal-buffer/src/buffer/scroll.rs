@@ -1220,11 +1220,13 @@ impl Buffer {
 
     /// Erase the scrollback (ED 3).
     ///
-    /// On the primary screen every row above the visible window goes. On
-    /// either screen every placement of every protocol goes with it, the ones
-    /// on the visible window included, and then every image no placement is
-    /// left for is freed, whether the client named it or not and whether it
-    /// was ever placed. Virtual placements, and the images they keep, stay.
+    /// On the primary screen every row above the visible window goes. A text
+    /// sizing block that reaches from those rows onto the window is erased
+    /// whole first, on the window too. On either screen every placement of
+    /// every protocol goes with it, the ones on the visible window included,
+    /// and then every image no placement is left for is freed, whether the
+    /// client named it or not and whether it was ever placed. Virtual
+    /// placements, and the images they keep, stay.
     pub fn erase_scrollback(&mut self) {
         if self.kind == BufferType::Primary {
             self.erase_scrollback_rows();
@@ -1252,10 +1254,15 @@ impl Buffer {
 
         // Remove all scrollback rows (everything before visible window)
         if visible_start > 0 {
+            // A block that reaches from these rows onto the screen goes whole.
+            // Dropping only its upper rows would leave lower rows that no
+            // copy can give back.
+            self.erase_blocks_crossing_seam(visible_start);
             // Each evicted compressed row releases its block's live-row count.
-            // Do not clear `self.blocks` here: a block can straddle the visible
-            // window (the window can grow over compressed rows, which are only
-            // decompressed when read), and its surviving rows still need it.
+            // Do not clear `self.blocks` here: a compressed block of rows can
+            // straddle the visible window (the window can grow over compressed
+            // rows, which are only decompressed when read), and its surviving
+            // rows still need it.
             let _ = self.evict_front_rows(visible_start);
             // Adjust cursor
             if self.cursor.pos.y >= visible_start {
