@@ -43,7 +43,9 @@ procedure is in `fuzz/README.md`.
   `ansi_components/tracer.rs` only. The parser's recent-bytes trace redacts
   every string sequence except the structural colour/pointer OSC numbers (deny
   by default), so a new OSC handler stays redacted unless it is deliberately
-  allowlisted in `is_structural_osc_number`.
+  allowlisted in `is_structural_osc_number`. Printed text is only a length in the
+  trace: it is counted, not stored (a byte that cuts a broken VT52 character
+  short is pushed with it, then dropped and counted in the same step).
 - **Replies are bounded** (`freminal-reply-path`); a flood of queries must not grow memory or
   starve keystrokes.
 

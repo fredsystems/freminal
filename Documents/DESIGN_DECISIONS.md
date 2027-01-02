@@ -6520,9 +6520,13 @@ pane of every tab is the one told it is focused.
 
 Debug logs and the trace ring redact payloads by default: every OSC except the structural
 colour and pointer numbers, and every DCS and APC, is recorded as its number and length only,
-so a new handler is redacted until someone allowlists it. The OSC length cap is selected from
-the finished number; an unfinished number past the cap is held as pending and re-checked at
-every terminator, because zero-padded numbers otherwise escaped their caps.
+so a new handler is redacted until someone allowlists it. Printed text is a length too, because
+a mode without OSC (VT52) turns a whole request, password included, into text. It is counted
+rather than pushed and redacted afterwards, so the hot path does not write it into the ring;
+only a byte that cuts a broken VT52 character short is pushed with it, then dropped and counted
+in the same step. The OSC length cap is selected from the finished number; an unfinished number
+past the cap is held as pending and re-checked at every terminator, because zero-padded numbers
+otherwise escaped their caps.
 
 ### Graphics `t=s` opens
 

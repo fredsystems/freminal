@@ -12735,6 +12735,98 @@ the global one.
 
 ---
 
+## Task 300 — Printed Text Stays Out of the Log
+
+**In v0.14.0** (2027-01-01), because the release's fuzzing gate needs the finding cleared. The nightly fuzz run reported
+that `kitty_clipboard_session` found a clipboard request's MIME name in the log (issue #842). The report is right, and the
+clipboard code is not the cause.
+
+**What happens.** The parser keeps its last 8,192 bytes of input, and logs them at `debug` when a sequence is
+invalid, or ignored in VT52 mode. OSC, DCS, APC, SOS and PM bodies are replaced there by a label and a length. Printed text
+was not. VT52 mode has no OSC, so a whole OSC 5522 request sent in that mode is printed text: its MIME name, name, password
+and data all reached the log.
+
+**It is not only VT52.** In the default ANSI mode, printing `hunter2secret` and then the malformed `ESC % q` logs
+`recent=hunter2secret…`. Any program whose output holds a malformed sequence does this to the text printed just before it.
+The log stays on the user's machine, and its default level is `info`, so a user sees this only after asking for `debug`.
+
+**Why the fuzzer got there.** Each raw step in the harness ends with a reset that leaves VT52 mode with `ESC <`. Raw bytes
+that end in `ESC Y` (VT52 cursor addressing) take the next two bytes as a row and a column, so they swallowed the `ESC`,
+the `<` was printed, and the session stayed in VT52 mode. That is a fault in the harness as well. Repairing only the
+harness makes the reproducer pass with the leak still there, so both are fixed and the parser has tests of its own.
+
+### Task 300 rulings
+
+- **`R300.1`** (orchestrator, not the maintainer) Every run of printed text is recorded in the trace as a length, in ANSI
+  and in VT52 mode. Doing it for VT52 alone would leave a leak that is proven and easy to reach.
+- **`R300.2`** (task lead) Printed text is counted and not written to the trace, where a string body is written and then
+  replaced. A string has to be written first, because whether it is redacted is known only when it ends; for text that is
+  known at once. Nothing is copied on the hottest path, and no later mistake can expose text that was never stored. The one
+  exception is a byte that cuts a broken VT52 character short: it is traced as part of the character, then taken out and
+  counted in the same step.
+  Control characters met between sequences (`CR`, `LF`, `TAB`) are counted with the text, so that a flood of lines does not
+  write one label per line.
+
+- **`R300.3`** (orchestrator; **an exception to the gate, for the maintainer to review**) The rows over 5% are accepted. The
+  orchestrator set the condition before the measurement: accept if an inert change to the unfixed code reproduces the slow
+  times, and otherwise reduce the cost. It did reproduce them. What the measurement also showed against the fix is
+  recorded below.
+
+### Task 300 subtasks
+
+- **300.1 — The trace records printed text as a length.** `SequenceTracer` and `push_to_limit`, with parser tests in both
+  modes, for input in one push and split, that fail on the old code. **Done** (2027-01-01).
+- **300.2 — The harness resets reliably, and looks for printed text.** `ESC <` is sent twice in `kitty_clipboard_session`
+  and in `file_transfer_session`, which had the same fault. The clipboard session also prints a marker as ordinary text and
+  fails if a log line shows it, which would have found the ANSI case. The reproducer is a regression input. **Done** (2027-01-01).
+- **300.3 — Benchmarks, verification and review.** Gate: 5% on the parser benchmarks. Not met on five rows, and allowed by
+  `R300.3`; the evidence is below. **Done** (2027-01-01). The independent review found no leak and no change of
+  behaviour in 400,000 random streams, and ten smaller things, all fixed: two trace rules without a test, and the rest in
+  wording, this section and one harness assertion. The regression replay passes, and so did 300 seconds of
+  `kitty_clipboard_session`.
+
+### Task 300 benchmark evidence
+
+Four alternated rounds on a quiet machine, change of the median: `bench_parse_sgr_heavy` +14.7%, `bench_parse_insert_mode`
+mid-row ASCII +9.7%, `bench_parse_sgr_indexed` +8.3%, `bench_parse_cursor_back` reverse wrap +8.1%. Everything else was within
+5% in those rounds; plain text was 0.6% to 4.4% faster. `bench_handle_sgr_indexed`, +3.7% there, is the fifth row over the
+gate: it was +5.4% over the many starts below.
+
+The many-start runs that follow were pinned to one core, with the builds in random order, and the machine was **not** quiet
+for all of them. Their medians hold when the disturbed samples are left out.
+
+- **The unfixed code has two speeds.** The same binary on the same core takes about 43 µs or about 52 µs for `sgr_heavy`,
+  decided at each start. Four rounds caught it in the fast state half the time, which is where most of the 14.7% comes from.
+- **An inert change gives the slow speed too.** The unfixed source built in another directory was slow in 30 of 40 starts,
+  the original build in 27 of 40. An unused field in the trace, or an unused function beside the parser, was slow in most
+  starts as well.
+- **The time is not extra work.** A throwaway program that pushed the `sgr_heavy` payload a fixed number of times,
+  built against each tree, counted 1,064,130 instructions per payload before and 1,065,495 after (+0.1%). In the fast state the processor runs 4.3
+  instructions per cycle, in the slow state about 3.7, with the fix 3.6. Loads held up by earlier stores rise with it: 4.9,
+  about 7.8 and 9.4 per thousand instructions. That depends on where memory lands at each start. Which addresses collide
+  was not traced.
+- **Against the fix:** it was never fast in 40 starts, where the unfixed code was fast in 23 of 80. Over many starts
+  `sgr_heavy` therefore costs about 7% more on average, and 2% more than the slow state alone. Why the fix does not reach
+  the fast state is not known.
+- **Through the function the PTY thread calls**, 25 starts against 50, change of the median: `bench_parse_sgr_decorations`
+  +0.4%, `bench_parse_cup_writes` +0.7%, `bench_handle_sgr_indexed` +5.4%, and plain text in `bench_handle_incoming_data`
+  -1.5%. The last has no escape sequence in it, so it says nothing of colour.
+
+### Other log calls read for this task
+
+The question was whether another call names a payload directly. None was found in `freminal-terminal-emulator`, the GUI's
+two clipboard modules, `freminal-windowing/src/clipboard.rs` and `freminal-clipboard`, with calls over several lines
+included this time:
+
+- The GUI's `%error` values are `ClipboardError`, which is built to hold no clipboard content or backend text.
+- File transfer logs an error kind, or an error with no text from the sender. Graphics logs image ids, numbers, and its
+  own or the operating system's error text, which has no path in it. Neither logs a name or a path.
+- `parse_param_as` logs the bytes it could not read. An OSC number never fails there, so only CSI parameters reach it.
+
+This was a reading of those files and not a proof, and the rest of the GUI was not read.
+
+---
+
 ## Settings tab consolidation — ideas, not a plan
 
 The maintainer raised that the Settings window has a lot of tabs. Recon confirms **14**

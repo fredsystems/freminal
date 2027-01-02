@@ -59,8 +59,11 @@ const PUMPS_PER_OP: usize = 48;
 
 /// Bytes appended to every raw feed: CAN aborts a half-fed string, `ESC <`
 /// leaves VT52 mode, and `ESC SP F` answers with 7-bit controls again, so the
-/// replies the harness reads are framed the way the oracle expects.
-const RAW_EPILOGUE: &[u8] = b"\x18\x1b<\x1b F";
+/// replies the harness reads are framed the way the oracle expects. `ESC <` is
+/// sent twice because raw bytes that end in a VT52 cursor address (`ESC Y`)
+/// take the CAN and the ESC as its row and column, which leaves the `<` of the
+/// first one to be printed.
+const RAW_EPILOGUE: &[u8] = b"\x18\x1b<\x1b<\x1b F";
 
 type Drain = Box<dyn FnMut() -> Vec<PtyWrite>>;
 
@@ -923,6 +926,7 @@ fn delta_against(old: &[u8], edit_at: u16, edit_len: u8, repeat: u8) -> Option<V
 mod tests {
     use super::super::ops::{HostPassword, LogCapture, MAX_OPS, decode_input};
     use super::*;
+    use freminal_common::buffer_states::modes::decanm::Decanm;
 
     /// Every seed file, with the operation family it exists for.
     const SEED_FAMILIES: [(&str, &str); 32] = [
@@ -1052,6 +1056,35 @@ mod tests {
                 .any(|entry| entry.file_name().to_string_lossy().starts_with("new1"))
         });
         assert!(landed, "the finished file is in root/");
+    }
+
+    #[test]
+    fn a_raw_feed_ending_inside_a_vt52_sequence_leaves_ansi_mode() {
+        for raw in [&b"\x1b[?2l\x1bY"[..], b"\x1b[?2l\x1bYx", b"\x1b[?2l\x1b("] {
+            let mut session =
+                Session::new(HostPassword::Set, FixtureScale::Small).expect("a session");
+            session.apply(&Op::Raw(raw.to_vec()));
+            assert_eq!(
+                session.emulator.internal.parser.vt52_mode,
+                Decanm::Ansi,
+                "{raw:?}"
+            );
+
+            let session = run(&[
+                Op::Raw(raw.to_vec()),
+                Op::StartSend {
+                    quiet: 0,
+                    bypass: Bypass::Absent,
+                },
+                Op::AnswerConsent {
+                    which: 0,
+                    answer: Answer::Allowed,
+                },
+                Op::Finish { session: 0 },
+            ]);
+            assert_eq!(session.verify(), Ok(()), "{raw:?}");
+            assert!(!session.ledger().packets.is_empty(), "{raw:?}");
+        }
     }
 
     #[test]

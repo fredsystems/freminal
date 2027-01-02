@@ -49,8 +49,10 @@
 //!
 //! Every `id=` key is broken in [`Op::Raw`] bytes, so a packet the raw bytes
 //! provoke never echoes a harness `id`. Each raw feed ends with CAN (which
-//! aborts a half-fed string) and `ESC <` (which leaves VT52 mode), so the
-//! parser is back in ANSI ground state for the next structured operation.
+//! aborts a half-fed string) and `ESC <` twice (which leaves VT52 mode even
+//! when the raw bytes end inside a cursor address), so the parser is back in
+//! ANSI ground state for the next structured operation. A marker is then
+//! printed as ordinary text, which no log may hold either.
 //! Every spelling of a marker is broken in the raw bytes too, in every shape
 //! the terminal shows them in: the log trace's rendering (a control byte's hex
 //! digits count), the bytes with controls removed (a string body drops them),

@@ -5,9 +5,17 @@
 
 //! Diagnostics for raw escape-sequence bytes.
 //!
-//! A ring buffer of the most recent input bytes (pushing is allocation-free),
-//! plus helpers that render byte slices for logs, with bounded variants for
-//! potentially huge payloads.
+//! A ring buffer of the most recent control-sequence bytes (pushing is
+//! allocation-free), plus helpers that render byte slices for logs, with
+//! bounded variants for potentially huge payloads.
+//!
+//! The ring holds control sequences only. Program content is in it as a
+//! length: the body of a string sequence is replaced when the string ends
+//! (`redact_string`), and printed text is counted (`count_text`) rather than
+//! stored. The one exception: a byte that cuts a broken VT52 character short
+//! is pushed as part of the character, then dropped and counted in the same
+//! step. The trace is logged when a later sequence fails, so anything in it
+//! can reach a log.
 //!
 //! Only the top-level `FreminalAnsiParser` owns a [`SequenceTracer`]. The
 //! per-sequence sub-parsers (CSI, OSC, DCS, APC, standard) must NOT embed one:
@@ -32,6 +40,41 @@ impl std::fmt::Write for RingWriter<'_> {
     }
 }
 
+/// Enough digits for the largest `usize`, 20 on a 64-bit target.
+const MAX_DECIMAL_DIGITS: usize = 20;
+
+/// What surrounds the length of a run of printed text in the trace; the same
+/// wording as a redacted string's label.
+const TEXT_LABEL_HEAD: &[u8] = b"text (";
+const TEXT_LABEL_TAIL: &[u8] = b" bytes, redacted)";
+
+/// The whole label for a one-digit and for a two-digit run, with zeros where
+/// the digits go. Most runs are this short (the text between two sequences),
+/// and a label of a length known at compile time is a few stores.
+const ONE_DIGIT_TEXT_LABEL: [u8; 24] = *b"text (0 bytes, redacted)";
+const TWO_DIGIT_TEXT_LABEL: [u8; 25] = *b"text (00 bytes, redacted)";
+
+/// Room for the label of the longest run.
+const MAX_TEXT_LABEL: usize = TEXT_LABEL_HEAD.len() + MAX_DECIMAL_DIGITS + TEXT_LABEL_TAIL.len();
+
+/// Write `value` in decimal at the end of `digits` and return those bytes.
+fn decimal_digits(value: usize, digits: &mut [u8; MAX_DECIMAL_DIGITS]) -> &[u8] {
+    let mut start = digits.len();
+    let mut rest = value;
+    loop {
+        start = start.saturating_sub(1);
+        let digit = u8::try_from(rest % 10).unwrap_or_default();
+        if let Some(slot) = digits.get_mut(start) {
+            *slot = b'0' + digit;
+        }
+        rest /= 10;
+        if rest == 0 || start == 0 {
+            break;
+        }
+    }
+    digits.get(start..).unwrap_or_default()
+}
+
 /// A number rendered in decimal straight into the formatter.
 ///
 /// The standard integer `Display` goes through padding and sign handling that
@@ -40,24 +83,8 @@ pub(crate) struct Decimal(pub(crate) usize);
 
 impl std::fmt::Display for Decimal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Enough for the largest `usize`, 20 digits on a 64-bit target.
-        let mut digits = [b'0'; 20];
-        let mut start = digits.len();
-        let mut rest = self.0;
-        loop {
-            start = start.saturating_sub(1);
-            let digit = u8::try_from(rest % 10).unwrap_or_default();
-            if let Some(slot) = digits.get_mut(start) {
-                *slot = b'0' + digit;
-            }
-            rest /= 10;
-            if rest == 0 || start == 0 {
-                break;
-            }
-        }
-        f.write_str(
-            std::str::from_utf8(digits.get(start..).unwrap_or_default()).unwrap_or_default(),
-        )
+        let mut digits = [b'0'; MAX_DECIMAL_DIGITS];
+        f.write_str(std::str::from_utf8(decimal_digits(self.0, &mut digits)).unwrap_or_default())
     }
 }
 
@@ -97,6 +124,10 @@ pub struct SequenceTracer {
     pushed: usize,
     /// `pushed` as it was where the string sequence now being traced began.
     string_start: usize,
+    /// Bytes counted since the last byte written to the ring: printed text
+    /// and the controls counted with it. They are written as a label, not as
+    /// bytes.
+    text_run: usize,
 }
 
 impl Default for SequenceTracer {
@@ -113,26 +144,108 @@ impl SequenceTracer {
             idx: 0,
             pushed: 0,
             string_start: 0,
+            text_run: 0,
         }
     }
 
     pub(crate) const fn clear(&mut self) {
         self.len = 0;
         self.idx = 0;
+        self.text_run = 0;
     }
 
-    pub(crate) const fn push(&mut self, b: u8) {
+    /// Count one byte of printed text, or of a control counted with it. The
+    /// byte itself is not taken. The count is written as a label ahead of the
+    /// next byte pushed.
+    pub(crate) const fn count_text(&mut self) {
+        self.text_run = self.text_run.saturating_add(1);
+    }
+
+    /// Write the label for any counted text into the ring.
+    #[inline]
+    fn flush_text(&mut self) {
+        if self.text_run != 0 {
+            self.write_text_label();
+        }
+    }
+
+    /// Runs once for each stretch of text ahead of a sequence, so it must not
+    /// allocate or go through the formatter. Out of line to keep
+    /// [`Self::push`], which runs for every byte of a sequence, small.
+    #[inline(never)]
+    fn write_text_label(&mut self) {
+        let run = std::mem::take(&mut self.text_run);
+        // `run % 10` and, below 100, `run / 10` are each one digit.
+        let units = b'0' + u8::try_from(run % 10).unwrap_or_default();
+        if run < 10 {
+            let mut label = ONE_DIGIT_TEXT_LABEL;
+            label[TEXT_LABEL_HEAD.len()] = units;
+            self.write_array(&label);
+        } else if run < 100 {
+            let mut label = TWO_DIGIT_TEXT_LABEL;
+            label[TEXT_LABEL_HEAD.len()] = b'0' + u8::try_from(run / 10).unwrap_or_default();
+            label[TEXT_LABEL_HEAD.len() + 1] = units;
+            self.write_array(&label);
+        } else {
+            self.write_long_text_label(run);
+        }
+    }
+
+    /// The label for a run of any length, composed first so the ring is
+    /// written once.
+    fn write_long_text_label(&mut self, run: usize) {
+        let mut label = [0_u8; MAX_TEXT_LABEL];
+        let mut digits = [b'0'; MAX_DECIMAL_DIGITS];
+        let mut len = 0;
+        for part in [
+            TEXT_LABEL_HEAD,
+            decimal_digits(run, &mut digits),
+            TEXT_LABEL_TAIL,
+        ] {
+            if let Some(dst) = label.get_mut(len..len + part.len()) {
+                dst.copy_from_slice(part);
+                len += part.len();
+            }
+        }
+        self.write_slice(label.get(..len).unwrap_or_default());
+    }
+
+    /// [`Self::write_slice`] for bytes of a fixed length, which is a plain
+    /// store when they do not cross the end of the ring.
+    #[inline]
+    fn write_array<const N: usize>(&mut self, bytes: &[u8; N]) {
+        let cap = self.buf.len();
+        if let Some(dst) = self
+            .buf
+            .get_mut(self.idx..)
+            .and_then(<[u8]>::first_chunk_mut::<N>)
+        {
+            *dst = *bytes;
+            self.idx = (self.idx + N) % cap;
+            self.len = (self.len + N).min(cap);
+            self.pushed = self.pushed.wrapping_add(N);
+        } else {
+            self.write_slice(bytes);
+        }
+    }
+
+    pub(crate) fn push(&mut self, b: u8) {
+        self.flush_text();
         self.buf[self.idx] = b;
         self.idx = (self.idx + 1) % self.buf.len();
         self.pushed = self.pushed.wrapping_add(1);
-        if self.len < self.buf.len() {
-            self.len += 1;
-        }
+        self.len += usize::from(self.len < self.buf.len());
     }
 
     /// Push `bytes` as if by [`Self::push`] one at a time, in at most two
     /// copies: the ring is updated once, not per byte.
     pub(crate) fn push_slice(&mut self, bytes: &[u8]) {
+        self.flush_text();
+        self.write_slice(bytes);
+    }
+
+    /// [`Self::push_slice`] without writing out counted text first.
+    fn write_slice(&mut self, bytes: &[u8]) {
         let cap = self.buf.len();
         let total = bytes.len();
         // Only the newest `cap` bytes can still be in the ring afterwards; the
@@ -215,7 +328,8 @@ impl SequenceTracer {
     /// Forget the newest byte, as if it had not been pushed.
     ///
     /// For a byte that was traced but not consumed, because the caller will
-    /// feed it again: it must not appear twice.
+    /// feed it again: it must not appear twice. Also for a byte that turns out
+    /// to be printed text, which is then counted instead.
     pub(crate) const fn drop_last_byte(&mut self) {
         if self.len == 0 {
             return;
@@ -227,30 +341,33 @@ impl SequenceTracer {
 
     #[must_use]
     pub fn as_str(&self) -> String {
-        if self.len == 0 {
-            return String::new();
-        }
         String::from_utf8_lossy(&self.to_bytes()).into_owned()
     }
 
-    /// Return the traced bytes in order, oldest-to-newest.
+    /// Return the traced bytes in order, oldest-to-newest, followed by the
+    /// label for any text counted since the newest of them.
     ///
     /// Unlike [`Self::as_str`], this is lossless: it never applies UTF-8
     /// replacement. Use it when the exact bytes matter (diagnostics that must
     /// let a reader reconstruct the offending sequence).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        if self.len == 0 {
-            return Vec::new();
-        }
         let end = self.idx;
         let start = (self.idx + self.buf.len() - self.len) % self.buf.len();
         let mut out = Vec::with_capacity(self.len);
-        if start < end {
+        if self.len == 0 {
+            // `start == end` here too, which below would mean a full ring.
+        } else if start < end {
             out.extend_from_slice(&self.buf[start..end]);
         } else {
             out.extend_from_slice(&self.buf[start..]);
             out.extend_from_slice(&self.buf[..end]);
+        }
+        if self.text_run != 0 {
+            let mut digits = [b'0'; MAX_DECIMAL_DIGITS];
+            out.extend_from_slice(TEXT_LABEL_HEAD);
+            out.extend_from_slice(decimal_digits(self.text_run, &mut digits));
+            out.extend_from_slice(TEXT_LABEL_TAIL);
         }
         out
     }
@@ -782,8 +899,9 @@ mod tests {
         }
     }
 
-    /// A tracer whose ring is full and whose next write is `back` bytes
-    /// before the end of the buffer, so what is pushed next crosses the wrap.
+    /// A tracer holding `8192 - back` bytes, so its next write is `back`
+    /// bytes before the end of the buffer and anything longer pushed next
+    /// crosses the wrap.
     fn full_tracer_wrapping_in(back: usize) -> SequenceTracer {
         let mut tracer = SequenceTracer::new();
         for _ in 0..(8192 - back) {
@@ -938,5 +1056,115 @@ mod tests {
         tracer.begin_string(2);
         tracer.redact_string(0, "OSC");
         assert_eq!(tracer.as_str(), "xOSC (2 bytes, redacted)");
+    }
+
+    fn count(tracer: &mut SequenceTracer, bytes: usize) {
+        for _ in 0..bytes {
+            tracer.count_text();
+        }
+    }
+
+    #[test]
+    fn counted_text_is_a_label_ahead_of_the_next_pushed_byte() {
+        let mut tracer = SequenceTracer::new();
+        count(&mut tracer, 12);
+        tracer.push(0x1b);
+        count(&mut tracer, 3);
+        tracer.push_slice(b"[m");
+        assert_eq!(
+            tracer.as_str(),
+            "text (12 bytes, redacted)\x1btext (3 bytes, redacted)[m"
+        );
+    }
+
+    #[test]
+    fn rendering_with_counted_text_pending_appends_the_label_without_writing_it() {
+        let mut tracer = SequenceTracer::new();
+        count(&mut tracer, 2);
+        // Nothing in the ring yet.
+        assert_eq!(tracer.as_str(), "text (2 bytes, redacted)");
+        tracer.push(b'x');
+        count(&mut tracer, 5);
+        let before = tracer.clone();
+        let rendered = "text (2 bytes, redacted)xtext (5 bytes, redacted)";
+        assert_eq!(tracer.as_str(), rendered);
+        assert_eq!(tracer.to_bytes(), rendered.as_bytes());
+        assert_eq!(tracer.as_escaped(), rendered);
+        assert_eq!(tracer, before);
+        // Counting carries on where it was.
+        count(&mut tracer, 1);
+        assert!(tracer.as_str().ends_with("xtext (6 bytes, redacted)"));
+    }
+
+    #[test]
+    fn counted_text_longer_than_the_ring_is_still_one_label() {
+        let mut tracer = SequenceTracer::new();
+        count(&mut tracer, 20_000);
+        tracer.push(0x1b);
+        assert_eq!(tracer.as_str(), "text (20000 bytes, redacted)\x1b");
+    }
+
+    #[test]
+    fn the_text_label_is_written_across_the_wrap_point() {
+        let mut tracer = full_tracer_wrapping_in(3);
+        count(&mut tracer, 7);
+        tracer.push(0x1b);
+        let text = tracer.as_str();
+        assert_eq!(text.len(), 8192);
+        assert!(text.ends_with("xxxtext (7 bytes, redacted)\x1b"));
+    }
+
+    /// Every way of writing the label (one digit, two digits, longer) on both
+    /// sides of each boundary, clear of the end of the ring and across it.
+    #[test]
+    fn the_text_label_names_the_exact_length_wherever_it_is_written() {
+        for run in [1, 9, 10, 99, 100, 101, 1000] {
+            let label = format!("text ({run} bytes, redacted)");
+            // How far ahead of the end of the ring the label starts: room to
+            // spare, an exact fit, then crossing after all but one byte, part
+            // way and after one byte.
+            for back in [
+                label.len() + 5,
+                label.len(),
+                label.len() - 1,
+                label.len() / 2,
+                1,
+            ] {
+                let mut tracer = full_tracer_wrapping_in(back);
+                count(&mut tracer, run);
+                let pending = tracer.as_str();
+                let expected = format!("{}{label}", "x".repeat(8192 - back));
+                assert_eq!(pending, expected, "pending: run {run}, back {back}");
+
+                tracer.push(0x1b);
+                let expected = format!("{expected}\x1b");
+                let newest = &expected[expected.len().saturating_sub(8192)..];
+                assert_eq!(tracer.as_str(), newest, "written: run {run}, back {back}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_redacted_string_after_counted_text_keeps_the_text_label() {
+        let mut tracer = SequenceTracer::new();
+        count(&mut tracer, 4);
+        push_all(&mut tracer, b"\x1b]");
+        tracer.begin_string(2);
+        push_all(&mut tracer, b"SECRET\x07");
+        tracer.redact_string(0, "OSC 52");
+        assert_eq!(
+            tracer.as_str(),
+            "text (4 bytes, redacted)OSC 52 (9 bytes, redacted)"
+        );
+    }
+
+    #[test]
+    fn clear_drops_counted_text() {
+        let mut tracer = SequenceTracer::new();
+        count(&mut tracer, 9);
+        tracer.clear();
+        assert_eq!(tracer.as_str(), "");
+        tracer.push(b'A');
+        assert_eq!(tracer.as_str(), "A");
     }
 }
