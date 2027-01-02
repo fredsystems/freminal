@@ -107,7 +107,7 @@ hashbrown = { version = "0.17.2", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 libc = "0.2.192"
 log = "0.4.35"
-lz4_flex = "0.14.2"
+lz4_flex = "1.0.1"
 nix = "0.32.0"
 # macOS-only backend (`mac-notification-sys`) for the legacy OSC 9 / 777 /
 # 133 D / Settings "Test Notification" system notifications and the OSC 99

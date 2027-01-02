@@ -9249,33 +9249,65 @@ to exact pins too. There are two kinds of hold, and each entry must say which it
   (`glow`, `harfrust`, `smithay-client-toolkit`, `x11rb`). It clears when the blocker declares the newer version, and
   `cargo tree -i` shows that.
 - **No gain and a cost** (maintainer, 2027-01-02). The update resolves, and is declined on what it does. `cargo tree` can
-  never clear such a hold, so the entry names the event that would, and the measurement it rests on. Nothing is held this way
-  now: `lz4_flex`, below, was the one case, and its hold was withdrawn on 2027-01-02, because the benchmark had measured blocks
-  larger than most of freminal's.
+  never clear such a hold, so the entry names the event that would, and the measurement it rests on: a security advisory,
+  or a fix that lands only in the newer version. Nothing is held this way now. `lz4_flex`, below, was the one case, and
+  measuring again overturned it: the benchmark had measured blocks larger than most of freminal's.
 
 An entry also says whether upstream's reason binds freminal. egui cannot move `glow` because of its wgpu backend, which
 freminal does not use; what binds freminal is that `egui_glow` takes the `glow` context by type.
 
-### `lz4_flex` 1.0 declined (#815)
+### `lz4_flex` 1.0: declined (#815), then taken (Task 334)
 
-**The timing this rests on was taken in the wrong size regime, and is being re-measured.** Every corpus in
-`bench_compressed_block_round_trip` serialises to 72 KB or more, which is at or above the 65,535-byte boundary where
-both versions emit identical bytes; real blocks of the same 256 rows are frequently below it. The corpora are
-uniformly dense — every row filled to the full width, no blank cells and no blank lines — which is what puts them
-there. Until that is fixed the time and size figures below describe blocks freminal rarely compresses, and the 24%
-is from one unverified run.
+1.0.1 was first declined as slower to decompress, for a saving not worth that cost. **The cost was not real**: it is faster
+to decompress. The update was taken on a second measurement.
 
-- **Time.** Decompression is the interactive path: a scrolled-back view, a copy and a search all wait for it, and it
-  measured slower with 1.0.1. Compression runs on the idle tick, where being faster is worth little. Instruction
-  counts had pointed the other way (1.5% to 9% fewer to decompress), so a count does not replace a timing here.
-- **Size.** No gain worth having, though there is one. Both versions give the same bytes for an input of 65,535 bytes or
-  more and nearly always different ones below that, where `lz4_flex` uses its small hash table. Most of freminal's blocks
-  are below it. 637 blocks of 256 rows of source code, 120 columns wide, came out 18% to 31% smaller with 1.0.1, 24% in
-  all. That is 39 bytes a row down to 30: about 90 KB for 10,000 rows, and 0.9 MB for 100,000.
-- **Safety.** None gained: the safe encoder and decoder are already the defaults in use.
-- **API.** None gained: freminal calls three `block` functions and no frame API.
+**Why the first answer was wrong.** `lz4_flex` uses a different hash table for inputs below 65,535 bytes. Every benchmark
+corpus filled each row to the full width, so every block came to 72 KB or more. That is the side where both versions
+emit identical bytes, and real 256-row blocks are frequently on the other. The slower decompression did not hold on that
+side either: over six rounds every dense decompression row overlaps, within 2.2%. Task 301 added corpora cut from
+captured terminal output, and a test that checks which side of the boundary each is on.
 
-Each version reads the other's output, and blocks live in memory only, so nothing stored stands in the way later.
+Six alternated rounds on a quiet machine, 1.0.1 against 0.14.2, with no overlap between the ranges:
+
+| 256-row block      | Compress | Decompress | Size   |
+| ------------------ | -------- | ---------- | ------ |
+| Shell session      | -10.3%   | -7.8%      | -16.7% |
+| Build and test log | -7.9%    | -5.2%      | -19.0% |
+| Coloured diff      | -11.7%   | -6.9%      | -20.1% |
+
+Decompression matters most: a scrolled-back view, a copy and a search all wait for it. Over 903 full blocks 1.0.1 is 20.7%
+smaller, and 23.8% on source code alone.
+
+**In absolute terms it is small**: 8 to 9 bytes a row in those three blocks (54 to 45 for the shell session), so under
+100 KB for 10,000 rows and under 1 MB for 100,000, for each pane.
+
+**What bounds the claim:**
+
+- **256 rows is the most a block holds, not what it usually holds.** Output that arrives with pauses makes smaller blocks,
+  and they gain less: 13.3% at 64 rows and 7.5% at 16. A block of one row is 2.1% **larger**.
+- **The dense corpora are the largest measured, not a worst case.** More colour runs or a wider terminal make a bigger
+  block.
+- **No test can notice `lz4_flex` moving its boundary.** It was read from the source of both versions. Read it again on
+  each upgrade; the constant in `freminal-buffer/benches/block_corpora/mod.rs` says where.
+
+**An exception to the 5% benchmark gate** (maintainer, 2027-01-02). Two rows are over, both compressing a dense synthetic
+block: `worst_case_combining` +7.8% (60.4 to 65.1 µs) and `worst_case_emoji_zwj_flags` +5.6% (88.6 to 93.6 µs). It covers
+those two rows and no others.
+
+- **For it:** it is about 5 µs a block, on the idle tick, where nobody waits. The two corpora are neither representative nor a
+  true worst case, and captured output is faster both ways and about a fifth smaller.
+- **Against it: the cost is real.** Both rows are clean over six alternated rounds, so this is not noise.
+
+**What the first decision had right.** Neither is a reason for or against:
+
+- **API.** freminal calls three `block` functions (`compress`, `decompress`, `decompress_into`) and no frame API. All three
+  are unchanged, and no call site was edited. 1.0 removed deprecated re-exports at the crate root, which freminal did
+  not use.
+- **Safety.** The build is no safer than before, because the safe encoder and decoder were already the defaults. In 1.0
+  they are the only ones: the unsafe code and the features that chose between them are gone, so this no longer depends
+  on the default features staying on.
+
+Blocks live in memory only, so no stored data depends on the version.
 
 ---
 
