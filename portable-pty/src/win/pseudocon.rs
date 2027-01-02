@@ -1,5 +1,5 @@
 use super::WinChild;
-use crate::cmdbuilder::CommandBuilder;
+use crate::cmdbuilder::{CommandBuilder, spawn_failure_message};
 use crate::win::procthreadattr::ProcThreadAttributeList;
 use anyhow::{Error, bail, ensure};
 use conv2::ValueFrom;
@@ -154,8 +154,6 @@ impl PseudoCon {
         let mut pi: PROCESS_INFORMATION = unsafe { mem::zeroed() };
 
         let (mut exe, mut cmdline) = cmd.cmdline()?;
-        let cmd_os = OsString::from_wide(&cmdline);
-
         let cwd = cmd.current_directory();
 
         // SAFETY: the command line and environment block are NUL-terminated
@@ -176,13 +174,15 @@ impl PseudoCon {
             )
         };
         if res == 0 {
+            // Read first, before any other call can overwrite it.
             let err = IoError::last_os_error();
-            let msg = format!(
-                "CreateProcessW `{}` in cwd `{:?}` failed: {}",
-                cmd_os.display(),
-                cwd.as_ref().map(|c| OsString::from_wide(c)),
-                err
-            );
+            // `CreateProcessW` may modify the command line buffer, but not the
+            // application name, so `exe` still names the program.
+            let without_nul =
+                |units: &[u16]| OsString::from_wide(units.strip_suffix(&[0]).unwrap_or(units));
+            let program = without_nul(&exe);
+            let cwd = cwd.as_deref().map(without_nul);
+            let msg = spawn_failure_message(&program, cwd.as_deref(), &err);
             log::error!("{msg}");
             bail!("{msg}");
         }

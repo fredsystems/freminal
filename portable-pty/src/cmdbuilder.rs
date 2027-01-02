@@ -378,6 +378,46 @@ fn merge_path_units(first: Option<&[u16]>, second: &[u16]) -> Vec<u16> {
     result
 }
 
+/// The text reported when `CreateProcessW` fails to start `program`.
+///
+/// The arguments are deliberately not taken: they can hold tokens and
+/// passwords, and this text is both logged and shown to the user. The program
+/// and the working directory stay because they are what explains a failed
+/// start.
+#[cfg(any(windows, test))]
+pub(crate) fn spawn_failure_message(
+    program: &OsStr,
+    cwd: Option<&OsStr>,
+    error: &std::io::Error,
+) -> String {
+    let program = program.display();
+    cwd.map_or_else(
+        || format!("CreateProcessW `{program}` failed: {error}"),
+        |cwd| {
+            format!(
+                "CreateProcessW `{program}` in cwd `{}` failed: {error}",
+                cwd.display()
+            )
+        },
+    )
+}
+
+/// Rejects an argument after the program (`args[0]`) that holds a NUL, which a
+/// NUL-terminated command line cannot carry.
+///
+/// The error names the argument by its index in `args`, so 1 is the first one
+/// after the program, and never quotes it: it can be a token or a password.
+#[cfg(any(windows, test))]
+fn reject_nul_arguments(args: &[OsString]) -> anyhow::Result<()> {
+    for (index, arg) in args.iter().enumerate().skip(1) {
+        anyhow::ensure!(
+            !arg.as_encoded_bytes().contains(&0),
+            "command line argument {index} contains a NUL character"
+        );
+    }
+    Ok(())
+}
+
 /// `CommandBuilder` is used to prepare a command to be spawned into a pty.
 /// The interface is intentionally similar to that of `std::process::Command`.
 #[derive(Clone, Debug, PartialEq)]
@@ -981,13 +1021,9 @@ impl CommandBuilder {
         let mut exe: Vec<u16> = exe.encode_wide().collect();
         exe.push(0);
 
+        reject_nul_arguments(&self.args)?;
         for arg in self.args.iter().skip(1) {
             cmdline.push(u16::from(b' '));
-            anyhow::ensure!(
-                !arg.encode_wide().any(|c| c == 0),
-                "invalid encoding for command line argument {}",
-                arg.display()
-            );
             Self::append_quoted(arg, &mut cmdline);
         }
         // Ensure that the command line is nul terminated too!
@@ -1083,6 +1119,84 @@ mod tests {
                 "{scope:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_spawn_failure_names_the_program_the_directory_and_the_os_error() {
+        let error = std::io::Error::from_raw_os_error(2);
+        let message = spawn_failure_message(
+            OsStr::new("tool-name"),
+            Some(OsStr::new("work-dir")),
+            &error,
+        );
+        assert!(
+            message.starts_with("CreateProcessW `tool-name` in cwd `work-dir` failed: "),
+            "{message}"
+        );
+        assert!(message.contains("os error 2"), "{message}");
+    }
+
+    #[test]
+    fn a_spawn_failure_without_a_directory_names_none() {
+        let error = std::io::Error::from_raw_os_error(2);
+        let message = spawn_failure_message(OsStr::new("tool-name"), None, &error);
+        assert!(
+            message.starts_with("CreateProcessW `tool-name` failed: "),
+            "{message}"
+        );
+        assert!(message.contains("os error 2"), "{message}");
+    }
+
+    #[test]
+    fn an_argument_with_a_nul_is_rejected_by_index_and_not_quoted() {
+        let args = ["tool", "fine", "marker-secret-value\0tail"].map(OsString::from);
+        let message = format!("{:#}", reject_nul_arguments(&args).unwrap_err());
+        assert!(message.contains("argument 2 "), "{message}");
+        assert!(!message.contains("marker-secret-value"), "{message}");
+    }
+
+    #[test]
+    fn arguments_without_a_nul_are_accepted() {
+        let args = ["tool", "fine", ""].map(OsString::from);
+        assert!(reject_nul_arguments(&args).is_ok());
+    }
+
+    // Starts nothing: the program does not exist.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_spawn_reports_the_program_and_directory_and_not_the_arguments() {
+        let program = "freminal-nonexistent-program-for-test";
+        let dir = freminal_common::test_temp::tempdir().unwrap();
+        let pair = crate::native_pty_system()
+            .openpty(crate::PtySize::default())
+            .unwrap();
+        let mut cmd = CommandBuilder::new(program);
+        cmd.arg("--token=marker-secret-value").unwrap();
+        cmd.cwd(dir.path());
+
+        let mut error = None;
+        let messages = capture(|| {
+            error = pair
+                .slave
+                .spawn_command(cmd)
+                .err()
+                .map(|e| format!("{e:#}"));
+        });
+        let error = error.expect("a nonexistent program must fail to start");
+
+        assert!(error.contains(program), "{error}");
+        assert!(error.contains(&dir.path().display().to_string()), "{error}");
+        assert!(!error.contains("marker-secret-value"), "{error}");
+        assert!(
+            messages.iter().any(|message| message.contains(program)),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .all(|message| !message.contains("marker-secret-value")),
+            "an argument reached the log"
+        );
     }
 
     #[cfg(unix)]

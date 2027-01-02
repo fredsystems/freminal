@@ -1,11 +1,15 @@
 kind = "security"
 area = "terminal"
 platforms = ["windows"]
-summary = "The log no longer holds the values of the environment variables set in Windows, which can be passwords or tokens."
+summary = "Windows logs no longer hold environment variable values or the arguments of a program that fails to start, which can be passwords or tokens."
 details = """
-It happened only with logging at the `trace` level, which is not the default. At that level the
-names of the variables are still logged.
+Environment variable values were logged only at the `trace` level, which is not the default. At
+that level the names of the variables are still logged.
 
-If you have shared a `trace` level log taken on Windows, check it and replace any secret it holds.
+The arguments of a program that failed to start were logged at every level, including the
+default, and were also shown in the error message. The program name, the working directory and
+the system's reason are still given.
+
+If you have shared a log taken on Windows, check it and replace any secret it holds.
 """
 no_advisory = "Fixed in freminal's own code; no advisory was published for it."

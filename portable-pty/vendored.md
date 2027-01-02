@@ -210,3 +210,9 @@
     `insert_registry_variable`), and the warning for an unusable `SHELL` no longer quotes its
     value. `log_capture.rs` is a test-only helper. Freminal's own change. A caller can observe:
     the log text only; the environment passed to the child is unchanged.
+33. `cmdbuilder.rs`, `win/pseudocon.rs` — version 0.11.3; program arguments no longer reach
+    error texts or the log. A failed `CreateProcessW` reports the program, the working directory
+    and the OS error (`spawn_failure_message`) instead of the whole command line, and an
+    argument holding a NUL is reported by its index (`reject_nul_arguments`) instead of its
+    content. Freminal's own change. A caller can observe: both error texts changed; the same
+    calls fail as before.
