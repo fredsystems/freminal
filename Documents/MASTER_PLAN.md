@@ -30,7 +30,7 @@ and plan document maintenance rules.
 | v0.13.3 | Kitty: Text Sizing, Transfer & Clipboard | (retired — see DESIGN_DECISIONS.md)                                   | 102–104, 133, 141, 146, 185–188, 195, 197, 198, 204–206                                       | Complete    |
 | v0.13.4 | Kitty: Protocol Completion               | (retired — see DESIGN_DECISIONS.md)                                   | 142–145, 180, 181, 193, 194, 196, 199–203, 207, 209–211, 213–221, 225, 228, 234, 237, 241–257 | Complete    |
 | v0.14.0 | Power-User Toolkit                       | (retired — see DESIGN_DECISIONS.md)                                   | 78–83, 96, 208, 258–282, 284–289, 292–294, 296–298, 300                                       | Complete    |
-| v0.14.1 | Patch                                    | `PLAN_VERSION_140_1.md`                                               | 295, 301, 334; B.107, B.111, B.139, B.157, B.158, B.167–B.169, B.175                          | In progress |
+| v0.14.1 | Patch                                    | `PLAN_VERSION_140_1.md`                                               | 295, 301, 334–343                                                                             | In progress |
 | v0.14.2 | Patch                                    | `PLAN_VERSION_140_2.md`                                               | B.159–B.166, B.171                                                                            | Stub        |
 | v0.15.0 | Control Surface                          | `PLAN_VERSION_150.md`                                                 | 302–304                                                                                       | Stub        |
 | v0.16.0 | Rewind                                   | `PLAN_VERSION_160.md`                                                 | 305–307                                                                                       | Stub        |
@@ -189,7 +189,7 @@ a version and which were deleted. Split panes were subsumed by Task 58. Task 56 
 
 ## Task Summary
 
-**Next free task number: 335.** This line is the only source for it. Do not work it out from the table: another lane may hold a
+**Next free task number: 344.** This line is the only source for it. Do not work it out from the table: another lane may hold a
 number that the table here does not show yet.
 
 - **The orchestrator allocates a number before it starts a lane,** and raises this line in the same change. **A lane never picks
@@ -510,7 +510,16 @@ number that the table here does not show yet.
 | 331 | The VT420 Rectangle Commands                | `PLAN_VERSION_310.md` (Task 331)              | Stub        | None (was B.54)               |
 | 332 | Images That Start Above Row 0               | `PLAN_VERSION_310.md` (Task 332)              | Stub        | None (was B.76)               |
 | 333 | Two Differences From xterm                  | `PLAN_VERSION_310.md` (Task 333)              | Stub        | None (was B.68, B.77)         |
-| 334 | Compressed Scrollback Uses Less Memory      | `PLAN_VERSION_140_1.md` (Task 334)            | In progress | Task 301                      |
+| 334 | Compressed Scrollback Uses Less Memory      | `PLAN_VERSION_140_1.md` (Task 334)            | Complete    | Task 301                      |
+| 335 | Environment Values in the Windows Log       | `PLAN_VERSION_140_1.md` (Task 335)            | Planned     | None (was B.111)              |
+| 336 | Loading a Layout Ends Running Commands      | `PLAN_VERSION_140_1.md` (Task 336)            | Planned     | None (was B.107)              |
+| 337 | The Keypad Does Nothing in Text Fields      | `PLAN_VERSION_140_1.md` (Task 337)            | Planned     | None (was B.139)              |
+| 338 | With a Shader the Terminal Is 8 Points Off  | `PLAN_VERSION_140_1.md` (Task 338)            | Planned     | None (was B.157)              |
+| 339 | A Pane Blended Twice Under a Shader         | `PLAN_VERSION_140_1.md` (Task 339)            | Planned     | Task 338 (was B.158)          |
+| 340 | A Cut-Off Wrapped URL Links Elsewhere       | `PLAN_VERSION_140_1.md` (Task 340)            | Planned     | None (was B.168)              |
+| 341 | A Link's Tooltip Shows the Whole Address    | `PLAN_VERSION_140_1.md` (Task 341)            | Planned     | None (was B.167)              |
+| 342 | `CSI 3 J` Leaves Part of a Sized-Text Block | `PLAN_VERSION_140_1.md` (Task 342)            | Planned     | None (was B.169)              |
+| 343 | A Menu Test Fails Sometimes on macOS        | `PLAN_VERSION_140_1.md` (Task 343)            | Planned     | None (was B.175)              |
 
 ---
 
@@ -1290,7 +1299,7 @@ Update this section as tasks complete:
 | 297  | 2027-01-01 | 2027-01-02 | a pane colours its own gutter and the margin beside it; C1-C4 (B.157-B.160), R297.1-R297.2                |
 | 300  | 2027-01-01 | 2027-01-02 | printed text reached the debug log through the parser trace; it is now a length, in ANSI and VT52 mode    |
 | 301  | 2027-01-02 | 2027-01-02 | compression measured on captured output, not full-width rows; 25 throughput calls audited; B.186; PR #847 |
-| 334  |            |            | `lz4_flex` 1.0.1; reverses the decision of #815 on Task 301's measurement                                 |
+| 334  | 2027-01-02 | 2027-01-02 | `lz4_flex` 1.0.1; #815 reversed on Task 301 measurement; two gate rows accepted; PR #849 (`e246d5ae`)     |
 
 ---
 

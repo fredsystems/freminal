@@ -1,8 +1,9 @@
 # PLAN_VERSION_140_1.md — v0.14.1 "Patch"
 
-> **STATUS: IN PROGRESS.** Task 301 is complete and Task 334 is under way. **Everything else here waits for activation:** what is
-> proposed is below, and only what is marked as the maintainer's ruling is settled. The subtasks are written at activation, in a
-> session of their own, against the code as it then is (see the `freminal-version-activation` skill). Do not invent them early.
+> **STATUS: ACTIVATED 2027-01-02.** Tasks 301 and 334 are complete and on `main`. Every other item has a task number, and the
+> approaches that were marked "not ruled" are ruled below. **Each task's own subtasks are written by its lead when it starts**,
+> against the code as it then is — the same model v0.14.0 used. This document carries the version-level breakdown, the rulings and
+> the order; it does not carry per-task subtasks.
 
 ## Goal
 
@@ -14,10 +15,14 @@ Patch versions repeat until the defects waiting from v0.14.0 are gone, and only 
 version is activated.
 
 **The version is over the usual size by count:** ten items besides Tasks 301 and 334, where the budget is about three planned tasks. All but
-Task 295 and B.175 have a known place in the code, and most are Small. Activation decides whether they fit in 2–3 days. If they do not,
-**B.167 and B.169 go to v0.14.2 first** (maintainer, 2027-01-02): B.169 is cosmetic and older than v0.14.0, and B.167 limits a
-cost and corrects nothing. A patch collects small defects, so it holds more items than a minor holds features. That does not give it
-more days: the limit is the same 2–3.
+Task 295 and Task 343 have a known place in the code, and most are Small. A patch collects small defects, so it holds more items than a
+minor holds features. That does not give it more days: the limit is the same 2–3.
+
+**Activation kept all ten** (maintainer, 2027-01-02). The pre-decided overflow — Tasks 341 and 342 to v0.14.2 — was **not taken**, and
+stands as the relief if the version runs long. The reasons for keeping them: seven are Small with a known place in the code, Tasks 337
+and 340 are already reproduced so their diagnosis is spent, Task 342 is already ruled, Task 343's failing log is recovered (below), and
+the set parallelises unusually well across disjoint files. **The risk is not the count.** It is Task 295, whose scope is Unknown because
+it is an audit; if anything overruns, that is what will.
 
 **Due in the same days, and not part of the patch:** the measurement of what a screen history costs in memory (Task 305), which
 decides the size of v0.16.0.
@@ -26,20 +31,23 @@ decides the size of v0.16.0.
 
 ## Task Summary
 
-| #     | Item                                          | Scope           | Status      | Depends On |
-| ----- | --------------------------------------------- | --------------- | ----------- | ---------- |
-| 301   | Block compression on captured output          | —               | Complete    | Task 280   |
-| 334   | Compressed scrollback uses less memory        | —               | In progress | Task 301   |
-| B.111 | Environment values in the Windows log         | Small           | Stub        | None       |
-| B.107 | Loading a layout ends running commands        | Small to Medium | Stub        | None       |
-| 295   | Settings controls behind the close prompt     | Unknown         | Stub        | None       |
-| B.139 | The keypad does nothing in text fields        | Small to Medium | Stub        | None       |
-| B.157 | With a shader, the terminal is 8 points off   | Small           | Stub        | None       |
-| B.158 | Translucent pane blended twice under a shader | Small           | Stub        | B.157      |
-| B.168 | A cut-off wrapped URL links elsewhere         | Small           | Stub        | None       |
-| B.167 | A link's tooltip shows the whole address      | Small           | Stub        | None       |
-| B.169 | `CSI 3 J` leaves part of a sized-text block   | Small           | Stub        | None       |
-| B.175 | A menu test fails sometimes on macOS          | Small to Medium | Stub        | None       |
+Every item was allocated a task number at activation. The `Was` column is the `FUTURE_PLANS.md` entry it came from, kept because
+the reference appears in earlier cleanup entries and rulings.
+
+| #   | Was   | Item                                          | Scope           | Status   | Depends On |
+| --- | ----- | --------------------------------------------- | --------------- | -------- | ---------- |
+| 301 | —     | Block compression on captured output          | —               | Complete | Task 280   |
+| 334 | —     | Compressed scrollback uses less memory        | —               | Complete | Task 301   |
+| 335 | B.111 | Environment values in the Windows log         | Small           | Planned  | None       |
+| 336 | B.107 | Loading a layout ends running commands        | Small to Medium | Planned  | None       |
+| 295 | —     | Settings controls behind the close prompt     | Unknown         | Planned  | None       |
+| 337 | B.139 | The keypad does nothing in text fields        | Small to Medium | Planned  | None       |
+| 338 | B.157 | With a shader, the terminal is 8 points off   | Small           | Planned  | None       |
+| 339 | B.158 | Translucent pane blended twice under a shader | Small           | Planned  | Task 338   |
+| 340 | B.168 | A cut-off wrapped URL links elsewhere         | Small           | Planned  | None       |
+| 341 | B.167 | A link's tooltip shows the whole address      | Small           | Planned  | None       |
+| 342 | B.169 | `CSI 3 J` leaves part of a sized-text block   | Small           | Planned  | None       |
+| 343 | B.175 | A menu test fails sometimes on macOS          | Small to Medium | Planned  | None       |
 
 ---
 
@@ -53,13 +61,15 @@ found with wrong counts and did not fix are `FUTURE_PLANS.md` B.186.
 
 ## Task 334 — Compressed Scrollback Uses Less Memory
 
-Take `lz4_flex` 1.0.1. On captured output it compresses and decompresses faster than the version held, and full blocks come out
-about 20% smaller. Smaller blocks save less. This reverses the decision of #815, which rested on the measurement that Task 301
-corrected. The change rewrites the section "`lz4_flex` 1.0 declined (#815)" in `DESIGN_DECISIONS.md`.
+Complete. `lz4_flex` is at 1.0.1. On captured output it compresses and decompresses faster than the version held, and full blocks come
+out about 20% smaller — **8 to 9 bytes a row, about 90 KB per 10,000 lines in each pane**, which is the honest absolute figure behind
+that ratio. Smaller blocks save less, and a block of one row is slightly larger. This reverses the decision of #815, which rested on
+the measurement that Task 301 corrected. `DESIGN_DECISIONS.md` records what was found instead, including the accepted exception to
+the 5% benchmark gate for two dense synthetic compression rows.
 
 ---
 
-## B.111 — `portable-pty` Writes the User's Environment Values to the Log
+## Task 335 (B.111) — `portable-pty` Writes the User's Environment Values to the Log
 
 **Severity: High (secrets in a log)** | **Reference: `78.C20`; found by reading, not run on Windows**
 
@@ -82,7 +92,7 @@ registry reading apart from what is logged, or a test on the Windows CI job.
 
 ---
 
-## B.107 — Loading a Layout Ends Running Commands Without Asking
+## Task 336 (B.107) — Loading a Layout Ends Running Commands Without Asking
 
 **Severity: High** (loses running work) | **Reference: `R78.26`**
 
@@ -97,7 +107,14 @@ the tabs being replaced but not that running commands are lost.
 the window, and if there are any, ask with the existing close prompt, naming them, before the layout is
 applied. Both routes go through `queue_layout_load`, so one place can cover them. **Do not ask on every
 load:** a window with nothing running loads as it does now. The startup layout and a restored session replace
-nothing and must never ask. Decide what the prompt holds on to if the layout file changes while it is open.
+nothing and must never ask.
+
+**`R107.1` (maintainer, 2027-01-02): the prompt holds the layout parsed when it opened.** Read and parse the
+layout *before* asking, keep that, and apply exactly it when the answer is Yes. The user is answering about a
+specific thing they asked to load, so applying a different one would be wrong even if the file on disk is newer.
+It also means an edit that makes the file invalid mid-prompt cannot turn a confirmed load into a failure after
+the running commands were already agreed to be ended. Re-reading on answer, and re-asking on change, were both
+declined.
 Update `docs/layouts.md`, which says "no confirmation" twice, and the `[close_guard]` documentation. Tests:
 each route with and without a running command, with the guard off, and with the prompt declined, which must
 leave every tab as it was.
@@ -134,7 +151,7 @@ whole window (`R262.12`): with only the losses fixed the fault would look closed
 
 ---
 
-## B.139 — The Keypad Does Nothing in Lists and Text Fields
+## Task 337 (B.139) — The Keypad Does Nothing in Lists and Text Fields
 
 **Severity: Medium** | **Reference: Task 267, `R267.7`; from reading, not tested**
 
@@ -147,14 +164,35 @@ entry. That is a fault of daily use, not an edge case.
 must be able to. They wait in a queue that only the terminal reads, and while something else has the keyboard the queue is
 emptied and dropped.
 
-**First: reproduce it** in those three places. **Approach, not ruled:** while something other than the terminal has the
-keyboard, give its keypad text and Enter to egui. The rules of Task 266 must hold: nothing of it reaches the shell, and a
-key held as the surface closes stays quiet.
+**Reproduced, 2027-01-02: it is real, and the reading was right.** `is_blocked_key`
+(`freminal-windowing/src/event_loop.rs:294`) matches the physical key with **no focus check** and returns before
+`state.egui.on_window_event`. The two halves fail differently: keys for the Settings window are **dropped on
+arrival** (`on_raw_key_event` does not special-case `settings_window_id`, although `on_key_record` does), and keys
+for a terminal window are **queued and then discarded** through `raw_key_suppression` and `queue.withhold()`. It
+reaches the search bar, tab names, the Save Layout prompt, Settings number boxes, the shortcut recorder and the
+filter boxes.
+
+**Keypad keys as shortcuts are a separate matter and are out of scope** (maintainer, 2027-01-02). `input.rs:311`
+makes a raw key never a binding, so Ctrl+keypad-plus cannot zoom. That is absent capability rather than a defect,
+and it is a `FUTURE_PLANS.md` entry. This task fixes text fields and lists only.
+
+**Approach (from the plan, now ruled):** while something other than the terminal has the keyboard, give its keypad
+text and Enter to egui. The rules of Task 266 must hold: nothing of it reaches the shell, and a key held as the
+surface closes stays quiet.
+
+**`R139.1` (maintainer, 2027-01-02): the gate is the sway harness, plus unit tests wherever a seam is already
+cheap.** No test can construct the event the intercept sees — winit's `KeyEvent` has a private field — so an
+end-to-end check under headless sway (`cargo xtask test-wayland`) is the only thing that produces a real keypad
+event. **That is not the whole gate.** The queue, the suppression predicate and the delivery
+(`deliver_pending_raw_keys`, `drain_pending_raw_keys`, `RawKeyQueue`, `KeySender`) contain no egui type and are
+already testable, and the subtle Task 266 rules live there; those get unit tests. Introducing a freminal-owned key
+type at the windowing boundary to make the intercept itself testable was **declined for this patch**: it is a
+structural change at precisely the seam the restructuring versions will rework, so it would be done twice.
 **Scope:** Small to Medium.
 
 ---
 
-## B.157 — With a Shader the Terminal Is Drawn 8 Points Too Far Up and Right
+## Task 338 (B.157) — With a Shader the Terminal Is Drawn 8 Points Too Far Up and Right
 
 **Severity: Medium** | **Reference: Task 297, `297.C1`, 2027-01-01. Measured**
 
@@ -166,13 +204,17 @@ lines up with them, and a click lands 8 points from what it points at. The last 
 pane keeps the viewport egui gave it, which counts from the window's corner. The margin, 8 points, is added twice. A menu
 bar or tab bar does not add to it, because OpenGL counts from the bottom, unless the tab bar is at the bottom.
 
-**Approach, not ruled:** draw each pane at its place in the buffer, or make the buffer the size of the window.
+**`R157.1` (orchestrator, 2027-01-02): make the buffer the size of the window.** The defect is two coordinate spaces
+disagreeing by the margin, so making them identical removes the class rather than this instance of it. Drawing each pane at
+its place in the buffer keeps two spaces and a translation that has to stay correct for every pane, every chrome arrangement
+(tab bar at the top *and* at the bottom, menu bar) and every chrome element added later — which is how this arose. The cost
+is an FBO larger by the margin ring, which is 8 points on each side.
 **Verification:** pixels of a frame with a shader that changes nothing equal those of a frame with none, tab bar at the top
 and at the bottom. **Scope:** Small.
 
 ---
 
-## B.158 — A Translucent Pane With Its Own Background Is Blended Twice Under a Shader
+## Task 339 (B.158) — A Translucent Pane With Its Own Background Is Blended Twice Under a Shader
 
 **Severity: Low** | **Reference: Task 297, `297.C2`, 2027-01-01. Measured**
 
@@ -180,17 +222,29 @@ With a shader and a window opacity below 1.0, a pane whose background is not the
 than asked: at 0.5 it is 0.75. The pane is drawn into the shader's buffer at its opacity, and that is blended over a fill
 that is already at that opacity. Its margin has the right opacity, so the two differ. Without a shader both are right.
 
-**Approach, not ruled:** under an active shader, clear the pane's rectangle to transparent in the window before the shader's
-buffer is drawn there. **Verification:** pixels of the cells and the margin are equal at opacity 0.5 with a shader that
-changes nothing. **Scope:** Small.
+**`R158.1` (orchestrator, 2027-01-02): take the approach as proposed** — under an active shader, clear the pane's rectangle
+to transparent in the window before the shader's buffer is drawn there. Under `R157.1` this becomes direct, because the
+pane's rectangle is then in the same space as the buffer; that is why Task 338 comes first.
+**Verification:** pixels of the cells and the margin are equal at opacity 0.5 with a shader that changes nothing.
+**Scope:** Small.
 
 ---
 
-## B.168 — A Wrapped URL Cut Off by the Window's Bottom Edge Links to a Shorter Address
+## Task 340 (B.168) — A Wrapped URL Cut Off by the Window's Bottom Edge Links to a Shorter Address
 
 **Severity: Medium** | **Reference: Task 268, `268.C4`, 2026-12-30**
 
-**Found by reading only. Reproduce it before fixing it.** Older than Task 268.
+**Reproduced, 2027-01-02: it is real, and worse than the entry said.** Older than Task 268.
+
+A 120-byte URL wrapped over six rows, seen through a three-row window, is linked as **the visible 60 bytes** — and
+that truncated address is what the tooltip shows and what Ctrl+click opens. The top edge has the same structure, not
+only the bottom. And the over-limit case is the sharper one: a 9,020-byte URL, past `MAX_URL_BYTES` (8,192), has **no
+link at all** while fully in view, then **gains a clickable 2,000-byte link** once scrolled so that only part of it
+shows. So scrolling can create a link to an address the user never had, out of a URL freminal deliberately refused.
+
+**What the fix needs, which does not exist today:** the caller must tell the detector that the line continues past the
+window's edge. `redetect_urls_for_group` cannot currently distinguish "the line ends here" from "the window ends here",
+and nothing in the call path carries that fact.
 
 URL detection joins the rows of a wrapped line, but sees only the rows in the window. When the view is scrolled back so that
 the last rows of a URL are below the window, the part in view should be a link of its own, which opens the wrong address.
@@ -204,7 +258,7 @@ appear.
 
 ---
 
-## B.167 — A Link's Tooltip Shows the Whole Address
+## Task 341 (B.167) — A Link's Tooltip Shows the Whole Address
 
 **Severity: Low** | **Reference: Task 268, `268.C3`, 2026-12-30**
 
@@ -219,7 +273,7 @@ that is what a user checks. **Verification:** a test that a long address is show
 
 ---
 
-## B.169 — `CSI 3 J` Can Leave the Lower Rows of a Sized-Text Block on Screen
+## Task 342 (B.169) — `CSI 3 J` Can Leave the Lower Rows of a Sized-Text Block on Screen
 
 **Severity: Low (cosmetic)** | **Reference: Task 276, `276.C3`, ruling `R276.8`**
 
@@ -236,7 +290,7 @@ as well; the `ED 3` entry under `docs/vt/` says what it does to blocks. **Scope:
 
 ---
 
-## B.175 — A Menu Test Fails Sometimes on macOS
+## Task 343 (B.175) — A Menu Test Fails Sometimes on macOS
 
 **Severity: Medium (it stops a release job)** | **Reference: the v0.14.0 tag's Deploy run, 2027-01-02**
 
@@ -245,15 +299,59 @@ package build of the job "Nix cache / Push aarch64-darwin", in an assertion that
 same job on the same test code, so the test is flaky. The package's tests run before the push, so the failure also kept
 v0.14.0 for macOS out of the cache (C.7).
 
-**The cause is not known.** The setup opens a menu with simulated clicks, then a prompt over it, and expects the menu to be open
-still. The place to start is which setup assertion it was, and for which menu: the job's log has the message.
-**Approach:** find the cause and fix that. Not a retry, a longer wait or an ignored test. **Verification:** the failure is
-made to happen on demand first, and then no longer happens. **Scope:** Small to Medium.
+**The log was recovered on 2027-01-02, before it expired.** The failure is in **attempt 1** of Deploy run `53261142550` — the
+run reads `success` because it was re-run, so it does not appear in any failed-run listing. Job `164940218317`.
+`gh api .../jobs/<id>/logs` returns an empty body; `gh run view --job 164940218317 --log` works.
+
+```text
+panicked at freminal/src/gui/live_window.rs:4320:13:
+setup: Overflow is open, tab-b
+
+test result: FAILED. 7380 passed; 1 failed; 2 ignored; finished in 37.90s
+```
+
+**So the assertion is `live_window.rs:4320`** — `assert!(egui::Popup::is_any_open(&under.live.ctx))` in the shared helper
+`menu_over_save_layout` — for the **`Menu::Overflow`** case. That setup opens 30 tabs to force the tab bar to overflow, finds
+the chevron by `shown.at(ChromeIcon::ChevronDown..)`, clicks it, settles, and expects a popup. **The chevron was found and
+clicked and no popup opened**, so it is not a widget-not-found failure.
+
+Leads, cheapest first, none confirmed: tab widths animate since Task 97, so a `settle()` that returns mid-animation would let
+the chevron move between the `shown` snapshot and the click; and the 30 `NewTab` actions spawn 30 PTYs, so on a loaded runner
+the bar may not have overflowed when the click lands. The two consecutive `settle()` calls at `:4296` and `:4298` suggest
+someone already met a settling problem here.
+
+**Two defects in the test itself, to fix either way:** the assertion message reads `"setup: {menu:?} is open"` but fires when
+the popup is **not** open; and `the_escape_that_closes_a_menu_leaves_the_save_layout_prompt` shares the same helper, so it can
+fail the same way and has not yet.
+
+**Approach:** find the cause and fix that. Not a retry, a longer wait or an ignored test (`flaky-tests-are-bugs`).
+**Verification:** the failure is made to happen on demand first, and then no longer happens. **Scope:** Small to Medium.
 
 ---
 
 ## Order
 
-- B.157 before B.158: B.157 decides where the rectangle is that B.158 clears. Both before Task 290, which ships shaders.
-- B.139, B.168 and B.107 were found by reading. Reproduce each before changing anything.
-- B.175's approach starts from the failed job's log, so read that first, while it is still kept.
+- **Task 338 before Task 339**: Task 338 decides where the rectangle is that Task 339 clears, and under `R157.1` it is what makes
+  Task 339 direct. Both before Task 290, which ships shaders.
+- **Tasks 337, 340 and 336 were found by reading.** 337 and 340 have since been reproduced and the findings are in their sections;
+  **Task 336 has not been, and must be before anything is changed.**
+- **Task 343's log is recovered** and is quoted in its section, so that reading is no longer time-critical.
+
+### Lanes
+
+Grouped so that no two concurrent lanes edit the same file (`parallel-work-isolation`). Each lead writes its own subtasks.
+
+| Lane | Tasks    | Region it owns                                                      |
+| ---- | -------- | ------------------------------------------------------------------- |
+| A    | 335      | `portable-pty/`, `filedescriptor/` (vendored)                       |
+| B    | 342      | `freminal-buffer/` erase paths                                      |
+| C    | 338, 339 | `freminal/src/gui/renderer/`, the shader and window-FBO path        |
+| D    | 336      | `layout_ops.rs`, `close_guard.rs`, `docs/layouts.md`                |
+| E    | 343      | `live_window.rs` tests, and whatever the cause proves to be         |
+| F    | 295      | `settings.rs` and the Settings dispatch (audit first)               |
+| G    | 340, 341 | `buffer/flatten.rs`, the tooltip in `widget.rs`                     |
+| H    | 337      | `event_loop.rs`, `input.rs`, `widget.rs`, `live_window.rs`          |
+
+**Lanes A–F may run together.** **Lane G waits for nothing but shares `widget.rs` with Lane H**, and **Lane H shares
+`live_window.rs` with Lane E**, so H runs after E and G. Lane B and Lane G both touch `freminal-buffer`, but different files
+(`flatten.rs` against the erase paths); if they collide, B goes first because Task 342 is already ruled.
